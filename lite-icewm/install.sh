@@ -23,7 +23,11 @@ echo "======================================================"
 echo "[*] Step 1/5: Preparing environment..."
 systemctl stop headless-lite 2>/dev/null || true
 systemctl stop headless-lite-icewm 2>/dev/null || true
-pkill -9 -f "icewm|startxfce4|lxqt-session|headless-gaming-daemon|Xvfb" 2>/dev/null || true
+
+# Kill exact process names only (avoid self-match)
+for proc in icewm icewmbg icewm-session startxfce4 xfwm4 xfce4-session lxqt-session headless-gaming-daemon Xvfb; do
+    pkill -9 -x "$proc" 2>/dev/null || true
+done
 
 # 1. Update and install packages
 echo "[*] Step 2/5: Installing base packages, IceWM, Rofi & fonts..."
