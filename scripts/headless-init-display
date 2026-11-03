@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -e
+
+CONFIG_FILE="/etc/headless-gaming/headless.conf"
+if [ -f "$CONFIG_FILE" ]; then
+    source "$CONFIG_FILE"
+fi
+
+DISPLAY_NUM="${DISPLAY_NUM:-:0}"
+XORG_CONF="/etc/headless-gaming/xorg.conf"
+
+echo "[headless-gaming] Initializing headless display on ${DISPLAY_NUM}..."
+
+# Check if Xorg is already running on this display
+if [ -e "/tmp/.X11-unix/X${DISPLAY_NUM#:}" ]; then
+    echo "[headless-gaming] Display ${DISPLAY_NUM} socket already exists. Checking..."
+    if xdpyinfo -display "${DISPLAY_NUM}" >/dev/null 2>&1; then
+        echo "[headless-gaming] Display ${DISPLAY_NUM} is active."
+        exit 0
+    else
+        echo "[headless-gaming] Stale socket detected. Cleaning up..."
+        rm -f "/tmp/.X11-unix/X${DISPLAY_NUM#:}"
+    fi
+fi
+
+# Launch Xorg headless
+echo "[headless-gaming] Starting Xorg server with dummy driver..."
+Xorg "${DISPLAY_NUM}" -config "${XORG_CONF}" -noreset +extension GLX +extension RANDR +extension RENDER -logfile "/var/log/xorg-headless.log" &
+XORG_PID=$!
+
+# Wait for X server to be ready
+echo "[headless-gaming] Waiting for X server..."
+for i in {1..30}; do
+    if xdpyinfo -display "${DISPLAY_NUM}" >/dev/null 2>&1; then
+        echo "[headless-gaming] X server ready!"
+        break
+    fi
+    sleep 0.2
+done
+
+# Set desktop background or resolution if needed
+xsetroot -display "${DISPLAY_NUM}" -solid "#1e1e2e" 2>/dev/null || true
+echo "[headless-gaming] Display initialized successfully."
