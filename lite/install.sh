@@ -4,6 +4,7 @@ set -e
 # ==============================================================================
 # headless-gaming-lite: One-Script Lightweight Headless Desktop Installer
 # Zero GPU Passthrough • Zero /dev/uinput • 100% Container Friendly (LXC/Docker)
+# Desktop Environment: LXQt + Openbox (Ultra-lightweight ~120MB RAM, zero bloat)
 # ==============================================================================
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -15,27 +16,45 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo "======================================================"
 echo "  🚀 Installing Headless Gaming Lite                  "
-echo "  (Xvfb + XFCE4 + TurboJPEG Browser Streaming)        "
+echo "  (Xvfb + LXQt + Openbox + TurboJPEG Streaming)       "
 echo "======================================================"
 
+# 0. Stop running service and clean legacy XFCE if present
+echo "[*] Step 1/5: Preparing environment and purging legacy desktop packages..."
+systemctl stop headless-lite 2>/dev/null || true
+pkill -9 -f "startxfce4|xfwm4|xfce4-session|headless-gaming-daemon|Xvfb" 2>/dev/null || true
+
+# If XFCE is installed, purge it to reclaim disk space and fully migrate to LXQt
+if dpkg -l | grep -qE 'xfce4|xfwm4'; then
+    echo "[*] Removing legacy XFCE4 packages to reclaim disk space..."
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get purge -y xfce4 xfce4-* xfwm4 xfdesktop4 xfconf 2>/dev/null || true
+    apt-get autoremove -y --purge 2>/dev/null || true
+    rm -rf /etc/xdg/xfce4 /home/gamer/.config/xfce4 /root/.config/xfce4 2>/dev/null || true
+fi
+
 # 1. Update and install packages
-echo "[*] Step 1/5: Installing base dependencies & XFCE4 desktop..."
+echo "[*] Step 2/5: Installing base dependencies & LXQt desktop..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get install -y --no-install-recommends \
     xvfb \
-    xfce4 \
-    xfce4-terminal \
+    lxqt-core \
+    openbox \
+    obconf-qt \
+    qterminal \
+    pcmanfm-qt \
     xdotool \
     dbus-x11 \
     libturbojpeg0 \
     x11-xserver-utils \
     curl \
     procps \
-    sudo
+    sudo \
+    desktop-file-utils
 
 # 2. Configure dedicated 'gamer' user
-echo "[*] Step 2/5: Configuring 'gamer' user..."
+echo "[*] Step 3/5: Configuring 'gamer' user & LXQt desktop..."
 if ! id -u gamer &>/dev/null; then
     useradd -m -s /bin/bash gamer
     echo "gamer:gamer" | chpasswd
@@ -52,33 +71,32 @@ done
 echo "gamer ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/gamer
 chmod 0440 /etc/sudoers.d/gamer
 
-# Pre-configure XFCE window manager (disable compositor, force opaque window moving)
+# Pre-configure LXQt and Openbox settings
 for u_home in /home/gamer /root; do
-    mkdir -p "${u_home}/.config/xfce4/xfconf/xfce-perchannel-xml" 2>/dev/null || true
-    cat << 'EOF' > "${u_home}/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"
-<?xml version="1.0" encoding="UTF-8"?>
-<channel name="xfwm4" version="1.0">
-  <property name="general" type="empty">
-    <property name="use_compositing" type="bool" value="false"/>
-    <property name="box_move" type="bool" value="false"/>
-    <property name="box_resize" type="bool" value="false"/>
-  </property>
-</channel>
+    mkdir -p "${u_home}/.config/lxqt" "${u_home}/.config/openbox" "${u_home}/Desktop" 2>/dev/null || true
+    cat << 'EOF' > "${u_home}/.config/lxqt/session.conf"
+[General]
+window_manager=openbox
+leave_confirmation=false
+
+[Environment]
+GTK_CSD=0
+GTK_OVERLAY_SCROLLING=0
 EOF
-    chown -R gamer:gamer "${u_home}/.config" 2>/dev/null || true
+    chown -R gamer:gamer "${u_home}/.config" "${u_home}/Desktop" 2>/dev/null || true
 done
 
-# Strip unneeded bloated background autostarts (saves ~80MB RAM in low-spec containers)
+# Disable heavy background services (xscreensaver, powermanagement, at-spi) to save RAM
 echo "NO_AT_SPI=1" >> /etc/environment
 echo "NO_AT_BRIDGE=1" >> /etc/environment
-for autostart_app in xfce4-power-manager.desktop xscreensaver.desktop at-spi-dbus-bus.desktop; do
+for autostart_app in lxqt-xscreensaver-autostart.desktop xscreensaver.desktop at-spi-dbus-bus.desktop lxqt-powermanagement.desktop; do
     if [ -f "/etc/xdg/autostart/${autostart_app}" ]; then
         mv "/etc/xdg/autostart/${autostart_app}" "/etc/xdg/autostart/${autostart_app}.disabled" 2>/dev/null || true
     fi
 done
 
 # 3. Install daemon binaries and session scripts
-echo "[*] Step 3/5: Installing headless streaming binaries..."
+echo "[*] Step 4/5: Installing headless streaming binaries..."
 install -m 755 "${SCRIPT_DIR}/bin/headless-gaming-daemon" /usr/local/bin/headless-gaming-daemon
 install -m 755 "${SCRIPT_DIR}/scripts/headless-lite-session" /usr/local/bin/headless-lite-session
 
@@ -88,11 +106,11 @@ cat << 'EOF' > /etc/headless-gaming/headless.conf
 DISPLAY_NUM=":0"
 HTTP_PORT=8080
 FPS_TARGET=60
-JPEG_QUALITY=70
+JPEG_QUALITY=78
 EOF
 
 # 4. Install and enable systemd service
-echo "[*] Step 4/5: Registering systemd service..."
+echo "[*] Step 5/5: Registering systemd service..."
 install -m 644 "${SCRIPT_DIR}/systemd/headless-lite.service" /etc/systemd/system/headless-lite.service
 
 # Clean up apt caches to save container disk space
@@ -114,18 +132,18 @@ IP=$(hostname -I | awk '{print $1}')
 
 echo ""
 echo "======================================================"
-echo "  🎉 Headless Gaming Lite is Ready!                  "
+echo "  🎉 Headless Gaming Lite (LXQt) is Ready!            "
 echo "======================================================"
 echo ""
 echo "  🌐 Access your high-speed desktop in your browser:"
 echo "     👉 http://${IP}:8080"
 echo ""
 echo "  ✨ Key Features:"
+echo "     • 100% LXQt + Openbox ultra-lightweight environment"
 echo "     • Zero GPU or /dev/uinput passthroughs required!"
-echo "     • Instant mouse clicks & smooth scrolling"
-echo "     • Direct text pasting (Clipboard button in top bar)"
-echo "     • 60 FPS TurboJPEG ultra-low-latency streaming"
-echo "     • Full XFCE4 desktop with terminal & apps"
+echo "     • Locked 60 FPS TurboJPEG ultra-low-latency streaming"
+echo "     • Moonlight-grade keyboard lock & hotkey capture"
+echo "     • Auto-collapsible top-right menu button"
 echo ""
 echo "  🔧 Manage service:"
 echo "     systemctl status headless-lite"
