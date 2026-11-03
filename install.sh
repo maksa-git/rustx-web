@@ -58,14 +58,15 @@ apt-get install -y --no-install-recommends \
     wget \
     sudo
 
-# 4. Install Minimal KDE Plasma 6 Desktop Environment & Xvfb
-echo -e "${GREEN}[4/7] Installing KDE Plasma 6, KWin, Dolphin & Konsole...${NC}"
+# 4. Install Minimal KDE Plasma 6 Desktop Environment, Firefox & Xvfb
+echo -e "${GREEN}[4/7] Installing KDE Plasma 6, KWin, Dolphin, Konsole & Firefox ESR...${NC}"
 apt-get install -y --no-install-recommends \
     xvfb \
     plasma-desktop \
     kwin-x11 \
     konsole \
     dolphin \
+    firefox-esr \
     breeze-icon-theme \
     papirus-icon-theme \
     xdotool \
@@ -158,13 +159,29 @@ LockOnResume=false
 Timeout=0
 EOF
 
+    # Completely disable KDE Wallet prompts & daemon
+    cat << 'EOF' > "${u_home}/.config/kwalletrc"
+[Wallet]
+Enabled=false
+First Use=false
+EOF
+
     chown -R gamer:gamer "${u_home}/.config" "${u_home}/Desktop" 2>/dev/null || true
 done
 
-# Pre-configure Sunshine for user gamer
+# System-wide KWallet disable fallback
+mkdir -p /etc/xdg
+cat << 'EOF' > /etc/xdg/kwalletrc
+[Wallet]
+Enabled=false
+First Use=false
+EOF
+
+# Pre-configure Sunshine for user gamer (Force X11 capture for virtual displays)
 mkdir -p "/home/$GAMER_USER/.config/sunshine"
 cat << 'EOF' > "/home/$GAMER_USER/.config/sunshine/sunshine.conf"
 output_name = 0
+capture = x11
 origin_pin_allowed = 2
 encoder = vaapi
 EOF

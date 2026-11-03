@@ -40,6 +40,7 @@ apt-get install -y --no-install-recommends \
     kwin-x11 \
     konsole \
     dolphin \
+    firefox-esr \
     breeze-icon-theme \
     xdotool \
     dbus-x11 \
@@ -92,8 +93,23 @@ LockOnResume=false
 Timeout=0
 EOF
 
+    # Completely disable KDE Wallet prompts & daemon
+    cat << 'EOF' > "${u_home}/.config/kwalletrc"
+[Wallet]
+Enabled=false
+First Use=false
+EOF
+
     chown -R gamer:gamer "${u_home}/.config" "${u_home}/Desktop" 2>/dev/null || true
 done
+
+# System-wide KWallet disable fallback
+mkdir -p /etc/xdg
+cat << 'EOF' > /etc/xdg/kwalletrc
+[Wallet]
+Enabled=false
+First Use=false
+EOF
 
 # 4. Install streaming daemon and session binaries
 install -m 755 "${SCRIPT_DIR}/bin/headless-gaming-daemon" /usr/local/bin/headless-gaming-daemon
