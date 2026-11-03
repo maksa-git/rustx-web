@@ -1,0 +1,20 @@
+[Unit]
+Description=Headless Xorg + XFCE4 Desktop Session
+After=network.target systemd-user-sessions.service
+Wants=network.target
+
+[Service]
+Type=simple
+User=gamer
+Group=gamer
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=/home/gamer/.Xauthority
+Environment=PULSE_SERVER=unix:/run/user/1000/pulse/native
+WorkingDirectory=/home/gamer
+ExecStartPre=/usr/local/bin/headless-init-display
+ExecStart=/usr/bin/startxfce4
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

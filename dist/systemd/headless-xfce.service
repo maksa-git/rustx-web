@@ -1,0 +1,19 @@
+[Unit]
+Description=XFCE4 Desktop Session for headless-gaming
+After=headless-xorg.service
+Requires=headless-xorg.service
+
+[Service]
+Type=simple
+User=gamer
+Group=gamer
+Environment=DISPLAY=:0
+Environment=PULSE_SERVER=unix:/run/user/1000/pulse/native
+WorkingDirectory=/home/gamer
+ExecStartPre=/bin/sh -c 'while [ ! -e /tmp/.X11-unix/X0 ]; do sleep 0.2; done'
+ExecStart=/usr/bin/dbus-launch --exit-with-session /usr/bin/startxfce4
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
