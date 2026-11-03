@@ -16,7 +16,7 @@ axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.6", features = ["cors"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-x11rb = { version = "0.13", features = ["xtest", "allow-unsafe-code"] }
+x11rb = { version = "0.13", features = ["xtest", "shm", "allow-unsafe-code"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1.0"

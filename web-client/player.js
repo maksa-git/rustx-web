@@ -1,6 +1,9 @@
 (() => {
     const canvas = document.getElementById('screen-canvas');
-    const ctx = canvas.getContext('2d', { alpha: false });
+    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    if (ctx) {
+        ctx.imageSmoothingEnabled = false;
+    }
     const statusDot = document.getElementById('status-dot');
     const fpsBadge = document.getElementById('fps-badge');
     const resBadge = document.getElementById('res-badge');
@@ -22,8 +25,17 @@
     let virtualX = 960;
     let virtualY = 540;
 
+    // Zero-latency decode queue: discard older frames if rendering is busy
+    let isDecoding = false;
+    let pendingBlob = null;
+
     let frameCount = 0;
     let lastFpsUpdate = performance.now();
+
+    // Mouse movement throttling: coalesce to requestAnimationFrame (matches display refresh)
+    let pendingMouseX = null;
+    let pendingMouseY = null;
+    let mouseScheduled = false;
 
     // Keycode map: Browser event.code -> Linux/X11 standard keycode
     const keyMap = {
@@ -56,17 +68,13 @@
 
         ws.onopen = () => {
             hideOverlay();
-            if (statusDot) {
-                statusDot.classList.add('live');
-            }
+            if (statusDot) statusDot.classList.add('live');
             if (fpsBadge) fpsBadge.textContent = 'Connected';
         };
 
         ws.onclose = () => {
             showOverlay('Disconnected. Reconnecting in 1s...');
-            if (statusDot) {
-                statusDot.classList.remove('live');
-            }
+            if (statusDot) statusDot.classList.remove('live');
             if (fpsBadge) fpsBadge.textContent = 'Offline';
             setTimeout(connect, 1000);
         };
@@ -90,27 +98,57 @@
                     }
                 } catch (e) {}
             } else if (event.data instanceof Blob) {
-                try {
-                    const bitmap = await createImageBitmap(event.data);
-                    ctx.drawImage(bitmap, 0, 0, screenWidth, screenHeight);
-                    bitmap.close();
-
-                    frameCount++;
-                    const now = performance.now();
-                    if (now - lastFpsUpdate >= 1000) {
-                        const fps = Math.round((frameCount * 1000) / (now - lastFpsUpdate));
-                        if (fpsBadge) fpsBadge.textContent = `${fps} FPS`;
-                        frameCount = 0;
-                        lastFpsUpdate = now;
-                    }
-                } catch (e) {}
+                // Drop stale frames: always decode only the latest frame
+                pendingBlob = event.data;
+                if (!isDecoding) {
+                    processFrames();
+                }
             }
         };
+    }
+
+    async function processFrames() {
+        isDecoding = true;
+        while (pendingBlob) {
+            const blob = pendingBlob;
+            pendingBlob = null;
+            try {
+                const bitmap = await createImageBitmap(blob);
+                ctx.drawImage(bitmap, 0, 0, screenWidth, screenHeight);
+                bitmap.close();
+
+                frameCount++;
+                const now = performance.now();
+                if (now - lastFpsUpdate >= 1000) {
+                    const fps = Math.round((frameCount * 1000) / (now - lastFpsUpdate));
+                    if (fpsBadge) fpsBadge.textContent = `${fps} FPS`;
+                    frameCount = 0;
+                    lastFpsUpdate = now;
+                }
+            } catch (e) {}
+        }
+        isDecoding = false;
     }
 
     function sendInput(payload) {
         if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify(payload));
+        }
+    }
+
+    function scheduleMouseMove(x, y) {
+        pendingMouseX = x;
+        pendingMouseY = y;
+        if (!mouseScheduled) {
+            mouseScheduled = true;
+            requestAnimationFrame(() => {
+                if (pendingMouseX !== null) {
+                    sendInput({ type: 'mouse_move', x: pendingMouseX, y: pendingMouseY });
+                    pendingMouseX = null;
+                    pendingMouseY = null;
+                }
+                mouseScheduled = false;
+            });
         }
     }
 
@@ -125,7 +163,6 @@
         if (overlay) overlay.classList.add('hidden');
     }
 
-    // Helper: Map browser client mouse position to exact canvas desktop coordinates
     function getCanvasCoords(e) {
         const rect = canvas.getBoundingClientRect();
         const scaleX = screenWidth / rect.width;
@@ -142,12 +179,12 @@
             virtualY += e.movementY;
             virtualX = Math.max(0, Math.min(screenWidth - 1, virtualX));
             virtualY = Math.max(0, Math.min(screenHeight - 1, virtualY));
-            sendInput({ type: 'mouse_move', x: virtualX, y: virtualY });
+            scheduleMouseMove(virtualX, virtualY);
         } else {
             const coords = getCanvasCoords(e);
             virtualX = coords.x;
             virtualY = coords.y;
-            sendInput({ type: 'mouse_move', x: virtualX, y: virtualY });
+            scheduleMouseMove(virtualX, virtualY);
         }
     });
 
@@ -157,7 +194,6 @@
         if (isFpsMode && document.pointerLockElement !== canvas) {
             canvas.requestPointerLock();
         }
-        // Button mapping: 0=Left(1), 1=Middle(2), 2=Right(3)
         const btn = e.button === 0 ? 1 : (e.button === 1 ? 2 : (e.button === 2 ? 3 : 1));
         sendInput({ type: 'mouse_button', button: btn, down: true });
     });
@@ -170,27 +206,24 @@
     // Mouse scroll wheel
     canvas.addEventListener('wheel', (e) => {
         e.preventDefault();
-        const btn = e.deltaY < 0 ? 4 : 5; // 4 = Scroll Up, 5 = Scroll Down
+        const btn = e.deltaY < 0 ? 4 : 5;
         sendInput({ type: 'mouse_button', button: btn, down: true });
         setTimeout(() => sendInput({ type: 'mouse_button', button: btn, down: false }), 25);
     }, { passive: false });
 
-    // Block browser context menu so right click works inside remote desktop
+    // Block browser context menu for natural right-clicking
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
     // --- KEYBOARD HANDLING ---
     window.addEventListener('keydown', (e) => {
-        // Let user type into paste modal normally
         if (pasteModal && !pasteModal.classList.contains('hidden')) return;
 
-        // Hotkey: Ctrl+M toggles FPS Game Mode
         if (e.ctrlKey && e.code === 'KeyM') {
             e.preventDefault();
             toggleFpsMode();
             return;
         }
 
-        // Prevent browser shortcuts (Tab, Backspace, Alt, F-keys) from hijacking remote desktop
         if (e.code === 'Tab' || e.code === 'Backspace' || e.code === 'AltLeft' || e.code === 'AltRight' || (e.code.startsWith('F') && e.code !== 'F11' && e.code !== 'F12')) {
             e.preventDefault();
         }
@@ -261,20 +294,18 @@
         canvas.focus();
     });
 
-    // Gamepad API loop
-    function pollGamepad() {
-        const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
-        for (let i = 0; i < gamepads.length; i++) {
-            if (gamepads[i] && gamepads[i].connected) {
-                const axes = gamepads[i].axes.map(a => Math.abs(a) > 0.08 ? a : 0);
-                const buttons = gamepads[i].buttons.map(b => b.pressed || b.value > 0.5);
-                sendInput({ type: 'gamepad', axes, buttons });
-                break;
-            }
-        }
-        requestAnimationFrame(pollGamepad);
+    // Control bar auto-hide on inactivity
+    let hideTimer = null;
+    function resetHideTimer() {
+        if (controlBar) controlBar.classList.remove('autohide');
+        clearTimeout(hideTimer);
+        hideTimer = setTimeout(() => {
+            if (controlBar) controlBar.classList.add('autohide');
+        }, 3000);
     }
 
-    requestAnimationFrame(pollGamepad);
+    window.addEventListener('mousemove', resetHideTimer);
+    resetHideTimer();
+
     connect();
 })();

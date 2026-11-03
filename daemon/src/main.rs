@@ -153,8 +153,11 @@ async fn main() -> Result<()> {
             loop {
                 let start = std::time::Instant::now();
                 match capture.capture_jpeg(quality) {
-                    Ok(jpeg_bytes) => {
+                    Ok(Some(jpeg_bytes)) => {
                         let _ = state_clone.frame_tx.send(Arc::new(jpeg_bytes));
+                    }
+                    Ok(None) => {
+                        // Frame unchanged: skipped encoding & transmission
                     }
                     Err(e) => {
                         warn!("Frame capture error: {}. Reconnecting...", e);

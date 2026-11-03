@@ -35,8 +35,18 @@ echo "Launching XFCE4 desktop session..."
 dbus-launch --exit-with-session startxfce4 &
 XFCE_PID=$!
 
-sleep 1
+# 4. Low-spec hardware optimizations: disable heavy compositor and shadows
+(
+    sleep 2
+    # Disable xfwm4 software compositing (drastically saves CPU on low-end hardware)
+    xfconf-query -c xfwm4 -p /general/use_compositing -s false 2>/dev/null || true
+    # Fast window moving & resizing
+    xfconf-query -c xfwm4 -p /general/box_move -s true 2>/dev/null || true
+    xfconf-query -c xfwm4 -p /general/box_resize -s true 2>/dev/null || true
+    # Remove wallpaper redraw overhead
+    xfconf-query -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/image-style -s 0 2>/dev/null || true
+) &
 
-# 4. Exec the high-performance Rust streaming daemon
+# 5. Exec high-performance Rust streaming daemon (Zero-Copy SHM + TurboJPEG SIMD)
 echo "Launching Headless Streaming Daemon on port 8080..."
 exec /usr/local/bin/headless-gaming-daemon
