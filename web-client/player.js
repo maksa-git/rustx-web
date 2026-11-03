@@ -1,6 +1,6 @@
 (() => {
     const canvas = document.getElementById('screen-canvas');
-    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    const ctx = canvas.getContext('2d', { alpha: false });
     if (ctx) {
         ctx.imageSmoothingEnabled = false;
     }
@@ -201,6 +201,13 @@
     window.addEventListener('mouseup', (e) => {
         const btn = e.button === 0 ? 1 : (e.button === 1 ? 2 : (e.button === 2 ? 3 : 1));
         sendInput({ type: 'mouse_button', button: btn, down: false });
+    });
+
+    window.addEventListener('blur', () => {
+        // Release any held mouse buttons when browser loses focus
+        sendInput({ type: 'mouse_button', button: 1, down: false });
+        sendInput({ type: 'mouse_button', button: 2, down: false });
+        sendInput({ type: 'mouse_button', button: 3, down: false });
     });
 
     // Mouse scroll wheel
