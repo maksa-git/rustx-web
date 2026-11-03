@@ -1,8 +1,9 @@
 * {
-    box-sizing: border-box;
     margin: 0;
     padding: 0;
+    box-sizing: border-box;
     user-select: none;
+    -webkit-user-select: none;
 }
 
 html, body {
@@ -24,41 +25,82 @@ html, body {
     background: #000;
 }
 
-/* Floating Control Bar */
+/* Floating Right-Aligned Collapsible Control Bar */
 #control-bar {
     position: absolute;
     top: 10px;
-    left: 50%;
-    transform: translateX(-50%);
+    right: 12px;
     z-index: 100;
     display: flex;
     align-items: center;
-    gap: 14px;
-    padding: 6px 14px;
-    background: rgba(18, 20, 30, 0.88);
-    backdrop-filter: blur(10px);
+    padding: 4px;
+    background: rgba(18, 20, 30, 0.92);
+    backdrop-filter: blur(12px);
     border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 20px;
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.6);
     font-size: 12px;
-    transition: opacity 0.3s ease, transform 0.3s ease;
+    transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-#control-bar.autohide {
-    opacity: 0.15;
-    transform: translate(-50%, -10px);
+.btn-menu-icon {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    font-size: 13px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    color: #cbd5e1;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.15s ease, transform 0.1s ease;
 }
 
-#control-bar:hover,
-#control-bar.autohide:hover {
+.btn-menu-icon:hover {
+    background: rgba(255, 255, 255, 0.22);
+    color: #fff;
+    transform: scale(1.05);
+}
+
+.bar-content {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-left: 6px;
+    padding-right: 4px;
+    overflow: hidden;
+    white-space: nowrap;
+    max-width: 520px;
     opacity: 1;
-    transform: translate(-50%, 0);
+    transition: max-width 0.25s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease, padding 0.2s ease;
+}
+
+#control-bar.collapsed .bar-content {
+    max-width: 0;
+    opacity: 0;
+    padding: 0;
+    pointer-events: none;
+}
+
+#control-bar.collapsed {
+    padding: 2px;
+    background: rgba(18, 20, 30, 0.55);
+    border-color: rgba(255, 255, 255, 0.08);
+}
+
+#control-bar.collapsed:hover {
+    background: rgba(18, 20, 30, 0.95);
+    border-color: rgba(255, 255, 255, 0.2);
 }
 
 .bar-left, .bar-right {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
 }
 
 .dot {
@@ -71,15 +113,6 @@ html, body {
 .dot.live {
     background: #22c55e;
     box-shadow: 0 0 8px #22c55e;
-}
-
-#title {
-    font-weight: 600;
-    color: #f1f5f9;
-}
-
-.sep {
-    color: rgba(255, 255, 255, 0.2);
 }
 
 .badge {

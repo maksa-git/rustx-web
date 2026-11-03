@@ -40,7 +40,7 @@ impl Default for AppConfig {
             display: ":0".to_string(),
             port: 8080,
             fps: 60,
-            quality: 65, // Sweet-spot: sharp text, low latency, ~40KB per frame
+            quality: 78, // High crisp quality: zero ringing on fonts, fast decode
         }
     }
 }
@@ -132,8 +132,7 @@ async fn main() -> Result<()> {
     let target_display = config.display.clone();
     let fps = config.fps.max(30).min(60);
     let quality = config.quality;
-    let active_interval = Duration::from_millis(1000 / fps);
-    let idle_interval = Duration::from_millis(66); // Relaxed 15 FPS polling when idle to save CPU
+    let frame_interval = Duration::from_micros(1_000_000 / fps);
 
     std::thread::spawn(move || {
         loop {
@@ -150,35 +149,27 @@ async fn main() -> Result<()> {
             state_clone.width.store(capture.width, Ordering::Relaxed);
             state_clone.height.store(capture.height, Ordering::Relaxed);
             info!(
-                "Screen capture ACTIVE on {} at {}x{} ({} FPS capped, mid-quality {})",
+                "Screen capture ACTIVE on {} at {}x{} (Locked {} FPS, high-quality {})",
                 target_display, capture.width, capture.height, fps, quality
             );
 
             loop {
                 let start = Instant::now();
-                let was_dirty = match capture.capture_jpeg(quality) {
+                match capture.capture_jpeg(quality) {
                     Ok(Some(jpeg_bytes)) => {
                         let _ = state_clone.frame_tx.send(jpeg_bytes);
-                        true
                     }
-                    Ok(None) => false,
+                    Ok(None) => {}
                     Err(e) => {
                         warn!("Frame capture error: {}. Reconnecting...", e);
                         std::thread::sleep(Duration::from_millis(500));
                         break;
                     }
-                };
-
-                let now_ms = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64;
-                let is_active = was_dirty || (now_ms < state_clone.active_until_ms.load(Ordering::Relaxed));
-                let target_interval = if is_active { active_interval } else { idle_interval };
+                }
 
                 let elapsed = start.elapsed();
-                if elapsed < target_interval {
-                    std::thread::sleep(target_interval - elapsed);
+                if elapsed < frame_interval {
+                    std::thread::sleep(frame_interval - elapsed);
                 }
             }
         }

@@ -8,19 +8,20 @@
 </head>
 <body>
     <div id="app">
-        <!-- Floating Control Pill -->
-        <header id="control-bar">
-            <div class="bar-left">
-                <span id="status-dot" class="dot live"></span>
-                <span id="title">headless-gaming-lite</span>
-                <span class="sep">|</span>
-                <span id="fps-badge" class="badge">60 FPS</span>
-                <span id="res-badge" class="badge">1920x1080</span>
-            </div>
-            <div class="bar-right">
-                <button id="btn-paste" title="Paste text/commands to remote desktop">📋 Paste</button>
-                <button id="btn-mode" title="Toggle Desktop / FPS Game Mouse Mode">🖱️ Desktop</button>
-                <button id="btn-fullscreen" title="Toggle Fullscreen">⛶</button>
+        <!-- Floating Right-Aligned Collapsible Control Bar -->
+        <header id="control-bar" class="collapsed">
+            <button id="btn-toggle-menu" class="btn-menu-icon" title="Toggle Control Menu / Fullscreen">⛶</button>
+            <div id="bar-content" class="bar-content">
+                <div class="bar-left">
+                    <span id="status-dot" class="dot live"></span>
+                    <span id="fps-badge" class="badge">60 FPS</span>
+                    <span id="res-badge" class="badge">1920x1080</span>
+                </div>
+                <div class="bar-right">
+                    <button id="btn-paste" title="Paste text/commands to remote desktop">📋 Paste</button>
+                    <button id="btn-mode" title="Toggle Desktop / FPS Game Mouse Mode">🖱️ Desktop</button>
+                    <button id="btn-fullscreen" title="Toggle Fullscreen & Moonlight Keyboard Capture">⛶ Fullscreen</button>
+                </div>
             </div>
         </header>
 

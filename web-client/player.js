@@ -4,6 +4,9 @@
     if (ctx) {
         ctx.imageSmoothingEnabled = false;
     }
+
+    const controlBar = document.getElementById('control-bar');
+    const btnToggleMenu = document.getElementById('btn-toggle-menu');
     const statusDot = document.getElementById('status-dot');
     const fpsBadge = document.getElementById('fps-badge');
     const resBadge = document.getElementById('res-badge');
@@ -16,7 +19,6 @@
     const btnPasteCancel = document.getElementById('btn-paste-cancel');
     const overlay = document.getElementById('overlay');
     const overlayMsg = document.getElementById('overlay-msg');
-    const controlBar = document.getElementById('control-bar');
 
     let ws = null;
     let screenWidth = 1920;
@@ -24,20 +26,21 @@
     let isFpsMode = false;
     let virtualX = 960;
     let virtualY = 540;
+    let isFullscreen = false;
 
-    // Zero-latency decode queue: discard older frames if rendering is busy
+    // Zero-latency decode queue
     let isDecoding = false;
     let pendingBlob = null;
 
     let frameCount = 0;
     let lastFpsUpdate = performance.now();
 
-    // Mouse movement throttling: coalesce to requestAnimationFrame (matches display refresh)
+    // Mouse movement throttling (aligned to display refresh rate)
     let pendingMouseX = null;
     let pendingMouseY = null;
     let mouseScheduled = false;
 
-    // Keycode map: Browser event.code -> Linux/X11 standard keycode
+    // Moonlight-grade Full Linux/X11 Keycode Map
     const keyMap = {
         'Escape': 9, 'Digit1': 10, 'Digit2': 11, 'Digit3': 12, 'Digit4': 13,
         'Digit5': 14, 'Digit6': 15, 'Digit7': 16, 'Digit8': 17, 'Digit9': 18,
@@ -49,13 +52,19 @@
         'KeyK': 45, 'KeyL': 46, 'Semicolon': 47, 'Quote': 48, 'Backquote': 49,
         'ShiftLeft': 50, 'Backslash': 51, 'KeyZ': 52, 'KeyX': 53, 'KeyC': 54,
         'KeyV': 55, 'KeyB': 56, 'KeyN': 57, 'KeyM': 58, 'Comma': 59,
-        'Period': 60, 'Slash': 61, 'ShiftRight': 62, 'AltLeft': 64,
-        'Space': 65, 'CapsLock': 66, 'F1': 67, 'F2': 68, 'F3': 69, 'F4': 70,
-        'F5': 71, 'F6': 72, 'F7': 73, 'F8': 74, 'F9': 75, 'F10': 76,
-        'NumLock': 77, 'ScrollLock': 78, 'F11': 95, 'F12': 96,
-        'ControlRight': 105, 'AltRight': 108, 'Home': 110, 'ArrowUp': 111,
-        'PageUp': 112, 'ArrowLeft': 113, 'ArrowRight': 114, 'End': 115,
-        'ArrowDown': 116, 'PageDown': 117, 'Insert': 118, 'Delete': 119
+        'Period': 60, 'Slash': 61, 'ShiftRight': 62, 'NumpadMultiply': 63,
+        'AltLeft': 64, 'Space': 65, 'CapsLock': 66,
+        'F1': 67, 'F2': 68, 'F3': 69, 'F4': 70, 'F5': 71, 'F6': 72,
+        'F7': 73, 'F8': 74, 'F9': 75, 'F10': 76, 'NumLock': 77, 'ScrollLock': 78,
+        'Numpad7': 79, 'Numpad8': 80, 'Numpad9': 81, 'NumpadSubtract': 82,
+        'Numpad4': 83, 'Numpad5': 84, 'Numpad6': 85, 'NumpadAdd': 86,
+        'Numpad1': 87, 'Numpad2': 88, 'Numpad3': 89, 'Numpad0': 90,
+        'NumpadDecimal': 91, 'F11': 95, 'F12': 96, 'NumpadEnter': 104,
+        'ControlRight': 105, 'NumpadDivide': 106, 'PrintScreen': 107, 'AltRight': 108,
+        'Home': 110, 'ArrowUp': 111, 'PageUp': 112, 'ArrowLeft': 113,
+        'ArrowRight': 114, 'End': 115, 'ArrowDown': 116, 'PageDown': 117,
+        'Insert': 118, 'Delete': 119, 'Pause': 127, 'MetaLeft': 133,
+        'MetaRight': 134, 'OSLeft': 133, 'OSRight': 134, 'ContextMenu': 135
     };
 
     function connect() {
@@ -98,7 +107,6 @@
                     }
                 } catch (e) {}
             } else if (event.data instanceof Blob) {
-                // Drop stale frames: always decode only the latest frame
                 pendingBlob = event.data;
                 if (!isDecoding) {
                     processFrames();
@@ -172,7 +180,7 @@
         return { x, y };
     }
 
-    // --- MOUSE HANDLING ---
+    // --- MOUSE & DRAG HANDLING ---
     let isMouseDown = false;
 
     window.addEventListener('mousemove', (e) => {
@@ -183,7 +191,6 @@
             virtualY = Math.max(0, Math.min(screenHeight - 1, virtualY));
             scheduleMouseMove(virtualX, virtualY);
         } else {
-            // Only track mouse if cursor is over canvas or if actively dragging
             const rect = canvas.getBoundingClientRect();
             const isInside = e.clientX >= rect.left && e.clientX <= rect.right &&
                              e.clientY >= rect.top && e.clientY <= rect.bottom;
@@ -215,11 +222,9 @@
 
     window.addEventListener('blur', () => {
         isMouseDown = false;
-        // Release all held mouse buttons
         for (let btn = 1; btn <= 5; btn++) {
             sendInput({ type: 'mouse_button', button: btn, down: false });
         }
-        // Release all held keyboard keys to prevent stuck modifiers
         for (const code of activeKeys) {
             sendInput({ type: 'key', keycode: code, down: false });
         }
@@ -237,29 +242,30 @@
     // Block browser context menu for natural right-clicking
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
-    // --- KEYBOARD HANDLING ---
+    // --- KEYBOARD HANDLING (MOONLIGHT-GRADE) ---
     const activeKeys = new Set();
 
     window.addEventListener('keydown', (e) => {
         if (pasteModal && !pasteModal.classList.contains('hidden')) return;
 
-        // F11: Smoothly toggle client browser fullscreen
-        if (e.code === 'F11') {
-            e.preventDefault();
-            toggleFullscreen();
-            return;
-        }
-
-        // Ctrl+M: Toggle FPS Game Mode
-        if (e.ctrlKey && e.code === 'KeyM') {
+        // Ctrl+Alt+M: Toggle FPS Game Mode
+        if (e.ctrlKey && e.altKey && e.code === 'KeyM') {
             e.preventDefault();
             toggleFpsMode();
             return;
         }
 
-        // Prevent browser shortcuts from hijacking remote session
-        if (e.code === 'Tab' || e.code === 'Backspace' || e.code === 'AltLeft' || e.code === 'AltRight' || (e.code.startsWith('F') && e.code !== 'F12')) {
-            e.preventDefault();
+        // When in Fullscreen mode (activated via top menu), capture ALL shortcuts like Moonlight
+        // (Alt+Tab, Super/Win, Ctrl+W, Ctrl+T, Tab, Escape, etc.)
+        if (isFullscreen) {
+            if (e.code !== 'F12') {
+                e.preventDefault();
+            }
+        } else if (document.activeElement === canvas) {
+            // In windowed mode (default capture), only prevent scrolling/navigation keys
+            if (['Tab', 'ArrowUp', 'ArrowDown', 'Space', 'Backspace'].includes(e.code)) {
+                e.preventDefault();
+            }
         }
 
         const code = keyMap[e.code];
@@ -272,9 +278,10 @@
     window.addEventListener('keyup', (e) => {
         if (pasteModal && !pasteModal.classList.contains('hidden')) return;
 
-        if (e.code === 'F11') {
-            e.preventDefault();
-            return;
+        if (isFullscreen) {
+            if (e.code !== 'F12') {
+                e.preventDefault();
+            }
         }
 
         const code = keyMap[e.code];
@@ -283,6 +290,100 @@
             sendInput({ type: 'key', keycode: code, down: false });
         }
     });
+
+    // --- FULLSCREEN & KEYBOARD LOCK API ---
+    async function toggleFullscreen() {
+        if (!document.fullscreenElement) {
+            try {
+                await document.documentElement.requestFullscreen();
+                isFullscreen = true;
+                btnToggleMenu.textContent = '🗗';
+                btnFullscreen.textContent = '🗗 Exit Fullscreen';
+
+                // Activate Moonlight-style system keyboard lock (Chrome/Edge API)
+                if (navigator.keyboard && navigator.keyboard.lock) {
+                    await navigator.keyboard.lock();
+                }
+            } catch (err) {
+                console.warn('Fullscreen request failed:', err);
+            }
+        } else {
+            try {
+                if (document.exitFullscreen) {
+                    await document.exitFullscreen();
+                }
+                isFullscreen = false;
+                btnToggleMenu.textContent = '⛶';
+                btnFullscreen.textContent = '⛶ Fullscreen';
+
+                // Release keyboard lock back to browser default
+                if (navigator.keyboard && navigator.keyboard.unlock) {
+                    navigator.keyboard.unlock();
+                }
+            } catch (err) {
+                console.warn('Exit fullscreen failed:', err);
+            }
+        }
+        collapseMenu();
+    }
+
+    document.addEventListener('fullscreenchange', () => {
+        isFullscreen = !!document.fullscreenElement;
+        if (!isFullscreen) {
+            btnToggleMenu.textContent = '⛶';
+            btnFullscreen.textContent = '⛶ Fullscreen';
+            if (navigator.keyboard && navigator.keyboard.unlock) {
+                navigator.keyboard.unlock();
+            }
+            // Release any keys held during fullscreen transition
+            for (const code of activeKeys) {
+                sendInput({ type: 'key', keycode: code, down: false });
+            }
+            activeKeys.clear();
+        } else {
+            btnToggleMenu.textContent = '🗗';
+            btnFullscreen.textContent = '🗗 Exit Fullscreen';
+        }
+    });
+
+    btnFullscreen.addEventListener('click', toggleFullscreen);
+
+    // --- TOP-RIGHT AUTO-HIDING COLLAPSIBLE MENU ---
+    let collapseTimer = null;
+
+    function expandMenu() {
+        clearTimeout(collapseTimer);
+        if (controlBar) controlBar.classList.remove('collapsed');
+    }
+
+    function collapseMenu() {
+        clearTimeout(collapseTimer);
+        collapseTimer = setTimeout(() => {
+            if (controlBar && (!pasteModal || pasteModal.classList.contains('hidden'))) {
+                controlBar.classList.add('collapsed');
+            }
+        }, 2200);
+    }
+
+    if (btnToggleMenu) {
+        btnToggleMenu.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (controlBar.classList.contains('collapsed')) {
+                expandMenu();
+            } else {
+                toggleFullscreen();
+            }
+        });
+    }
+
+    if (controlBar) {
+        controlBar.addEventListener('mouseenter', expandMenu);
+        controlBar.addEventListener('mouseleave', collapseMenu);
+        controlBar.addEventListener('mousemove', expandMenu);
+    }
+
+    // Auto collapse on initial load
+    collapseMenu();
 
     // --- FPS MODE TOGGLE ---
     function toggleFpsMode() {
@@ -306,17 +407,6 @@
         }
     });
 
-    // --- FULLSCREEN TOGGLE ---
-    function toggleFullscreen() {
-        if (!document.fullscreenElement) {
-            document.documentElement.requestFullscreen().catch(() => {});
-        } else {
-            document.exitFullscreen().catch(() => {});
-        }
-    }
-
-    btnFullscreen.addEventListener('click', toggleFullscreen);
-
     // --- PASTE TEXT MODAL ---
     btnPaste.addEventListener('click', () => {
         pasteModal.classList.remove('hidden');
@@ -337,19 +427,6 @@
         pasteModal.classList.add('hidden');
         canvas.focus();
     });
-
-    // Control bar auto-hide on inactivity
-    let hideTimer = null;
-    function resetHideTimer() {
-        if (controlBar) controlBar.classList.remove('autohide');
-        clearTimeout(hideTimer);
-        hideTimer = setTimeout(() => {
-            if (controlBar) controlBar.classList.add('autohide');
-        }, 3000);
-    }
-
-    window.addEventListener('mousemove', resetHideTimer);
-    resetHideTimer();
 
     connect();
 })();
