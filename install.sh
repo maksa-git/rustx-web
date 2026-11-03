@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# headless-gaming Automated Installer (Gamescope Root Display + Sunshine)
+# headless-gaming Automated Installer (Sway Headless Floating DE + Sunshine)
 # Target: Debian 12 / 13 (LXC container or bare-metal)
-# Optimized for AMD & Intel GPUs (Hardware Vulkan + VA-API)
+# Optimized for AMD & Intel GPUs (Hardware Vulkan + VA-API zero-copy capture)
 # ==============================================================================
 set -euo pipefail
 
@@ -13,7 +13,7 @@ YELLOW='\033[1;33m'
 NC='\033[0m'
 
 echo -e "${BLUE}======================================================${NC}"
-echo -e "${BLUE}  🚀 Installing Gamescope Root Display + Sunshine     ${NC}"
+echo -e "${BLUE}  🚀 Installing Sway Headless Floating DE + Sunshine   ${NC}"
 echo -e "${BLUE}======================================================${NC}"
 
 # 1. Root Check
@@ -51,19 +51,19 @@ apt-get install -y --no-install-recommends \
     wget \
     sudo
 
-# 4. Install Minimal XFCE4 Desktop
-echo -e "${GREEN}[3/7] Installing minimal XFCE4 desktop...${NC}"
+# 4. Install Sway Headless Compositor & Desktop Elements
+echo -e "${GREEN}[3/7] Installing Sway, Xwayland, grim & XFCE Panel...${NC}"
 apt-get install -y --no-install-recommends \
-    x11-xserver-utils \
-    x11-utils \
-    xdotool \
-    dbus-x11 \
-    xfce4-session \
-    xfwm4 \
+    sway \
+    xwayland \
+    swaybg \
+    grim \
     xfce4-panel \
     xfce4-terminal \
-    xfconf \
-    xfdesktop4
+    xsettingsd \
+    x11-utils \
+    xdotool \
+    dbus-x11
 
 # 5. Install Modern Audio Pipeline (PipeWire + ALSA emulation)
 echo -e "${GREEN}[4/7] Installing PipeWire audio subsystem...${NC}"
@@ -74,7 +74,7 @@ apt-get install -y --no-install-recommends \
     pipewire-pulse \
     pipewire-alsa
 
-# Configure ALSA to output directly through PipeWire (eliminates ALSA card 0 errors)
+# Configure ALSA to output directly through PipeWire
 cat << 'EOF' > /etc/asound.conf
 pcm.!default {
     type pipewire
@@ -84,23 +84,8 @@ ctl.!default {
 }
 EOF
 
-# 6. Install Gamescope Root Micro-Compositor
-echo -e "${GREEN}[5/7] Installing Gamescope (Root Virtual Display)...${NC}"
-if ! command -v gamescope &>/dev/null; then
-    echo "deb http://deb.debian.org/debian sid main contrib non-free non-free-firmware" > /etc/apt/sources.list.d/sid.list
-    cat << 'EOF' > /etc/apt/preferences.d/sid
-Package: *
-Pin: release a=unstable
-Pin-Priority: 100
-EOF
-    apt-get update -y
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -t sid gamescope
-fi
-ln -sf /usr/games/gamescope /usr/local/bin/gamescope 2>/dev/null || true
-setcap 'cap_sys_nice=eip' /usr/games/gamescope 2>/dev/null || true
-
-# 7. Install Sunshine Moonlight Streaming Server
-echo -e "${GREEN}[6/7] Installing Sunshine Moonlight Streaming Server...${NC}"
+# 6. Install Sunshine Moonlight Streaming Server
+echo -e "${GREEN}[5/7] Installing Sunshine Moonlight Streaming Server...${NC}"
 if ! command -v sunshine &>/dev/null; then
     SUNSHINE_DEB="/tmp/sunshine.deb"
     echo "Downloading latest Sunshine package for Debian..."
@@ -111,8 +96,8 @@ if ! command -v sunshine &>/dev/null; then
 fi
 setcap cap_sys_admin+p /usr/bin/sunshine 2>/dev/null || true
 
-# 8. Configure Gamer User, Permissions & systemd services
-echo -e "${GREEN}[7/7] Configuring 'gamer' user, Sunshine config & systemd services...${NC}"
+# 7. Configure Gamer User, Permissions & systemd services
+echo -e "${GREEN}[6/7] Configuring 'gamer' user, permissions & udev...${NC}"
 GAMER_USER="gamer"
 if ! id "$GAMER_USER" &>/dev/null; then
     echo "Creating user $GAMER_USER..."
@@ -133,6 +118,10 @@ udevadm trigger 2>/dev/null || true
 chmod 666 /dev/uinput 2>/dev/null || true
 chmod 666 /dev/dri/* 2>/dev/null || true
 
+# Configure Sway Floating Desktop for user gamer
+mkdir -p "/home/$GAMER_USER/.config/sway"
+cp "$SCRIPT_DIR/config/sway.conf" "/home/$GAMER_USER/.config/sway/config"
+
 # Pre-configure Sunshine for user gamer
 mkdir -p "/home/$GAMER_USER/.config/sunshine"
 cp "$SCRIPT_DIR/config/sunshine.conf" "/home/$GAMER_USER/.config/sunshine/sunshine.conf"
@@ -150,9 +139,11 @@ systemctl stop headless-gaming.service headless-xfce.service headless-xorg.servi
 # Remove obsolete legacy units
 rm -f /etc/systemd/system/headless-x11.service /etc/systemd/system/headless-xorg.service /etc/systemd/system/headless-xfce.service
 
-# Install scripts and binaries
+# 8. Deploy scripts, binaries & services
+echo -e "${GREEN}[7/7] Deploying services & binaries...${NC}"
 mkdir -p /etc/headless-gaming
 cp "$SCRIPT_DIR/config/headless.conf" /etc/headless-gaming/headless.conf
+cp "$SCRIPT_DIR/config/sway.conf" /etc/headless-gaming/sway.conf
 install -m 755 "$SCRIPT_DIR/scripts/headless-session" /usr/local/bin/headless-session
 
 if [ -f "$SCRIPT_DIR/bin/headless-gaming-daemon" ]; then
@@ -173,7 +164,7 @@ systemctl enable --now sunshine.service
 
 IP_ADDR=$(hostname -I | awk '{print $1}')
 echo -e "\n${GREEN}======================================================${NC}"
-echo -e "${GREEN}  🎉 Gamescope Root Display + Sunshine Ready!         ${NC}"
+echo -e "${GREEN}  🎉 Sway Headless Floating DE + Sunshine Ready!      ${NC}"
 echo -e "${GREEN}======================================================${NC}"
 echo -e "1. Lightweight Web Desktop (Setup / 2FA / Steam):"
 echo -e "   ${YELLOW}http://${IP_ADDR}:8080${NC}\n"

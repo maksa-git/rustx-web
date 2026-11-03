@@ -1,5 +1,5 @@
 [Unit]
-Description=Headless Gamescope Virtual Display + XFCE4 Session
+Description=Headless Sway Virtual Display + Floating Desktop
 After=network.target systemd-user-sessions.service
 Wants=network.target
 
