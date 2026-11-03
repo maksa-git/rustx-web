@@ -2,7 +2,7 @@
 # ==============================================================================
 # headless-gaming Automated Installer
 # Target: Debian 12 / 13 (LXC container or bare-metal)
-# Optimized for AMD & Intel GPUs (Mesa / VA-API / Vulkan)
+# Optimized for AMD & Intel GPUs (Mesa / VA-API / Vulkan) + Sunshine Moonlight Host
 # ==============================================================================
 set -euo pipefail
 
@@ -26,12 +26,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export DEBIAN_FRONTEND=noninteractive
 
 # 2. Add 32-bit Architecture for Steam & Wine/Proton compatibility
-echo -e "${GREEN}[1/6] Enabling i386 multiarch architecture...${NC}"
+echo -e "${GREEN}[1/7] Enabling i386 multiarch architecture...${NC}"
 dpkg --add-architecture i386 || true
 apt-get update -y
 
 # 3. Install GPU drivers, Vulkan, and VA-API (AMD & Intel)
-echo -e "${GREEN}[2/6] Installing AMD & Intel Mesa, Vulkan & VA-API drivers...${NC}"
+echo -e "${GREEN}[2/7] Installing AMD & Intel Mesa, Vulkan & VA-API drivers...${NC}"
 apt-get install -y --no-install-recommends \
     mesa-vulkan-drivers \
     mesa-vulkan-drivers:i386 \
@@ -51,7 +51,7 @@ apt-get install -y --no-install-recommends \
     sudo
 
 # 4. Install Minimal XFCE4 Desktop & Xorg Dummy Display Server
-echo -e "${GREEN}[3/6] Installing minimal XFCE4 & Xorg dummy display server...${NC}"
+echo -e "${GREEN}[3/7] Installing minimal XFCE4 & Xorg dummy display server...${NC}"
 apt-get install -y --no-install-recommends \
     xserver-xorg-core \
     xserver-xorg-video-dummy \
@@ -66,15 +66,29 @@ apt-get install -y --no-install-recommends \
     xfconf
 
 # 5. Install Modern Audio Pipeline (PipeWire)
-echo -e "${GREEN}[4/6] Installing PipeWire audio subsystem...${NC}"
+echo -e "${GREEN}[4/7] Installing PipeWire audio subsystem...${NC}"
 apt-get install -y --no-install-recommends \
     pipewire \
     wireplumber \
     pipewire-audio-client-libraries \
     pipewire-pulse
 
-# 6. Configure Gamer User & Permissions
-echo -e "${GREEN}[5/6] Configuring 'gamer' user and group permissions...${NC}"
+# 6. Install Sunshine Moonlight Streaming Server
+echo -e "${GREEN}[5/7] Installing Sunshine Moonlight Streaming Server...${NC}"
+if ! command -v sunshine &>/dev/null; then
+    SUNSHINE_DEB="/tmp/sunshine.deb"
+    echo "Downloading latest Sunshine package for Debian..."
+    curl -fSL -o "$SUNSHINE_DEB" "https://github.com/LizardByte/Sunshine/releases/download/v2026.914.233613/sunshine_2026.914.233613-1%2Bdebiantrixie_amd64.deb" || \
+    curl -fSL -o "$SUNSHINE_DEB" "https://github.com/LizardByte/Sunshine/releases/download/v2026.914.233613/sunshine_2026.914.233613-1%2Bubuntu24.04_amd64.deb"
+    apt-get install -y --no-install-recommends "$SUNSHINE_DEB" || apt-get install -y -f
+    rm -f "$SUNSHINE_DEB"
+fi
+
+# Set capabilities so Sunshine can create input devices
+setcap cap_sys_admin+p /usr/bin/sunshine 2>/dev/null || true
+
+# 7. Configure Gamer User & Permissions
+echo -e "${GREEN}[6/7] Configuring 'gamer' user, Sunshine config & permissions...${NC}"
 GAMER_USER="gamer"
 if ! id "$GAMER_USER" &>/dev/null; then
     echo "Creating user $GAMER_USER..."
@@ -93,9 +107,14 @@ udevadm control --reload-rules 2>/dev/null || true
 udevadm trigger 2>/dev/null || true
 chmod 666 /dev/uinput 2>/dev/null || true
 
-# 7. Install Configuration Files and Binaries
-echo -e "${GREEN}[6/6] Installing headless-gaming configurations & binaries...${NC}"
-systemctl stop headless-gaming.service headless-xfce.service headless-xorg.service 2>/dev/null || true
+# Pre-configure Sunshine for user gamer
+mkdir -p "/home/$GAMER_USER/.config/sunshine"
+cp "$SCRIPT_DIR/config/sunshine.conf" "/home/$GAMER_USER/.config/sunshine/sunshine.conf"
+chown -R "$GAMER_USER:$GAMER_USER" "/home/$GAMER_USER/.config"
+
+# 8. Install Configuration Files and Binaries
+echo -e "${GREEN}[7/7] Installing headless-gaming configurations & systemd services...${NC}"
+systemctl stop headless-gaming.service headless-xfce.service headless-xorg.service sunshine.service 2>/dev/null || true
 
 mkdir -p /etc/headless-gaming
 
@@ -110,20 +129,24 @@ elif [ -f "$SCRIPT_DIR/daemon/target/release/headless-gaming-daemon" ]; then
     install -m 755 "$SCRIPT_DIR/daemon/target/release/headless-gaming-daemon" /usr/local/bin/headless-gaming-daemon
 fi
 
-# 8. Install and Start Systemd Services
+# Install systemd services
 rm -f /etc/systemd/system/headless-x11.service
 cp "$SCRIPT_DIR/systemd/headless-xorg.service" /etc/systemd/system/headless-xorg.service
 cp "$SCRIPT_DIR/systemd/headless-xfce.service" /etc/systemd/system/headless-xfce.service
 cp "$SCRIPT_DIR/systemd/headless-gaming.service" /etc/systemd/system/headless-gaming.service
+cp "$SCRIPT_DIR/systemd/sunshine.service" /etc/systemd/system/sunshine.service
 
 systemctl daemon-reload
 systemctl enable --now headless-xorg.service
 systemctl enable --now headless-xfce.service
 systemctl enable --now headless-gaming.service
+systemctl enable --now sunshine.service
 
 IP_ADDR=$(hostname -I | awk '{print $1}')
 echo -e "\n${GREEN}======================================================${NC}"
-echo -e "${GREEN}    🎉 headless-gaming successfully installed!        ${NC}"
+echo -e "${GREEN}    🎉 headless-gaming + Sunshine Installed!         ${NC}"
 echo -e "${GREEN}======================================================${NC}"
-echo -e "Open your browser at:"
-echo -e "  ${YELLOW}http://${IP_ADDR}:8080${NC}\n"
+echo -e "1. Lightweight Web Desktop (Setup / 2FA / Steam):"
+echo -e "   ${YELLOW}http://${IP_ADDR}:8080${NC}\n"
+echo -e "2. Sunshine Moonlight Pairing Web UI (Ultra-Low Latency Gaming):"
+echo -e "   ${YELLOW}https://${IP_ADDR}:47990${NC}\n"
