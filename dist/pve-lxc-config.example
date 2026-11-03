@@ -1,0 +1,22 @@
+# ==============================================================================
+# Proxmox VE LXC Configuration for headless-gaming
+# File location on Proxmox Host: /etc/pve/lxc/<CONTAINER_ID>.conf
+# ==============================================================================
+#
+# Requirements on Proxmox Host:
+# 1. Ensure kernel module uinput is loaded on boot:
+#    echo "uinput" >> /etc/modules-load.d/uinput.conf && modprobe uinput
+#
+# 2. Add permissions for GPU and uinput on host:
+#    chmod 666 /dev/uinput
+#    chmod 666 /dev/dri/*
+#
+# Add the following lines to your container config (/etc/pve/lxc/<ID>.conf):
+
+# Allow DRI / Render nodes (major 226) & uinput (major 10, minor 223)
+lxc.cgroup2.devices.allow: c 226:* rwm
+lxc.cgroup2.devices.allow: c 10:223 rwm
+
+# Bind-mount device nodes into container
+lxc.mount.entry: /dev/dri dev/dri none bind,optional,create=dir
+lxc.mount.entry: /dev/uinput dev/uinput none bind,optional,create=file
