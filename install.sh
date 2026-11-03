@@ -55,6 +55,7 @@ apt-get install -y --no-install-recommends \
     libva2 \
     libva-drm2 \
     vainfo \
+    libturbojpeg0 \
     udev \
     curl \
     wget \
@@ -110,31 +111,39 @@ chmod 666 /dev/uinput 2>/dev/null || true
 
 # 8. Install Configuration Files and Binaries
 echo -e "${GREEN}[6/7] Installing headless-gaming configurations & binaries...${NC}"
+# Stop services if already running to prevent "Text file busy"
+systemctl stop headless-gaming.service headless-xfce.service headless-xorg.service headless-x11.service 2>/dev/null || true
+
 mkdir -p /etc/headless-gaming
 
 cp "$SCRIPT_DIR/config/headless.conf" /etc/headless-gaming/headless.conf
 cp "$SCRIPT_DIR/config/xorg.conf" /etc/headless-gaming/xorg.conf
-cp "$SCRIPT_DIR/scripts/headless-init-display" /usr/local/bin/headless-init-display
-chmod +x /usr/local/bin/headless-init-display
+install -m 755 "$SCRIPT_DIR/scripts/headless-init-display" /usr/local/bin/headless-init-display
 
-# Build daemon if binary does not exist
-if [ -f "$SCRIPT_DIR/daemon/target/release/headless-gaming-daemon" ]; then
-    cp "$SCRIPT_DIR/daemon/target/release/headless-gaming-daemon" /usr/local/bin/headless-gaming-daemon
+# Build or install daemon binary
+if [ -f "$SCRIPT_DIR/bin/headless-gaming-daemon" ]; then
+    echo "Installing pre-compiled headless-gaming-daemon binary..."
+    install -m 755 "$SCRIPT_DIR/bin/headless-gaming-daemon" /usr/local/bin/headless-gaming-daemon
+elif [ -f "$SCRIPT_DIR/daemon/target/release/headless-gaming-daemon" ]; then
+    echo "Installing built headless-gaming-daemon binary..."
+    install -m 755 "$SCRIPT_DIR/daemon/target/release/headless-gaming-daemon" /usr/local/bin/headless-gaming-daemon
 else
-    echo "Building daemon binary..."
+    echo "Building daemon binary from source..."
     (cd "$SCRIPT_DIR/daemon" && cargo build --release)
-    cp "$SCRIPT_DIR/daemon/target/release/headless-gaming-daemon" /usr/local/bin/headless-gaming-daemon
+    install -m 755 "$SCRIPT_DIR/daemon/target/release/headless-gaming-daemon" /usr/local/bin/headless-gaming-daemon
 fi
-chmod +x /usr/local/bin/headless-gaming-daemon
 
-# 9. Install Systemd Services
-echo -e "${GREEN}[7/7] Enabling systemd services...${NC}"
-cp "$SCRIPT_DIR/systemd/headless-x11.service" /etc/systemd/system/headless-x11.service
+# 9. Install and Start Systemd Services
+echo -e "${GREEN}[7/7] Enabling and starting systemd services...${NC}"
+rm -f /etc/systemd/system/headless-x11.service
+cp "$SCRIPT_DIR/systemd/headless-xorg.service" /etc/systemd/system/headless-xorg.service
+cp "$SCRIPT_DIR/systemd/headless-xfce.service" /etc/systemd/system/headless-xfce.service
 cp "$SCRIPT_DIR/systemd/headless-gaming.service" /etc/systemd/system/headless-gaming.service
 
 systemctl daemon-reload
-systemctl enable headless-x11.service
-systemctl enable headless-gaming.service
+systemctl enable --now headless-xorg.service
+systemctl enable --now headless-xfce.service
+systemctl enable --now headless-gaming.service
 
 IP_ADDR=$(hostname -I | awk '{print $1}')
 echo -e "\n${GREEN}======================================================${NC}"

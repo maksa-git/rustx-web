@@ -16,6 +16,47 @@
     let isPointerLocked = false;
     let virtualX = 960;
     let virtualY = 540;
+    let isDesktopMode = true; // Default: show custom cursor when locked
+
+    const modeBtn = document.getElementById('mode-btn');
+
+    function toggleMode() {
+        isDesktopMode = !isDesktopMode;
+        if (isDesktopMode) {
+            modeBtn.textContent = '🖱️ Mode: Desktop';
+        } else {
+            modeBtn.textContent = '🎯 Mode: FPS Game';
+        }
+    }
+
+    if (modeBtn) {
+        modeBtn.addEventListener('click', toggleMode);
+    }
+
+    function drawCursor(ctx, x, y) {
+        ctx.save();
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
+        ctx.shadowBlur = 4;
+        ctx.shadowOffsetX = 1;
+        ctx.shadowOffsetY = 1;
+
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 1.5;
+
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x, y + 17);
+        ctx.lineTo(x + 4.5, y + 13);
+        ctx.lineTo(x + 8.5, y + 19);
+        ctx.lineTo(x + 11, y + 17.5);
+        ctx.lineTo(x + 7, y + 12);
+        ctx.lineTo(x + 13, y + 12);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+    }
 
     // Performance metrics
     let frameCount = 0;
@@ -89,6 +130,11 @@
                     const bitmap = await createImageBitmap(event.data);
                     ctx.drawImage(bitmap, 0, 0, screenWidth, screenHeight);
                     bitmap.close();
+
+                    // Render smooth visual hardware-style cursor when locked
+                    if (isPointerLocked && isDesktopMode) {
+                        drawCursor(ctx, virtualX, virtualY);
+                    }
 
                     frameCount++;
                     const now = performance.now();
@@ -225,6 +271,11 @@
 
     // Keyboard Events
     window.addEventListener('keydown', (e) => {
+        if (e.ctrlKey && e.code === 'KeyM') {
+            e.preventDefault();
+            toggleMode();
+            return;
+        }
         if (isPointerLocked) {
             e.preventDefault();
         }

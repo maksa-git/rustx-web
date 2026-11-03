@@ -1,5 +1,6 @@
 mod capture;
 mod input;
+mod turbo;
 
 use anyhow::Result;
 use axum::{
@@ -17,10 +18,10 @@ use input::InputManager;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
-use tokio::time::sleep;
 use tower_http::cors::CorsLayer;
 use tracing::{info, warn};
 
@@ -83,8 +84,8 @@ pub struct AppState {
     pub config: AppConfig,
     pub input: Arc<InputManager>,
     pub frame_tx: broadcast::Sender<Arc<Vec<u8>>>,
-    pub width: u16,
-    pub height: u16,
+    pub width: AtomicU16,
+    pub height: AtomicU16,
 }
 
 #[derive(Deserialize, Debug)]
@@ -109,56 +110,59 @@ async fn main() -> Result<()> {
     info!("Starting headless-gaming streaming daemon...");
     let config = load_config();
 
-    // Try connecting to X11 with retries (X server might still be starting)
-    let capture = loop {
-        match ScreenCapture::new(&config.display) {
-            Ok(c) => break c,
-            Err(e) => {
-                warn!("Waiting for X11 on {} ({}), retrying in 1s...", config.display, e);
-                sleep(Duration::from_secs(1)).await;
-            }
-        }
-    };
-
-    let width = capture.width;
-    let height = capture.height;
-    let capture = Arc::new(capture);
     let input = Arc::new(InputManager::new(&config.display));
-
-    // Channel for broadcasting video frames to all connected Web clients
     let (frame_tx, _) = broadcast::channel::<Arc<Vec<u8>>>(16);
 
     let state = Arc::new(AppState {
         config: config.clone(),
         input,
         frame_tx: frame_tx.clone(),
-        width,
-        height,
+        width: AtomicU16::new(1920),
+        height: AtomicU16::new(1080),
     });
 
-    // Spawn the screen capture thread
-    let capture_clone = capture.clone();
-    let frame_tx_clone = frame_tx.clone();
+    // Spawn the screen capture thread (non-blocking for HTTP server!)
+    let state_clone = state.clone();
+    let target_display = config.display.clone();
     let fps = config.fps.max(15).min(144);
     let quality = config.quality;
     let frame_interval = Duration::from_millis(1000 / fps);
 
     std::thread::spawn(move || {
-        info!("Frame capture loop running at target {} FPS (quality {})", fps, quality);
         loop {
-            let start = std::time::Instant::now();
-            match capture_clone.capture_jpeg(quality) {
-                Ok(jpeg_bytes) => {
-                    let _ = frame_tx_clone.send(Arc::new(jpeg_bytes));
-                }
+            info!("Connecting to X11 on {}...", target_display);
+            let capture = match ScreenCapture::new(&target_display) {
+                Ok(c) => c,
                 Err(e) => {
-                    warn!("Frame capture error: {}", e);
-                    std::thread::sleep(Duration::from_millis(50));
+                    warn!("Waiting for X11 on {} ({}). Retrying in 1s...", target_display, e);
+                    std::thread::sleep(Duration::from_secs(1));
+                    continue;
                 }
-            }
-            let elapsed = start.elapsed();
-            if elapsed < frame_interval {
-                std::thread::sleep(frame_interval - elapsed);
+            };
+
+            state_clone.width.store(capture.width, Ordering::Relaxed);
+            state_clone.height.store(capture.height, Ordering::Relaxed);
+            info!(
+                "Screen capture active on {} at {}x{} ({} FPS)",
+                target_display, capture.width, capture.height, fps
+            );
+
+            loop {
+                let start = std::time::Instant::now();
+                match capture.capture_jpeg(quality) {
+                    Ok(jpeg_bytes) => {
+                        let _ = state_clone.frame_tx.send(Arc::new(jpeg_bytes));
+                    }
+                    Err(e) => {
+                        warn!("Frame capture failed: {}. Reconnecting to X11...", e);
+                        std::thread::sleep(Duration::from_millis(500));
+                        break;
+                    }
+                }
+                let elapsed = start.elapsed();
+                if elapsed < frame_interval {
+                    std::thread::sleep(frame_interval - elapsed);
+                }
             }
         }
     });
@@ -214,8 +218,8 @@ struct StatusResponse {
 async fn api_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> {
     Json(StatusResponse {
         status: "running",
-        width: state.width,
-        height: state.height,
+        width: state.width.load(Ordering::Relaxed),
+        height: state.height.load(Ordering::Relaxed),
         fps: state.config.fps,
         display: state.config.display.clone(),
     })
@@ -236,8 +240,8 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
     // Send initial configuration handshake
     let init_msg = serde_json::json!({
         "type": "init",
-        "width": state.width,
-        "height": state.height,
+        "width": state.width.load(Ordering::Relaxed),
+        "height": state.height.load(Ordering::Relaxed),
         "fps": state.config.fps
     });
     if let Ok(msg_str) = serde_json::to_string(&init_msg) {

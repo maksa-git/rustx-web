@@ -1,6 +1,5 @@
+use crate::turbo::TurboJpegCompressor;
 use anyhow::{anyhow, Result};
-use image::codecs::jpeg::JpegEncoder;
-use image::{ColorType, ImageEncoder};
 use std::sync::Mutex;
 use tracing::info;
 use x11rb::connection::Connection;
@@ -9,6 +8,7 @@ use x11rb::rust_connection::RustConnection;
 
 pub struct ScreenCapture {
     conn: Mutex<RustConnection>,
+    compressor: Mutex<TurboJpegCompressor>,
     root: u32,
     pub width: u16,
     pub height: u16,
@@ -25,13 +25,16 @@ impl ScreenCapture {
         let width = screen.width_in_pixels;
         let height = screen.height_in_pixels;
 
+        let compressor = TurboJpegCompressor::new()?;
+
         info!(
-            "Connected to X11 display '{}' (Resolution: {}x{})",
+            "Connected to X11 display '{}' (Resolution: {}x{}) with SIMD TurboJPEG",
             display_name, width, height
         );
 
         Ok(Self {
             conn: Mutex::new(conn),
+            compressor: Mutex::new(compressor),
             root,
             width,
             height,
@@ -52,30 +55,8 @@ impl ScreenCapture {
         )?;
 
         let reply = cookie.reply()?;
-        let data = reply.data;
-
-        // X11 returns BGRA or BGR0 format (32 bits per pixel)
-        // Convert BGRA to RGB for JPEG encoding
-        let mut rgb_buf = Vec::with_capacity((self.width as usize) * (self.height as usize) * 3);
-
-        for chunk in data.chunks_exact(4) {
-            let b = chunk[0];
-            let g = chunk[1];
-            let r = chunk[2];
-            rgb_buf.push(r);
-            rgb_buf.push(g);
-            rgb_buf.push(b);
-        }
-
-        let mut jpeg_bytes = Vec::new();
-        let encoder = JpegEncoder::new_with_quality(&mut jpeg_bytes, quality);
-        encoder.write_image(
-            &rgb_buf,
-            self.width as u32,
-            self.height as u32,
-            ColorType::Rgb8.into(),
-        )?;
-
-        Ok(jpeg_bytes)
+        // X11 returns 32-bit BGR0 / BGRX data directly matching TJPF_BGRX!
+        let compressor = self.compressor.lock().unwrap();
+        compressor.compress_bgrx(&reply.data, self.width, self.height, quality)
     }
 }

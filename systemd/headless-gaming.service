@@ -1,7 +1,7 @@
 [Unit]
 Description=headless-gaming Streaming Daemon
-After=headless-x11.service network.target
-Requires=headless-x11.service
+After=headless-xorg.service network.target
+Requires=headless-xorg.service
 
 [Service]
 Type=simple
