@@ -33,10 +33,15 @@ if ! pgrep -u "$USER" pipewire >/dev/null 2>&1; then
     wireplumber >/dev/null 2>&1 &
 fi
 
-# Export runtime environment
-export DISPLAY="${DISPLAY:-:0}"
-export WAYLAND_DISPLAY="gamescope-0"
+# Ensure runtime directory exists
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null || true
+
+# CRITICAL: Do NOT pass DISPLAY or WAYLAND_DISPLAY into Gamescope!
+# Otherwise Gamescope assumes it is a nested client inside an existing compositor
+# and fails with "Failed to connect to wayland socket: gamescope-0".
+unset DISPLAY
+unset WAYLAND_DISPLAY
 
 echo "[headless-gaming] Starting Gamescope (1080p@60Hz) with XFCE4 desktop session..."
 exec "$GAMESCOPE_BIN" \
