@@ -3,8 +3,8 @@ use std::os::raw::{c_int, c_uchar, c_ulong, c_void};
 use std::ptr;
 
 pub const TJPF_BGRX: c_int = 3;
-pub const TJSAMP_420: c_int = 2;
-pub const TJFLAG_FASTDCT: c_int = 2048;
+pub const TJSAMP_420: c_int = 2; // 4:2:0 subsampling (efficient & low bandwidth)
+pub const TJFLAG_FASTDCT: c_int = 2048; // Fast integer DCT (compatible with all CPUs, no AVX2 requirement)
 
 extern "C" {
     fn tjInitCompress() -> *mut c_void;
@@ -55,7 +55,7 @@ impl TurboJpegCompressor {
                 self.handle,
                 src.as_ptr(),
                 width as c_int,
-                0, // 0 = automatic pitch (width * 4)
+                0, // Automatic stride (width * 4)
                 height as c_int,
                 TJPF_BGRX,
                 &mut jpeg_buf,

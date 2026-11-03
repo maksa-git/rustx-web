@@ -39,7 +39,7 @@ impl Default for AppConfig {
             display: ":0".to_string(),
             port: 8080,
             fps: 60,
-            quality: 75,
+            quality: 65, // Mid-quality: low bandwidth (~50KB/frame), fast decode, sharp text
         }
     }
 }
@@ -63,8 +63,8 @@ fn load_config() -> AppConfig {
                         }
                     }
                     "FPS_TARGET" => {
-                        if let Ok(f) = val.parse() {
-                            config.fps = f;
+                        if let Ok(f) = val.parse::<u64>() {
+                            config.fps = f.min(60); // Cap strictly at 60fps
                         }
                     }
                     "JPEG_QUALITY" => {
@@ -107,11 +107,12 @@ async fn main() -> Result<()> {
         .with_env_filter("info,headless_gaming_daemon=debug")
         .init();
 
-    info!("Starting headless-gaming streaming daemon (SIMD TurboJPEG Ultra-Low Latency)...");
+    info!("Starting lightweight headless-gaming streaming daemon (60 FPS, Low-Latency)...");
     let config = load_config();
 
     let input = Arc::new(InputManager::new(&config.display));
-    let (frame_tx, _) = broadcast::channel::<Arc<Vec<u8>>>(16);
+    // Small broadcast buffer to prevent latency accumulation / lag buildup
+    let (frame_tx, _) = broadcast::channel::<Arc<Vec<u8>>>(2);
 
     let state = Arc::new(AppState {
         config: config.clone(),
@@ -124,7 +125,7 @@ async fn main() -> Result<()> {
     // Spawn non-blocking TurboJPEG screen capture loop
     let state_clone = state.clone();
     let target_display = config.display.clone();
-    let fps = config.fps.max(30).min(144);
+    let fps = config.fps.max(30).min(60);
     let quality = config.quality;
     let frame_interval = Duration::from_millis(1000 / fps);
 
@@ -143,8 +144,8 @@ async fn main() -> Result<()> {
             state_clone.width.store(capture.width, Ordering::Relaxed);
             state_clone.height.store(capture.height, Ordering::Relaxed);
             info!(
-                "Screen capture ACTIVE on {} at {}x{} ({} FPS, SIMD TurboJPEG)",
-                target_display, capture.width, capture.height, fps
+                "Screen capture ACTIVE on {} at {}x{} ({} FPS capped, mid-quality {})",
+                target_display, capture.width, capture.height, fps, quality
             );
 
             loop {
