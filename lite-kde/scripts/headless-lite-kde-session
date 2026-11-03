@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -e
+
+echo "=== Starting Headless Gaming Lite Session (Minimal KDE Plasma) ==="
+
+# 1. Clean up any stale X locks
+rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null || true
+mkdir -p /tmp/.X11-unix 2>/dev/null || true
+chmod 1777 /tmp/.X11-unix 2>/dev/null || true
+
+# 2. Set up dedicated user runtime directory
+if [ -z "$XDG_RUNTIME_DIR" ]; then
+    export XDG_RUNTIME_DIR="/tmp/runtime-${USER:-gamer}"
+    mkdir -p "$XDG_RUNTIME_DIR"
+    chmod 0700 "$XDG_RUNTIME_DIR"
+fi
+
+# 3. Disable heavy accessibility buses to save RAM & CPU
+export NO_AT_SPI=1
+export NO_AT_BRIDGE=1
+
+# 4. Pre-configure KWin & Plasma low-overhead settings (disable compositing for CPU efficiency)
+mkdir -p "${HOME}/.config" 2>/dev/null || true
+
+cat << 'EOF' > "${HOME}/.config/kwinrc"
+[Compositing]
+Enabled=false
+GLCore=false
+
+[Windows]
+AutoRaise=false
+FocusPolicy=ClickToFocus
+EOF
+
+cat << 'EOF' > "${HOME}/.config/baloofilerc"
+[Basic Settings]
+Indexing-Enabled=false
+EOF
+
+cat << 'EOF' > "${HOME}/.config/kscreenlockerrc"
+[Daemon]
+Autolock=false
+LockOnResume=false
+Timeout=0
+EOF
+
+# 5. Launch Xvfb (Virtual Framebuffer, 100% user-space, zero GPU required)
+echo "Starting Xvfb display :0 at 1920x1080 24bpp..."
+Xvfb :0 -screen 0 1920x1080x24 -nolisten tcp +extension GLX +extension RANDR +extension RENDER &
+XVFB_PID=$!
+
+# Wait for X11 socket to become ready
+for i in $(seq 1 30); do
+    if [ -e /tmp/.X11-unix/X0 ]; then
+        echo "X11 display :0 is ready."
+        break
+    fi
+    sleep 0.1
+done
+
+export DISPLAY=:0
+export XDG_CURRENT_DESKTOP=KDE
+export XDG_SESSION_DESKTOP=plasma
+export XDG_SESSION_TYPE=x11
+export KDE_FULL_SESSION=true
+export QT_QPA_PLATFORMTHEME=kde
+
+# Disable screen blanking & power management
+xset s off -dpms s noblank 2>/dev/null || true
+balooctl6 disable 2>/dev/null || balooctl disable 2>/dev/null || true
+
+# 6. Launch KDE Plasma Session
+echo "Launching Minimal KDE Plasma X11 session..."
+dbus-launch --exit-with-session startplasma-x11 &
+KDE_PID=$!
+
+# Wait for Plasma desktop and panel to map
+sleep 3
+
+# 7. Exec high-performance Rust streaming daemon (Zero-Copy SHM + TurboJPEG SIMD)
+echo "Launching Headless Streaming Daemon on port 8080..."
+exec /usr/local/bin/headless-gaming-daemon
