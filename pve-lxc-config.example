@@ -1,0 +1,33 @@
+# ==============================================================================
+# Proxmox VE LXC Configuration Example for headless-gaming
+# File location on Proxmox Host: /etc/pve/lxc/<CONTAINER_ID>.conf
+# ==============================================================================
+#
+# Requirements on PVE Host:
+# 1. AMD or Intel GPU present (check with `ls -l /dev/dri` on host).
+# 2. Kernel modules loaded: amdgpu or i915, and uinput:
+#    echo "uinput" >> /etc/modules-load.d/uinput.conf && modprobe uinput
+#
+# Add the following lines to your container configuration (/etc/pve/lxc/<ID>.conf):
+
+# Allow unprivileged / privileged container access to GPU & uinput
+# Allow DRI / Render nodes (major 226)
+lxc.cgroup2.devices.allow: c 226:* rwm
+# Allow uinput for virtual gamepads, mouse & keyboard (major 10, minor 223)
+lxc.cgroup2.devices.allow: c 10:223 rwm
+
+# Bind-mount GPU nodes
+lxc.mount.entry: /dev/dri dev/dri none bind,optional,create=dir
+# Bind-mount uinput
+lxc.mount.entry: /dev/uinput dev/uinput none bind,optional,create=file
+
+# Optional: Audio device pass-through if passing physical host sound card
+# lxc.cgroup2.devices.allow: c 116:* rwm
+# lxc.mount.entry: /dev/snd dev/snd none bind,optional,create=dir
+
+# Note for Unprivileged Containers:
+# Make sure the container user has read/write permissions to /dev/dri and /dev/uinput.
+# On the host, you can set:
+#   chmod 666 /dev/uinput
+#   chmod 666 /dev/dri/*
+# ==============================================================================

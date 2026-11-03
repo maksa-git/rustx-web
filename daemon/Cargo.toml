@@ -1,0 +1,20 @@
+[package]
+name = "headless-gaming-daemon"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tokio = { version = "1.40", features = ["full"] }
+axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.6", features = ["fs", "cors"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+x11rb = { version = "0.13", features = ["shm", "xtest", "allow-unsafe-code"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = "1.0"
+nix = { version = "0.29", features = ["mman", "fs", "ioctl", "uio"] }
+crossbeam-channel = "0.5"
+libc = "0.2"
+futures-util = "0.3"
