@@ -46,32 +46,43 @@ It runs in standard, unprivileged Debian 12 / 13 containers (LXC, Docker, Proxmo
 
 ---
 
-## 🚀 1-Minute Quick Start
+## 🚀 1-Line Instant Installs
 
-### Option A: Clone & Run Master Installer
+Paste any of these into a fresh, unprivileged Debian 12 / 13 container:
 
+### From Local Network (Fastest • Instant • No Token Needed)
+
+| Desktop Flavor | One-Line Command | RAM Usage |
+|---|---|---|
+| **XFCE4** *(Full Desktop)* | `curl -fsSL http://192.168.1.41:8000/xfce.sh \| bash` | ~120 MB |
+| **IceWM** *(Nordic Dark)* | `curl -fsSL http://192.168.1.41:8000/icewm.sh \| bash` | ~35 MB |
+| **LXQt** *(Modern Qt)* | `curl -fsSL http://192.168.1.41:8000/lxqt.sh \| bash` | ~85 MB |
+| **KDE Plasma** *(Minimal)* | `curl -fsSL http://192.168.1.41:8000/kde.sh \| bash` | ~250 MB |
+
+Universal local installer:
 ```bash
-git clone https://github.com/maksa-git/headless-gaming-lite.git /opt/headless-gaming-lite
-cd /opt/headless-gaming-lite
-sudo ./install.sh
+curl -fsSL http://192.168.1.41:8000/setup.sh | bash -s -- [xfce|icewm|lxqt|kde]
 ```
 
-You can also pass your preferred flavor directly:
-```bash
-sudo ./install.sh xfce       # XFCE4 Edition
-sudo ./install.sh icewm      # Ultra-light IceWM Edition
-sudo ./install.sh lxqt       # LXQt + Openbox Edition
-sudo ./install.sh kde        # Minimal KDE Plasma 6 Edition
-```
+---
 
-### Option B: Standalone Edition Install
+### From GitHub (Works in Any Cloud VM or Container Anywhere)
 
-Each edition can be installed directly from its respective directory:
+Using your GitHub Personal Access Token:
 ```bash
-cd lite-xfce && sudo ./install.sh
-# OR
-cd lite-icewm && sudo ./install.sh
+curl -sSL -H "Authorization: token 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" \
+  https://raw.githubusercontent.com/maksa-git/headless-gaming-lite/main/quick-install.sh | bash -s -- xfce
 ```
+*(Replace `xfce` with `icewm`, `lxqt`, or `kde` as desired)*
+
+> **Tip**: If you toggle your repository visibility to **Public** on GitHub, you can drop the `-H "Authorization: ..."` header entirely:
+> ```bash
+> curl -sSL https://raw.githubusercontent.com/maksa-git/headless-gaming-lite/main/quick-install.sh | bash -s -- xfce
+> ```
+
+---
+
+## 🎨 Manual Clone Installation
 
 ---
 

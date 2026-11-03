@@ -1,27 +1,55 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -e
 
-# Find server address dynamically or default to origin host
-SERVER_HOST="${SERVER_HOST:-192.168.1.41}"
-SERVER_PORT="${SERVER_PORT:-8000}"
-SERVER_URL="http://${SERVER_HOST}:${SERVER_PORT}"
+# ==============================================================================
+# Headless Gaming Lite: Universal 1-Line Bootstrap Installer
+# Usage:
+#   curl -fsSL http://192.168.1.41:8000/setup.sh | bash
+#   curl -fsSL http://192.168.1.41:8000/setup.sh | bash -s -- xfce
+#   curl -fsSL http://192.168.1.41:8000/setup.sh | bash -s -- icewm
+#   curl -fsSL http://192.168.1.41:8000/setup.sh | bash -s -- lxqt
+#   curl -fsSL http://192.168.1.41:8000/setup.sh | bash -s -- kde
+# ==============================================================================
 
-echo "=========================================================="
-echo "  🚀 Bootstrapping headless-gaming from ${SERVER_URL}"
-echo "=========================================================="
-
-# Ensure curl and tar are installed
-if ! command -v curl &>/dev/null || ! command -v tar &>/dev/null; then
-    echo "Installing initial curl & tar..."
-    apt-get update -y && apt-get install -y curl tar
+if [ "$(id -u)" -ne 0 ]; then
+    echo "[-] Error: This installation script must be run as root."
+    exit 1
 fi
 
-mkdir -p /opt/headless-gaming
-# Stop old daemon if running so tar can overwrite cleanly
-systemctl stop headless-gaming headless-xfce headless-xorg headless-desktop sunshine 2>/dev/null || true
-echo "Downloading pre-compiled release package..."
-curl -fsSL "${SERVER_URL}/dist.tar.gz" | tar -xz --overwrite -C /opt/headless-gaming
+FLAVOR="${1:-xfce}"
+case "$FLAVOR" in
+    icewm)
+        PKG="dist-lite-icewm.tar.gz"
+        ;;
+    lxqt)
+        PKG="dist-lite-lxqt.tar.gz"
+        ;;
+    kde|plasma)
+        PKG="dist-lite-kde.tar.gz"
+        ;;
+    xfce|*)
+        PKG="dist-lite-xfce.tar.gz"
+        ;;
+esac
 
-cd /opt/headless-gaming
-chmod +x install.sh scripts/* bin/headless-gaming-daemon 2>/dev/null || true
-./install.sh
+SERVER_URL="${SERVER_URL:-http://192.168.1.41:8000}"
+TMP_DIR=$(mktemp -d /tmp/hlpkg-XXXXXX)
+
+echo "==> [1/3] Ensuring network tools are available..."
+if ! command -v curl &>/dev/null && ! command -v wget &>/dev/null; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -y && apt-get install -y curl
+fi
+
+echo "==> [2/3] Downloading Headless Gaming Lite (${FLAVOR}) from ${SERVER_URL}..."
+if command -v curl &>/dev/null; then
+    curl -fsSL "${SERVER_URL}/${PKG}" -o "${TMP_DIR}/pkg.tar.gz"
+else
+    wget -q "${SERVER_URL}/${PKG}" -O "${TMP_DIR}/pkg.tar.gz"
+fi
+
+echo "==> [3/3] Extracting and running installer..."
+tar -xzf "${TMP_DIR}/pkg.tar.gz" -C "${TMP_DIR}"
+bash "${TMP_DIR}/install.sh"
+
+rm -rf "${TMP_DIR}"
