@@ -1,6 +1,5 @@
-mod capture;
+mod h264;
 mod input;
-mod turbo;
 
 use anyhow::Result;
 use axum::{
@@ -12,18 +11,17 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use capture::ScreenCapture;
 use futures_util::{SinkExt, StreamExt};
+use h264::H264EncoderStream;
 use input::InputManager;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::broadcast;
 use tower_http::cors::CorsLayer;
-use tracing::{info, warn};
+use tracing::info;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -67,11 +65,6 @@ fn load_config() -> AppConfig {
                             config.fps = f;
                         }
                     }
-                    "JPEG_QUALITY" => {
-                        if let Ok(q) = val.parse() {
-                            config.quality = q;
-                        }
-                    }
                     _ => {}
                 }
             }
@@ -107,65 +100,32 @@ async fn main() -> Result<()> {
         .with_env_filter("info,headless_gaming_daemon=debug")
         .init();
 
-    info!("Starting headless-gaming streaming daemon...");
+    info!("Starting headless-gaming streaming daemon with Hardware GPU Encoding...");
     let config = load_config();
 
     let input = Arc::new(InputManager::new(&config.display));
-    let (frame_tx, _) = broadcast::channel::<Arc<Vec<u8>>>(16);
+    let (frame_tx, _) = broadcast::channel::<Arc<Vec<u8>>>(32);
+
+    let width = 1920;
+    let height = 1080;
+    let fps = config.fps.max(30).min(144);
 
     let state = Arc::new(AppState {
         config: config.clone(),
         input,
         frame_tx: frame_tx.clone(),
-        width: AtomicU16::new(1920),
-        height: AtomicU16::new(1080),
+        width: AtomicU16::new(width),
+        height: AtomicU16::new(height),
     });
 
-    // Spawn the screen capture thread (non-blocking for HTTP server!)
-    let state_clone = state.clone();
-    let target_display = config.display.clone();
-    let fps = config.fps.max(15).min(144);
-    let quality = config.quality;
-    let frame_interval = Duration::from_millis(1000 / fps);
-
-    std::thread::spawn(move || {
-        loop {
-            info!("Connecting to X11 on {}...", target_display);
-            let capture = match ScreenCapture::new(&target_display) {
-                Ok(c) => c,
-                Err(e) => {
-                    warn!("Waiting for X11 on {} ({}). Retrying in 1s...", target_display, e);
-                    std::thread::sleep(Duration::from_secs(1));
-                    continue;
-                }
-            };
-
-            state_clone.width.store(capture.width, Ordering::Relaxed);
-            state_clone.height.store(capture.height, Ordering::Relaxed);
-            info!(
-                "Screen capture active on {} at {}x{} ({} FPS)",
-                target_display, capture.width, capture.height, fps
-            );
-
-            loop {
-                let start = std::time::Instant::now();
-                match capture.capture_jpeg(quality) {
-                    Ok(jpeg_bytes) => {
-                        let _ = state_clone.frame_tx.send(Arc::new(jpeg_bytes));
-                    }
-                    Err(e) => {
-                        warn!("Frame capture failed: {}. Reconnecting to X11...", e);
-                        std::thread::sleep(Duration::from_millis(500));
-                        break;
-                    }
-                }
-                let elapsed = start.elapsed();
-                if elapsed < frame_interval {
-                    std::thread::sleep(frame_interval - elapsed);
-                }
-            }
-        }
-    });
+    // Start hardware H.264 video encoder stream
+    let _encoder = H264EncoderStream::start(
+        config.display.clone(),
+        width,
+        height,
+        fps,
+        frame_tx.clone(),
+    )?;
 
     // Build the Axum router
     let app = Router::new()
@@ -212,6 +172,7 @@ struct StatusResponse {
     width: u16,
     height: u16,
     fps: u64,
+    codec: &'static str,
     display: String,
 }
 
@@ -221,6 +182,7 @@ async fn api_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> 
         width: state.width.load(Ordering::Relaxed),
         height: state.height.load(Ordering::Relaxed),
         fps: state.config.fps,
+        codec: "h264_hardware",
         display: state.config.display.clone(),
     })
 }
@@ -233,7 +195,7 @@ async fn ws_handler(
 }
 
 async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
-    info!("New browser client connected to stream");
+    info!("New browser client connected to GPU H.264 stream");
 
     let (mut sender, mut receiver) = socket.split();
 
@@ -242,7 +204,8 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
         "type": "init",
         "width": state.width.load(Ordering::Relaxed),
         "height": state.height.load(Ordering::Relaxed),
-        "fps": state.config.fps
+        "fps": state.config.fps,
+        "codec": "h264"
     });
     if let Ok(msg_str) = serde_json::to_string(&init_msg) {
         let _ = sender.send(Message::Text(msg_str.into())).await;

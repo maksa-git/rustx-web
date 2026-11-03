@@ -9,6 +9,7 @@
     const fullscreenBtn = document.getElementById('fullscreen-btn');
     const overlay = document.getElementById('overlay');
     const hud = document.getElementById('hud');
+    const modeBtn = document.getElementById('mode-btn');
 
     let ws = null;
     let screenWidth = 1920;
@@ -16,21 +17,66 @@
     let isPointerLocked = false;
     let virtualX = 960;
     let virtualY = 540;
-    let isDesktopMode = true; // Default: show custom cursor when locked
+    let isDesktopMode = true;
 
-    const modeBtn = document.getElementById('mode-btn');
+    // WebCodecs GPU Hardware Video Decoder
+    let videoDecoder = null;
+    let hasReceivedKeyframe = false;
+
+    // Performance metrics
+    let frameCount = 0;
+    let lastFpsUpdate = performance.now();
 
     function toggleMode() {
         isDesktopMode = !isDesktopMode;
-        if (isDesktopMode) {
-            modeBtn.textContent = '🖱️ Mode: Desktop';
-        } else {
-            modeBtn.textContent = '🎯 Mode: FPS Game';
+        if (modeBtn) {
+            modeBtn.textContent = isDesktopMode ? '🖱️ Mode: Desktop' : '🎯 Mode: FPS Game';
         }
     }
 
     if (modeBtn) {
         modeBtn.addEventListener('click', toggleMode);
+    }
+
+    function initVideoDecoder() {
+        if ('VideoDecoder' in window) {
+            try {
+                videoDecoder = new VideoDecoder({
+                    output: (frame) => {
+                        ctx.drawImage(frame, 0, 0, screenWidth, screenHeight);
+                        frame.close();
+
+                        if (isPointerLocked && isDesktopMode) {
+                            drawCursor(ctx, virtualX, virtualY);
+                        }
+
+                        frameCount++;
+                        const now = performance.now();
+                        if (now - lastFpsUpdate >= 1000) {
+                            const fps = Math.round((frameCount * 1000) / (now - lastFpsUpdate));
+                            fpsBadge.textContent = `${fps} FPS (GPU)`;
+                            frameCount = 0;
+                            lastFpsUpdate = now;
+                        }
+                    },
+                    error: (e) => {
+                        console.warn('VideoDecoder error, waiting for next keyframe:', e);
+                        hasReceivedKeyframe = false;
+                    }
+                });
+
+                videoDecoder.configure({
+                    codec: 'avc1.64002a', // H.264 High Profile Level 4.2
+                    optimizeForLatency: true,
+                    hardwareAcceleration: 'prefer-hardware'
+                });
+                console.log('WebCodecs GPU Hardware VideoDecoder initialized successfully');
+            } catch (err) {
+                console.error('Failed to configure WebCodecs VideoDecoder:', err);
+            }
+        } else {
+            console.warn('WebCodecs API not supported by browser.');
+        }
     }
 
     function drawCursor(ctx, x, y) {
@@ -57,10 +103,6 @@
         ctx.stroke();
         ctx.restore();
     }
-
-    // Performance metrics
-    let frameCount = 0;
-    let lastFpsUpdate = performance.now();
 
     // Keycode map: Browser event.code -> Linux/X11 standard keycode
     const keyMap = {
@@ -91,11 +133,13 @@
         connBadge.className = 'badge badge-disconnected';
 
         ws = new WebSocket(wsUrl);
-        ws.binaryType = 'blob';
+        ws.binaryType = 'arraybuffer';
 
         ws.onopen = () => {
-            connBadge.textContent = '● Connected';
+            connBadge.textContent = '● GPU Stream Active';
             connBadge.className = 'badge badge-connected';
+            hasReceivedKeyframe = false;
+            initVideoDecoder();
         };
 
         ws.onclose = () => {
@@ -124,28 +168,32 @@
                 } catch (e) {
                     console.error('Malformed JSON message:', e);
                 }
-            } else if (event.data instanceof Blob) {
-                // High-speed image decoding via createImageBitmap
-                try {
-                    const bitmap = await createImageBitmap(event.data);
-                    ctx.drawImage(bitmap, 0, 0, screenWidth, screenHeight);
-                    bitmap.close();
+            } else if (event.data instanceof ArrayBuffer) {
+                const bytes = new Uint8Array(event.data);
+                if (bytes.length < 2) return;
 
-                    // Render smooth visual hardware-style cursor when locked
-                    if (isPointerLocked && isDesktopMode) {
-                        drawCursor(ctx, virtualX, virtualY);
-                    }
+                const isKeyframe = bytes[0] === 1;
+                const naluData = bytes.subarray(1);
 
-                    frameCount++;
-                    const now = performance.now();
-                    if (now - lastFpsUpdate >= 1000) {
-                        const fps = Math.round((frameCount * 1000) / (now - lastFpsUpdate));
-                        fpsBadge.textContent = `${fps} FPS`;
-                        frameCount = 0;
-                        lastFpsUpdate = now;
+                if (isKeyframe) {
+                    hasReceivedKeyframe = true;
+                }
+
+                if (!hasReceivedKeyframe) {
+                    return; // Wait for first keyframe to guarantee pristine decoding
+                }
+
+                if (videoDecoder && videoDecoder.state === 'configured') {
+                    try {
+                        const chunk = new EncodedVideoChunk({
+                            type: isKeyframe ? 'key' : 'delta',
+                            timestamp: performance.now() * 1000,
+                            data: naluData
+                        });
+                        videoDecoder.decode(chunk);
+                    } catch (decodeErr) {
+                        hasReceivedKeyframe = false;
                     }
-                } catch (e) {
-                    // Bitmap decode error
                 }
             }
         };
@@ -207,7 +255,6 @@
     // Mouse Movement Handling
     window.addEventListener('mousemove', (e) => {
         if (isPointerLocked) {
-            // In pointer lock: accumulate relative motion and clamp to screen bounds
             virtualX += e.movementX;
             virtualY += e.movementY;
             virtualX = Math.max(0, Math.min(screenWidth, virtualX));
@@ -219,7 +266,6 @@
                 y: virtualY
             });
         } else {
-            // Absolute coordinates based on canvas display box
             const rect = canvas.getBoundingClientRect();
             if (e.clientX >= rect.left && e.clientX <= rect.right &&
                 e.clientY >= rect.top && e.clientY <= rect.bottom) {
@@ -243,9 +289,9 @@
             requestPointerLock();
             return;
         }
-        let btn = 1; // Left
-        if (e.button === 1) btn = 2; // Middle
-        if (e.button === 2) btn = 3; // Right
+        let btn = 1;
+        if (e.button === 1) btn = 2;
+        if (e.button === 2) btn = 3;
 
         sendInput({
             type: 'mouse_button',
@@ -266,7 +312,6 @@
         });
     });
 
-    // Prevent context menu
     window.addEventListener('contextmenu', (e) => e.preventDefault());
 
     // Keyboard Events
@@ -318,7 +363,7 @@
         if (activePad) {
             gamepadBadge.classList.remove('hidden');
 
-            const axes = activePad.axes.map(a => Math.abs(a) > 0.08 ? a : 0); // 8% deadzone
+            const axes = activePad.axes.map(a => Math.abs(a) > 0.08 ? a : 0);
             const buttons = activePad.buttons.map(b => b.pressed || b.value > 0.5);
 
             sendInput({
