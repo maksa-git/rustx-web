@@ -1,50 +1,29 @@
 (() => {
     const canvas = document.getElementById('screen-canvas');
     const ctx = canvas.getContext('2d', { alpha: false });
+    const statusDot = document.getElementById('status-dot');
     const fpsBadge = document.getElementById('fps-badge');
     const resBadge = document.getElementById('res-badge');
-    const modeText = document.getElementById('mode-text');
-    const bar = document.getElementById('bar');
+    const btnMode = document.getElementById('btn-mode');
+    const btnFullscreen = document.getElementById('btn-fullscreen');
+    const btnPaste = document.getElementById('btn-paste');
+    const pasteModal = document.getElementById('paste-modal');
+    const pasteInput = document.getElementById('paste-input');
+    const btnPasteSend = document.getElementById('btn-paste-send');
+    const btnPasteCancel = document.getElementById('btn-paste-cancel');
+    const overlay = document.getElementById('overlay');
+    const overlayMsg = document.getElementById('overlay-msg');
+    const controlBar = document.getElementById('control-bar');
 
     let ws = null;
     let screenWidth = 1920;
     let screenHeight = 1080;
-    let isPointerLocked = false;
+    let isFpsMode = false;
     let virtualX = 960;
     let virtualY = 540;
-    let isDesktopMode = true;
 
     let frameCount = 0;
     let lastFpsUpdate = performance.now();
-
-    function toggleMode() {
-        isDesktopMode = !isDesktopMode;
-        if (modeText) {
-            modeText.textContent = isDesktopMode ? 'Desktop Mode' : 'FPS Mode';
-        }
-    }
-
-    function drawCursor(ctx, x, y) {
-        ctx.save();
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
-        ctx.shadowBlur = 4;
-        ctx.fillStyle = '#ffffff';
-        ctx.strokeStyle = '#000000';
-        ctx.lineWidth = 1.5;
-
-        ctx.beginPath();
-        ctx.moveTo(x, y);
-        ctx.lineTo(x, y + 17);
-        ctx.lineTo(x + 4.5, y + 13);
-        ctx.lineTo(x + 8.5, y + 19);
-        ctx.lineTo(x + 11, y + 17.5);
-        ctx.lineTo(x + 7, y + 12);
-        ctx.lineTo(x + 13, y + 12);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-        ctx.restore();
-    }
 
     // Keycode map: Browser event.code -> Linux/X11 standard keycode
     const keyMap = {
@@ -71,16 +50,29 @@
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const wsUrl = `${protocol}//${window.location.host}/ws`;
 
+        showOverlay('Connecting to remote desktop...');
         ws = new WebSocket(wsUrl);
         ws.binaryType = 'blob';
 
         ws.onopen = () => {
+            hideOverlay();
+            if (statusDot) {
+                statusDot.classList.add('live');
+            }
             if (fpsBadge) fpsBadge.textContent = 'Connected';
         };
 
         ws.onclose = () => {
+            showOverlay('Disconnected. Reconnecting in 1s...');
+            if (statusDot) {
+                statusDot.classList.remove('live');
+            }
             if (fpsBadge) fpsBadge.textContent = 'Offline';
-            setTimeout(connect, 1500);
+            setTimeout(connect, 1000);
+        };
+
+        ws.onerror = () => {
+            ws.close();
         };
 
         ws.onmessage = async (event) => {
@@ -103,10 +95,6 @@
                     ctx.drawImage(bitmap, 0, 0, screenWidth, screenHeight);
                     bitmap.close();
 
-                    if (isPointerLocked && isDesktopMode) {
-                        drawCursor(ctx, virtualX, virtualY);
-                    }
-
                     frameCount++;
                     const now = performance.now();
                     if (now - lastFpsUpdate >= 1000) {
@@ -126,81 +114,154 @@
         }
     }
 
-    function requestPointerLock() {
-        canvas.requestPointerLock = canvas.requestPointerLock || canvas.mozRequestPointerLock;
-        if (canvas.requestPointerLock) {
-            canvas.requestPointerLock();
+    function showOverlay(msg) {
+        if (overlay) {
+            overlay.classList.remove('hidden');
+            if (overlayMsg) overlayMsg.textContent = msg;
         }
     }
 
-    document.addEventListener('pointerlockchange', () => {
-        isPointerLocked = (document.pointerLockElement === canvas);
-        if (bar) {
-            if (isPointerLocked) bar.classList.add('autohide');
-            else bar.classList.remove('autohide');
-        }
-    });
+    function hideOverlay() {
+        if (overlay) overlay.classList.add('hidden');
+    }
 
-    canvas.addEventListener('click', () => {
-        if (!isPointerLocked) requestPointerLock();
-    });
+    // Helper: Map browser client mouse position to exact canvas desktop coordinates
+    function getCanvasCoords(e) {
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = screenWidth / rect.width;
+        const scaleY = screenHeight / rect.height;
+        const x = Math.max(0, Math.min(screenWidth - 1, Math.round((e.clientX - rect.left) * scaleX)));
+        const y = Math.max(0, Math.min(screenHeight - 1, Math.round((e.clientY - rect.top) * scaleY)));
+        return { x, y };
+    }
 
-    window.addEventListener('mousemove', (e) => {
-        if (isPointerLocked) {
+    // --- MOUSE HANDLING ---
+    canvas.addEventListener('mousemove', (e) => {
+        if (isFpsMode) {
             virtualX += e.movementX;
             virtualY += e.movementY;
-            virtualX = Math.max(0, Math.min(screenWidth, virtualX));
-            virtualY = Math.max(0, Math.min(screenHeight, virtualY));
-
+            virtualX = Math.max(0, Math.min(screenWidth - 1, virtualX));
+            virtualY = Math.max(0, Math.min(screenHeight - 1, virtualY));
             sendInput({ type: 'mouse_move', x: virtualX, y: virtualY });
         } else {
-            const rect = canvas.getBoundingClientRect();
-            if (e.clientX >= rect.left && e.clientX <= rect.right &&
-                e.clientY >= rect.top && e.clientY <= rect.bottom) {
-                const scaleX = screenWidth / rect.width;
-                const scaleY = screenHeight / rect.height;
-                virtualX = Math.round((e.clientX - rect.left) * scaleX);
-                virtualY = Math.round((e.clientY - rect.top) * scaleY);
-
-                sendInput({ type: 'mouse_move', x: virtualX, y: virtualY });
-            }
+            const coords = getCanvasCoords(e);
+            virtualX = coords.x;
+            virtualY = coords.y;
+            sendInput({ type: 'mouse_move', x: virtualX, y: virtualY });
         }
     });
 
-    window.addEventListener('mousedown', (e) => {
-        if (!isPointerLocked && e.target === canvas) {
-            requestPointerLock();
-            return;
+    canvas.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        canvas.focus();
+        if (isFpsMode && document.pointerLockElement !== canvas) {
+            canvas.requestPointerLock();
         }
-        let btn = (e.button === 1) ? 2 : (e.button === 2 ? 3 : 1);
+        // Button mapping: 0=Left(1), 1=Middle(2), 2=Right(3)
+        const btn = e.button === 0 ? 1 : (e.button === 1 ? 2 : (e.button === 2 ? 3 : 1));
         sendInput({ type: 'mouse_button', button: btn, down: true });
     });
 
     window.addEventListener('mouseup', (e) => {
-        let btn = (e.button === 1) ? 2 : (e.button === 2 ? 3 : 1);
+        const btn = e.button === 0 ? 1 : (e.button === 1 ? 2 : (e.button === 2 ? 3 : 1));
         sendInput({ type: 'mouse_button', button: btn, down: false });
     });
 
-    window.addEventListener('contextmenu', (e) => e.preventDefault());
+    // Mouse scroll wheel
+    canvas.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const btn = e.deltaY < 0 ? 4 : 5; // 4 = Scroll Up, 5 = Scroll Down
+        sendInput({ type: 'mouse_button', button: btn, down: true });
+        setTimeout(() => sendInput({ type: 'mouse_button', button: btn, down: false }), 25);
+    }, { passive: false });
 
+    // Block browser context menu so right click works inside remote desktop
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    // --- KEYBOARD HANDLING ---
     window.addEventListener('keydown', (e) => {
+        // Let user type into paste modal normally
+        if (pasteModal && !pasteModal.classList.contains('hidden')) return;
+
+        // Hotkey: Ctrl+M toggles FPS Game Mode
         if (e.ctrlKey && e.code === 'KeyM') {
             e.preventDefault();
-            toggleMode();
+            toggleFpsMode();
             return;
         }
-        if (isPointerLocked) e.preventDefault();
+
+        // Prevent browser shortcuts (Tab, Backspace, Alt, F-keys) from hijacking remote desktop
+        if (e.code === 'Tab' || e.code === 'Backspace' || e.code === 'AltLeft' || e.code === 'AltRight' || (e.code.startsWith('F') && e.code !== 'F11' && e.code !== 'F12')) {
+            e.preventDefault();
+        }
+
         const code = keyMap[e.code];
-        if (code) sendInput({ type: 'key', keycode: code, down: true });
+        if (code) {
+            sendInput({ type: 'key', keycode: code, down: true });
+        }
     });
 
     window.addEventListener('keyup', (e) => {
-        if (isPointerLocked) e.preventDefault();
+        if (pasteModal && !pasteModal.classList.contains('hidden')) return;
         const code = keyMap[e.code];
-        if (code) sendInput({ type: 'key', keycode: code, down: false });
+        if (code) {
+            sendInput({ type: 'key', keycode: code, down: false });
+        }
     });
 
-    // Gamepad API Loop
+    // --- FPS MODE TOGGLE ---
+    function toggleFpsMode() {
+        isFpsMode = !isFpsMode;
+        if (isFpsMode) {
+            btnMode.textContent = '🎯 FPS Mode';
+            canvas.classList.add('fps-mode');
+            canvas.requestPointerLock();
+        } else {
+            btnMode.textContent = '🖱️ Desktop';
+            canvas.classList.remove('fps-mode');
+            if (document.exitPointerLock) document.exitPointerLock();
+        }
+    }
+
+    btnMode.addEventListener('click', toggleFpsMode);
+
+    document.addEventListener('pointerlockchange', () => {
+        if (document.pointerLockElement !== canvas && isFpsMode) {
+            toggleFpsMode();
+        }
+    });
+
+    // --- FULLSCREEN TOGGLE ---
+    btnFullscreen.addEventListener('click', () => {
+        if (!document.fullscreenElement) {
+            document.documentElement.requestFullscreen().catch(() => {});
+        } else {
+            document.exitFullscreen().catch(() => {});
+        }
+    });
+
+    // --- PASTE TEXT MODAL ---
+    btnPaste.addEventListener('click', () => {
+        pasteModal.classList.remove('hidden');
+        pasteInput.value = '';
+        pasteInput.focus();
+    });
+
+    btnPasteCancel.addEventListener('click', () => {
+        pasteModal.classList.add('hidden');
+        canvas.focus();
+    });
+
+    btnPasteSend.addEventListener('click', () => {
+        const text = pasteInput.value;
+        if (text) {
+            sendInput({ type: 'paste', text });
+        }
+        pasteModal.classList.add('hidden');
+        canvas.focus();
+    });
+
+    // Gamepad API loop
     function pollGamepad() {
         const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
         for (let i = 0; i < gamepads.length; i++) {

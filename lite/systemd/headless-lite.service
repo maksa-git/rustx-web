@@ -1,0 +1,20 @@
+[Unit]
+Description=Headless Gaming Lite (Xvfb + XFCE4 + TurboJPEG Browser Streaming)
+After=network.target
+
+[Service]
+Type=simple
+User=gamer
+Group=gamer
+WorkingDirectory=/home/gamer
+Environment=HOME=/home/gamer
+Environment=USER=gamer
+Environment=LOGNAME=gamer
+ExecStart=/usr/local/bin/headless-lite-session
+Restart=always
+RestartSec=2
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
