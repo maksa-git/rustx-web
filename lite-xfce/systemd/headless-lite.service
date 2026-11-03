@@ -1,0 +1,22 @@
+[Unit]
+Description=Headless Gaming Lite (Xvfb + LXQt + TurboJPEG Browser Streaming)
+After=network.target
+
+[Service]
+Type=simple
+User=gamer
+Group=gamer
+WorkingDirectory=/home/gamer
+Environment=HOME=/home/gamer
+Environment=USER=gamer
+Environment=LOGNAME=gamer
+Nice=-5
+ExecStartPre=+/bin/sh -c 'mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix && rm -f /tmp/.X0-lock /tmp/.X11-unix/X0'
+ExecStart=/usr/local/bin/headless-lite-session
+Restart=always
+RestartSec=2
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

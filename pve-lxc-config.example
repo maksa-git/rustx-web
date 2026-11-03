@@ -1,22 +1,30 @@
 # ==============================================================================
-# Proxmox VE LXC Configuration for headless-gaming
-# File location on Proxmox Host: /etc/pve/lxc/<CONTAINER_ID>.conf
+# Proxmox VE LXC Configuration for Headless Gaming Lite
+# Location on Proxmox Host: /etc/pve/lxc/<CONTAINER_ID>.conf
 # ==============================================================================
 #
-# Requirements on Proxmox Host:
-# 1. Ensure kernel module uinput is loaded on boot:
-#    echo "uinput" >> /etc/modules-load.d/uinput.conf && modprobe uinput
+# ✨ 100% UNPRIVILEGED CONTAINER FRIENDLY:
+# Unlike full GPU streaming stacks (Sunshine/Moonlight/Wolf), Headless Gaming Lite
+# requires ZERO hardware passthroughs and ZERO host modifications.
 #
-# 2. Add permissions for GPU and uinput on host:
-#    chmod 666 /dev/uinput
-#    chmod 666 /dev/dri/*
+# • NO /dev/dri or GPU passthrough needed (uses pure software virtual framebuffer Xvfb)
+# • NO /dev/uinput or /dev/uhid needed (uses X11 XTest protocol)
+# • NO host kernel modules to load
+# • NO cgroup device whitelist modifications required
 #
-# Add the following lines to your container config (/etc/pve/lxc/<ID>.conf):
-
-# Allow DRI / Render nodes (major 226) & uinput (major 10, minor 223)
-lxc.cgroup2.devices.allow: c 226:* rwm
-lxc.cgroup2.devices.allow: c 10:223 rwm
-
-# Bind-mount device nodes into container
-lxc.mount.entry: /dev/dri dev/dri none bind,optional,create=dir
-lxc.mount.entry: /dev/uinput dev/uinput none bind,optional,create=file
+# Standard Proxmox default unprivileged container config example:
+#
+# arch: amd64
+# cores: 4
+# features: nesting=1
+# hostname: headless-lite
+# memory: 2048
+# net0: name=eth0,bridge=vmbr0,firewall=1,ip=dhcp,type=veth
+# ostype: debian
+# rootfs: local-lvm:subvol-104-disk-0,size=16G
+# swap: 512
+# unprivileged: 1
+#
+# That's it! Just boot the container and run:
+#   curl -sSL https://raw.githubusercontent.com/maksa-git/headless-gaming-lite/main/install.sh | bash
+# Then open http://<CONTAINER_IP>:8080 in your browser.

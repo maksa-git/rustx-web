@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -e
 
-# Run the local installer directly from repository
-bash "$(dirname "$0")/lite/install.sh"
+# Shortcut to the master installer
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+bash "${SCRIPT_DIR}/install.sh" "$@"
