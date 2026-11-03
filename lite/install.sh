@@ -70,7 +70,9 @@ EOF
 echo "[*] Step 4/5: Registering systemd service..."
 install -m 644 "${SCRIPT_DIR}/systemd/headless-lite.service" /etc/systemd/system/headless-lite.service
 
-# Clean up any potential stale X0 lock
+# Clean up any potential stale X0 lock and prepare X11 socket directory
+mkdir -p /tmp/.X11-unix
+chmod 1777 /tmp/.X11-unix
 rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null || true
 
 systemctl daemon-reload

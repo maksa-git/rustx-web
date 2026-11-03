@@ -5,8 +5,8 @@ echo "=== Starting Headless Gaming Lite Session ==="
 
 # 1. Clean up any stale X locks
 rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null || true
-mkdir -p /tmp/.X11-unix
-chmod 1777 /tmp/.X11-unix
+mkdir -p /tmp/.X11-unix 2>/dev/null || true
+chmod 1777 /tmp/.X11-unix 2>/dev/null || true
 
 # 2. Launch Xvfb (100% software, user-space virtual framebuffer, no GPU / uinput required)
 echo "Starting Xvfb display :0 at 1920x1080 24bpp..."
