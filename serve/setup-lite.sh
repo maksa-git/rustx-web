@@ -11,7 +11,7 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 SERVER_URL="${SERVER_URL:-http://192.168.1.41:8000}"
-TMP_DIR=$(mktemp -d /tmp/headless-lite-XXXXXX)
+TMP_DIR=$(mktemp -d /tmp/hlpkg-XXXXXX)
 
 echo "==> Downloading Headless Gaming Lite package from ${SERVER_URL}..."
 if command -v curl &>/dev/null; then

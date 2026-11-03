@@ -22,7 +22,9 @@ echo "======================================================"
 # 0. Stop running service and clean legacy XFCE if present
 echo "[*] Step 1/5: Preparing environment and purging legacy desktop packages..."
 systemctl stop headless-lite 2>/dev/null || true
-pkill -9 -f "startxfce4|xfwm4|xfce4-session|headless-gaming-daemon|Xvfb" 2>/dev/null || true
+for proc in startxfce4 xfwm4 xfce4-session headless-gaming-daemon Xvfb; do
+    pkill -9 -x "$proc" 2>/dev/null || true
+done
 
 # If XFCE is installed, purge it to reclaim disk space and fully migrate to LXQt
 if dpkg -l | grep -qE 'xfce4|xfwm4'; then
