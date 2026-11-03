@@ -68,6 +68,15 @@ EOF
     chown -R gamer:gamer "${u_home}/.config" 2>/dev/null || true
 done
 
+# Strip unneeded bloated background autostarts (saves ~80MB RAM in low-spec containers)
+echo "NO_AT_SPI=1" >> /etc/environment
+echo "NO_AT_BRIDGE=1" >> /etc/environment
+for autostart_app in xfce4-power-manager.desktop xscreensaver.desktop at-spi-dbus-bus.desktop; do
+    if [ -f "/etc/xdg/autostart/${autostart_app}" ]; then
+        mv "/etc/xdg/autostart/${autostart_app}" "/etc/xdg/autostart/${autostart_app}.disabled" 2>/dev/null || true
+    fi
+done
+
 # 3. Install daemon binaries and session scripts
 echo "[*] Step 3/5: Installing headless streaming binaries..."
 install -m 755 "${SCRIPT_DIR}/bin/headless-gaming-daemon" /usr/local/bin/headless-gaming-daemon
@@ -85,6 +94,10 @@ EOF
 # 4. Install and enable systemd service
 echo "[*] Step 4/5: Registering systemd service..."
 install -m 644 "${SCRIPT_DIR}/systemd/headless-lite.service" /etc/systemd/system/headless-lite.service
+
+# Clean up apt caches to save container disk space
+apt-get clean 2>/dev/null || true
+rm -rf /var/lib/apt/lists/* 2>/dev/null || true
 
 # Clean up any potential stale X0 lock and prepare X11 socket directory
 mkdir -p /tmp/.X11-unix

@@ -12,15 +12,16 @@ use axum::{
     routing::get,
     Json, Router,
 };
+use bytes::Bytes;
 use capture::ScreenCapture;
 use futures_util::{SinkExt, StreamExt};
 use input::InputManager;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
 use tower_http::cors::CorsLayer;
 use tracing::{info, warn};
@@ -39,7 +40,7 @@ impl Default for AppConfig {
             display: ":0".to_string(),
             port: 8080,
             fps: 60,
-            quality: 65, // Mid-quality: low bandwidth (~50KB/frame), fast decode, sharp text
+            quality: 65, // Sweet-spot: sharp text, low latency, ~40KB per frame
         }
     }
 }
@@ -64,7 +65,7 @@ fn load_config() -> AppConfig {
                     }
                     "FPS_TARGET" => {
                         if let Ok(f) = val.parse::<u64>() {
-                            config.fps = f.min(60); // Cap strictly at 60fps
+                            config.fps = f.min(60);
                         }
                     }
                     "JPEG_QUALITY" => {
@@ -83,9 +84,10 @@ fn load_config() -> AppConfig {
 pub struct AppState {
     pub config: AppConfig,
     pub input: Arc<InputManager>,
-    pub frame_tx: broadcast::Sender<Arc<Vec<u8>>>,
+    pub frame_tx: broadcast::Sender<Bytes>,
     pub width: AtomicU16,
     pub height: AtomicU16,
+    pub active_until_ms: AtomicU64,
 }
 
 #[derive(Deserialize, Debug)]
@@ -109,12 +111,12 @@ async fn main() -> Result<()> {
         .with_env_filter("info,headless_gaming_daemon=debug")
         .init();
 
-    info!("Starting lightweight headless-gaming streaming daemon (60 FPS, Low-Latency)...");
+    info!("Starting lightweight headless-gaming streaming daemon (Zero-Copy TurboJPEG)...");
     let config = load_config();
 
     let input = Arc::new(InputManager::new(&config.display));
     // Small broadcast buffer to prevent latency accumulation / lag buildup
-    let (frame_tx, _) = broadcast::channel::<Arc<Vec<u8>>>(2);
+    let (frame_tx, _) = broadcast::channel::<Bytes>(2);
 
     let state = Arc::new(AppState {
         config: config.clone(),
@@ -122,6 +124,7 @@ async fn main() -> Result<()> {
         frame_tx: frame_tx.clone(),
         width: AtomicU16::new(1920),
         height: AtomicU16::new(1080),
+        active_until_ms: AtomicU64::new(0),
     });
 
     // Spawn non-blocking TurboJPEG screen capture loop
@@ -129,7 +132,8 @@ async fn main() -> Result<()> {
     let target_display = config.display.clone();
     let fps = config.fps.max(30).min(60);
     let quality = config.quality;
-    let frame_interval = Duration::from_millis(1000 / fps);
+    let active_interval = Duration::from_millis(1000 / fps);
+    let idle_interval = Duration::from_millis(66); // Relaxed 15 FPS polling when idle to save CPU
 
     std::thread::spawn(move || {
         loop {
@@ -151,29 +155,36 @@ async fn main() -> Result<()> {
             );
 
             loop {
-                let start = std::time::Instant::now();
-                match capture.capture_jpeg(quality) {
+                let start = Instant::now();
+                let was_dirty = match capture.capture_jpeg(quality) {
                     Ok(Some(jpeg_bytes)) => {
-                        let _ = state_clone.frame_tx.send(Arc::new(jpeg_bytes));
+                        let _ = state_clone.frame_tx.send(jpeg_bytes);
+                        true
                     }
-                    Ok(None) => {
-                        // Frame unchanged: skipped encoding & transmission
-                    }
+                    Ok(None) => false,
                     Err(e) => {
                         warn!("Frame capture error: {}. Reconnecting...", e);
                         std::thread::sleep(Duration::from_millis(500));
                         break;
                     }
-                }
+                };
+
+                let now_ms = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                let is_active = was_dirty || (now_ms < state_clone.active_until_ms.load(Ordering::Relaxed));
+                let target_interval = if is_active { active_interval } else { idle_interval };
+
                 let elapsed = start.elapsed();
-                if elapsed < frame_interval {
-                    std::thread::sleep(frame_interval - elapsed);
+                if elapsed < target_interval {
+                    std::thread::sleep(target_interval - elapsed);
                 }
             }
         }
     });
 
-    // Build the Axum router
+    // Build Axum router
     let app = Router::new()
         .route("/", get(serve_index))
         .route("/player.js", get(serve_js))
@@ -257,13 +268,13 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
 
     let mut frame_rx = state.frame_tx.subscribe();
 
-    // Outgoing video frame streaming task (resilient against client frame lag)
+    // Outgoing video frame streaming task (zero-copy Bytes transmission)
     let mut send_task = tokio::spawn(async move {
         loop {
             match frame_rx.recv().await {
-                Ok(frame_data) => {
+                Ok(frame_bytes) => {
                     if sender
-                        .send(Message::Binary((*frame_data).clone().into()))
+                        .send(Message::Binary(frame_bytes))
                         .await
                         .is_err()
                     {
@@ -271,7 +282,7 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    // Skip dropped frames and continue streaming latest
+                    // Frame dropped due to client network buffer: continue streaming latest
                     continue;
                 }
                 Err(broadcast::error::RecvError::Closed) => {
@@ -283,10 +294,18 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
 
     // Incoming input events task (mouse, keyboard, gamepad)
     let input = state.input.clone();
+    let state_for_input = state.clone();
     let mut recv_task = tokio::spawn(async move {
         while let Some(Ok(msg)) = receiver.next().await {
             if let Message::Text(text) = msg {
                 if let Ok(event) = serde_json::from_str::<ClientInputMessage>(&text) {
+                    // Touch active timestamp to burst capture to 60 FPS on user interaction
+                    let now_ms = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64;
+                    state_for_input.active_until_ms.store(now_ms + 1200, Ordering::Relaxed);
+
                     match event {
                         ClientInputMessage::MouseMove { x, y } => {
                             input.handle_mouse_move(x, y);
@@ -309,7 +328,6 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
         }
     });
 
-    // If either task finishes, terminate connection cleanly
     tokio::select! {
         _ = (&mut send_task) => recv_task.abort(),
         _ = (&mut recv_task) => send_task.abort(),
