@@ -99,6 +99,8 @@ enum ClientInputMessage {
     Key { keycode: u8, down: bool },
     #[serde(rename = "gamepad")]
     Gamepad { axes: Vec<f32>, buttons: Vec<bool> },
+    #[serde(rename = "paste")]
+    Paste { text: String },
 }
 
 #[tokio::main]
@@ -282,6 +284,9 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
                         }
                         ClientInputMessage::Gamepad { axes, buttons } => {
                             input.handle_gamepad(&axes, &buttons);
+                        }
+                        ClientInputMessage::Paste { text } => {
+                            input.handle_paste(&text);
                         }
                     }
                 }

@@ -315,4 +315,15 @@ impl InputManager {
         let mut pad = self.gamepad.lock().unwrap();
         pad.update_gamepad(axes, buttons);
     }
+
+    pub fn handle_paste(&self, text: &str) {
+        let display = self.display_num.clone();
+        let text = text.to_string();
+        std::thread::spawn(move || {
+            let _ = std::process::Command::new("xdotool")
+                .env("DISPLAY", &display)
+                .args(["type", "--clearmodifiers", "--delay", "5", "--", &text])
+                .status();
+        });
+    }
 }

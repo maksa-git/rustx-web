@@ -3,25 +3,50 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>headless-gaming</title>
+    <title>headless-gaming-lite</title>
     <link rel="stylesheet" href="/style.css">
 </head>
 <body>
     <div id="app">
-        <!-- Minimal Auto-Hiding Top Bar -->
-        <div id="bar">
-            <span class="dot"></span>
-            <span id="fps-badge">60 FPS</span>
-            <span class="sep">•</span>
-            <span id="res-badge">1920x1080</span>
-            <span class="sep">•</span>
-            <span id="mode-text">Desktop Mode</span>
-            <span class="sep">•</span>
-            <a href="https://192.168.1.51:47990" target="_blank" class="sunshine-link">☀️ Sunshine Setup</a>
+        <!-- Floating Control Pill -->
+        <header id="control-bar">
+            <div class="bar-left">
+                <span id="status-dot" class="dot live"></span>
+                <span id="title">headless-gaming-lite</span>
+                <span class="sep">|</span>
+                <span id="fps-badge" class="badge">60 FPS</span>
+                <span id="res-badge" class="badge">1920x1080</span>
+            </div>
+            <div class="bar-right">
+                <button id="btn-paste" title="Paste text/commands to remote desktop">📋 Paste</button>
+                <button id="btn-mode" title="Toggle Desktop / FPS Game Mouse Mode">🖱️ Desktop</button>
+                <button id="btn-fullscreen" title="Toggle Fullscreen">⛶</button>
+            </div>
+        </header>
+
+        <!-- Viewport Container with Crisp Aspect Ratio Scaling -->
+        <div id="viewport">
+            <canvas id="screen-canvas" tabindex="0"></canvas>
+            <div id="cursor"></div>
         </div>
 
-        <!-- Pure Clean Viewport -->
-        <canvas id="screen-canvas"></canvas>
+        <!-- Paste Modal -->
+        <div id="paste-modal" class="modal hidden">
+            <div class="modal-box">
+                <h3>Paste Text into Desktop</h3>
+                <textarea id="paste-input" placeholder="Paste your text, URL, commands, or 2FA codes here..."></textarea>
+                <div class="modal-actions">
+                    <button id="btn-paste-send" class="btn-primary">Send to Desktop</button>
+                    <button id="btn-paste-cancel">Cancel</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Connection Overlay -->
+        <div id="overlay" class="overlay hidden">
+            <div class="spinner"></div>
+            <p id="overlay-msg">Connecting to Desktop...</p>
+        </div>
     </div>
 
     <script src="/player.js"></script>
