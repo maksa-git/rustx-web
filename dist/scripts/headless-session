@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -e
+
+echo "[headless-gaming] Initializing Gamescope Root Headless Display..."
+
+GAMESCOPE_BIN="/usr/games/gamescope"
+if [ ! -x "$GAMESCOPE_BIN" ]; then
+    GAMESCOPE_BIN=$(which gamescope 2>/dev/null || echo "/usr/games/gamescope")
+fi
+
+# Clean up stale locks
+rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null || true
+
+# Check for AMD/Intel GPU vendor PCI IDs
+AMD_DEVICE=$(lspci -nn 2>/dev/null | grep -iE 'vga|3d|display' | grep -i 'amd' | grep -oE '1002:[0-9a-fA-F]{4}' | head -n 1 || true)
+INTEL_DEVICE=$(lspci -nn 2>/dev/null | grep -iE 'vga|3d|display' | grep -i 'intel' | grep -oE '8086:[0-9a-fA-F]{4}' | head -n 1 || true)
+
+DEVICE_ARG=""
+if [ -n "$AMD_DEVICE" ]; then
+    echo "[headless-gaming] Detected AMD GPU ($AMD_DEVICE). Prioritizing in Gamescope..."
+    DEVICE_ARG="--prefer-vk-device $AMD_DEVICE"
+elif [ -n "$INTEL_DEVICE" ]; then
+    echo "[headless-gaming] Detected Intel GPU ($INTEL_DEVICE). Prioritizing in Gamescope..."
+    DEVICE_ARG="--prefer-vk-device $INTEL_DEVICE"
+fi
+
+# Start PipeWire & Pulse emulation if not already running for this user
+if ! pgrep -u "$USER" pipewire >/dev/null 2>&1; then
+    echo "[headless-gaming] Starting PipeWire audio..."
+    pipewire >/dev/null 2>&1 &
+    sleep 0.3
+    pipewire-pulse >/dev/null 2>&1 &
+    wireplumber >/dev/null 2>&1 &
+fi
+
+# Export runtime environment
+export DISPLAY="${DISPLAY:-:0}"
+export WAYLAND_DISPLAY="gamescope-0"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+
+echo "[headless-gaming] Starting Gamescope (1080p@60Hz) with XFCE4 desktop session..."
+exec "$GAMESCOPE_BIN" \
+    --backend headless \
+    -W 1920 -H 1080 \
+    -w 1920 -h 1080 \
+    -r 60 \
+    --expose-wayland \
+    $DEVICE_ARG \
+    -- /bin/bash -c "xhost +local: 2>/dev/null || true; exec dbus-launch --exit-with-session startxfce4"

@@ -1,0 +1,23 @@
+[Unit]
+Description=Headless Gamescope Virtual Display + XFCE4 Session
+After=network.target systemd-user-sessions.service
+Wants=network.target
+
+[Service]
+Type=simple
+User=gamer
+Group=gamer
+PAMName=login
+Environment=HOME=/home/gamer
+Environment=USER=gamer
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=PULSE_SERVER=unix:/run/user/1000/pulse/native
+Environment=LIBVA_DRIVER_NAME=radeonsi
+Environment=DRI_PRIME=1
+WorkingDirectory=/home/gamer
+ExecStart=/usr/local/bin/headless-session
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
