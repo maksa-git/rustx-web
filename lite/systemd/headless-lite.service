@@ -10,6 +10,7 @@ WorkingDirectory=/home/gamer
 Environment=HOME=/home/gamer
 Environment=USER=gamer
 Environment=LOGNAME=gamer
+Nice=-5
 ExecStartPre=+/bin/sh -c 'mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix && rm -f /tmp/.X0-lock /tmp/.X11-unix/X0'
 ExecStart=/usr/local/bin/headless-lite-session
 Restart=always

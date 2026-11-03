@@ -1,14 +1,14 @@
 use anyhow::{anyhow, Result};
 use std::os::raw::{c_int, c_uchar, c_ulong, c_void};
-use std::ptr;
 
-pub const TJPF_RGB: c_int = 0;
 pub const TJPF_BGRX: c_int = 3;
-pub const TJSAMP_420: c_int = 2; // 4:2:0 subsampling (efficient & low bandwidth)
-pub const TJFLAG_FASTDCT: c_int = 2048; // Fast integer DCT (compatible with all CPUs, no AVX2 requirement)
+pub const TJSAMP_420: c_int = 2; // 4:2:0 subsampling (sweet spot for bandwidth & performance)
+pub const TJFLAG_FASTDCT: c_int = 2048; // Fast integer DCT (compatible with all CPUs)
+pub const TJFLAG_NOREALLOC: c_int = 1024; // Zero-allocation in-place compression
 
 extern "C" {
     fn tjInitCompress() -> *mut c_void;
+    fn tjBufSize(width: c_int, height: c_int, jpegSubsamp: c_int) -> c_ulong;
     fn tjCompress2(
         handle: *mut c_void,
         src_buf: *const c_uchar,
@@ -22,12 +22,12 @@ extern "C" {
         jpeg_qual: c_int,
         flags: c_int,
     ) -> c_int;
-    fn tjFree(buffer: *mut c_uchar);
     fn tjDestroy(handle: *mut c_void) -> c_int;
 }
 
 pub struct TurboJpegCompressor {
     handle: *mut c_void,
+    buffer: Vec<u8>,
 }
 
 unsafe impl Send for TurboJpegCompressor {}
@@ -38,69 +38,48 @@ impl TurboJpegCompressor {
         if handle.is_null() {
             return Err(anyhow!("Failed to initialize TurboJPEG compressor"));
         }
-        Ok(Self { handle })
+        // Pre-allocate buffer for up to 1080p to eliminate per-frame heap allocations
+        let max_size = unsafe { tjBufSize(1920, 1080, TJSAMP_420) } as usize;
+        let buffer = vec![0u8; max_size.max(1024 * 1024)];
+        Ok(Self { handle, buffer })
     }
 
     pub fn compress_bgrx(
-        &self,
+        &mut self,
         src: &[u8],
         width: u16,
         height: u16,
         quality: u8,
     ) -> Result<Vec<u8>> {
-        self.compress_raw(src, width, height, TJPF_BGRX, 0, quality)
-    }
+        let needed_size = unsafe { tjBufSize(width as c_int, height as c_int, TJSAMP_420) } as usize;
+        if self.buffer.len() < needed_size {
+            self.buffer.resize(needed_size, 0);
+        }
 
-    pub fn compress_rgb(
-        &self,
-        src: &[u8],
-        width: u16,
-        height: u16,
-        quality: u8,
-    ) -> Result<Vec<u8>> {
-        self.compress_raw(src, width, height, TJPF_RGB, 0, quality)
-    }
-
-    fn compress_raw(
-        &self,
-        src: &[u8],
-        width: u16,
-        height: u16,
-        pixel_format: c_int,
-        pitch: c_int,
-        quality: u8,
-    ) -> Result<Vec<u8>> {
-        let mut jpeg_buf: *mut c_uchar = ptr::null_mut();
-        let mut jpeg_size: c_ulong = 0;
+        let mut jpeg_buf: *mut c_uchar = self.buffer.as_mut_ptr();
+        let mut jpeg_size: c_ulong = self.buffer.len() as c_ulong;
 
         let ret = unsafe {
             tjCompress2(
                 self.handle,
                 src.as_ptr(),
                 width as c_int,
-                pitch,
+                0,
                 height as c_int,
-                pixel_format,
+                TJPF_BGRX,
                 &mut jpeg_buf,
                 &mut jpeg_size,
                 TJSAMP_420,
                 quality as c_int,
-                TJFLAG_FASTDCT,
+                TJFLAG_FASTDCT | TJFLAG_NOREALLOC,
             )
         };
 
-        if ret != 0 || jpeg_buf.is_null() {
-            return Err(anyhow!("TurboJPEG compression failed"));
+        if ret != 0 {
+            return Err(anyhow!("TurboJPEG compression failed (code {})", ret));
         }
 
-        let slice = unsafe { std::slice::from_raw_parts(jpeg_buf, jpeg_size as usize) };
-        let result = slice.to_vec();
-
-        unsafe {
-            tjFree(jpeg_buf);
-        }
-
-        Ok(result)
+        Ok(self.buffer[..jpeg_size as usize].to_vec())
     }
 }
 
