@@ -52,7 +52,6 @@ apt-get install -y --no-install-recommends \
     libvulkan1:i386 \
     vulkan-tools \
     mesa-utils \
-    gamescope \
     libva2 \
     libva-drm2 \
     vainfo \
