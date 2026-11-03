@@ -1,109 +1,135 @@
-# ⚡ headless-gaming
+# 🚀 Headless Gaming Lite
 
-A lightweight, zero-bloat, scriptable headless gaming environment designed specifically for **Proxmox VE LXC containers** and **AMD / Intel GPUs**.
+> **Ultra-Low Latency, Browser-Only Headless Linux Desktop for Unprivileged LXC & Containers**  
+> *Zero GPU Passthrough • Zero `/dev/uinput` • Zero Sunshine/Moonlight • 100% Unprivileged Container Friendly*
 
-Combines a **featherweight, zero-GPU web viewer** for management and 2FA with a **pre-configured, persistent Sunshine Moonlight server** for ultra-low latency, full-GPU gaming.
-
----
-
-## 🌟 Key Features
-
-* **Dual-Tier Stream Architecture**:
-  * **Web Desktop (`:8080`)**: Zero GPU overhead, pure CPU fast integer SIMD streaming. Perfect for first-time Steam setup, 2FA logins, game installs, and desktop management.
-  * **Sunshine Moonlight (`:47990`)**: Fully hardware-accelerated (VA-API / VCE) low-latency stream with gamepad rumble, HDR, and 60–120+ FPS.
-* **Rock-Solid Mouse Capture (XFCE4 over X11)**: Solves Sway/Wayland pointer drift and camera spinning bugs for all Proton, Wine, and native titles.
-* **Persistent Services**: Supervised independently by systemd (`headless-xorg`, `headless-xfce`, `headless-gaming`, `sunshine`).
-* **Hardware Virtual Gamepad**: Emulates a Microsoft Xbox 360 controller via Linux `/dev/uinput`, recognized natively by Steam and all games.
-* **PipeWire Audio Subsystem**: High-fidelity, low-latency audio capture with modern virtual audio sinks.
-* **1-Click Scriptable Install**: Minimal Debian base with under 1 MB package bundle.
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Stream: 60 FPS TurboJPEG](https://img.shields.io/badge/Stream-60%20FPS%20TurboJPEG-success.svg)](#)
+[![No Passthrough](https://img.shields.io/badge/Passthrough-None%20Required-brightgreen.svg)](#)
 
 ---
 
-## 🚀 Quick Start (Inside Fresh Container)
+## 🌟 Overview
+
+**Headless Gaming Lite** gives you a responsive, full-featured Linux desktop accessible directly in any web browser without needing Moonlight, Sunshine, or GPU passthrough.
+
+It runs in standard, unprivileged Debian 12 / 13 containers (LXC, Docker, Proxmox VE) with **factory-default container profiles**—no custom kernel modules, no `/dev/dri` passthrough, and no `/dev/uinput` permissions required.
+
+---
+
+## ✨ Key Capabilities
+
+* 🌐 **100% In-Browser Access**: Open `http://<CONTAINER_IP>:8080` in Chrome, Safari, Firefox, Edge, iPad, or Android. No client apps, plugins, or Moonlight pairing needed.
+* ⚡ **High-Speed Rust Streaming Daemon**:
+  * Direct X11 Shared Memory (`XShm`) screen grabbing.
+  * SIMD-accelerated **TurboJPEG** compression for locked 60 FPS streaming with minimal CPU overhead.
+  * Direct `XTest` input injection with zero input lag and automatic modifier key unsticking.
+* 🛡️ **True Unprivileged Container Support**:
+  * Runs in standard Proxmox unprivileged LXC (`unprivileged: 1`).
+  * Requires zero hardware passthroughs and zero cgroup device whitelists.
+* 📋 **Modern Web Client**:
+  * Full keyboard and mouse capture with Pointer Lock API.
+  * Dedicated top-right collapsible toolbar.
+  * Clipboard modal for bidirectional text copy/pasting.
+  * F11 fullscreen toggle.
+
+---
+
+## 🎨 Choose Your Desktop Flavor
+
+| Flavor | Directory | Base Memory | Description |
+|---|---|---|---|
+| **XFCE4** *(Default)* | `lite-xfce/` | ~120 MB | Full classic desktop with panel, file manager, terminal, and low-RAM tuning. |
+| **IceWM** | `lite-icewm/` | ~35 MB | Featherweight Nordic-Dark theme, Inter typography, and Rofi spotlight launcher (`Super+Space`). |
+| **LXQt** | `lite-lxqt/` | ~85 MB | Modern Qt desktop paired with Openbox window manager and Papirus icons. |
+| **KDE Plasma** | `lite-kde/` | ~250 MB | Minimal KDE Plasma 6 + KWin with compositing disabled for pure CPU rendering. |
+
+---
+
+## 🚀 1-Minute Quick Start
+
+### Option A: Clone & Run Master Installer
 
 ```bash
-git clone https://github.com/your-username/headless-gaming.git /opt/headless-gaming
-cd /opt/headless-gaming
+git clone https://github.com/maksa-git/headless-gaming-lite.git /opt/headless-gaming-lite
+cd /opt/headless-gaming-lite
 sudo ./install.sh
 ```
 
-Or deploy from local network:
+You can also pass your preferred flavor directly:
 ```bash
-curl -fsSL http://<HOST_IP>:8000/setup.sh | bash
+sudo ./install.sh xfce       # XFCE4 Edition
+sudo ./install.sh icewm      # Ultra-light IceWM Edition
+sudo ./install.sh lxqt       # LXQt + Openbox Edition
+sudo ./install.sh kde        # Minimal KDE Plasma 6 Edition
+```
+
+### Option B: Standalone Edition Install
+
+Each edition can be installed directly from its respective directory:
+```bash
+cd lite-xfce && sudo ./install.sh
+# OR
+cd lite-icewm && sudo ./install.sh
 ```
 
 ---
 
-## 🖥️ Proxmox Host Configuration (LXC Passthrough)
+## 🌐 Connecting to Your Desktop
 
-Add the following to `/etc/pve/lxc/<CONTAINER_ID>.conf` on your Proxmox host:
-
-```conf
-# Allow GPU & uinput devices
-lxc.cgroup2.devices.allow: c 226:* rwm
-lxc.cgroup2.devices.allow: c 10:223 rwm
-
-# Bind-mount device nodes
-lxc.mount.entry: /dev/dri dev/dri none bind,optional,create=dir
-lxc.mount.entry: /dev/uinput dev/uinput none bind,optional,create=file
+Once installed, navigate in any browser to:
+```
+http://<CONTAINER_IP>:8080
 ```
 
-Ensure permissions on the host:
-```bash
-chmod 666 /dev/uinput
-chmod 666 /dev/dri/*
-```
+* **Default User**: `gamer` (password: `gamer`, passwordless `sudo` enabled)
+* **Default Display**: `:0` (1920x1080 @ 60 Hz)
+* **Fullscreen**: Press `F11` or click the Fullscreen icon in the top toolbar.
+* **Clipboard**: Click the Clipboard icon in the top toolbar to paste text into your headless session.
 
 ---
 
-## 🎮 Ports & Endpoints
+## ⚙️ Service Management
 
-| Port | Service | Purpose |
-| :--- | :--- | :--- |
-| **`8080`** | Web Desktop | Browser-based desktop for Steam login, 2FA, settings |
-| **`47990`** | Sunshine Web UI | Pairing Moonlight clients, encoder settings |
-| **`47984-48010`** | Sunshine Streaming | Moonlight video, audio, and gamepad traffic |
-
----
-
-## ⚙️ Service Control
-
-All components run as systemd services under user `gamer`:
+The stream runs under systemd as `headless-lite`:
 
 ```bash
-# Check statuses
-systemctl status headless-xorg headless-xfce headless-gaming sunshine
+# Check status
+systemctl status headless-lite
+
+# View live streaming logs
+journalctl -u headless-lite -f
 
 # Restart session
-systemctl restart headless-xorg headless-xfce sunshine
+systemctl restart headless-lite
+```
+
+Configuration file: `/etc/headless-gaming/headless.conf`
+```conf
+DISPLAY_NUM=":0"
+HTTP_PORT=8080
+FPS_TARGET=60
+JPEG_QUALITY=75
 ```
 
 ---
 
-## 📂 Project Architecture
+## 📦 Proxmox VE LXC Notes
 
+No special configurations needed! A completely standard unprivileged container template works out-of-the-box:
+
+```conf
+# /etc/pve/lxc/<ID>.conf
+arch: amd64
+cores: 4
+features: nesting=1
+memory: 2048
+ostype: debian
+unprivileged: 1
 ```
-headless-gaming/
-├── install.sh                  # One-click Debian LXC installer
-├── pve-lxc-config.example      # Snippet for Proxmox host /etc/pve/lxc/<id>.conf
-├── config/
-│   ├── headless.conf           # Resolution, Refresh rate, User, Port
-│   ├── xorg.conf               # Headless GPU-accelerated X11 dummy setup
-│   └── sunshine.conf           # Pre-configured Sunshine VA-API settings
-├── systemd/
-│   ├── headless-xorg.service   # Xorg dummy display server
-│   ├── headless-xfce.service   # Minimal XFCE4 desktop session
-│   ├── headless-gaming.service # Web desktop streaming daemon
-│   └── sunshine.service        # Persistent Sunshine Moonlight host
-├── daemon/                     # Rust web streaming daemon (<2MB binary)
-│   ├── Cargo.toml
-│   └── src/
-│       ├── main.rs             # Axum HTTP & WebSocket orchestrator
-│       ├── capture.rs          # X11 framebuffer grabber
-│       ├── turbo.rs            # SIMD Fast-DCT TurboJPEG compressor
-│       └── input.rs            # /dev/uinput virtual Xbox 360 controller
-└── web-client/                 # Zero-slop minimal HTML5 player
-    ├── index.html
-    ├── style.css
-    └── player.js
-```
+
+---
+
+## 📄 License
+
+MIT License. Designed and maintained for lightweight headless cloud and homelab workstations.
