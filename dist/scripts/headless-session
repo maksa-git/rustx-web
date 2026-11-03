@@ -24,22 +24,28 @@ elif [ -n "$INTEL_DEVICE" ]; then
     DEVICE_ARG="--prefer-vk-device $INTEL_DEVICE"
 fi
 
-# Start PipeWire & Pulse emulation if not already running for this user
-if ! pgrep -u "$USER" pipewire >/dev/null 2>&1; then
-    echo "[headless-gaming] Starting PipeWire audio..."
-    pipewire >/dev/null 2>&1 &
-    sleep 0.3
-    pipewire-pulse >/dev/null 2>&1 &
-    wireplumber >/dev/null 2>&1 &
-fi
-
 # Ensure runtime directory exists
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null || true
+chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
+
+# Start PipeWire & Pulse emulation if not already running for this user
+if ! pgrep -u "$USER" pipewire >/dev/null 2>&1; then
+    echo "[headless-gaming] Starting PipeWire audio..."
+    pipewire &
+    sleep 0.5
+    pipewire-pulse &
+    wireplumber &
+    for i in $(seq 1 20); do
+        if [ -S "$XDG_RUNTIME_DIR/pipewire-0" ]; then
+            break
+        fi
+        sleep 0.1
+    done
+fi
 
 # CRITICAL: Do NOT pass DISPLAY or WAYLAND_DISPLAY into Gamescope!
-# Otherwise Gamescope assumes it is a nested client inside an existing compositor
-# and fails with "Failed to connect to wayland socket: gamescope-0".
+# Gamescope must be the root standalone compositor.
 unset DISPLAY
 unset WAYLAND_DISPLAY
 
@@ -52,4 +58,4 @@ exec "$GAMESCOPE_BIN" \
     -r 60 \
     --expose-wayland \
     $DEVICE_ARG \
-    -- /bin/bash -c "xhost +local: 2>/dev/null || true; exec dbus-launch --exit-with-session startxfce4"
+    -- /bin/bash -c "unset WAYLAND_DISPLAY; export DISPLAY=:0; export GDK_BACKEND=x11; export QT_QPA_PLATFORM=xcb; xhost +local: 2>/dev/null || true; exec dbus-launch --exit-with-session startxfce4"
