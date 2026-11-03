@@ -48,6 +48,8 @@ apt-get install -y --no-install-recommends \
     libvulkan1 \
     libvulkan1:i386 \
     vulkan-tools \
+    mesa-utils \
+    gamescope \
     libva2 \
     libva-drm2 \
     vainfo \
@@ -57,6 +59,9 @@ apt-get install -y --no-install-recommends \
     curl \
     wget \
     sudo
+
+# Ensure gamescope is in global PATH (Debian installs it to /usr/games)
+ln -sf /usr/games/gamescope /usr/local/bin/gamescope 2>/dev/null || true
 
 # 4. Install Minimal KDE Plasma 6 Desktop Environment, Firefox & Xvfb
 echo -e "${GREEN}[4/7] Installing KDE Plasma 6, KWin, Dolphin, Konsole & Firefox ESR...${NC}"
