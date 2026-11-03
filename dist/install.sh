@@ -56,6 +56,7 @@ apt-get install -y --no-install-recommends \
     libva-drm2 \
     vainfo \
     libturbojpeg0 \
+    ffmpeg \
     udev \
     curl \
     wget \
