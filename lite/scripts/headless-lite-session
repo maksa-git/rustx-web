@@ -19,8 +19,9 @@ fi
 export NO_AT_SPI=1
 export NO_AT_BRIDGE=1
 
-# 4. Pre-configure LXQt and Openbox configs
-mkdir -p "${HOME}/.config/lxqt" "${HOME}/.config/openbox" "${HOME}/Desktop" 2>/dev/null || true
+# 4. Pre-configure LXQt, PCManFM-Qt, and Openbox configs with Papirus icons
+mkdir -p "${HOME}/.config/lxqt" "${HOME}/.config/pcmanfm-qt/lxqt" "${HOME}/.config/openbox" "${HOME}/Desktop" 2>/dev/null || true
+
 cat << 'EOF' > "${HOME}/.config/lxqt/session.conf"
 [General]
 window_manager=openbox
@@ -29,6 +30,26 @@ leave_confirmation=false
 [Environment]
 GTK_CSD=0
 GTK_OVERLAY_SCROLLING=0
+EOF
+
+cat << 'EOF' > "${HOME}/.config/lxqt/lxqt.conf"
+[General]
+icon_theme=Papirus
+theme=debian
+
+[Qt]
+style=Fusion
+EOF
+
+cat << 'EOF' > "${HOME}/.config/pcmanfm-qt/lxqt/settings.conf"
+[System]
+IconThemeName=Papirus
+FallbackIconThemeName=breeze
+
+[Desktop]
+WallpaperMode=stretch
+BgColor=#1e222a
+ShowHidden=false
 EOF
 
 # 5. Launch Xvfb (Virtual Framebuffer, 100% user-space, zero GPU required)

@@ -4,7 +4,7 @@ set -e
 # ==============================================================================
 # headless-gaming-lite: One-Script Lightweight Headless Desktop Installer
 # Zero GPU Passthrough • Zero /dev/uinput • 100% Container Friendly (LXC/Docker)
-# Desktop Environment: LXQt + Openbox (Ultra-lightweight ~120MB RAM, zero bloat)
+# Desktop Environment: LXQt + Openbox + Papirus Icons (~130MB RAM, zero bloat)
 # ==============================================================================
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -16,7 +16,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo "======================================================"
 echo "  🚀 Installing Headless Gaming Lite                  "
-echo "  (Xvfb + LXQt + Openbox + TurboJPEG Streaming)       "
+echo "  (Xvfb + LXQt + Openbox + Papirus + TurboJPEG)       "
 echo "======================================================"
 
 # 0. Stop running service and clean legacy XFCE if present
@@ -33,13 +33,16 @@ if dpkg -l | grep -qE 'xfce4|xfwm4'; then
     rm -rf /etc/xdg/xfce4 /home/gamer/.config/xfce4 /root/.config/xfce4 2>/dev/null || true
 fi
 
-# 1. Update and install packages
-echo "[*] Step 2/5: Installing base dependencies & LXQt desktop..."
+# 1. Update and install packages (including Papirus and Breeze icons)
+echo "[*] Step 2/5: Installing base dependencies, LXQt & icon packs..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get install -y --no-install-recommends \
     xvfb \
     lxqt-core \
+    lxqt-theme-debian \
+    papirus-icon-theme \
+    breeze-icon-theme \
     openbox \
     obconf-qt \
     qterminal \
@@ -54,7 +57,7 @@ apt-get install -y --no-install-recommends \
     desktop-file-utils
 
 # 2. Configure dedicated 'gamer' user
-echo "[*] Step 3/5: Configuring 'gamer' user & LXQt desktop..."
+echo "[*] Step 3/5: Configuring 'gamer' user & LXQt desktop icons..."
 if ! id -u gamer &>/dev/null; then
     useradd -m -s /bin/bash gamer
     echo "gamer:gamer" | chpasswd
@@ -71,9 +74,10 @@ done
 echo "gamer ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/gamer
 chmod 0440 /etc/sudoers.d/gamer
 
-# Pre-configure LXQt and Openbox settings
+# Pre-configure LXQt, PCManFM-Qt, and Openbox settings with Papirus icons
 for u_home in /home/gamer /root; do
-    mkdir -p "${u_home}/.config/lxqt" "${u_home}/.config/openbox" "${u_home}/Desktop" 2>/dev/null || true
+    mkdir -p "${u_home}/.config/lxqt" "${u_home}/.config/pcmanfm-qt/lxqt" "${u_home}/.config/openbox" "${u_home}/Desktop" 2>/dev/null || true
+
     cat << 'EOF' > "${u_home}/.config/lxqt/session.conf"
 [General]
 window_manager=openbox
@@ -83,6 +87,27 @@ leave_confirmation=false
 GTK_CSD=0
 GTK_OVERLAY_SCROLLING=0
 EOF
+
+    cat << 'EOF' > "${u_home}/.config/lxqt/lxqt.conf"
+[General]
+icon_theme=Papirus
+theme=debian
+
+[Qt]
+style=Fusion
+EOF
+
+    cat << 'EOF' > "${u_home}/.config/pcmanfm-qt/lxqt/settings.conf"
+[System]
+IconThemeName=Papirus
+FallbackIconThemeName=breeze
+
+[Desktop]
+WallpaperMode=stretch
+BgColor=#1e222a
+ShowHidden=false
+EOF
+
     chown -R gamer:gamer "${u_home}/.config" "${u_home}/Desktop" 2>/dev/null || true
 done
 
@@ -139,7 +164,7 @@ echo "  🌐 Access your high-speed desktop in your browser:"
 echo "     👉 http://${IP}:8080"
 echo ""
 echo "  ✨ Key Features:"
-echo "     • 100% LXQt + Openbox ultra-lightweight environment"
+echo "     • 100% LXQt + Openbox + Full Papirus Icon Theme"
 echo "     • Zero GPU or /dev/uinput passthroughs required!"
 echo "     • Locked 60 FPS TurboJPEG ultra-low-latency streaming"
 echo "     • Moonlight-grade keyboard lock & hotkey capture"
