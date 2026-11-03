@@ -19,7 +19,7 @@
     let virtualY = 540;
     let isDesktopMode = true;
 
-    // WebCodecs GPU Hardware Video Decoder
+    // WebCodecs GPU Video Decoder
     let videoDecoder = null;
     let hasReceivedKeyframe = false;
 
@@ -38,44 +38,62 @@
         modeBtn.addEventListener('click', toggleMode);
     }
 
-    function initVideoDecoder() {
-        if ('VideoDecoder' in window) {
-            try {
-                videoDecoder = new VideoDecoder({
-                    output: (frame) => {
-                        ctx.drawImage(frame, 0, 0, screenWidth, screenHeight);
-                        frame.close();
+    async function initVideoDecoder() {
+        if (!('VideoDecoder' in window)) {
+            console.error('WebCodecs VideoDecoder API not supported in this browser.');
+            connBadge.textContent = 'WebCodecs Unsupported';
+            return;
+        }
 
-                        if (isPointerLocked && isDesktopMode) {
-                            drawCursor(ctx, virtualX, virtualY);
-                        }
-
-                        frameCount++;
-                        const now = performance.now();
-                        if (now - lastFpsUpdate >= 1000) {
-                            const fps = Math.round((frameCount * 1000) / (now - lastFpsUpdate));
-                            fpsBadge.textContent = `${fps} FPS (GPU)`;
-                            frameCount = 0;
-                            lastFpsUpdate = now;
-                        }
-                    },
-                    error: (e) => {
-                        console.warn('VideoDecoder error, waiting for next keyframe:', e);
-                        hasReceivedKeyframe = false;
-                    }
-                });
-
-                videoDecoder.configure({
-                    codec: 'avc1.64002a', // H.264 High Profile Level 4.2
-                    optimizeForLatency: true,
-                    hardwareAcceleration: 'prefer-hardware'
-                });
-                console.log('WebCodecs GPU Hardware VideoDecoder initialized successfully');
-            } catch (err) {
-                console.error('Failed to configure WebCodecs VideoDecoder:', err);
+        try {
+            if (videoDecoder && videoDecoder.state !== 'closed') {
+                videoDecoder.close();
             }
-        } else {
-            console.warn('WebCodecs API not supported by browser.');
+
+            videoDecoder = new VideoDecoder({
+                output: (frame) => {
+                    ctx.drawImage(frame, 0, 0, screenWidth, screenHeight);
+                    frame.close();
+
+                    if (isPointerLocked && isDesktopMode) {
+                        drawCursor(ctx, virtualX, virtualY);
+                    }
+
+                    frameCount++;
+                    const now = performance.now();
+                    if (now - lastFpsUpdate >= 1000) {
+                        const fps = Math.round((frameCount * 1000) / (now - lastFpsUpdate));
+                        fpsBadge.textContent = `${fps} FPS (GPU)`;
+                        frameCount = 0;
+                        lastFpsUpdate = now;
+                    }
+                },
+                error: (e) => {
+                    console.warn('VideoDecoder error, resyncing keyframe:', e);
+                    hasReceivedKeyframe = false;
+                }
+            });
+
+            // Use Baseline Profile Level 4.2 (Universal support across all AMD/Intel & browsers)
+            const config = {
+                codec: 'avc1.42002a',
+                optimizeForLatency: true,
+                hardwareAcceleration: 'prefer-hardware'
+            };
+
+            const support = await VideoDecoder.isConfigSupported(config);
+            if (support.supported) {
+                videoDecoder.configure(config);
+                console.log('WebCodecs configured with hardware acceleration:', config.codec);
+            } else {
+                // Fallback to high profile
+                videoDecoder.configure({
+                    codec: 'avc1.64002a',
+                    optimizeForLatency: true
+                });
+            }
+        } catch (err) {
+            console.error('Failed to initialize VideoDecoder:', err);
         }
     }
 
@@ -135,11 +153,11 @@
         ws = new WebSocket(wsUrl);
         ws.binaryType = 'arraybuffer';
 
-        ws.onopen = () => {
-            connBadge.textContent = '● GPU Stream Active';
+        ws.onopen = async () => {
+            connBadge.textContent = '● Syncing Video...';
             connBadge.className = 'badge badge-connected';
             hasReceivedKeyframe = false;
-            initVideoDecoder();
+            await initVideoDecoder();
         };
 
         ws.onclose = () => {
@@ -152,7 +170,7 @@
             console.error('WebSocket Error:', err);
         };
 
-        ws.onmessage = async (event) => {
+        ws.onmessage = (event) => {
             if (typeof event.data === 'string') {
                 try {
                     const msg = JSON.parse(event.data);
@@ -170,17 +188,18 @@
                 }
             } else if (event.data instanceof ArrayBuffer) {
                 const bytes = new Uint8Array(event.data);
-                if (bytes.length < 2) return;
+                if (bytes.length < 5) return;
 
-                const isKeyframe = bytes[0] === 1;
+                const isKeyframe = (bytes[0] === 1);
                 const naluData = bytes.subarray(1);
 
                 if (isKeyframe) {
                     hasReceivedKeyframe = true;
+                    connBadge.textContent = '● GPU Stream Active';
                 }
 
                 if (!hasReceivedKeyframe) {
-                    return; // Wait for first keyframe to guarantee pristine decoding
+                    return; // Wait for first valid keyframe
                 }
 
                 if (videoDecoder && videoDecoder.state === 'configured') {
@@ -192,6 +211,7 @@
                         });
                         videoDecoder.decode(chunk);
                     } catch (decodeErr) {
+                        console.warn('Decode chunk dropped:', decodeErr);
                         hasReceivedKeyframe = false;
                     }
                 }

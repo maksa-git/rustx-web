@@ -1,6 +1,5 @@
 use anyhow::{anyhow, Result};
 use std::io::Read;
-use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -24,18 +23,44 @@ impl H264EncoderStream {
 
         std::thread::spawn(move || {
             while running_clone.load(Ordering::Relaxed) {
-                info!("Starting H.264 encoder pipeline on display {}...", target_display);
-                match Self::run_pipeline(&target_display, width, height, fps, &frame_tx, &running_clone) {
-                    Ok(_) => {}
-                    Err(e) => {
-                        warn!("Encoder pipeline error: {}. Restarting in 2s...", e);
-                        std::thread::sleep(std::time::Duration::from_secs(2));
-                    }
+                info!("Starting H.264 stream for display {}...", target_display);
+                if let Err(e) = Self::run_pipeline(&target_display, width, height, fps, &frame_tx, &running_clone) {
+                    warn!("H.264 stream ended: {}. Restarting in 1s...", e);
+                    std::thread::sleep(std::time::Duration::from_secs(1));
                 }
             }
         });
 
         Ok(Self { running })
+    }
+
+    fn test_vaapi() -> bool {
+        let res = Command::new("ffmpeg")
+            .env("LIBVA_DRIVER_NAME", "radeonsi")
+            .arg("-hide_banner")
+            .arg("-loglevel")
+            .arg("quiet")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("nullsrc=size=64x64:rate=30")
+            .arg("-vaapi_device")
+            .arg("/dev/dri/renderD128")
+            .arg("-vf")
+            .arg("format=nv12,hwupload")
+            .arg("-c:v")
+            .arg("h264_vaapi")
+            .arg("-frames:v")
+            .arg("1")
+            .arg("-f")
+            .arg("null")
+            .arg("-")
+            .status();
+
+        match res {
+            Ok(s) => s.success(),
+            Err(_) => false,
+        }
     }
 
     fn run_pipeline(
@@ -46,13 +71,13 @@ impl H264EncoderStream {
         frame_tx: &broadcast::Sender<Arc<Vec<u8>>>,
         running: &Arc<AtomicBool>,
     ) -> Result<()> {
-        let has_vaapi = Path::new("/dev/dri/renderD128").exists()
-            && std::fs::metadata("/dev/dri/renderD128")
-                .map(|m| !m.permissions().readonly())
-                .unwrap_or(false);
-
+        let vaapi_working = Self::test_vaapi();
         let mut cmd = Command::new("ffmpeg");
-        cmd.arg("-hide_banner")
+
+        cmd.env("DISPLAY", display)
+            .env("LIBVA_DRIVER_NAME", "radeonsi") // Optimized for AMD Vega
+            .env("DRI_PRIME", "1")
+            .arg("-hide_banner")
             .arg("-loglevel")
             .arg("error")
             .arg("-f")
@@ -64,10 +89,10 @@ impl H264EncoderStream {
             .arg("-framerate")
             .arg(fps.to_string())
             .arg("-i")
-            .arg(format!("{}.0", display));
+            .arg(display); // Use standard :0
 
-        if has_vaapi {
-            info!("Enabling VA-API Hardware GPU encoding on /dev/dri/renderD128 (AMD/Intel)");
+        if vaapi_working {
+            info!("AMD Vega Hardware VA-API GPU encoding ACTIVE on /dev/dri/renderD128");
             cmd.arg("-vaapi_device")
                 .arg("/dev/dri/renderD128")
                 .arg("-vf")
@@ -75,29 +100,31 @@ impl H264EncoderStream {
                 .arg("-c:v")
                 .arg("h264_vaapi")
                 .arg("-profile:v")
-                .arg("high")
+                .arg("578") // Constrained Baseline (maximum compatibility with WebCodecs)
                 .arg("-b:v")
-                .arg("12M")
+                .arg("10M")
                 .arg("-maxrate")
-                .arg("16M")
+                .arg("14M")
                 .arg("-bufsize")
                 .arg("2M")
                 .arg("-g")
                 .arg(fps.to_string())
                 .arg("-bf")
                 .arg("0")
+                .arg("-aud")
+                .arg("1") // Emit Access Unit Delimiters
                 .arg("-flags")
-                .arg("+low_delay")
-                .arg("-tune")
-                .arg("zerolatency");
+                .arg("+low_delay");
         } else {
-            info!("VA-API node not accessible. Using CPU ultrafast H.264 encoding");
+            warn!("VA-API node not accessible (check LXC /dev/dri permissions). Using CPU ultrafast H.264 encoding");
             cmd.arg("-c:v")
                 .arg("libx264")
                 .arg("-preset")
                 .arg("ultrafast")
                 .arg("-tune")
                 .arg("zerolatency")
+                .arg("-profile:v")
+                .arg("baseline")
                 .arg("-b:v")
                 .arg("8M")
                 .arg("-maxrate")
@@ -107,7 +134,9 @@ impl H264EncoderStream {
                 .arg("-g")
                 .arg(fps.to_string())
                 .arg("-bf")
-                .arg("0");
+                .arg("0")
+                .arg("-aud")
+                .arg("1");
         }
 
         cmd.arg("-f").arg("h264").arg("pipe:1");
@@ -119,8 +148,8 @@ impl H264EncoderStream {
             .take()
             .ok_or_else(|| anyhow!("Failed to capture ffmpeg stdout"))?;
 
-        let mut buffer = [0u8; 65536];
-        let mut accumulator = Vec::with_capacity(131072);
+        let mut buffer = [0u8; 32768];
+        let mut accumulator = Vec::with_capacity(262144);
 
         while running.load(Ordering::Relaxed) {
             let bytes_read = match stdout.read(&mut buffer) {
@@ -131,13 +160,12 @@ impl H264EncoderStream {
 
             accumulator.extend_from_slice(&buffer[..bytes_read]);
 
-            // Scan for Annex-B NAL unit boundaries (0x00 0x00 0x00 0x01 or 0x00 0x00 0x01)
-            while let Some(pos) = find_nal_end(&accumulator) {
-                let frame = accumulator.drain(..pos).collect::<Vec<u8>>();
-                if !frame.is_empty() {
-                    let is_keyframe = is_idr_frame(&frame);
+            // Split stream on AUD (Access Unit Delimiter: 0x00 0x00 0x00 0x01 0x09 or 0x00 0x00 0x01 0x09)
+            while let Some(next_frame_idx) = find_next_aud(&accumulator) {
+                let frame = accumulator.drain(..next_frame_idx).collect::<Vec<u8>>();
+                if frame.len() > 5 {
+                    let is_keyframe = contains_keyframe(&frame);
                     let mut payload = Vec::with_capacity(frame.len() + 1);
-                    // 0x01 for Keyframe / SPS / PPS, 0x02 for Delta frame
                     payload.push(if is_keyframe { 0x01 } else { 0x02 });
                     payload.extend_from_slice(&frame);
 
@@ -152,18 +180,17 @@ impl H264EncoderStream {
     }
 }
 
-// Find boundary of next NAL unit in stream
-fn find_nal_end(buf: &[u8]) -> Option<usize> {
-    if buf.len() < 8 {
+// Find next Access Unit Delimiter past the first 4 bytes
+fn find_next_aud(buf: &[u8]) -> Option<usize> {
+    if buf.len() < 10 {
         return None;
     }
-    // Look past the first start code
-    for i in 4..(buf.len() - 3) {
+    for i in 4..(buf.len() - 4) {
         if buf[i] == 0 && buf[i + 1] == 0 {
-            if buf[i + 2] == 1 {
+            if buf[i + 2] == 1 && buf[i + 3] == 9 {
                 return Some(i);
             }
-            if buf[i + 2] == 0 && buf.len() > i + 3 && buf[i + 3] == 1 {
+            if buf[i + 2] == 0 && buf.len() > i + 4 && buf[i + 3] == 1 && buf[i + 4] == 9 {
                 return Some(i);
             }
         }
@@ -171,19 +198,24 @@ fn find_nal_end(buf: &[u8]) -> Option<usize> {
     None
 }
 
-// Check if NAL unit contains an IDR slice (type 5) or SPS (type 7)
-fn is_idr_frame(frame: &[u8]) -> bool {
+// Checks if access unit contains an IDR slice (type 5) or SPS (type 7)
+fn contains_keyframe(frame: &[u8]) -> bool {
     let mut i = 0;
     while i + 4 < frame.len() {
-        if frame[i] == 0 && frame[i + 1] == 0 && frame[i + 2] == 1 {
-            let nal_type = frame[i + 3] & 0x1f;
-            if nal_type == 5 || nal_type == 7 || nal_type == 8 {
-                return true;
-            }
-        } else if frame[i] == 0 && frame[i + 1] == 0 && frame[i + 2] == 0 && frame[i + 3] == 1 {
-            let nal_type = frame[i + 4] & 0x1f;
-            if nal_type == 5 || nal_type == 7 || nal_type == 8 {
-                return true;
+        if frame[i] == 0 && frame[i + 1] == 0 {
+            let nal_idx = if frame[i + 2] == 1 {
+                i + 3
+            } else if frame[i + 2] == 0 && frame[i + 3] == 1 {
+                i + 4
+            } else {
+                0
+            };
+
+            if nal_idx > 0 && nal_idx < frame.len() {
+                let nal_type = frame[nal_idx] & 0x1f;
+                if nal_type == 5 || nal_type == 7 {
+                    return true;
+                }
             }
         }
         i += 1;
