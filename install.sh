@@ -58,6 +58,7 @@ apt-get install -y --no-install-recommends \
     xwayland \
     swaybg \
     grim \
+    adwaita-icon-theme \
     xfce4-panel \
     xfce4-terminal \
     xsettingsd \

@@ -11,9 +11,11 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null || true
 chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
 
-# Headless Sway environment
-export WLR_BACKENDS="headless"
+# Headless Sway environment with libinput and software cursor support
+export WLR_BACKENDS="headless,libinput"
 export WLR_LIBINPUT_NO_DEVICES="1"
+export WLR_NO_HARDWARE_CURSORS="1"
+export LIBSEAT_BACKEND="noop"
 export XDG_SESSION_TYPE="wayland"
 export XDG_CURRENT_DESKTOP="sway"
 export WAYLAND_DISPLAY="wayland-1"
