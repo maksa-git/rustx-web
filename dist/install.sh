@@ -66,15 +66,30 @@ apt-get install -y --no-install-recommends \
     xfconf
 
 # 5. Install Modern Audio Pipeline (PipeWire)
-echo -e "${GREEN}[4/7] Installing PipeWire audio subsystem...${NC}"
+echo -e "${GREEN}[4/8] Installing PipeWire audio subsystem...${NC}"
 apt-get install -y --no-install-recommends \
     pipewire \
     wireplumber \
     pipewire-audio-client-libraries \
-    pipewire-pulse
+    pipewire-pulse \
+    pipewire-alsa
 
-# 6. Install Sunshine Moonlight Streaming Server
-echo -e "${GREEN}[5/7] Installing Sunshine Moonlight Streaming Server...${NC}"
+# 6. Install Gamescope Micro-Compositor (for native Vulkan & Proton presentation)
+echo -e "${GREEN}[5/8] Installing Gamescope for Vulkan/Proton games...${NC}"
+if ! command -v gamescope &>/dev/null; then
+    echo "deb http://deb.debian.org/debian sid main contrib non-free non-free-firmware" > /etc/apt/sources.list.d/sid.list
+    cat << 'EOF' > /etc/apt/preferences.d/sid
+Package: *
+Pin: release a=unstable
+Pin-Priority: 100
+EOF
+    apt-get update -y
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -t sid gamescope
+    ln -sf /usr/games/gamescope /usr/local/bin/gamescope 2>/dev/null || true
+fi
+
+# 7. Install Sunshine Moonlight Streaming Server
+echo -e "${GREEN}[6/8] Installing Sunshine Moonlight Streaming Server...${NC}"
 if ! command -v sunshine &>/dev/null; then
     SUNSHINE_DEB="/tmp/sunshine.deb"
     echo "Downloading latest Sunshine package for Debian..."
