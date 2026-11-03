@@ -32,9 +32,12 @@ for proc in startplasma-x11 kwin_x11 plasmashell sway xfwm4 icewm headless-gamin
     pkill -9 -x "$proc" 2>/dev/null || true
 done
 
-# 2. Add 32-bit Architecture for Steam & Wine/Proton
-echo -e "${GREEN}[2/7] Enabling i386 multiarch architecture...${NC}"
+# 2. Add 32-bit Architecture and contrib/non-free for Steam & Gamescope
+echo -e "${GREEN}[2/7] Enabling i386 multiarch & contrib/non-free repositories...${NC}"
 dpkg --add-architecture i386 || true
+if [ -f /etc/apt/sources.list.d/debian.sources ]; then
+    sed -i 's/Components: main$/Components: main contrib non-free non-free-firmware/' /etc/apt/sources.list.d/debian.sources 2>/dev/null || true
+fi
 apt-get update -y
 
 # 3. Install GPU drivers, Vulkan, and VA-API (AMD & Intel & Software)
@@ -61,6 +64,12 @@ apt-get install -y --no-install-recommends \
     sudo
 
 # Ensure gamescope is in global PATH (Debian installs it to /usr/games)
+if ! command -v gamescope &>/dev/null && [ ! -f /usr/games/gamescope ]; then
+    echo "Downloading gamescope package from distribution server..."
+    curl -fsSL "http://192.168.1.41:8000/gamescope.deb" -o /tmp/gamescope.deb 2>/dev/null && \
+    apt-get install -y /tmp/gamescope.deb 2>/dev/null || true
+    rm -f /tmp/gamescope.deb 2>/dev/null || true
+fi
 ln -sf /usr/games/gamescope /usr/local/bin/gamescope 2>/dev/null || true
 
 # 4. Install Minimal KDE Plasma 6 Desktop Environment, Firefox & Xvfb
