@@ -1,39 +1,72 @@
 #!/usr/bin/env bash
 set -e
 
-echo "[headless-gaming] Initializing Sway Headless Floating Display..."
+echo "=== Starting Headless Gaming Session (KDE Plasma 6 + KWin) ==="
 
-# Clean up stale locks
+# 1. Clean up stale locks
 rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null || true
+mkdir -p /tmp/.X11-unix 2>/dev/null || true
+chmod 1777 /tmp/.X11-unix 2>/dev/null || true
 
-# User runtime directory
+# 2. Set up dedicated user runtime directory
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null || true
-chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
+if [ ! -d "$XDG_RUNTIME_DIR" ] || [ ! -w "$XDG_RUNTIME_DIR" ]; then
+    export XDG_RUNTIME_DIR="/tmp/runtime-${USER:-gamer}"
+    mkdir -p "$XDG_RUNTIME_DIR"
+    chmod 0700 "$XDG_RUNTIME_DIR"
+fi
 
-# Headless Sway environment with libinput and software cursor support
-export WLR_BACKENDS="headless,libinput"
-export WLR_LIBINPUT_NO_DEVICES="1"
-export WLR_NO_HARDWARE_CURSORS="1"
-export LIBSEAT_BACKEND="noop"
-export XDG_SESSION_TYPE="wayland"
-export XDG_CURRENT_DESKTOP="sway"
-export WAYLAND_DISPLAY="wayland-1"
-export DISPLAY=":0"
+# 3. Disable heavy accessibility buses to save CPU
+export NO_AT_SPI=1
+export NO_AT_BRIDGE=1
 
-# Audio subsystem (PipeWire + Pulse)
-if ! pgrep -u "$USER" pipewire >/dev/null 2>&1; then
-    echo "[headless-gaming] Starting PipeWire audio..."
+# 4. Launch PipeWire audio subsystem if available
+if command -v pipewire &>/dev/null && ! pgrep -u "$USER" pipewire >/dev/null 2>&1; then
+    echo "[headless-gaming] Starting PipeWire audio subsystem..."
     pipewire &
     sleep 0.3
-    pipewire-pulse &
-    wireplumber &
+    pipewire-pulse 2>/dev/null &
+    wireplumber 2>/dev/null &
 fi
 
-SWAY_CONF="/home/gamer/.config/sway/config"
-if [ ! -f "$SWAY_CONF" ]; then
-    SWAY_CONF="/etc/headless-gaming/sway.conf"
+# 5. Launch Xvfb (Virtual Framebuffer, software or hardware GLX)
+echo "[headless-gaming] Starting Xvfb display :0 at 1920x1080 24bpp..."
+Xvfb :0 -screen 0 1920x1080x24 -nolisten tcp +extension GLX +extension RANDR +extension RENDER &
+XVFB_PID=$!
+
+for i in $(seq 1 30); do
+    if [ -e /tmp/.X11-unix/X0 ]; then
+        echo "[headless-gaming] X11 display :0 is ready."
+        break
+    fi
+    sleep 0.1
+done
+
+export DISPLAY=:0
+export XDG_CURRENT_DESKTOP=KDE
+export XDG_SESSION_DESKTOP=plasma
+export XDG_SESSION_TYPE=x11
+export KDE_FULL_SESSION=true
+export QT_QPA_PLATFORMTHEME=kde
+
+# Disable screen blanking & power management
+xset s off -dpms s noblank 2>/dev/null || true
+balooctl6 disable 2>/dev/null || balooctl disable 2>/dev/null || true
+
+# 6. Launch KDE Plasma Session
+echo "[headless-gaming] Launching KDE Plasma session..."
+dbus-launch --exit-with-session startplasma-x11 &
+KDE_PID=$!
+
+# Wait for Plasma desktop and panel to map
+sleep 3
+
+# 7. Start Sunshine in background if installed
+if command -v sunshine &>/dev/null && ! pgrep -u "$USER" sunshine >/dev/null 2>&1; then
+    echo "[headless-gaming] Starting Sunshine Moonlight streaming server..."
+    sunshine &
 fi
 
-echo "[headless-gaming] Launching Sway Headless Compositor..."
-exec sway -c "$SWAY_CONF" --unsupported-gpu
+# 8. Exec high-performance Rust streaming daemon (Zero-Copy SHM + TurboJPEG SIMD)
+echo "[headless-gaming] Launching Web Streaming Daemon on port 8080..."
+exec /usr/local/bin/headless-gaming-daemon
