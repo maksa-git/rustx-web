@@ -215,9 +215,15 @@
 
     window.addEventListener('blur', () => {
         isMouseDown = false;
-        sendInput({ type: 'mouse_button', button: 1, down: false });
-        sendInput({ type: 'mouse_button', button: 2, down: false });
-        sendInput({ type: 'mouse_button', button: 3, down: false });
+        // Release all held mouse buttons
+        for (let btn = 1; btn <= 5; btn++) {
+            sendInput({ type: 'mouse_button', button: btn, down: false });
+        }
+        // Release all held keyboard keys to prevent stuck modifiers
+        for (const code of activeKeys) {
+            sendInput({ type: 'key', keycode: code, down: false });
+        }
+        activeKeys.clear();
     });
 
     // Mouse scroll wheel
@@ -232,29 +238,48 @@
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
     // --- KEYBOARD HANDLING ---
+    const activeKeys = new Set();
+
     window.addEventListener('keydown', (e) => {
         if (pasteModal && !pasteModal.classList.contains('hidden')) return;
 
+        // F11: Smoothly toggle client browser fullscreen
+        if (e.code === 'F11') {
+            e.preventDefault();
+            toggleFullscreen();
+            return;
+        }
+
+        // Ctrl+M: Toggle FPS Game Mode
         if (e.ctrlKey && e.code === 'KeyM') {
             e.preventDefault();
             toggleFpsMode();
             return;
         }
 
-        if (e.code === 'Tab' || e.code === 'Backspace' || e.code === 'AltLeft' || e.code === 'AltRight' || (e.code.startsWith('F') && e.code !== 'F11' && e.code !== 'F12')) {
+        // Prevent browser shortcuts from hijacking remote session
+        if (e.code === 'Tab' || e.code === 'Backspace' || e.code === 'AltLeft' || e.code === 'AltRight' || (e.code.startsWith('F') && e.code !== 'F12')) {
             e.preventDefault();
         }
 
         const code = keyMap[e.code];
         if (code) {
+            activeKeys.add(code);
             sendInput({ type: 'key', keycode: code, down: true });
         }
     });
 
     window.addEventListener('keyup', (e) => {
         if (pasteModal && !pasteModal.classList.contains('hidden')) return;
+
+        if (e.code === 'F11') {
+            e.preventDefault();
+            return;
+        }
+
         const code = keyMap[e.code];
         if (code) {
+            activeKeys.delete(code);
             sendInput({ type: 'key', keycode: code, down: false });
         }
     });
@@ -282,13 +307,15 @@
     });
 
     // --- FULLSCREEN TOGGLE ---
-    btnFullscreen.addEventListener('click', () => {
+    function toggleFullscreen() {
         if (!document.fullscreenElement) {
             document.documentElement.requestFullscreen().catch(() => {});
         } else {
             document.exitFullscreen().catch(() => {});
         }
-    });
+    }
+
+    btnFullscreen.addEventListener('click', toggleFullscreen);
 
     // --- PASTE TEXT MODAL ---
     btnPaste.addEventListener('click', () => {
