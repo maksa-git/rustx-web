@@ -52,6 +52,22 @@ done
 echo "gamer ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/gamer
 chmod 0440 /etc/sudoers.d/gamer
 
+# Pre-configure XFCE window manager (disable compositor, force opaque window moving)
+for u_home in /home/gamer /root; do
+    mkdir -p "${u_home}/.config/xfce4/xfconf/xfce-perchannel-xml" 2>/dev/null || true
+    cat << 'EOF' > "${u_home}/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfwm4" version="1.0">
+  <property name="general" type="empty">
+    <property name="use_compositing" type="bool" value="false"/>
+    <property name="box_move" type="bool" value="false"/>
+    <property name="box_resize" type="bool" value="false"/>
+  </property>
+</channel>
+EOF
+    chown -R gamer:gamer "${u_home}/.config" 2>/dev/null || true
+done
+
 # 3. Install daemon binaries and session scripts
 echo "[*] Step 3/5: Installing headless streaming binaries..."
 install -m 755 "${SCRIPT_DIR}/bin/headless-gaming-daemon" /usr/local/bin/headless-gaming-daemon

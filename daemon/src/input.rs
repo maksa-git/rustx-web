@@ -51,11 +51,11 @@ impl InputManager {
         }
     }
 
-    /// Absolute hardware mouse motion simulation via XTest (type 6 = MotionNotify)
+    /// Absolute hardware mouse motion simulation via XTest (type 6 = MotionNotify, root = NONE)
     pub fn handle_mouse_move(&self, x: i16, y: i16) {
-        self.with_conn(|conn, root| {
-            // type 6 = MotionNotify, detail 0 = absolute coordinates
-            let _ = conn.xtest_fake_input(6, 0, 0, root, x, y, 0)?;
+        self.with_conn(|conn, _| {
+            // type 6 = MotionNotify, detail 0 = absolute coordinates, root = NONE (current screen)
+            let _ = conn.xtest_fake_input(6, 0, 0, x11rb::NONE, x, y, 0)?;
             conn.flush()
         });
     }

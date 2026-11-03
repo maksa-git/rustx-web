@@ -173,7 +173,9 @@
     }
 
     // --- MOUSE HANDLING ---
-    canvas.addEventListener('mousemove', (e) => {
+    let isMouseDown = false;
+
+    window.addEventListener('mousemove', (e) => {
         if (isFpsMode) {
             virtualX += e.movementX;
             virtualY += e.movementY;
@@ -181,16 +183,23 @@
             virtualY = Math.max(0, Math.min(screenHeight - 1, virtualY));
             scheduleMouseMove(virtualX, virtualY);
         } else {
-            const coords = getCanvasCoords(e);
-            virtualX = coords.x;
-            virtualY = coords.y;
-            scheduleMouseMove(virtualX, virtualY);
+            // Only track mouse if cursor is over canvas or if actively dragging
+            const rect = canvas.getBoundingClientRect();
+            const isInside = e.clientX >= rect.left && e.clientX <= rect.right &&
+                             e.clientY >= rect.top && e.clientY <= rect.bottom;
+            if (isInside || isMouseDown) {
+                const coords = getCanvasCoords(e);
+                virtualX = coords.x;
+                virtualY = coords.y;
+                scheduleMouseMove(virtualX, virtualY);
+            }
         }
     });
 
     canvas.addEventListener('mousedown', (e) => {
         e.preventDefault();
         canvas.focus();
+        isMouseDown = true;
         if (isFpsMode && document.pointerLockElement !== canvas) {
             canvas.requestPointerLock();
         }
@@ -199,12 +208,13 @@
     });
 
     window.addEventListener('mouseup', (e) => {
+        isMouseDown = false;
         const btn = e.button === 0 ? 1 : (e.button === 1 ? 2 : (e.button === 2 ? 3 : 1));
         sendInput({ type: 'mouse_button', button: btn, down: false });
     });
 
     window.addEventListener('blur', () => {
-        // Release any held mouse buttons when browser loses focus
+        isMouseDown = false;
         sendInput({ type: 'mouse_button', button: 1, down: false });
         sendInput({ type: 'mouse_button', button: 2, down: false });
         sendInput({ type: 'mouse_button', button: 3, down: false });
