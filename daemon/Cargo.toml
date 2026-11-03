@@ -21,4 +21,5 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1.0"
 libc = "0.2"
+bytes = "1.0"
 futures-util = "0.3"

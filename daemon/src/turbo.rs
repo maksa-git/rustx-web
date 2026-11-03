@@ -1,9 +1,10 @@
 use anyhow::{anyhow, Result};
+use bytes::Bytes;
 use std::os::raw::{c_int, c_uchar, c_ulong, c_void};
 
 pub const TJPF_BGRX: c_int = 3;
-pub const TJSAMP_420: c_int = 2; // 4:2:0 subsampling (sweet spot for bandwidth & performance)
-pub const TJFLAG_FASTDCT: c_int = 2048; // Fast integer DCT (compatible with all CPUs)
+pub const TJSAMP_420: c_int = 2; // 4:2:0 chroma subsampling (sweet spot: sharp text, low bandwidth)
+pub const TJFLAG_FASTDCT: c_int = 2048; // Fast integer DCT (compatible with all CPUs, zero AVX2 requirement)
 pub const TJFLAG_NOREALLOC: c_int = 1024; // Zero-allocation in-place compression
 
 extern "C" {
@@ -50,7 +51,7 @@ impl TurboJpegCompressor {
         width: u16,
         height: u16,
         quality: u8,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<Bytes> {
         let needed_size = unsafe { tjBufSize(width as c_int, height as c_int, TJSAMP_420) } as usize;
         if self.buffer.len() < needed_size {
             self.buffer.resize(needed_size, 0);
@@ -79,7 +80,7 @@ impl TurboJpegCompressor {
             return Err(anyhow!("TurboJPEG compression failed (code {})", ret));
         }
 
-        Ok(self.buffer[..jpeg_size as usize].to_vec())
+        Ok(Bytes::copy_from_slice(&self.buffer[..jpeg_size as usize]))
     }
 }
 

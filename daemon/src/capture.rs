@@ -1,5 +1,6 @@
 use crate::turbo::TurboJpegCompressor;
 use anyhow::{anyhow, Result};
+use bytes::Bytes;
 use std::sync::Mutex;
 use tracing::{info, warn};
 use x11rb::connection::Connection;
@@ -35,7 +36,7 @@ pub struct ScreenCapture {
     compressor: Mutex<TurboJpegCompressor>,
     prev_frame: Mutex<Vec<u8>>,
     idle_count: Mutex<u32>,
-    cached_jpeg: Mutex<Option<Vec<u8>>>,
+    cached_jpeg: Mutex<Option<Bytes>>,
 }
 
 impl ScreenCapture {
@@ -113,9 +114,9 @@ impl ScreenCapture {
         Some(ShmContext { seg, addr, size })
     }
 
-    /// Captures the screen. Returns `Ok(Some(jpeg_bytes))` if dirty or keepalive,
+    /// Captures the screen. Returns `Ok(Some(Bytes))` if dirty or keepalive,
     /// or `Ok(None)` if identical to previous frame (saves CPU & bandwidth).
-    pub fn capture_jpeg(&self, quality: u8) -> Result<Option<Vec<u8>>> {
+    pub fn capture_jpeg(&self, quality: u8) -> Result<Option<Bytes>> {
         let conn = self.conn.lock().unwrap();
 
         // 1. Fetch raw BGRX frame buffer
@@ -168,7 +169,7 @@ impl ScreenCapture {
 
         if !is_dirty {
             *idle += 1;
-            // Send keepalive frame every 30 intervals (~500ms) so client clock/status stays alive
+            // Send keepalive frame periodically (~500ms) so client clock/status stays alive
             if *idle >= 30 {
                 *idle = 0;
                 if let Some(ref jpeg) = *cached {
