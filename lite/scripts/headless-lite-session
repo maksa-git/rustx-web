@@ -8,20 +8,18 @@ rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null || true
 mkdir -p /tmp/.X11-unix 2>/dev/null || true
 chmod 1777 /tmp/.X11-unix 2>/dev/null || true
 
-# 2. Pre-configure XFCE settings (disable compositor & enable fast wireframes)
+# 2. Pre-configure XFCE settings (disable compositor, force opaque window moving to prevent XGrabServer deadlock)
 mkdir -p "${HOME}/.config/xfce4/xfconf/xfce-perchannel-xml" 2>/dev/null || true
-if [ ! -f "${HOME}/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml" ]; then
-    cat << 'EOF' > "${HOME}/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"
+cat << 'EOF' > "${HOME}/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"
 <?xml version="1.0" encoding="UTF-8"?>
 <channel name="xfwm4" version="1.0">
   <property name="general" type="empty">
     <property name="use_compositing" type="bool" value="false"/>
-    <property name="box_move" type="bool" value="true"/>
-    <property name="box_resize" type="bool" value="true"/>
+    <property name="box_move" type="bool" value="false"/>
+    <property name="box_resize" type="bool" value="false"/>
   </property>
 </channel>
 EOF
-fi
 
 # 3. Launch Xvfb (100% software, user-space virtual framebuffer, no GPU / uinput required)
 echo "Starting Xvfb display :0 at 1920x1080 24bpp..."
