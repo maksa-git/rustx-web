@@ -7,12 +7,14 @@ Requires=headless-desktop.service
 Type=simple
 User=gamer
 Group=gamer
+Environment=HOME=/home/gamer
+Environment=USER=gamer
+Environment=WAYLAND_DISPLAY=wayland-1
 Environment=DISPLAY=:0
-Environment=WAYLAND_DISPLAY=gamescope-0
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=PULSE_SERVER=unix:/run/user/1000/pulse/native
 WorkingDirectory=/home/gamer
-ExecStart=/usr/bin/sunshine
+ExecStart=/usr/bin/sunshine /home/gamer/.config/sunshine/sunshine.conf
 Restart=always
 RestartSec=3
 

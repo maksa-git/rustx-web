@@ -2,6 +2,7 @@ use anyhow::{anyhow, Result};
 use std::os::raw::{c_int, c_uchar, c_ulong, c_void};
 use std::ptr;
 
+pub const TJPF_RGB: c_int = 0;
 pub const TJPF_BGRX: c_int = 3;
 pub const TJSAMP_420: c_int = 2; // 4:2:0 subsampling (efficient & low bandwidth)
 pub const TJFLAG_FASTDCT: c_int = 2048; // Fast integer DCT (compatible with all CPUs, no AVX2 requirement)
@@ -47,6 +48,28 @@ impl TurboJpegCompressor {
         height: u16,
         quality: u8,
     ) -> Result<Vec<u8>> {
+        self.compress_raw(src, width, height, TJPF_BGRX, 0, quality)
+    }
+
+    pub fn compress_rgb(
+        &self,
+        src: &[u8],
+        width: u16,
+        height: u16,
+        quality: u8,
+    ) -> Result<Vec<u8>> {
+        self.compress_raw(src, width, height, TJPF_RGB, 0, quality)
+    }
+
+    fn compress_raw(
+        &self,
+        src: &[u8],
+        width: u16,
+        height: u16,
+        pixel_format: c_int,
+        pitch: c_int,
+        quality: u8,
+    ) -> Result<Vec<u8>> {
         let mut jpeg_buf: *mut c_uchar = ptr::null_mut();
         let mut jpeg_size: c_ulong = 0;
 
@@ -55,9 +78,9 @@ impl TurboJpegCompressor {
                 self.handle,
                 src.as_ptr(),
                 width as c_int,
-                0, // Automatic stride (width * 4)
+                pitch,
                 height as c_int,
-                TJPF_BGRX,
+                pixel_format,
                 &mut jpeg_buf,
                 &mut jpeg_size,
                 TJSAMP_420,

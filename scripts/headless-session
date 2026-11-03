@@ -1,61 +1,37 @@
 #!/usr/bin/env bash
 set -e
 
-echo "[headless-gaming] Initializing Gamescope Root Headless Display..."
-
-GAMESCOPE_BIN="/usr/games/gamescope"
-if [ ! -x "$GAMESCOPE_BIN" ]; then
-    GAMESCOPE_BIN=$(which gamescope 2>/dev/null || echo "/usr/games/gamescope")
-fi
+echo "[headless-gaming] Initializing Sway Headless Floating Display..."
 
 # Clean up stale locks
 rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null || true
 
-# Check for AMD/Intel GPU vendor PCI IDs
-AMD_DEVICE=$(lspci -nn 2>/dev/null | grep -iE 'vga|3d|display' | grep -i 'amd' | grep -oE '1002:[0-9a-fA-F]{4}' | head -n 1 || true)
-INTEL_DEVICE=$(lspci -nn 2>/dev/null | grep -iE 'vga|3d|display' | grep -i 'intel' | grep -oE '8086:[0-9a-fA-F]{4}' | head -n 1 || true)
-
-DEVICE_ARG=""
-if [ -n "$AMD_DEVICE" ]; then
-    echo "[headless-gaming] Detected AMD GPU ($AMD_DEVICE). Prioritizing in Gamescope..."
-    DEVICE_ARG="--prefer-vk-device $AMD_DEVICE"
-elif [ -n "$INTEL_DEVICE" ]; then
-    echo "[headless-gaming] Detected Intel GPU ($INTEL_DEVICE). Prioritizing in Gamescope..."
-    DEVICE_ARG="--prefer-vk-device $INTEL_DEVICE"
-fi
-
-# Ensure runtime directory exists
+# User runtime directory
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null || true
 chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
 
-# Start PipeWire & Pulse emulation if not already running for this user
+# Headless Sway environment
+export WLR_BACKENDS="headless"
+export WLR_LIBINPUT_NO_DEVICES="1"
+export XDG_SESSION_TYPE="wayland"
+export XDG_CURRENT_DESKTOP="sway"
+export WAYLAND_DISPLAY="wayland-1"
+export DISPLAY=":0"
+
+# Audio subsystem (PipeWire + Pulse)
 if ! pgrep -u "$USER" pipewire >/dev/null 2>&1; then
     echo "[headless-gaming] Starting PipeWire audio..."
     pipewire &
-    sleep 0.5
+    sleep 0.3
     pipewire-pulse &
     wireplumber &
-    for i in $(seq 1 20); do
-        if [ -S "$XDG_RUNTIME_DIR/pipewire-0" ]; then
-            break
-        fi
-        sleep 0.1
-    done
 fi
 
-# CRITICAL: Do NOT pass DISPLAY or WAYLAND_DISPLAY into Gamescope!
-# Gamescope must be the root standalone compositor.
-unset DISPLAY
-unset WAYLAND_DISPLAY
+SWAY_CONF="/home/gamer/.config/sway/config"
+if [ ! -f "$SWAY_CONF" ]; then
+    SWAY_CONF="/etc/headless-gaming/sway.conf"
+fi
 
-echo "[headless-gaming] Starting Gamescope (1080p@60Hz) with XFCE4 desktop session..."
-exec "$GAMESCOPE_BIN" \
-    --backend headless \
-    --keep-alive \
-    -W 1920 -H 1080 \
-    -w 1920 -h 1080 \
-    -r 60 \
-    --expose-wayland \
-    $DEVICE_ARG \
-    -- /bin/bash -c "unset WAYLAND_DISPLAY; export DISPLAY=:0; export GDK_BACKEND=x11; export QT_QPA_PLATFORM=xcb; xhost +local: 2>/dev/null || true; exec dbus-launch --exit-with-session startxfce4"
+echo "[headless-gaming] Launching Sway Headless Compositor..."
+exec sway -c "$SWAY_CONF" --unsupported-gpu
