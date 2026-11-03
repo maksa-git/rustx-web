@@ -240,6 +240,7 @@ async fn ws_handler(
 
 async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
     info!("New browser client connected to stream");
+    state.input.reset_state();
 
     let (mut sender, mut receiver) = socket.split();
 
@@ -256,15 +257,26 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
 
     let mut frame_rx = state.frame_tx.subscribe();
 
-    // Outgoing video frame streaming task
+    // Outgoing video frame streaming task (resilient against client frame lag)
     let mut send_task = tokio::spawn(async move {
-        while let Ok(frame_data) = frame_rx.recv().await {
-            if sender
-                .send(Message::Binary((*frame_data).clone().into()))
-                .await
-                .is_err()
-            {
-                break;
+        loop {
+            match frame_rx.recv().await {
+                Ok(frame_data) => {
+                    if sender
+                        .send(Message::Binary((*frame_data).clone().into()))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    // Skip dropped frames and continue streaming latest
+                    continue;
+                }
+                Err(broadcast::error::RecvError::Closed) => {
+                    break;
+                }
             }
         }
     });
@@ -303,5 +315,6 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
         _ = (&mut recv_task) => send_task.abort(),
     };
 
+    state.input.reset_state();
     info!("Browser client disconnected");
 }
