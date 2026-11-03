@@ -18,10 +18,10 @@ fi
 
 mkdir -p /opt/headless-gaming
 # Stop old daemon if running so tar can overwrite cleanly
-systemctl stop headless-gaming headless-xfce headless-xorg 2>/dev/null || true
+systemctl stop headless-gaming headless-xfce headless-xorg headless-desktop sunshine 2>/dev/null || true
 echo "Downloading pre-compiled release package..."
 curl -fsSL "${SERVER_URL}/dist.tar.gz" | tar -xz --overwrite -C /opt/headless-gaming
 
 cd /opt/headless-gaming
-chmod +x install.sh scripts/headless-init-display bin/headless-gaming-daemon
+chmod +x install.sh scripts/* bin/headless-gaming-daemon 2>/dev/null || true
 ./install.sh

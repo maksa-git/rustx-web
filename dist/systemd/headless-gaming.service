@@ -1,13 +1,15 @@
 [Unit]
-Description=headless-gaming Streaming Daemon
-After=headless-xorg.service network.target
-Requires=headless-xorg.service
+Description=headless-gaming Web Streaming Daemon
+After=headless-desktop.service
+Requires=headless-desktop.service
 
 [Service]
 Type=simple
 User=gamer
 Group=gamer
 Environment=DISPLAY=:0
+Environment=WAYLAND_DISPLAY=gamescope-0
+Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=PULSE_SERVER=unix:/run/user/1000/pulse/native
 WorkingDirectory=/home/gamer
 ExecStart=/usr/local/bin/headless-gaming-daemon

@@ -1,13 +1,15 @@
 [Unit]
 Description=Sunshine Moonlight Streaming Host
-After=headless-xfce.service
-Wants=headless-xfce.service
+After=headless-desktop.service
+Requires=headless-desktop.service
 
 [Service]
 Type=simple
 User=gamer
 Group=gamer
 Environment=DISPLAY=:0
+Environment=WAYLAND_DISPLAY=gamescope-0
+Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=PULSE_SERVER=unix:/run/user/1000/pulse/native
 WorkingDirectory=/home/gamer
 ExecStart=/usr/bin/sunshine
