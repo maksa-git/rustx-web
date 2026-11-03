@@ -1,0 +1,8 @@
+# IceWM Modern Keybindings
+key "Super" rofi -show drun
+key "Super+Return" lxterminal
+key "Super+e" pcmanfm
+key "Super+d" rofi -show drun
+key "Super+q" icesh close
+key "Alt+F4" icesh close
+key "Ctrl+Alt+t" lxterminal

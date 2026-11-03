@@ -1,0 +1,22 @@
+# IceWM Modern Start Menu
+prog "Search Apps..." "system-search" rofi -show drun
+separator
+prog "Terminal" "utilities-terminal" lxterminal
+prog "File Manager" "system-file-manager" pcmanfm
+prog "Web Browser" "web-browser" x-www-browser
+separator
+menu "Applications" "folder" {
+    prog "Terminal Emulator" "utilities-terminal" lxterminal
+    prog "File Manager" "system-file-manager" pcmanfm
+    prog "System Monitor" "utilities-system-monitor" lxterminal -e htop
+}
+separator
+menu "Settings" "preferences-desktop" {
+    menu "IceWM Themes" "preferences-desktop-theme" {
+        theme "Nordic Dark (Modern)" "Nordic-Dark/default.theme"
+        theme "Nano Blue" "NanoBlue/default.theme"
+        theme "Ice Desert" "icedesert/default.theme"
+    }
+}
+separator
+prog "Restart Desktop" "view-refresh" icesh restart

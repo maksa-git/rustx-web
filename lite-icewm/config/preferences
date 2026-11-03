@@ -1,0 +1,41 @@
+# ==============================================================================
+# Modernized IceWM Preferences - Headless Gaming Lite
+# ==============================================================================
+
+# Performance & Window Management (Zero lag, full opaque moving)
+OpaqueMove=1
+OpaqueResize=1
+SmartPlacement=1
+FocusMode=1
+AutoRaise=0
+QuickSwitch=1
+QuickSwitchToMinimized=1
+QuickSwitchGroupWorkspaces=1
+
+# Modern Taskbar Settings
+TaskBarShowWorkspaces=1
+TaskBarShowAllWindows=0
+TaskBarAutoHide=0
+TaskBarShowClock=1
+DateFormat="%a %H:%M"
+TaskBarShowMailBoxStatus=0
+TaskBarShowCPUStatus=0
+TaskBarShowMEMStatus=0
+TaskBarShowNetStatus=0
+TaskBarShowCollapseButton=0
+TaskBarHeight=36
+TaskBarDoubleHeight=0
+
+# Clean Antialiased Typography
+TitleFontNameXft="Inter:size=10:bold,Sans:size=10:bold"
+MenuFontNameXft="Inter:size=10,Sans:size=10"
+StatusFontNameXft="Inter:size=9,Sans:size=9"
+QuickSwitchFontNameXft="Inter:size=10:bold,Sans:size=10:bold"
+TaskNormalFontNameXft="Inter:size=9,Sans:size=9"
+TaskActiveFontNameXft="Inter:size=9:bold,Sans:size=9:bold"
+ClockFontNameXft="Inter:size=10:bold,Sans:size=10:bold"
+TrayFontNameXft="Inter:size=9,Sans:size=9"
+ToolTipFontNameXft="Inter:size=9,Sans:size=9"
+
+# Default Theme Selection
+Theme="Nordic-Dark/default.theme"
