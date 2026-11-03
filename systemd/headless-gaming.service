@@ -1,22 +1,22 @@
 [Unit]
-Description=headless-gaming Web Streaming Daemon
-After=headless-desktop.service
-Requires=headless-desktop.service
+Description=Headless Gaming Flagship (KDE Plasma 6 + KWin + Sunshine + TurboJPEG 60 FPS)
+After=network.target
 
 [Service]
 Type=simple
 User=gamer
 Group=gamer
+WorkingDirectory=/home/gamer
 Environment=HOME=/home/gamer
 Environment=USER=gamer
-Environment=WAYLAND_DISPLAY=wayland-1
-Environment=DISPLAY=:0
-Environment=XDG_RUNTIME_DIR=/run/user/1000
-Environment=PULSE_SERVER=unix:/run/user/1000/pulse/native
-WorkingDirectory=/home/gamer
-ExecStart=/usr/local/bin/headless-gaming-daemon
+Environment=LOGNAME=gamer
+Nice=-5
+ExecStartPre=+/bin/sh -c 'mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix && rm -f /tmp/.X0-lock /tmp/.X11-unix/X0'
+ExecStart=/usr/local/bin/headless-session
 Restart=always
 RestartSec=2
+StandardOutput=journal
+StandardError=journal
 
 [Install]
 WantedBy=multi-user.target
