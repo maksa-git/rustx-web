@@ -46,6 +46,7 @@ unset WAYLAND_DISPLAY
 echo "[headless-gaming] Starting Gamescope (1080p@60Hz) with XFCE4 desktop session..."
 exec "$GAMESCOPE_BIN" \
     --backend headless \
+    --keep-alive \
     -W 1920 -H 1080 \
     -w 1920 -h 1080 \
     -r 60 \

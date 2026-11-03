@@ -7,7 +7,8 @@ Wants=network.target
 Type=simple
 User=gamer
 Group=gamer
-PAMName=login
+RuntimeDirectory=user/1000
+RuntimeDirectoryMode=0700
 Environment=HOME=/home/gamer
 Environment=USER=gamer
 Environment=XDG_RUNTIME_DIR=/run/user/1000
