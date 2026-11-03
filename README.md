@@ -2,25 +2,24 @@
 
 A lightweight, zero-bloat, scriptable headless gaming environment designed specifically for **Proxmox VE LXC containers** and **AMD / Intel GPUs**.
 
-No NVIDIA driver-version hell, no broken Sway mouse confinement bugs, and no multi-GB bloated images. Just pure Mesa, standard X11/XFCE4, and a high-performance **Rust streaming daemon** running directly in your web browser.
+Combines a **featherweight, zero-GPU web viewer** for management and 2FA with a **pre-configured, persistent Sunshine Moonlight server** for ultra-low latency, full-GPU gaming.
 
 ---
 
 ## 🌟 Key Features
 
-* **Browser-Native Low Latency**: Access your gaming session instantly by navigating to `http://<container-ip>:8080`. No client installation required!
-* **Fixed Mouse Capture (XFCE4 + X11)**: Solves the infamous Sway/Wayland cursor drift and camera spin bugs. 25 years of proven X11 mouse grabbing compatibility for all Proton, Wine, and native titles.
-* **Native Virtual Gamepad (/dev/uinput)**: Plug any controller into your client device (phone, laptop, Steam Deck); the browser streams it to a virtual hardware-level **Microsoft Xbox 360 controller**, auto-recognized by Steam and all games.
-* **Zero-Bloat Minimal Stack**: Uses minimal core XFCE4, taking only ~150MB of RAM at idle.
-* **Hardware Video Acceleration**: Native AMD VCN and Intel QuickSync / VA-API acceleration via upstream Linux Mesa drivers.
+* **Dual-Tier Stream Architecture**:
+  * **Web Desktop (`:8080`)**: Zero GPU overhead, pure CPU fast integer SIMD streaming. Perfect for first-time Steam setup, 2FA logins, game installs, and desktop management.
+  * **Sunshine Moonlight (`:47990`)**: Fully hardware-accelerated (VA-API / VCE) low-latency stream with gamepad rumble, HDR, and 60–120+ FPS.
+* **Rock-Solid Mouse Capture (XFCE4 over X11)**: Solves Sway/Wayland pointer drift and camera spinning bugs for all Proton, Wine, and native titles.
+* **Persistent Services**: Supervised independently by systemd (`headless-xorg`, `headless-xfce`, `headless-gaming`, `sunshine`).
+* **Hardware Virtual Gamepad**: Emulates a Microsoft Xbox 360 controller via Linux `/dev/uinput`, recognized natively by Steam and all games.
 * **PipeWire Audio Subsystem**: High-fidelity, low-latency audio capture with modern virtual audio sinks.
-* **One-Click Scriptable Install**: A single idempotent bash script turns a blank Debian container into a ready-to-play cloud rig.
+* **1-Click Scriptable Install**: Minimal Debian base with under 1 MB package bundle.
 
 ---
 
-## 🚀 Quick Start (Inside Container)
-
-On a fresh Debian 12 / 13 container:
+## 🚀 Quick Start (Inside Fresh Container)
 
 ```bash
 git clone https://github.com/your-username/headless-gaming.git /opt/headless-gaming
@@ -28,16 +27,16 @@ cd /opt/headless-gaming
 sudo ./install.sh
 ```
 
-Then open your browser at:
-```
-http://<CONTAINER_IP>:8080
+Or deploy from local network:
+```bash
+curl -fsSL http://<HOST_IP>:8000/setup.sh | bash
 ```
 
 ---
 
 ## 🖥️ Proxmox Host Configuration (LXC Passthrough)
 
-To pass your AMD or Intel GPU and `/dev/uinput` from your Proxmox host into the LXC container, add the following lines to `/etc/pve/lxc/<CONTAINER_ID>.conf`:
+Add the following to `/etc/pve/lxc/<CONTAINER_ID>.conf` on your Proxmox host:
 
 ```conf
 # Allow GPU & uinput devices
@@ -49,7 +48,7 @@ lxc.mount.entry: /dev/dri dev/dri none bind,optional,create=dir
 lxc.mount.entry: /dev/uinput dev/uinput none bind,optional,create=file
 ```
 
-Make sure the host has permissions:
+Ensure permissions on the host:
 ```bash
 chmod 666 /dev/uinput
 chmod 666 /dev/dri/*
@@ -57,40 +56,26 @@ chmod 666 /dev/dri/*
 
 ---
 
-## ⚙️ Configuration
+## 🎮 Ports & Endpoints
 
-Settings can be customized in `/etc/headless-gaming/headless.conf`:
-
-```ini
-# Display Settings
-DISPLAY_NUM=":0"
-SCREEN_WIDTH=1920
-SCREEN_HEIGHT=1080
-REFRESH_RATE=60
-
-# Web Streamer Settings
-HTTP_PORT=8080
-FPS_TARGET=60
-JPEG_QUALITY=80
-
-# User session
-GAMING_USER="gamer"
-```
+| Port | Service | Purpose |
+| :--- | :--- | :--- |
+| **`8080`** | Web Desktop | Browser-based desktop for Steam login, 2FA, settings |
+| **`47990`** | Sunshine Web UI | Pairing Moonlight clients, encoder settings |
+| **`47984-48010`** | Sunshine Streaming | Moonlight video, audio, and gamepad traffic |
 
 ---
 
-## 🎮 Services Management
+## ⚙️ Service Control
 
-Control the stack via systemd:
+All components run as systemd services under user `gamer`:
 
 ```bash
-# Check status
-systemctl status headless-x11
-systemctl status headless-gaming
+# Check statuses
+systemctl status headless-xorg headless-xfce headless-gaming sunshine
 
 # Restart session
-systemctl restart headless-x11
-systemctl restart headless-gaming
+systemctl restart headless-xorg headless-xfce sunshine
 ```
 
 ---
@@ -99,23 +84,26 @@ systemctl restart headless-gaming
 
 ```
 headless-gaming/
-├── install.sh                  # One-click Debian LXC setup script
+├── install.sh                  # One-click Debian LXC installer
 ├── pve-lxc-config.example      # Snippet for Proxmox host /etc/pve/lxc/<id>.conf
 ├── config/
 │   ├── headless.conf           # Resolution, Refresh rate, User, Port
-│   └── xorg.conf               # Headless GPU-accelerated X11 layout
+│   ├── xorg.conf               # Headless GPU-accelerated X11 dummy setup
+│   └── sunshine.conf           # Pre-configured Sunshine VA-API settings
 ├── systemd/
-│   ├── headless-gaming.service # Master streaming daemon service
-│   └── headless-x11.service    # Virtual Xorg + XFCE4 session service
-├── daemon/                     # Rust streaming daemon
-│   ├── src/
-│   │   ├── main.rs             # Daemon orchestrator, Axum server & WS
-│   │   ├── capture.rs          # Fast X11 framebuffer capture
-│   │   └── input.rs            # /dev/uinput Xbox 360 pad + XTest mouse/keys
-├── web-client/                 # Vanilla HTML5 + Canvas Web player
-│   ├── index.html
-│   ├── style.css
-│   └── player.js
-└── scripts/
-    └── headless-init-display   # Display initialization helper
+│   ├── headless-xorg.service   # Xorg dummy display server
+│   ├── headless-xfce.service   # Minimal XFCE4 desktop session
+│   ├── headless-gaming.service # Web desktop streaming daemon
+│   └── sunshine.service        # Persistent Sunshine Moonlight host
+├── daemon/                     # Rust web streaming daemon (<2MB binary)
+│   ├── Cargo.toml
+│   └── src/
+│       ├── main.rs             # Axum HTTP & WebSocket orchestrator
+│       ├── capture.rs          # X11 framebuffer grabber
+│       ├── turbo.rs            # SIMD Fast-DCT TurboJPEG compressor
+│       └── input.rs            # /dev/uinput virtual Xbox 360 controller
+└── web-client/                 # Zero-slop minimal HTML5 player
+    ├── index.html
+    ├── style.css
+    └── player.js
 ```
