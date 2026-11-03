@@ -8,36 +8,20 @@
 </head>
 <body>
     <div id="app">
-        <!-- Floating HUD / Status Bar -->
-        <header id="hud">
-            <div class="hud-left">
-                <span class="logo">⚡ headless-gaming</span>
-                <span id="conn-badge" class="badge badge-disconnected">Connecting...</span>
-                <span id="resolution-badge" class="badge">--x--</span>
-                <span id="fps-badge" class="badge">0 FPS</span>
-            </div>
-            <div class="hud-right">
-                <span id="gamepad-badge" class="badge hidden">🎮 Gamepad Active</span>
-                <button id="mode-btn" class="hud-btn" title="Toggle Desktop Cursor vs FPS Game Mode (Ctrl+M)">🖱️ Mode: Desktop</button>
-                <button id="lock-btn" class="hud-btn" title="Click screen or press to lock mouse">🔒 Lock Mouse</button>
-                <button id="fullscreen-btn" class="hud-btn" title="Toggle Fullscreen">⛶ Fullscreen</button>
-            </div>
-        </header>
+        <!-- Minimal Auto-Hiding Top Bar -->
+        <div id="bar">
+            <span class="dot"></span>
+            <span id="fps-badge">60 FPS</span>
+            <span class="sep">•</span>
+            <span id="res-badge">1920x1080</span>
+            <span class="sep">•</span>
+            <span id="mode-text">Desktop Mode</span>
+            <span class="sep">•</span>
+            <a href="https://192.168.1.51:47990" target="_blank" class="sunshine-link">☀️ Sunshine Setup</a>
+        </div>
 
-        <!-- Display Area -->
-        <main id="viewport">
-            <canvas id="screen-canvas"></canvas>
-            <div id="overlay" class="overlay">
-                <div class="overlay-card">
-                    <h2>🎮 Ready to Play</h2>
-                    <p>Click anywhere to lock your mouse and control the session.</p>
-                    <div class="shortcuts">
-                        <span><code>Esc</code> Release Mouse</span>
-                        <span><code>F11</code> Fullscreen</span>
-                    </div>
-                </div>
-            </div>
-        </main>
+        <!-- Pure Clean Viewport -->
+        <canvas id="screen-canvas"></canvas>
     </div>
 
     <script src="/player.js"></script>

@@ -1,15 +1,10 @@
 (() => {
     const canvas = document.getElementById('screen-canvas');
     const ctx = canvas.getContext('2d', { alpha: false });
-    const connBadge = document.getElementById('conn-badge');
-    const resBadge = document.getElementById('resolution-badge');
     const fpsBadge = document.getElementById('fps-badge');
-    const gamepadBadge = document.getElementById('gamepad-badge');
-    const lockBtn = document.getElementById('lock-btn');
-    const fullscreenBtn = document.getElementById('fullscreen-btn');
-    const overlay = document.getElementById('overlay');
-    const hud = document.getElementById('hud');
-    const modeBtn = document.getElementById('mode-btn');
+    const resBadge = document.getElementById('res-badge');
+    const modeText = document.getElementById('mode-text');
+    const bar = document.getElementById('bar');
 
     let ws = null;
     let screenWidth = 1920;
@@ -19,28 +14,20 @@
     let virtualY = 540;
     let isDesktopMode = true;
 
-    // Performance metrics
     let frameCount = 0;
     let lastFpsUpdate = performance.now();
 
     function toggleMode() {
         isDesktopMode = !isDesktopMode;
-        if (modeBtn) {
-            modeBtn.textContent = isDesktopMode ? '🖱️ Mode: Desktop' : '🎯 Mode: FPS Game';
+        if (modeText) {
+            modeText.textContent = isDesktopMode ? 'Desktop Mode' : 'FPS Mode';
         }
-    }
-
-    if (modeBtn) {
-        modeBtn.addEventListener('click', toggleMode);
     }
 
     function drawCursor(ctx, x, y) {
         ctx.save();
         ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
         ctx.shadowBlur = 4;
-        ctx.shadowOffsetX = 1;
-        ctx.shadowOffsetY = 1;
-
         ctx.fillStyle = '#ffffff';
         ctx.strokeStyle = '#000000';
         ctx.lineWidth = 1.5;
@@ -84,25 +71,16 @@
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const wsUrl = `${protocol}//${window.location.host}/ws`;
 
-        connBadge.textContent = 'Connecting...';
-        connBadge.className = 'badge badge-disconnected';
-
         ws = new WebSocket(wsUrl);
         ws.binaryType = 'blob';
 
         ws.onopen = () => {
-            connBadge.textContent = '● Ultra-Low Latency Stream';
-            connBadge.className = 'badge badge-connected';
+            if (fpsBadge) fpsBadge.textContent = 'Connected';
         };
 
         ws.onclose = () => {
-            connBadge.textContent = 'Disconnected';
-            connBadge.className = 'badge badge-disconnected';
+            if (fpsBadge) fpsBadge.textContent = 'Offline';
             setTimeout(connect, 1500);
-        };
-
-        ws.onerror = (err) => {
-            console.error('WebSocket Error:', err);
         };
 
         ws.onmessage = async (event) => {
@@ -114,13 +92,11 @@
                         screenHeight = msg.height;
                         canvas.width = screenWidth;
                         canvas.height = screenHeight;
-                        resBadge.textContent = `${screenWidth}x${screenHeight}`;
+                        if (resBadge) resBadge.textContent = `${screenWidth}x${screenHeight}`;
                         virtualX = Math.floor(screenWidth / 2);
                         virtualY = Math.floor(screenHeight / 2);
                     }
-                } catch (e) {
-                    console.error('Malformed JSON message:', e);
-                }
+                } catch (e) {}
             } else if (event.data instanceof Blob) {
                 try {
                     const bitmap = await createImageBitmap(event.data);
@@ -135,25 +111,21 @@
                     const now = performance.now();
                     if (now - lastFpsUpdate >= 1000) {
                         const fps = Math.round((frameCount * 1000) / (now - lastFpsUpdate));
-                        fpsBadge.textContent = `${fps} FPS`;
+                        if (fpsBadge) fpsBadge.textContent = `${fps} FPS`;
                         frameCount = 0;
                         lastFpsUpdate = now;
                     }
-                } catch (e) {
-                    // Ignore transient decode errors
-                }
+                } catch (e) {}
             }
         };
     }
 
-    // Input Sender
     function sendInput(payload) {
         if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify(payload));
         }
     }
 
-    // Pointer Lock Management
     function requestPointerLock() {
         canvas.requestPointerLock = canvas.requestPointerLock || canvas.mozRequestPointerLock;
         if (canvas.requestPointerLock) {
@@ -161,45 +133,18 @@
         }
     }
 
-    document.addEventListener('pointerlockchange', onPointerLockChange);
-    document.addEventListener('mozpointerlockchange', onPointerLockChange);
-
-    function onPointerLockChange() {
-        if (document.pointerLockElement === canvas || document.mozPointerLockElement === canvas) {
-            isPointerLocked = true;
-            overlay.classList.add('hidden');
-            lockBtn.textContent = '🔓 Unlock Mouse';
-            hud.classList.add('autohide');
-        } else {
-            isPointerLocked = false;
-            overlay.classList.remove('hidden');
-            lockBtn.textContent = '🔒 Lock Mouse';
-            hud.classList.remove('autohide');
-        }
-    }
-
-    lockBtn.addEventListener('click', () => {
-        if (isPointerLocked) {
-            document.exitPointerLock();
-        } else {
-            requestPointerLock();
+    document.addEventListener('pointerlockchange', () => {
+        isPointerLocked = (document.pointerLockElement === canvas);
+        if (bar) {
+            if (isPointerLocked) bar.classList.add('autohide');
+            else bar.classList.remove('autohide');
         }
     });
 
-    overlay.addEventListener('click', requestPointerLock);
     canvas.addEventListener('click', () => {
         if (!isPointerLocked) requestPointerLock();
     });
 
-    fullscreenBtn.addEventListener('click', () => {
-        if (!document.fullscreenElement) {
-            document.documentElement.requestFullscreen();
-        } else {
-            document.exitFullscreen();
-        }
-    });
-
-    // Mouse Movement Handling
     window.addEventListener('mousemove', (e) => {
         if (isPointerLocked) {
             virtualX += e.movementX;
@@ -207,11 +152,7 @@
             virtualX = Math.max(0, Math.min(screenWidth, virtualX));
             virtualY = Math.max(0, Math.min(screenHeight, virtualY));
 
-            sendInput({
-                type: 'mouse_move',
-                x: virtualX,
-                y: virtualY
-            });
+            sendInput({ type: 'mouse_move', x: virtualX, y: virtualY });
         } else {
             const rect = canvas.getBoundingClientRect();
             if (e.clientX >= rect.left && e.clientX <= rect.right &&
@@ -221,107 +162,55 @@
                 virtualX = Math.round((e.clientX - rect.left) * scaleX);
                 virtualY = Math.round((e.clientY - rect.top) * scaleY);
 
-                sendInput({
-                    type: 'mouse_move',
-                    x: virtualX,
-                    y: virtualY
-                });
+                sendInput({ type: 'mouse_move', x: virtualX, y: virtualY });
             }
         }
     });
 
-    // Mouse Buttons
     window.addEventListener('mousedown', (e) => {
         if (!isPointerLocked && e.target === canvas) {
             requestPointerLock();
             return;
         }
-        let btn = 1;
-        if (e.button === 1) btn = 2;
-        if (e.button === 2) btn = 3;
-
-        sendInput({
-            type: 'mouse_button',
-            button: btn,
-            down: true
-        });
+        let btn = (e.button === 1) ? 2 : (e.button === 2 ? 3 : 1);
+        sendInput({ type: 'mouse_button', button: btn, down: true });
     });
 
     window.addEventListener('mouseup', (e) => {
-        let btn = 1;
-        if (e.button === 1) btn = 2;
-        if (e.button === 2) btn = 3;
-
-        sendInput({
-            type: 'mouse_button',
-            button: btn,
-            down: false
-        });
+        let btn = (e.button === 1) ? 2 : (e.button === 2 ? 3 : 1);
+        sendInput({ type: 'mouse_button', button: btn, down: false });
     });
 
     window.addEventListener('contextmenu', (e) => e.preventDefault());
 
-    // Keyboard Events
     window.addEventListener('keydown', (e) => {
         if (e.ctrlKey && e.code === 'KeyM') {
             e.preventDefault();
             toggleMode();
             return;
         }
-        if (isPointerLocked) {
-            e.preventDefault();
-        }
-        const keycode = keyMap[e.code];
-        if (keycode) {
-            sendInput({
-                type: 'key',
-                keycode: keycode,
-                down: true
-            });
-        }
+        if (isPointerLocked) e.preventDefault();
+        const code = keyMap[e.code];
+        if (code) sendInput({ type: 'key', keycode: code, down: true });
     });
 
     window.addEventListener('keyup', (e) => {
-        if (isPointerLocked) {
-            e.preventDefault();
-        }
-        const keycode = keyMap[e.code];
-        if (keycode) {
-            sendInput({
-                type: 'key',
-                keycode: keycode,
-                down: false
-            });
-        }
+        if (isPointerLocked) e.preventDefault();
+        const code = keyMap[e.code];
+        if (code) sendInput({ type: 'key', keycode: code, down: false });
     });
 
-    // Gamepad API Poll Loop
+    // Gamepad API Loop
     function pollGamepad() {
         const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
-        let activePad = null;
-
         for (let i = 0; i < gamepads.length; i++) {
             if (gamepads[i] && gamepads[i].connected) {
-                activePad = gamepads[i];
+                const axes = gamepads[i].axes.map(a => Math.abs(a) > 0.08 ? a : 0);
+                const buttons = gamepads[i].buttons.map(b => b.pressed || b.value > 0.5);
+                sendInput({ type: 'gamepad', axes, buttons });
                 break;
             }
         }
-
-        if (activePad) {
-            gamepadBadge.classList.remove('hidden');
-
-            const axes = activePad.axes.map(a => Math.abs(a) > 0.08 ? a : 0);
-            const buttons = activePad.buttons.map(b => b.pressed || b.value > 0.5);
-
-            sendInput({
-                type: 'gamepad',
-                axes: axes,
-                buttons: buttons
-            });
-        } else {
-            gamepadBadge.classList.add('hidden');
-        }
-
         requestAnimationFrame(pollGamepad);
     }
 
