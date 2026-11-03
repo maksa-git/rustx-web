@@ -62,7 +62,8 @@ apt-get install -y --no-install-recommends \
     xfwm4 \
     xfce4-panel \
     xfce4-terminal \
-    xfconf
+    xfconf \
+    xfdesktop4
 
 # 5. Install Modern Audio Pipeline (PipeWire + ALSA emulation)
 echo -e "${GREEN}[4/7] Installing PipeWire audio subsystem...${NC}"
