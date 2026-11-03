@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -e
+
+echo "=== Starting Headless Gaming Lite Session (Modern IceWM) ==="
+
+# 1. Clean up any stale X locks
+rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null || true
+mkdir -p /tmp/.X11-unix 2>/dev/null || true
+chmod 1777 /tmp/.X11-unix 2>/dev/null || true
+
+# 2. Set up dedicated user runtime directory
+if [ -z "$XDG_RUNTIME_DIR" ]; then
+    export XDG_RUNTIME_DIR="/tmp/runtime-${USER:-gamer}"
+    mkdir -p "$XDG_RUNTIME_DIR"
+    chmod 0700 "$XDG_RUNTIME_DIR"
+fi
+
+# 3. Disable heavy accessibility buses to save RAM
+export NO_AT_SPI=1
+export NO_AT_BRIDGE=1
+
+# 4. Launch Xvfb (Virtual Framebuffer, 100% user-space, zero GPU required)
+echo "Starting Xvfb display :0 at 1920x1080 24bpp..."
+Xvfb :0 -screen 0 1920x1080x24 -nolisten tcp +extension GLX +extension RANDR +extension RENDER &
+XVFB_PID=$!
+
+# Wait for X11 socket to become ready
+for i in $(seq 1 30); do
+    if [ -e /tmp/.X11-unix/X0 ]; then
+        echo "X11 display :0 is ready."
+        break
+    fi
+    sleep 0.1
+done
+
+export DISPLAY=:0
+export XDG_CURRENT_DESKTOP=IceWM
+export XDG_SESSION_DESKTOP=icewm
+export XDG_SESSION_TYPE=x11
+
+# Disable screen blanking & power management
+xset s off -dpms s noblank 2>/dev/null || true
+
+# 5. Launch Desktop Manager (wallpaper & desktop icons, only ~12MB RAM)
+echo "Launching desktop manager..."
+pcmanfm --desktop &
+
+# 6. Launch IceWM Window Manager Session
+echo "Launching Modern IceWM session..."
+dbus-launch --exit-with-session icewm-session &
+ICEWM_PID=$!
+
+# Wait briefly for desktop elements to map
+sleep 1.5
+
+# 7. Exec high-performance Rust streaming daemon (Zero-Copy SHM + TurboJPEG SIMD)
+echo "Launching Headless Streaming Daemon on port 8080..."
+exec /usr/local/bin/headless-gaming-daemon

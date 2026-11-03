@@ -1,0 +1,75 @@
+# Nordic Dark Modern Flat Theme for IceWM
+ThemeDescription="Nordic Dark Modern Flat Theme for IceWM"
+ThemeAuthor="Antigravity"
+
+Look=flat
+RolloverButtonsSupported=1
+
+# Geometry
+TitleBarHeight=28
+BorderSizeX=2
+BorderSizeY=2
+DlgBorderSizeX=2
+DlgBorderSizeY=2
+CornerSizeX=16
+CornerSizeY=16
+TitleButtonsSupported="xmis"
+TitleButtonsLeft="s"
+TitleButtonsRight="mix"
+
+# Typography (Clean Modern Inter / Sans)
+TitleFontNameXft="Inter:size=10:bold,Sans:size=10:bold"
+MenuFontNameXft="Inter:size=10,Sans:size=10"
+StatusFontNameXft="Inter:size=9,Sans:size=9"
+QuickSwitchFontNameXft="Inter:size=10:bold,Sans:size=10:bold"
+TaskNormalFontNameXft="Inter:size=9,Sans:size=9"
+TaskActiveFontNameXft="Inter:size=9:bold,Sans:size=9:bold"
+ClockFontNameXft="Inter:size=10:bold,Sans:size=10:bold"
+TrayFontNameXft="Inter:size=9,Sans:size=9"
+ToolTipFontNameXft="Inter:size=9,Sans:size=9"
+
+# Titlebar & Borders
+ColorActiveTitleBar="rgb:24/28/3b"
+ColorActiveTitleBarText="rgb:c0/ca/f5"
+ColorNormalTitleBar="rgb:16/16/1e"
+ColorNormalTitleBarText="rgb:56/5f/89"
+ColorActiveBorder="rgb:7a/a2/f7"
+ColorNormalBorder="rgb:24/28/3b"
+
+# Taskbar & Docks
+ColorDefaultTaskBar="rgb:16/16/1e"
+ColorNormalTaskBarApp="rgb:1a/1b/26"
+ColorNormalTaskBarAppText="rgb:a9/b1/d6"
+ColorActiveTaskBarApp="rgb:24/28/3b"
+ColorActiveTaskBarAppText="rgb:7a/a2/f7"
+ColorMinimizedTaskBarApp="rgb:16/16/1e"
+ColorMinimizedTaskBarAppText="rgb:56/5f/89"
+ColorToolButton="rgb:16/16/1e"
+ColorToolButtonText="rgb:c0/ca/f5"
+
+# Workspace Switcher
+ColorNormalWorkspaceButton="rgb:1a/1b/26"
+ColorNormalWorkspaceButtonText="rgb:78/7c/99"
+ColorActiveWorkspaceButton="rgb:24/28/3b"
+ColorActiveWorkspaceButtonText="rgb:7a/a2/f7"
+
+# Clock
+ColorClock="rgb:16/16/1e"
+ColorClockText="rgb:7a/a2/f7"
+
+# Menus
+ColorNormalMenu="rgb:1a/1b/26"
+ColorNormalMenuItemText="rgb:c0/ca/f5"
+ColorActiveMenuItem="rgb:29/2e/42"
+ColorActiveMenuItemText="rgb:7a/a2/f7"
+ColorDisabledMenuItemText="rgb:56/5f/89"
+
+# Window List / QuickSwitch (Alt+Tab)
+ColorQuickSwitch="rgb:1a/1b/26"
+ColorQuickSwitchText="rgb:c0/ca/f5"
+ColorQuickSwitchActive="rgb:29/2e/42"
+ColorMoveSizeStatus="rgb:1a/1b/26"
+ColorMoveSizeStatusText="rgb:7a/a2/f7"
+
+# Desktop
+DesktopBackgroundColor="rgb:1a/1b/26"

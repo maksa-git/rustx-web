@@ -1,0 +1,4 @@
+# IceWM QuickLaunch Toolbar
+prog "Terminal" "utilities-terminal" lxterminal
+prog "Files" "system-file-manager" pcmanfm
+prog "Search Apps" "system-search" rofi -show drun
