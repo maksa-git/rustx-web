@@ -526,8 +526,24 @@ impl WindowManager {
 
     pub fn open_internal_window(&mut self, conn: &RustConnection, fonts: &mut FontCache, win: Window) {
         if let Some(idx) = self.clients.iter().position(|c| c.client == win) {
+            let was_hidden = self.clients[idx].hidden;
             self.clients[idx].minimized = false;
             self.clients[idx].hidden = false;
+            if was_hidden {
+                let work_h = (self.sh - self.top_bar_h - self.dock_reserve_h).max(200);
+                let fw = self.clients[idx].w;
+                let fh = self.clients[idx].h;
+                let fx = ((self.sw - fw) / 2).max(0);
+                let fy = (self.top_bar_h + (work_h - fh) / 2).max(self.top_bar_h);
+                self.clients[idx].x = fx;
+                self.clients[idx].y = fy;
+                let frame = self.clients[idx].frame;
+                let _ = conn.configure_window(
+                    frame,
+                    &ConfigureWindowAux::new().x(fx).y(fy),
+                );
+                self.send_configure_notify(conn, idx);
+            }
             let _ = conn.map_window(self.clients[idx].frame);
             let _ = conn.map_window(win);
             self.focus_client(conn, fonts, win);
