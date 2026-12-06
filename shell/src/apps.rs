@@ -13,12 +13,153 @@ pub struct RgbaIcon {
 
 #[derive(Clone)]
 pub struct AppEntry {
+    pub desktop_id: String,
+    pub wm_class: String,
     pub name: String,
     pub comment: String,
     pub exec: String,
     pub icon_name: String,
     pub terminal: bool,
     pub color: u32,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct PinnedApp {
+    pub id: String,
+    pub name: String,
+    pub exec: String,
+    pub icon_name: String,
+    pub terminal: bool,
+    pub color: u32,
+}
+
+pub fn sanitize_id(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == '.')
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+pub fn exec_binary_name(exec: &str) -> String {
+    let mut skip_next = false;
+    for tok in exec.split_whitespace() {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        let cleaned = tok.trim_matches(|c| c == '"' || c == '\'');
+        if cleaned.is_empty() || cleaned == "env" {
+            continue;
+        }
+        if cleaned == "-u" {
+            skip_next = true;
+            continue;
+        }
+        if cleaned.starts_with('-') {
+            continue;
+        }
+        if cleaned.contains('=') && !cleaned.starts_with('/') {
+            continue;
+        }
+        let fname = Path::new(cleaned)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(cleaned);
+        return sanitize_id(fname);
+    }
+    String::new()
+}
+
+pub fn color_for_name(name: &str) -> u32 {
+    let palette: [u32; 6] = [0x3584E4, 0x2EC27E, 0xE5A50A, 0x9141AC, 0xE66100, 0x62A0EA];
+    let hash: usize = name.bytes().map(|b| b as usize).sum();
+    palette[hash % palette.len()]
+}
+
+pub fn glyph_for_name(name: &str, icon_name: &str) -> String {
+    if icon_name == "__rustx_terminal__" {
+        return ">_".to_string();
+    }
+    name.chars()
+        .find(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "A".to_string())
+}
+
+pub fn ids_match(a: &str, b: &str) -> bool {
+    a == b || (a == "firefox" && b == "firefox-esr") || (a == "firefox-esr" && b == "firefox")
+}
+
+impl AppEntry {
+    pub fn app_id(&self) -> String {
+        if self.exec == "__rustx_settings__" {
+            return "__rustx_settings__".to_string();
+        }
+        if !self.wm_class.is_empty() {
+            return self.wm_class.clone();
+        }
+        if !self.desktop_id.is_empty() {
+            return self.desktop_id.clone();
+        }
+        let bin = exec_binary_name(&self.exec);
+        if !bin.is_empty() {
+            bin
+        } else {
+            sanitize_id(&self.name)
+        }
+    }
+
+    pub fn to_pinned(&self) -> PinnedApp {
+        PinnedApp {
+            id: self.app_id(),
+            name: self.name.clone(),
+            exec: self.exec.clone(),
+            icon_name: self.icon_name.clone(),
+            terminal: self.terminal,
+            color: self.color,
+        }
+    }
+
+    pub fn matches_window(&self, wm_class: Option<&str>, wm_instance: Option<&str>, title: &str) -> bool {
+        if self.exec == "__rustx_settings__" {
+            return false;
+        }
+        if wm_class.is_none() && wm_instance.is_none() {
+            return !title.is_empty() && title.eq_ignore_ascii_case(&self.name);
+        }
+
+        let mut candidates = Vec::new();
+        if !self.wm_class.is_empty() {
+            candidates.push(self.wm_class.as_str());
+        }
+        if !self.desktop_id.is_empty() {
+            candidates.push(self.desktop_id.as_str());
+            if let Some((_, last)) = self.desktop_id.rsplit_once('.') {
+                if !last.is_empty() {
+                    candidates.push(last);
+                }
+            }
+        }
+        let bin = exec_binary_name(&self.exec);
+        if !bin.is_empty()
+            && !matches!(
+                bin.as_str(),
+                "sh" | "bash" | "dash" | "env" | "flatpak" | "python" | "python3"
+            )
+        {
+            candidates.push(bin.as_str());
+        }
+
+        for wkey in [wm_class, wm_instance].into_iter().flatten() {
+            for &cand in &candidates {
+                if ids_match(cand, wkey) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
 }
 
 pub struct IconCache {
@@ -179,8 +320,6 @@ pub fn scan_applications() -> Vec<AppEntry> {
         dirs.push(format!("{}/.local/share/applications", home));
     }
 
-    let palette: [u32; 6] = [0x3584E4, 0x2EC27E, 0xE5A50A, 0x9141AC, 0xE66100, 0x62A0EA];
-
     for dir in dirs {
         let Ok(read_dir) = fs::read_dir(&dir) else {
             continue;
@@ -190,7 +329,7 @@ pub fn scan_applications() -> Vec<AppEntry> {
             if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
                 continue;
             }
-            if let Some(app) = parse_desktop_file(&path, &palette) {
+            if let Some(app) = parse_desktop_file(&path) {
                 let key = app.name.to_lowercase();
                 if seen.insert(key) {
                     entries.push(app);
@@ -205,6 +344,8 @@ pub fn scan_applications() -> Vec<AppEntry> {
         entries.insert(
             0,
             AppEntry {
+                desktop_id: "rustx-terminal".to_string(),
+                wm_class: "rustx-terminal".to_string(),
                 name: "RustX Terminal".to_string(),
                 comment: "Pure-Rust lightweight X11 terminal".to_string(),
                 exec: detect_terminal_cmd(),
@@ -218,13 +359,19 @@ pub fn scan_applications() -> Vec<AppEntry> {
     entries
 }
 
-fn parse_desktop_file(path: &Path, palette: &[u32; 6]) -> Option<AppEntry> {
+fn parse_desktop_file(path: &Path) -> Option<AppEntry> {
     let content = fs::read_to_string(path).ok()?;
+    let desktop_id = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(sanitize_id)
+        .unwrap_or_default();
     let mut in_entry = false;
     let mut name = None;
     let mut comment = String::new();
     let mut exec = None;
     let mut icon_name = String::new();
+    let mut wm_class = String::new();
     let mut terminal = false;
     let mut no_display = false;
     let mut hidden = false;
@@ -248,6 +395,7 @@ fn parse_desktop_file(path: &Path, palette: &[u32; 6]) -> Option<AppEntry> {
             "Comment" if comment.is_empty() => comment = v.to_string(),
             "Exec" if exec.is_none() => exec = Some(clean_exec(v)),
             "Icon" if icon_name.is_empty() => icon_name = v.to_string(),
+            "StartupWMClass" if wm_class.is_empty() => wm_class = sanitize_id(v),
             "Terminal" => terminal = v.eq_ignore_ascii_case("true"),
             "NoDisplay" => no_display = v.eq_ignore_ascii_case("true"),
             "Hidden" => hidden = v.eq_ignore_ascii_case("true"),
@@ -265,10 +413,11 @@ fn parse_desktop_file(path: &Path, palette: &[u32; 6]) -> Option<AppEntry> {
         return None;
     }
 
-    let hash: usize = name.bytes().map(|b| b as usize).sum();
-    let color = palette[hash % palette.len()];
+    let color = color_for_name(&name);
 
     Some(AppEntry {
+        desktop_id,
+        wm_class,
         name,
         comment,
         exec,
@@ -362,4 +511,144 @@ pub fn read_ram_usage_mb() -> String {
     }
     let used_mb = total_kb.saturating_sub(avail_kb) / 1024;
     format!("{} MB", used_mb)
+}
+
+fn pinned_conf_path() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(home).join(".config/rustx-shell/pinned.conf")
+}
+
+pub fn default_pinned_apps(all_apps: &[AppEntry]) -> Vec<PinnedApp> {
+    let mut pins = Vec::new();
+    if let Some(term) = all_apps.iter().find(|a| {
+        let id = a.app_id();
+        id == "rustx-terminal" || a.icon_name == "__rustx_terminal__"
+    }) {
+        pins.push(term.to_pinned());
+    } else {
+        pins.push(PinnedApp {
+            id: "rustx-terminal".to_string(),
+            name: "RustX Terminal".to_string(),
+            exec: detect_terminal_cmd(),
+            icon_name: "__rustx_terminal__".to_string(),
+            terminal: false,
+            color: 0x3B82F6,
+        });
+    }
+
+    if let Some((browser_cmd, browser_icon)) = detect_browser_cmd() {
+        if let Some(app) = all_apps
+            .iter()
+            .find(|a| exec_binary_name(&a.exec) == browser_cmd || a.app_id() == browser_cmd)
+        {
+            pins.push(app.to_pinned());
+        } else {
+            pins.push(PinnedApp {
+                id: browser_cmd.clone(),
+                name: browser_cmd.clone(),
+                exec: browser_cmd,
+                icon_name: browser_icon,
+                terminal: false,
+                color: 0xE66100,
+            });
+        }
+    }
+
+    if let Some(settings) = all_apps.iter().find(|a| a.exec == "__rustx_settings__") {
+        pins.push(settings.to_pinned());
+    } else {
+        pins.push(PinnedApp {
+            id: "__rustx_settings__".to_string(),
+            name: "RustX Settings".to_string(),
+            exec: "__rustx_settings__".to_string(),
+            icon_name: "preferences-system".to_string(),
+            terminal: false,
+            color: 0x5E5C64,
+        });
+    }
+
+    pins
+}
+
+pub fn load_pinned_apps(all_apps: &[AppEntry]) -> Vec<PinnedApp> {
+    let path = pinned_conf_path();
+    if !path.exists() {
+        return default_pinned_apps(all_apps);
+    }
+    let Ok(content) = fs::read_to_string(&path) else {
+        return default_pinned_apps(all_apps);
+    };
+
+    let mut pins = Vec::new();
+    let mut seen = HashSet::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 3 {
+            continue;
+        }
+        let id = sanitize_id(cols[0]);
+        if id.is_empty() || !seen.insert(id.clone()) {
+            continue;
+        }
+        let name = cols[1].trim().to_string();
+        let exec = cols[2].trim().to_string();
+        if name.is_empty() || exec.is_empty() {
+            continue;
+        }
+        let mut icon_name = cols.get(3).map(|s| s.trim().to_string()).unwrap_or_default();
+        let terminal = cols
+            .get(4)
+            .map(|s| s.trim().eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        let color = cols
+            .get(5)
+            .and_then(|s| u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok())
+            .unwrap_or_else(|| color_for_name(&name));
+
+        if icon_name.is_empty() {
+            if let Some(app) = all_apps.iter().find(|a| a.app_id() == id) {
+                icon_name = app.icon_name.clone();
+            }
+        }
+
+        pins.push(PinnedApp {
+            id,
+            name,
+            exec,
+            icon_name,
+            terminal,
+            color,
+        });
+    }
+    pins
+}
+
+fn clean_tsv_field(s: &str) -> String {
+    s.chars()
+        .filter(|&c| c != '\t' && c != '\n' && c != '\r')
+        .collect()
+}
+
+pub fn save_pinned_apps(pins: &[PinnedApp]) {
+    let path = pinned_conf_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut out = String::from("# rustx-shell pinned dock apps\n");
+    for p in pins {
+        out.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\t{:06X}\n",
+            clean_tsv_field(&p.id),
+            clean_tsv_field(&p.name),
+            clean_tsv_field(&p.exec),
+            clean_tsv_field(&p.icon_name),
+            p.terminal,
+            p.color & 0xFFFFFF
+        ));
+    }
+    let _ = fs::write(path, out);
 }

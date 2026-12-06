@@ -244,6 +244,8 @@ pub struct ManagedClient {
     pub ignore_unmap: u32,
     pub is_internal_settings: bool,
     pub app_id: Option<String>,
+    pub wm_class: Option<String>,
+    pub wm_instance: Option<String>,
 }
 
 impl ManagedClient {
@@ -522,20 +524,50 @@ impl WindowManager {
     pub fn restore_last_minimized(&mut self, conn: &RustConnection, fonts: &mut FontCache) {
         if let Some(pos) = self.clients.iter().rposition(|c| c.minimized && !c.hidden) {
             let client = self.clients[pos].client;
-            self.clients[pos].minimized = false;
-            self.set_client_wm_state(conn, client, 1);
-            self.sync_net_wm_state(conn, pos);
-            let _ = conn.map_window(self.clients[pos].frame);
-            let _ = conn.map_window(client);
-            self.focus_client(conn, fonts, client);
+            self.unminimize_and_focus(conn, fonts, client);
         }
+    }
+
+    pub fn unminimize_and_focus(&mut self, conn: &RustConnection, fonts: &mut FontCache, client: Window) {
+        let Some(idx) = self.clients.iter().position(|c| c.client == client) else {
+            return;
+        };
+        if self.clients[idx].minimized {
+            self.clients[idx].minimized = false;
+            self.set_client_wm_state(conn, client, 1);
+            self.sync_net_wm_state(conn, idx);
+            let frame = self.clients[idx].frame;
+            let _ = conn.map_window(frame);
+            let _ = conn.map_window(client);
+        }
+        self.focus_client(conn, fonts, client);
+    }
+
+    pub fn minimize_client_by_win(&mut self, conn: &RustConnection, fonts: &mut FontCache, client: Window) {
+        if let Some(idx) = self.clients.iter().position(|c| c.client == client) {
+            if !self.clients[idx].minimized && !self.clients[idx].hidden {
+                self.minimize_client(conn, fonts, idx);
+            }
+        }
+    }
+
+    pub fn close_client_by_win(&mut self, conn: &RustConnection, fonts: &mut FontCache, client: Window) -> WmAction {
+        if let Some(idx) = self.clients.iter().position(|c| c.client == client) {
+            return self.close_client(conn, fonts, idx);
+        }
+        WmAction::None
     }
 
     pub fn open_internal_window(&mut self, conn: &RustConnection, fonts: &mut FontCache, win: Window) {
         if let Some(idx) = self.clients.iter().position(|c| c.client == win) {
             let was_hidden = self.clients[idx].hidden;
+            let was_minimized = self.clients[idx].minimized;
             self.clients[idx].minimized = false;
             self.clients[idx].hidden = false;
+            if was_minimized {
+                self.set_client_wm_state(conn, win, 1);
+                self.sync_net_wm_state(conn, idx);
+            }
             if was_hidden {
                 let work_h = (self.sh - self.top_bar_h - self.dock_reserve_h).max(200);
                 let fw = self.clients[idx].w;
@@ -738,19 +770,25 @@ impl WindowManager {
         "Application".to_string()
     }
 
-    fn read_window_class(&self, conn: &RustConnection, win: Window) -> Option<String> {
-        let reply = conn
+    fn read_window_class_pair(&self, conn: &RustConnection, win: Window) -> (Option<String>, Option<String>) {
+        let Some(reply) = conn
             .get_property(false, win, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 128)
-            .ok()?
-            .reply()
-            .ok()?;
+            .ok()
+            .and_then(|c| c.reply().ok())
+        else {
+            return (None, None);
+        };
         if reply.value.is_empty() {
-            return None;
+            return (None, None);
         }
         let parts: Vec<&[u8]> = reply.value.split(|&b| b == 0).filter(|s| !s.is_empty()).collect();
-        let raw = parts.get(1).or_else(|| parts.first())?;
-        let s = String::from_utf8_lossy(raw);
-        sanitize_app_id(&s)
+        let inst = parts
+            .first()
+            .and_then(|raw| sanitize_app_id(&String::from_utf8_lossy(raw)));
+        let cls = parts
+            .get(1)
+            .and_then(|raw| sanitize_app_id(&String::from_utf8_lossy(raw)));
+        (cls, inst)
     }
 
     fn remember_app_size(&mut self, app_id: String, cw: i32, ch: i32) {
@@ -795,9 +833,14 @@ impl WindowManager {
         } else {
             self.read_window_title(conn, client)
         };
+        let (wm_class, wm_instance) = if !is_internal_settings {
+            self.read_window_class_pair(conn, client)
+        } else {
+            (None, None)
+        };
         let is_dialog = is_internal_settings || self.is_dialog_window(conn, client);
         let app_id = if !is_internal_settings && !is_dialog {
-            self.read_window_class(conn, client).or_else(|| {
+            wm_class.clone().or_else(|| wm_instance.clone()).or_else(|| {
                 if title != "Application" {
                     sanitize_app_id(&title)
                 } else {
@@ -958,6 +1001,8 @@ impl WindowManager {
             ignore_unmap,
             is_internal_settings,
             app_id,
+            wm_class,
+            wm_instance,
         };
         self.clients.push(managed);
         let new_idx = self.clients.len() - 1;
@@ -1749,6 +1794,9 @@ impl WindowManager {
             }
             Event::UnmapNotify(e) => {
                 if let Some(pos) = self.clients.iter().position(|c| c.client == e.window) {
+                    if e.event != self.clients[pos].frame && e.event != self.root {
+                        return (true, WmAction::None);
+                    }
                     if self.clients[pos].ignore_unmap > 0 {
                         self.clients[pos].ignore_unmap -= 1;
                     } else if !self.clients[pos].is_internal_settings {
@@ -1780,6 +1828,10 @@ impl WindowManager {
                         self.clients[idx].title = self.read_window_title(conn, e.window);
                         self.draw_frame(conn, fonts, idx);
                         let _ = conn.flush();
+                    } else if e.atom == AtomEnum::WM_CLASS.into() && !self.clients[idx].is_internal_settings {
+                        let (cls, inst) = self.read_window_class_pair(conn, e.window);
+                        self.clients[idx].wm_class = cls;
+                        self.clients[idx].wm_instance = inst;
                     }
                     return (true, WmAction::None);
                 }
