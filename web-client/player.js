@@ -104,6 +104,10 @@
                         if (resBadge) resBadge.textContent = `${screenWidth}x${screenHeight}`;
                         virtualX = Math.floor(screenWidth / 2);
                         virtualY = Math.floor(screenHeight / 2);
+                    } else if (msg.type === 'cursor') {
+                        if (!isFpsMode && msg.cursor) {
+                            canvas.style.cursor = msg.cursor;
+                        }
                     }
                 } catch (e) {}
             } else if (event.data instanceof Blob) {
