@@ -211,8 +211,9 @@ impl ScreenCapture {
 
 fn map_x11_cursor_to_css(name: &str) -> &'static str {
     match name {
-        // Clickable / pointer
-        "hand" | "hand1" | "hand2" | "pointer" | "pointing_hand" | "openhand" | "link" => "pointer",
+        // Clickable / pointer (including legacy X11/GTK/Firefox cursor hashes)
+        "hand" | "hand1" | "hand2" | "pointer" | "pointing_hand" | "pointing-hand" | "openhand"
+        | "link" | "9d800788f1b08800ae810202380a0822" | "e29285e634086352946a0e7090d73106" => "pointer",
         // Text selection
         "xterm" | "text" | "ibeam" | "vertical-text" => "text",
         // Horizontal resize

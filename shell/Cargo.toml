@@ -11,7 +11,7 @@ panic = "abort"
 strip = true
 
 [dependencies]
-x11rb = { version = "0.13", default-features = false }
+x11rb = { version = "0.13", default-features = false, features = ["xfixes"] }
 fontdue = "0.9"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 signal-hook = "0.3"
