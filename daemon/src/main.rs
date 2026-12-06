@@ -47,9 +47,7 @@ impl Default for AppConfig {
 
 fn load_config() -> AppConfig {
     let mut config = AppConfig::default();
-    let contents = fs::read_to_string("/etc/rustx-web/config.conf")
-        .or_else(|_| fs::read_to_string("/etc/headless-gaming/headless.conf"));
-    if let Ok(contents) = contents {
+    if let Ok(contents) = fs::read_to_string("/etc/rustx-web/config.conf") {
         for line in contents.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -110,10 +108,10 @@ enum ClientInputMessage {
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
-        .with_env_filter("info,headless_gaming_daemon=debug")
+        .with_env_filter("info,rustx_web_daemon=debug")
         .init();
 
-    info!("Starting lightweight headless-gaming streaming daemon (Zero-Copy TurboJPEG)...");
+    info!("Starting rustx-web streaming daemon (Zero-Copy TurboJPEG)...");
     let config = load_config();
 
     let input = Arc::new(InputManager::new(&config.display));
@@ -188,7 +186,7 @@ async fn main() -> Result<()> {
         .with_state(state.clone());
 
     let addr = SocketAddr::from(([0, 0, 0, 0], config.port));
-    info!("headless-gaming server listening on http://0.0.0.0:{}", config.port);
+    info!("rustx-web server listening on http://0.0.0.0:{}", config.port);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;

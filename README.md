@@ -20,18 +20,18 @@ No GPU passthrough · No `/dev/uinput` · No client app · Single curl installer
 Run inside any **Debian**, **Ubuntu**, or **Arch Linux** container as `root`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/maksa-git/headless-gaming-lite/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/main/install.sh | bash
 ```
 
 The installer interactively asks you to pick:
-1. **Environment** — `XFCE4`, `GNOME`, `KDE Plasma`, or `Terminal`
+1. **Environment** — `GNOME` *(default)*, `XFCE4`, `KDE Plasma`, or `Terminal`
 2. **Resolution** — preset (`1920x1080`, `1280x720`, `1366x768`, `2560x1440`) or any custom `WIDTHxHEIGHT`
 
 Or pass flags directly for unattended installs:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/maksa-git/headless-gaming-lite/main/install.sh \
-  | bash -s -- --de xfce --res 1920x1080 --port 8080
+curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/main/install.sh \
+  | bash -s -- --de gnome --res 1920x1080 --port 8080
 ```
 
 > **Private repo?** Export `GITHUB_TOKEN="<token>"` and add `-H "Authorization: token $GITHUB_TOKEN"` to `curl`.
@@ -42,10 +42,10 @@ curl -fsSL https://raw.githubusercontent.com/maksa-git/headless-gaming-lite/main
 
 | Variant | Flag | Idle RAM | CPU | Description |
 |---|---|---:|---|---|
-| **Terminal** | `term` | ~35 MB | Minimal | Fullscreen dark terminal only, auto-respawns on exit |
-| **XFCE4** *(default)* | `xfce` | ~135 MB | Low | Classic desktop with compositing disabled |
-| **GNOME** | `gnome` | ~320 MB | Medium | Minimal GNOME Shell on `llvmpipe`, dark theme, animations off |
+| **GNOME** *(default)* | `gnome` | ~320 MB | Medium | Minimal GNOME Shell on `llvmpipe`, dark theme, animations off |
+| **XFCE4** | `xfce` | ~135 MB | Low | Classic desktop with compositing disabled |
 | **KDE Plasma** | `kde` | ~580 MB | Low–Medium | Minimal Plasma + KWin, compositing & Baloo disabled |
+| **Terminal** | `term` | ~40 MB | Minimal | Fullscreen dark terminal only, auto-respawns on exit |
 
 ---
 
@@ -70,7 +70,7 @@ http://<CONTAINER_IP>:8080
 Change resolution, port, desktop, FPS, or quality anytime, then restart:
 
 ```ini
-DESKTOP="xfce"
+DESKTOP="gnome"
 RESOLUTION="1920x1080"
 DISPLAY_NUM=":0"
 HTTP_PORT=8080

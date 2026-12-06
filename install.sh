@@ -24,7 +24,7 @@ if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
 
-REPO="${RUSTX_REPO:-maksa-git/headless-gaming-lite}"
+REPO="${RUSTX_REPO:-maksa-git/rustx-web}"
 BRANCH="${RUSTX_BRANCH:-main}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 
@@ -77,21 +77,21 @@ echo ""
 if [ -z "$DESKTOP" ]; then
     if [ "$NON_INTERACTIVE" -eq 0 ] && [ -r /dev/tty ]; then
         echo -e "${BOLD}1) Choose environment:${NC}"
-        echo -e "   ${GREEN}1)${NC} ${BOLD}XFCE4${NC}      — Classic lightweight desktop (~135 MB RAM) ${DIM}[default]${NC}"
-        echo -e "   ${GREEN}2)${NC} ${BOLD}GNOME${NC}      — Minimal GNOME Shell, software GL (~320 MB RAM)"
+        echo -e "   ${GREEN}1)${NC} ${BOLD}GNOME${NC}      — Minimal GNOME Shell, software GL (~320 MB RAM) ${DIM}[default]${NC}"
+        echo -e "   ${GREEN}2)${NC} ${BOLD}XFCE4${NC}      — Classic lightweight desktop (~135 MB RAM)"
         echo -e "   ${GREEN}3)${NC} ${BOLD}KDE Plasma${NC} — Minimal Plasma + KWin, no compositing (~580 MB RAM)"
-        echo -e "   ${GREEN}4)${NC} ${BOLD}Terminal${NC}   — Pure fullscreen terminal only (~35 MB RAM)"
+        echo -e "   ${GREEN}4)${NC} ${BOLD}Terminal${NC}   — Pure fullscreen terminal only (~40 MB RAM)"
         echo ""
         prompt_read "Select [1-4] (default 1): " DE_CHOICE
         case "$DE_CHOICE" in
-            2|gnome)           DESKTOP="gnome" ;;
-            3|kde|plasma)      DESKTOP="kde" ;;
+            2|xfce|xfce4)        DESKTOP="xfce" ;;
+            3|kde|plasma)        DESKTOP="kde" ;;
             4|term|terminal|tty) DESKTOP="term" ;;
-            *)                 DESKTOP="xfce" ;;
+            *)                   DESKTOP="gnome" ;;
         esac
         echo ""
     else
-        DESKTOP="xfce"
+        DESKTOP="gnome"
     fi
 fi
 
@@ -160,14 +160,11 @@ fi
 
 echo -e "${CYAN}[*] Plan:${NC} ${BOLD}${DESKTOP}${NC} @ ${BOLD}${RESOLUTION}${NC} on ${BOLD}${DISTRO_ID}${NC} (${PKG_MGR}), port ${BOLD}${HTTP_PORT}${NC}"
 
-# 4. Stop & disable any previous services/sessions
-echo "[*] Step 1/5: Stopping existing sessions..."
-for svc in rustx-web headless-lite headless-lite-kde headless-lite-gnome headless-lite-cosmic headless-lite-icewm headless-gaming; do
-    systemctl stop "$svc" 2>/dev/null || true
-    systemctl disable "$svc" 2>/dev/null || true
-done
+# 4. Stop & disable any previous rustx-web session
+echo "[*] Step 1/5: Stopping existing session..."
+systemctl stop rustx-web 2>/dev/null || true
 
-for proc in rustx-web-daemon headless-gaming-daemon startxfce4 xfwm4 xfce4-session gnome-shell gnome-session startplasma-x11 kwin_x11 plasmashell xterm Xvfb; do
+for proc in rustx-web-daemon startxfce4 xfwm4 xfce4-session gnome-shell gnome-session startplasma-x11 kwin_x11 plasmashell xterm Xvfb; do
     pkill -9 -x "$proc" 2>/dev/null || true
 done
 
@@ -324,7 +321,7 @@ else
     chmod 755 /usr/local/bin/rustx-web-daemon
 fi
 
-mkdir -p /etc/rustx-web /etc/headless-gaming
+mkdir -p /etc/rustx-web
 cat << EOF > /etc/rustx-web/config.conf
 # rustx-web configuration
 DESKTOP="${DESKTOP}"
@@ -334,14 +331,13 @@ HTTP_PORT=${HTTP_PORT}
 FPS_TARGET=${FPS_TARGET}
 JPEG_QUALITY=${JPEG_QUALITY}
 EOF
-ln -sf /etc/rustx-web/config.conf /etc/headless-gaming/headless.conf
 
 cat << 'EOF' > /usr/local/bin/rustx-web-session
 #!/usr/bin/env bash
 set -e
 
 # Load configuration
-DESKTOP="xfce"
+DESKTOP="gnome"
 RESOLUTION="1920x1080"
 DISPLAY_NUM=":0"
 # shellcheck disable=SC1091
