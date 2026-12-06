@@ -347,14 +347,25 @@
         }
     });
 
+    function setBtnLabel(btn, text) {
+        if (!btn) return;
+        const lbl = btn.querySelector('.btn-label');
+        if (lbl) {
+            lbl.textContent = text;
+        } else {
+            btn.textContent = text;
+        }
+    }
+
     // --- FULLSCREEN & KEYBOARD LOCK API ---
     async function toggleFullscreen() {
         if (!document.fullscreenElement) {
             try {
                 await document.documentElement.requestFullscreen();
                 isFullscreen = true;
-                btnToggleMenu.textContent = '🗗';
-                btnFullscreen.textContent = '🗗 Exit Fullscreen';
+                if (btnToggleMenu) btnToggleMenu.classList.add('active');
+                if (btnFullscreen) btnFullscreen.classList.add('active');
+                setBtnLabel(btnFullscreen, 'Exit Fullscreen');
 
                 // Activate Moonlight-style system keyboard lock (Chrome/Edge API)
                 if (navigator.keyboard && navigator.keyboard.lock) {
@@ -369,8 +380,9 @@
                     await document.exitFullscreen();
                 }
                 isFullscreen = false;
-                btnToggleMenu.textContent = '⛶';
-                btnFullscreen.textContent = '⛶ Fullscreen';
+                if (btnToggleMenu) btnToggleMenu.classList.remove('active');
+                if (btnFullscreen) btnFullscreen.classList.remove('active');
+                setBtnLabel(btnFullscreen, 'Fullscreen');
 
                 // Release keyboard lock back to browser default
                 if (navigator.keyboard && navigator.keyboard.unlock) {
@@ -386,8 +398,9 @@
     document.addEventListener('fullscreenchange', () => {
         isFullscreen = !!document.fullscreenElement;
         if (!isFullscreen) {
-            btnToggleMenu.textContent = '⛶';
-            btnFullscreen.textContent = '⛶ Fullscreen';
+            if (btnToggleMenu) btnToggleMenu.classList.remove('active');
+            if (btnFullscreen) btnFullscreen.classList.remove('active');
+            setBtnLabel(btnFullscreen, 'Fullscreen');
             if (navigator.keyboard && navigator.keyboard.unlock) {
                 navigator.keyboard.unlock();
             }
@@ -397,8 +410,9 @@
             }
             activeKeys.clear();
         } else {
-            btnToggleMenu.textContent = '🗗';
-            btnFullscreen.textContent = '🗗 Exit Fullscreen';
+            if (btnToggleMenu) btnToggleMenu.classList.add('active');
+            if (btnFullscreen) btnFullscreen.classList.add('active');
+            setBtnLabel(btnFullscreen, 'Exit Fullscreen');
         }
     });
 
@@ -445,11 +459,13 @@
     function toggleFpsMode() {
         isFpsMode = !isFpsMode;
         if (isFpsMode) {
-            btnMode.textContent = '🎯 FPS Mode';
+            setBtnLabel(btnMode, 'FPS Mode');
+            if (btnMode) btnMode.classList.add('active');
             canvas.classList.add('fps-mode');
             canvas.requestPointerLock();
         } else {
-            btnMode.textContent = '🖱️ Desktop';
+            setBtnLabel(btnMode, 'Desktop');
+            if (btnMode) btnMode.classList.remove('active');
             canvas.classList.remove('fps-mode');
             if (document.exitPointerLock) document.exitPointerLock();
         }

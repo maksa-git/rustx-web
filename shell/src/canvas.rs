@@ -108,46 +108,139 @@ impl Canvas {
     }
 
     pub fn fill_rounded_rect(&mut self, x: i32, y: i32, w: i32, h: i32, radius: i32, color: u32, alpha: u8) {
+        self.fill_vgradient_rounded_rect(x, y, w, h, radius, color, color, alpha);
+    }
+
+    pub fn fill_vgradient_rect(&mut self, x: i32, y: i32, w: i32, h: i32, top_col: u32, bot_col: u32, alpha: u8) {
         if w <= 0 || h <= 0 {
             return;
         }
-        let rad = radius.min(w / 2).min(h / 2) as f32;
-        let (r, g, b) = unpack_rgb(color);
+        let (r0, g0, b0) = unpack_rgb(top_col);
+        let (r1, g1, b1) = unpack_rgb(bot_col);
         let x0 = x.max(0);
         let y0 = y.max(0);
         let x1 = (x + w).min(self.width as i32);
         let y1 = (y + h).min(self.height as i32);
+        let denom = (h - 1).max(1) as f32;
+        for py in y0..y1 {
+            let t = ((py - y) as f32 / denom).clamp(0.0, 1.0);
+            let r = (r0 as f32 + (r1 as f32 - r0 as f32) * t) as u8;
+            let g = (g0 as f32 + (g1 as f32 - g0 as f32) * t) as u8;
+            let b = (b0 as f32 + (b1 as f32 - b0 as f32) * t) as u8;
+            for px in x0..x1 {
+                self.blend_pixel(px, py, r, g, b, alpha);
+            }
+        }
+    }
+
+    pub fn fill_vgradient_rounded_rect(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        radius: i32,
+        top_col: u32,
+        bot_col: u32,
+        alpha: u8,
+    ) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let rad = radius.min(w / 2).min(h / 2) as f32;
+        let (r0, g0, b0) = unpack_rgb(top_col);
+        let (r1, g1, b1) = unpack_rgb(bot_col);
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = (x + w).min(self.width as i32);
+        let y1 = (y + h).min(self.height as i32);
+        let denom = (h - 1).max(1) as f32;
 
         for py in y0..y1 {
+            let t = ((py - y) as f32 / denom).clamp(0.0, 1.0);
+            let r = (r0 as f32 + (r1 as f32 - r0 as f32) * t) as u8;
+            let g = (g0 as f32 + (g1 as f32 - g0 as f32) * t) as u8;
+            let b = (b0 as f32 + (b1 as f32 - b0 as f32) * t) as u8;
             for px in x0..x1 {
-                let lx = (px - x) as f32 + 0.5;
-                let ly = (py - y) as f32 + 0.5;
-                let dx = if lx < rad {
-                    rad - lx
-                } else if lx > w as f32 - rad {
-                    lx - (w as f32 - rad)
-                } else {
-                    0.0
-                };
-                let dy = if ly < rad {
-                    rad - ly
-                } else if ly > h as f32 - rad {
-                    ly - (h as f32 - rad)
-                } else {
-                    0.0
-                };
-                if dx == 0.0 && dy == 0.0 {
-                    self.blend_pixel(px, py, r, g, b, alpha);
-                } else {
-                    let dist = (dx * dx + dy * dy).sqrt();
-                    if dist <= rad - 0.5 {
-                        self.blend_pixel(px, py, r, g, b, alpha);
-                    } else if dist < rad + 0.5 {
-                        let cov = (rad + 0.5 - dist).clamp(0.0, 1.0);
-                        let a = ((alpha as f32) * cov) as u8;
-                        self.blend_pixel(px, py, r, g, b, a);
-                    }
+                let cov = rounded_rect_coverage(px - x, py - y, w, h, rad);
+                if cov > 0.0 {
+                    let a = if cov >= 1.0 {
+                        alpha
+                    } else {
+                        ((alpha as f32) * cov) as u8
+                    };
+                    self.blend_pixel(px, py, r, g, b, a);
                 }
+            }
+        }
+    }
+
+    pub fn draw_top_specular(&mut self, x: i32, y: i32, w: i32, radius: i32, color: u32, alpha: u8) {
+        let inset = radius.max(4);
+        if w <= inset * 2 + 2 {
+            return;
+        }
+        let (r, g, b) = unpack_rgb(color);
+        let start = x + inset;
+        let end = x + w - inset;
+        for px in start..end {
+            let edge_dist = (px - start).min(end - 1 - px);
+            let fade = if edge_dist < 6 { (edge_dist as f32 + 1.0) / 6.0 } else { 1.0 };
+            self.blend_pixel(px, y, r, g, b, ((alpha as f32) * fade) as u8);
+        }
+    }
+
+    pub fn blit_canvas_rounded(&mut self, dst_x: i32, dst_y: i32, radius: i32, src: &Canvas) {
+        let sw = src.width as i32;
+        let sh = src.height as i32;
+        if sw <= 0 || sh <= 0 {
+            return;
+        }
+        let rad = radius.min(sw / 2).min(sh / 2) as f32;
+        for sy in 0..sh {
+            for sx in 0..sw {
+                let cov = rounded_rect_coverage(sx, sy, sw, sh, rad);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let idx = ((sy as u32 * src.width + sx as u32) * 4) as usize;
+                if idx + 3 < src.data.len() {
+                    let a = ((src.data[idx + 3] as f32) * cov) as u8;
+                    self.blend_pixel(
+                        dst_x + sx,
+                        dst_y + sy,
+                        src.data[idx + 2],
+                        src.data[idx + 1],
+                        src.data[idx],
+                        a,
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn fill_wallpaper_region(
+        &mut self,
+        preset: usize,
+        origin_x: i32,
+        origin_y: i32,
+        full_w: u32,
+        full_h: u32,
+    ) {
+        let fw = full_w.max(1) as f32;
+        let fh = full_h.max(1) as f32;
+        for y in 0..self.height {
+            let gy = (origin_y + y as i32).clamp(0, full_h.max(1) as i32 - 1) as u32;
+            let ty = gy as f32 / fh;
+            for x in 0..self.width {
+                let gx = (origin_x + x as i32).clamp(0, full_w.max(1) as i32 - 1) as u32;
+                let tx = gx as f32 / fw;
+                let (r, g, b) = wallpaper_rgb(preset, tx, ty, gx, gy);
+                let idx = ((y * self.width + x) * 4) as usize;
+                self.data[idx] = b;
+                self.data[idx + 1] = g;
+                self.data[idx + 2] = r;
+                self.data[idx + 3] = 255;
             }
         }
     }
@@ -244,7 +337,7 @@ impl Canvas {
         }
     }
 
-    /// Render one of 6 modern GNOME-style dark wallpapers (also used for Settings thumbnails)
+    /// Render one of 6 modern radial-mesh Obsidian Aurora wallpapers (used for root & Settings thumbnails)
     pub fn draw_wallpaper_preset(&mut self, preset: usize) {
         let w = self.width.max(1) as f32;
         let h = self.height.max(1) as f32;
@@ -252,75 +345,11 @@ impl Canvas {
             let ty = y as f32 / h;
             for x in 0..self.width {
                 let tx = x as f32 / w;
-                let (mut r, mut g, mut b) = match preset {
-                    // 1: Midnight Purple
-                    1 => (
-                        24.0 + 28.0 * (1.0 - ty) + 34.0 * tx * (1.0 - ty),
-                        16.0 + 18.0 * (1.0 - ty) + 14.0 * tx,
-                        46.0 + 48.0 * (1.0 - ty) + 42.0 * tx,
-                    ),
-                    // 2: Emerald Forest
-                    2 => (
-                        12.0 + 14.0 * (1.0 - ty) + 10.0 * tx,
-                        32.0 + 36.0 * (1.0 - ty) + 28.0 * tx * (1.0 - ty),
-                        34.0 + 32.0 * (1.0 - ty) + 26.0 * tx,
-                    ),
-                    // 3: Sunset Ember
-                    3 => (
-                        42.0 + 54.0 * (1.0 - ty) + 36.0 * tx * (1.0 - ty),
-                        18.0 + 24.0 * (1.0 - ty) + 18.0 * tx,
-                        28.0 + 22.0 * (1.0 - ty) + 16.0 * tx,
-                    ),
-                    // 4: Obsidian Minimal
-                    4 => (
-                        20.0 + 12.0 * (1.0 - ty),
-                        21.0 + 12.0 * (1.0 - ty),
-                        24.0 + 14.0 * (1.0 - ty),
-                    ),
-                    // 5: Nordic Frost
-                    5 => (
-                        22.0 + 22.0 * (1.0 - ty) + 18.0 * tx,
-                        34.0 + 40.0 * (1.0 - ty) + 30.0 * tx,
-                        50.0 + 52.0 * (1.0 - ty) + 36.0 * tx,
-                    ),
-                    // 0: Adwaita Blue (default)
-                    _ => (
-                        18.0 + 18.0 * (1.0 - ty) + 16.0 * tx * (1.0 - ty),
-                        28.0 + 26.0 * (1.0 - ty) + 22.0 * tx,
-                        46.0 + 44.0 * (1.0 - ty) + 38.0 * tx,
-                    ),
-                };
-
-                if preset == 4 {
-                    // Subtle dark geometric diagonal highlight for Obsidian Minimal
-                    let diag = ((tx * 2.0 + ty * 1.4) * 3.14159).sin();
-                    if diag > 0.4 {
-                        let s = (diag - 0.4) * 14.0;
-                        r += s;
-                        g += s;
-                        b += s + 2.0;
-                    }
-                } else {
-                    let wave1 = (tx * 3.14159 * 1.15 - ty * 2.2 + 0.4).sin();
-                    if wave1 > 0.15 {
-                        let s = ((wave1 - 0.15) * 0.45).min(0.35);
-                        r += 26.0 * s;
-                        g += 42.0 * s;
-                        b += 72.0 * s;
-                    }
-                    let wave2 = (tx * 2.4 + ty * 1.9 - 1.1).cos();
-                    if wave2 > 0.35 {
-                        let s = ((wave2 - 0.35) * 0.35).min(0.25);
-                        r += 18.0 * s;
-                        g += 28.0 * s;
-                        b += 50.0 * s;
-                    }
-                }
-
+                let (r, g, b) = wallpaper_rgb(preset, tx, ty, x, y);
                 let idx = ((y * self.width + x) * 4) as usize;
-                self.data[idx] = b.clamp(0.0, 255.0) as u8;
-                self.data[idx + 1] = g.clamp(0.0, 255.0) as u8;
-                self.data[idx + 2] = r.clamp(0.0, 255.0) as u8;
+                self.data[idx] = b;
+                self.data[idx + 1] = g;
+                self.data[idx + 2] = r;
                 self.data[idx + 3] = 255;
             }
         }
@@ -355,6 +384,139 @@ impl Canvas {
         }
         let _ = conn.flush();
     }
+}
+
+#[inline]
+fn rounded_rect_coverage(local_x: i32, local_y: i32, w: i32, h: i32, rad: f32) -> f32 {
+    let lx = local_x as f32 + 0.5;
+    let ly = local_y as f32 + 0.5;
+    let dx = if lx < rad {
+        rad - lx
+    } else if lx > w as f32 - rad {
+        lx - (w as f32 - rad)
+    } else {
+        0.0
+    };
+    let dy = if ly < rad {
+        rad - ly
+    } else if ly > h as f32 - rad {
+        ly - (h as f32 - rad)
+    } else {
+        0.0
+    };
+    if dx == 0.0 && dy == 0.0 {
+        return 1.0;
+    }
+    let dist = (dx * dx + dy * dy).sqrt();
+    if dist <= rad - 0.5 {
+        1.0
+    } else if dist < rad + 0.5 {
+        (rad + 0.5 - dist).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn orb_falloff(tx: f32, ty: f32, cx: f32, cy: f32, k: f32) -> f32 {
+    let dx = (tx - cx) * 1.45;
+    let dy = ty - cy;
+    1.0 / (1.0 + (dx * dx + dy * dy) * k)
+}
+
+pub fn wallpaper_rgb(preset: usize, tx: f32, ty: f32, px: u32, py: u32) -> (u8, u8, u8) {
+    let (mut r, mut g, mut b) = match preset {
+        // 1: Nebula Violet
+        1 => {
+            let o1 = orb_falloff(tx, ty, 0.25, 0.24, 5.2);
+            let o2 = orb_falloff(tx, ty, 0.78, 0.72, 4.6);
+            let o3 = orb_falloff(tx, ty, 0.62, 0.22, 6.0);
+            (
+                13.0 + 78.0 * o1 + 110.0 * o2 + 34.0 * o3,
+                8.0 + 36.0 * o1 + 32.0 * o2 + 30.0 * o3,
+                27.0 + 148.0 * o1 + 92.0 * o2 + 124.0 * o3,
+            )
+        }
+        // 2: Emerald Aurora
+        2 => {
+            let o1 = orb_falloff(tx, ty, 0.22, 0.30, 4.8);
+            let o2 = orb_falloff(tx, ty, 0.76, 0.68, 5.0);
+            let o3 = orb_falloff(tx, ty, 0.52, 0.18, 6.4);
+            (
+                6.0 + 10.0 * o1 + 16.0 * o2 + 14.0 * o3,
+                21.0 + 102.0 * o1 + 96.0 * o2 + 64.0 * o3,
+                22.0 + 74.0 * o1 + 104.0 * o2 + 110.0 * o3,
+            )
+        }
+        // 3: Ember Dusk
+        3 => {
+            let o1 = orb_falloff(tx, ty, 0.28, 0.28, 5.0);
+            let o2 = orb_falloff(tx, ty, 0.78, 0.66, 4.8);
+            let o3 = orb_falloff(tx, ty, 0.55, 0.16, 6.5);
+            (
+                22.0 + 132.0 * o1 + 116.0 * o2 + 92.0 * o3,
+                11.0 + 54.0 * o1 + 24.0 * o2 + 62.0 * o3,
+                18.0 + 26.0 * o1 + 58.0 * o2 + 22.0 * o3,
+            )
+        }
+        // 4: Carbon Obsidian
+        4 => {
+            let o1 = orb_falloff(tx, ty, 0.50, 0.25, 4.2);
+            let o2 = orb_falloff(tx, ty, 0.25, 0.78, 5.5);
+            let beam = (((tx * 1.6 + ty * 1.1) * 3.14159).sin() * 0.5 + 0.5).powi(3);
+            (
+                11.0 + 22.0 * o1 + 14.0 * o2 + 10.0 * beam,
+                13.0 + 26.0 * o1 + 17.0 * o2 + 12.0 * beam,
+                19.0 + 36.0 * o1 + 26.0 * o2 + 16.0 * beam,
+            )
+        }
+        // 5: Arctic Frost
+        5 => {
+            let o1 = orb_falloff(tx, ty, 0.24, 0.22, 4.6);
+            let o2 = orb_falloff(tx, ty, 0.76, 0.74, 4.8);
+            let o3 = orb_falloff(tx, ty, 0.55, 0.42, 6.2);
+            (
+                10.0 + 34.0 * o1 + 16.0 * o2 + 54.0 * o3,
+                21.0 + 92.0 * o1 + 66.0 * o2 + 88.0 * o3,
+                36.0 + 132.0 * o1 + 114.0 * o2 + 116.0 * o3,
+            )
+        }
+        // 0: Aurora Cobalt (default)
+        _ => {
+            let o1 = orb_falloff(tx, ty, 0.24, 0.26, 4.8);
+            let o2 = orb_falloff(tx, ty, 0.80, 0.74, 5.0);
+            let o3 = orb_falloff(tx, ty, 0.64, 0.22, 5.8);
+            (
+                9.0 + 36.0 * o1 + 12.0 * o2 + 52.0 * o3,
+                14.0 + 74.0 * o1 + 98.0 * o2 + 46.0 * o3,
+                28.0 + 136.0 * o1 + 124.0 * o2 + 138.0 * o3,
+            )
+        }
+    };
+
+    // Soft aurora ribbon sweep + subtle vignette for contrast behind chrome
+    let wave = ((tx * 3.4 - ty * 2.1 + 0.35).sin() * 0.5 + 0.5).powi(2);
+    let band = wave * (1.0 - (ty - 0.48).abs() * 1.4).max(0.0);
+    r += 10.0 * band;
+    g += 14.0 * band;
+    b += 22.0 * band;
+
+    let vx = tx - 0.5;
+    let vy = ty - 0.5;
+    let vig = (1.0 - (vx * vx + vy * vy) * 0.55).clamp(0.55, 1.0);
+    r *= vig;
+    g *= vig;
+    b *= vig;
+
+    // Tiny deterministic hash dither prevents 8-bit gradient banding
+    let h = px.wrapping_mul(374761393).wrapping_add(py.wrapping_mul(668265263));
+    let dither = (((h ^ (h >> 13)) & 3) as f32) * 0.25 - 0.375;
+
+    (
+        (r + dither).clamp(0.0, 255.0) as u8,
+        (g + dither).clamp(0.0, 255.0) as u8,
+        (b + dither).clamp(0.0, 255.0) as u8,
+    )
 }
 
 #[inline]
