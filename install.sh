@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# rustx-web — Zero-Passthrough Browser Desktop & Terminal Installer
+# rustx-web — Pure-Rust Browser Desktop (rustx-shell + rustx-wm) Installer
 # Works on: Debian • Ubuntu • Arch • Fedora • openSUSE • Alpine (x86_64 LXC)
-# Variants: rustx-shell (default) | xfce | gnome | kde | term
 # ==============================================================================
 set -e
 
@@ -29,7 +28,7 @@ REPO="${RUSTX_REPO:-maksa-git/rustx-web}"
 BRANCH="${RUSTX_BRANCH:-rustx-shell}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 
-DESKTOP=""
+DESKTOP="rustx-shell"
 RESOLUTION=""
 HTTP_PORT="${HTTP_PORT:-8080}"
 FPS_TARGET="${FPS_TARGET:-60}"
@@ -40,16 +39,14 @@ NON_INTERACTIVE=0
 # Parse optional CLI flags
 while [ $# -gt 0 ]; do
     case "$1" in
-        --de|--desktop) DESKTOP="$2"; shift 2 ;;
         --res|--resolution) RESOLUTION="$2"; shift 2 ;;
         --port) HTTP_PORT="$2"; shift 2 ;;
         --fps) FPS_TARGET="$2"; shift 2 ;;
         --quality) JPEG_QUALITY="$2"; shift 2 ;;
         --user) DESK_USER="$2"; shift 2 ;;
         -y|--yes) NON_INTERACTIVE=1; shift ;;
-        rustx-shell|shell|gnome|xfce|xfce4|kde|plasma|term|terminal|tty) DESKTOP="$1"; shift ;;
         -h|--help)
-            echo "Usage: $0 [--de rustx-shell|xfce|gnome|kde|term] [--res WIDTHxHEIGHT] [--port 8080] [--user desk] [-y]"
+            echo "Usage: $0 [--res WIDTHxHEIGHT] [--port 8080] [--fps 60] [--quality 78] [--user desk] [-y]"
             exit 0
             ;;
         *) echo -e "${RED}[ERROR] Unknown option: $1${NC}"; exit 1 ;;
@@ -68,52 +65,15 @@ prompt_read() {
 
 echo ""
 echo -e "${BLUE}==============================================================${NC}"
-echo -e "${BOLD}${CYAN}  rustx-web — Browser-Only Linux Desktop & rustx-shell${NC}"
+echo -e "${BOLD}${CYAN}  rustx-web — Pure-Rust Browser Desktop (rustx-shell + rustx-wm)${NC}"
 echo -e "${BLUE}==============================================================${NC}"
 echo -e "  ${DIM}Debian · Ubuntu · Arch · Fedora · openSUSE · Alpine${NC}"
 echo ""
 
-# 1. Choose Variant
-if [ -z "$DESKTOP" ]; then
-    if [ "$NON_INTERACTIVE" -eq 0 ] && [ -r /dev/tty ]; then
-        echo -e "${BOLD}1) Choose environment:${NC}"
-        echo -e "   ${GREEN}1)${NC} ${BOLD}rustx-shell${NC} — Pure Rust WM & GNOME-style shell (~50 MB RAM, all distros) ${DIM}[default]${NC}"
-        echo -e "   ${GREEN}2)${NC} ${BOLD}XFCE4${NC}       — Classic lightweight desktop (~135 MB RAM)"
-        echo -e "   ${GREEN}3)${NC} ${BOLD}GNOME${NC}       — Native GNOME ≤ 48 (Debian 13 / Ubuntu 24.04)"
-        echo -e "   ${GREEN}4)${NC} ${BOLD}KDE Plasma${NC}  — Minimal Plasma + KWin, no compositing (~580 MB RAM)"
-        echo -e "   ${GREEN}5)${NC} ${BOLD}Terminal${NC}    — Pure fullscreen terminal only (~40 MB RAM)"
-        echo ""
-        prompt_read "Select [1-5] (default 1): " DE_CHOICE
-        case "$DE_CHOICE" in
-            2|xfce|xfce4)        DESKTOP="xfce" ;;
-            3|gnome)             DESKTOP="gnome" ;;
-            4|kde|plasma)        DESKTOP="kde" ;;
-            5|term|terminal|tty) DESKTOP="term" ;;
-            *)                   DESKTOP="rustx-shell" ;;
-        esac
-        echo ""
-    else
-        DESKTOP="rustx-shell"
-    fi
-fi
-
-# Normalize variant name
-case "$DESKTOP" in
-    rustx-shell|shell) DESKTOP="rustx-shell" ;;
-    gnome)             DESKTOP="gnome" ;;
-    xfce|xfce4)        DESKTOP="xfce" ;;
-    kde|plasma)        DESKTOP="kde" ;;
-    term|terminal|tty) DESKTOP="term" ;;
-    *)
-        echo -e "${RED}[ERROR] Invalid environment '${DESKTOP}'. Choose: rustx-shell, xfce, gnome, kde, term${NC}"
-        exit 1
-        ;;
-esac
-
-# 2. Choose Resolution (preset or custom)
+# 1. Choose Resolution (preset or custom)
 if [ -z "$RESOLUTION" ]; then
     if [ "$NON_INTERACTIVE" -eq 0 ] && [ -r /dev/tty ]; then
-        echo -e "${BOLD}2) Choose display resolution:${NC}"
+        echo -e "${BOLD}Choose display resolution:${NC}"
         echo -e "   ${GREEN}1)${NC} 1920x1080 ${DIM}(Full HD — default)${NC}"
         echo -e "   ${GREEN}2)${NC} 1280x720  ${DIM}(HD — lowest CPU & bandwidth)${NC}"
         echo -e "   ${GREEN}3)${NC} 1366x768  ${DIM}(Laptop)${NC}"
@@ -142,7 +102,7 @@ if ! [[ "$RESOLUTION" =~ ^[0-9]{3,4}x[0-9]{3,4}$ ]]; then
     exit 1
 fi
 
-# 3. Detect Distro, Package Manager & Init System
+# 2. Detect Distro, Package Manager & Init System
 DISTRO_ID="unknown"
 if [ -f /etc/os-release ]; then
     # shellcheck disable=SC1091
@@ -173,9 +133,9 @@ elif command -v rc-service >/dev/null 2>&1; then
     INIT_SYS="openrc"
 fi
 
-echo -e "${CYAN}[*] Plan:${NC} ${BOLD}${DESKTOP}${NC} @ ${BOLD}${RESOLUTION}${NC} on ${BOLD}${DISTRO_ID}${NC} (${PKG_MGR} / ${INIT_SYS}), port ${BOLD}${HTTP_PORT}${NC}"
+echo -e "${CYAN}[*] Plan:${NC} ${BOLD}rustx-shell + rustx-wm${NC} @ ${BOLD}${RESOLUTION}${NC} on ${BOLD}${DISTRO_ID}${NC} (${PKG_MGR} / ${INIT_SYS}), port ${BOLD}${HTTP_PORT}${NC}"
 
-# 4. Stop any previous rustx-web session
+# 3. Stop any previous rustx-web session
 echo "[*] Step 1/5: Stopping existing session..."
 if [ "$INIT_SYS" = "systemd" ]; then
     systemctl stop rustx-web 2>/dev/null || true
@@ -183,78 +143,37 @@ elif [ "$INIT_SYS" = "openrc" ]; then
     rc-service rustx-web stop 2>/dev/null || true
 fi
 
-for proc in rustx-web-daemon rustx-shell openbox startxfce4 xfwm4 xfce4-session gnome-shell gnome-session startplasma-x11 kwin_x11 plasmashell xterm Xvfb; do
+for proc in rustx-web-daemon rustx-shell openbox Xvfb; do
     pkill -9 -x "$proc" 2>/dev/null || true
 done
 
-# 5. Install minimal packages for detected distro
-echo "[*] Step 2/5: Installing minimal packages (${DESKTOP})..."
+# 4. Install minimal packages for detected distro
+echo "[*] Step 2/5: Installing minimal packages (rustx-shell bundle)..."
 case "$PKG_MGR" in
     apt)
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -y
-        BASE_PKGS=(xvfb dbus-x11 x11-xserver-utils xdotool curl ca-certificates procps sudo fonts-dejavu-core)
-        case "$DESKTOP" in
-            rustx-shell) DE_PKGS=(xfce4-terminal) ;;
-            xfce)        DE_PKGS=(xfce4 xfce4-terminal) ;;
-            gnome)
-                DE_PKGS=(gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme libgl1-mesa-dri libglx-mesa0 dconf-cli)
-                apt-cache show gnome-session-xsession >/dev/null 2>&1 && DE_PKGS+=(gnome-session-xsession)
-                ;;
-            kde)         DE_PKGS=(plasma-desktop kwin-x11 konsole dolphin breeze-icon-theme) ;;
-            term)        DE_PKGS=(xterm) ;;
-        esac
-        apt-get install -y --no-install-recommends "${BASE_PKGS[@]}" "${DE_PKGS[@]}"
+        apt-get install -y --no-install-recommends \
+            xvfb dbus-x11 x11-xserver-utils xdotool curl ca-certificates procps sudo fonts-dejavu-core xfce4-terminal
         apt-get clean 2>/dev/null || true
         rm -rf /var/lib/apt/lists/* 2>/dev/null || true
         ;;
 
     pacman)
         pacman -Sy --noconfirm --needed \
-            xorg-server-xvfb dbus xorg-xset xdotool curl ca-certificates procps-ng sudo ttf-dejavu
-        case "$DESKTOP" in
-            rustx-shell) pacman -S --noconfirm --needed xfce4-terminal ;;
-            xfce)        pacman -S --noconfirm --needed xfce4 xfce4-terminal ;;
-            gnome)       pacman -S --noconfirm --needed gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme mesa dconf ;;
-            kde)         pacman -S --noconfirm --needed plasma-desktop kwin konsole dolphin breeze-icons ;;
-            term)        pacman -S --noconfirm --needed xterm ;;
-        esac
+            xorg-server-xvfb dbus xorg-xset xdotool curl ca-certificates procps-ng sudo ttf-dejavu xfce4-terminal
         ;;
 
     dnf)
-        BASE_PKGS=(xorg-x11-server-Xvfb dbus-x11 xset xdotool curl ca-certificates procps-ng sudo dejavu-sans-mono-fonts dejavu-sans-fonts)
-        case "$DESKTOP" in
-            rustx-shell) DE_PKGS=(xfce4-terminal) ;;
-            xfce)        DE_PKGS=(xfce4-session xfwm4 xfce4-panel xfdesktop thunar xfce4-terminal xfce4-settings) ;;
-            gnome)       DE_PKGS=(gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme mesa-dri-drivers dconf) ;;
-            kde)
-                KWIN_PKG="kwin"
-                dnf list --available kwin-x11 >/dev/null 2>&1 && KWIN_PKG="kwin-x11"
-                DE_PKGS=(plasma-desktop "$KWIN_PKG" konsole dolphin breeze-icon-theme)
-                ;;
-            term)        DE_PKGS=(xterm) ;;
-        esac
-        dnf install -y --setopt=install_weak_deps=False "${BASE_PKGS[@]}" "${DE_PKGS[@]}"
+        dnf install -y --setopt=install_weak_deps=False \
+            xorg-x11-server-Xvfb dbus-x11 xset xdotool curl ca-certificates procps-ng sudo dejavu-sans-mono-fonts dejavu-sans-fonts xfce4-terminal
         dnf clean all 2>/dev/null || true
         ;;
 
     zypper)
         zypper --non-interactive refresh
-        BASE_PKGS=(xorg-x11-server-extra dbus-1-x11 xset xdotool curl ca-certificates procps sudo dejavu-fonts)
-        case "$DESKTOP" in
-            rustx-shell) DE_PKGS=(xfce4-terminal) ;;
-            xfce)        DE_PKGS=(xfce4-session xfwm4 xfce4-panel xfdesktop thunar xfce4-terminal xfce4-settings) ;;
-            gnome)       DE_PKGS=(gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme Mesa-dri dconf) ;;
-            kde)
-                if zypper search -x plasma6-desktop >/dev/null 2>&1; then
-                    DE_PKGS=(plasma6-desktop kwin6 konsole dolphin breeze6-icons)
-                else
-                    DE_PKGS=(plasma5-desktop kwin5 konsole dolphin breeze5-icons)
-                fi
-                ;;
-            term)        DE_PKGS=(xterm) ;;
-        esac
-        zypper --non-interactive install --no-recommends "${BASE_PKGS[@]}" "${DE_PKGS[@]}"
+        zypper --non-interactive install --no-recommends \
+            xorg-x11-server-extra dbus-1-x11 xset xdotool curl ca-certificates procps sudo dejavu-fonts xfce4-terminal
         zypper clean --all 2>/dev/null || true
         ;;
 
@@ -263,28 +182,13 @@ case "$PKG_MGR" in
             sed -i 's|^#\(.*community\)|\1|' /etc/apk/repositories 2>/dev/null || true
         fi
         apk update
-        BASE_PKGS=(bash shadow sudo curl ca-certificates procps xvfb dbus dbus-x11 xset xdotool font-dejavu)
-        case "$DESKTOP" in
-            rustx-shell) DE_PKGS=(xfce4-terminal) ;;
-            xfce)        DE_PKGS=(xfce4 xfce4-terminal) ;;
-            gnome)       DE_PKGS=(gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme mesa-dri-gallium dconf) ;;
-            kde)         DE_PKGS=(plasma-desktop kwin konsole dolphin breeze-icons) ;;
-            term)        DE_PKGS=(xterm) ;;
-        esac
-        apk add --no-cache "${BASE_PKGS[@]}" "${DE_PKGS[@]}"
+        apk add --no-cache \
+            bash shadow sudo curl ca-certificates procps xvfb dbus dbus-x11 xset xdotool font-dejavu xfce4-terminal
         ;;
 esac
 
-# Warn if GNOME 49+ (Wayland-only) is installed on a rolling distro
-if [ "$DESKTOP" = "gnome" ] && command -v gnome-shell >/dev/null 2>&1; then
-    GS_VER=$(gnome-shell --version 2>/dev/null | awk '{print $3}' | cut -d. -f1 || echo "0")
-    if [ "${GS_VER:-0}" -ge 49 ] 2>/dev/null; then
-        echo -e "${YELLOW}[!] Note: GNOME ${GS_VER} removed X11 support upstream. Use --de rustx-shell, --de xfce, --de kde, or --de term on ${DISTRO_ID}.${NC}"
-    fi
-fi
-
-# 6. Configure user & desktop headless tuning
-echo "[*] Step 3/5: Configuring user '${DESK_USER}' & headless tuning..."
+# 5. Configure user & shell directory
+echo "[*] Step 3/5: Configuring user '${DESK_USER}'..."
 if ! id -u "${DESK_USER}" &>/dev/null; then
     useradd -m -s /bin/bash "${DESK_USER}"
     echo "${DESK_USER}:${DESK_USER}" | chpasswd
@@ -301,87 +205,10 @@ echo "${DESK_USER} ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/${DESK_USER}"
 chmod 0440 "/etc/sudoers.d/${DESK_USER}"
 
 USER_HOME="$(getent passwd "${DESK_USER}" | cut -d: -f6)"
-mkdir -p "${USER_HOME}/.config"
-
-case "$DESKTOP" in
-    rustx-shell)
-        mkdir -p "${USER_HOME}/.config/rustx-shell"
-        ;;
-    xfce)
-        mkdir -p "${USER_HOME}/.config/xfce4/xfconf/xfce-perchannel-xml"
-        cat << 'EOF' > "${USER_HOME}/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"
-<?xml version="1.0" encoding="UTF-8"?>
-<channel name="xfwm4" version="1.0">
-  <property name="general" type="empty">
-    <property name="use_compositing" type="bool" value="false"/>
-    <property name="box_move" type="bool" value="false"/>
-    <property name="box_resize" type="bool" value="false"/>
-  </property>
-</channel>
-EOF
-        for app in xfce4-power-manager.desktop xscreensaver.desktop at-spi-dbus-bus.desktop; do
-            [ -f "/etc/xdg/autostart/${app}" ] && mv "/etc/xdg/autostart/${app}" "/etc/xdg/autostart/${app}.disabled" 2>/dev/null || true
-        done
-        ;;
-    gnome)
-        mkdir -p /etc/dconf/profile /etc/dconf/db/local.d
-        printf "user-db:user\nsystem-db:local\n" > /etc/dconf/profile/user
-        cat << 'EOF' > /etc/dconf/db/local.d/00-rustx-web-gnome
-[org/gnome/desktop/interface]
-enable-animations=false
-color-scheme='prefer-dark'
-
-[org/gnome/desktop/screensaver]
-lock-enabled=false
-
-[org/gnome/desktop/session]
-idle-delay=uint32 0
-
-[org/gnome/settings-daemon/plugins/power]
-sleep-inactive-ac-type='nothing'
-
-[org/gnome/mutter]
-check-alive-timeout=uint32 0
-EOF
-        dconf update 2>/dev/null || true
-        echo "yes" > "${USER_HOME}/.config/gnome-initial-setup-done"
-        for app in gnome-initial-setup-first-login.desktop gnome-welcome-tour.desktop tracker-miner-fs-3.desktop at-spi-dbus-bus.desktop; do
-            [ -f "/etc/xdg/autostart/${app}" ] && mv "/etc/xdg/autostart/${app}" "/etc/xdg/autostart/${app}.disabled" 2>/dev/null || true
-        done
-        ;;
-    kde)
-        cat << 'EOF' > "${USER_HOME}/.config/kwinrc"
-[Compositing]
-Enabled=false
-GLCore=false
-
-[Windows]
-AutoRaise=false
-FocusPolicy=ClickToFocus
-EOF
-        printf "[Basic Settings]\nIndexing-Enabled=false\n" > "${USER_HOME}/.config/baloofilerc"
-        printf "[Daemon]\nAutolock=false\nLockOnResume=false\nTimeout=0\n" > "${USER_HOME}/.config/kscreenlockerrc"
-        printf "[Wallet]\nEnabled=false\nFirst Use=false\n" > "${USER_HOME}/.config/kwalletrc"
-        mkdir -p /etc/xdg
-        printf "[Wallet]\nEnabled=false\nFirst Use=false\n" > /etc/xdg/kwalletrc
-        ;;
-    term)
-        cat << 'EOF' > "${USER_HOME}/.Xresources"
-XTerm*faceName: DejaVu Sans Mono
-XTerm*faceSize: 12
-XTerm*background: #0d1117
-XTerm*foreground: #e6edf3
-XTerm*cursorColor: #58a6ff
-XTerm*saveLines: 10000
-XTerm*scrollBar: false
-XTerm*selectToClipboard: true
-XTerm*utf8: 1
-EOF
-        ;;
-esac
+mkdir -p "${USER_HOME}/.config/rustx-shell"
 chown -R "${DESK_USER}:${DESK_USER}" "${USER_HOME}" 2>/dev/null || true
 
-# 7. Install Rust binaries, config, and unified session launcher
+# 6. Install Rust binaries, config, and session launcher
 echo "[*] Step 4/5: Installing rustx-web binaries & session script..."
 AUTH_HEADER=()
 [ -n "$GITHUB_TOKEN" ] && AUTH_HEADER=(-H "Authorization: token ${GITHUB_TOKEN}")
@@ -395,15 +222,13 @@ else
     chmod 755 /usr/local/bin/rustx-web-daemon
 fi
 
-if [ "$DESKTOP" = "rustx-shell" ]; then
-    if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/bin/rustx-shell" ]; then
-        install -m 755 "${SCRIPT_DIR}/bin/rustx-shell" /usr/local/bin/rustx-shell
-    else
-        curl -fsSL "${AUTH_HEADER[@]}" \
-            "https://raw.githubusercontent.com/${REPO}/${BRANCH}/bin/rustx-shell" \
-            -o /usr/local/bin/rustx-shell
-        chmod 755 /usr/local/bin/rustx-shell
-    fi
+if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/bin/rustx-shell" ]; then
+    install -m 755 "${SCRIPT_DIR}/bin/rustx-shell" /usr/local/bin/rustx-shell
+else
+    curl -fsSL "${AUTH_HEADER[@]}" \
+        "https://raw.githubusercontent.com/${REPO}/${BRANCH}/bin/rustx-shell" \
+        -o /usr/local/bin/rustx-shell
+    chmod 755 /usr/local/bin/rustx-shell
 fi
 
 mkdir -p /etc/rustx-web
@@ -421,15 +246,12 @@ cat << 'EOF' > /usr/local/bin/rustx-web-session
 #!/usr/bin/env bash
 set -e
 
-DESKTOP="rustx-shell"
 RESOLUTION="1920x1080"
 DISPLAY_NUM=":0"
 # shellcheck disable=SC1091
 [ -f /etc/rustx-web/config.conf ] && . /etc/rustx-web/config.conf
 
 DISP_ID="${DISPLAY_NUM#:}"
-RES_W="${RESOLUTION%x*}"
-RES_H="${RESOLUTION#*x}"
 
 rm -f "/tmp/.X${DISP_ID}-lock" "/tmp/.X11-unix/X${DISP_ID}" 2>/dev/null || true
 mkdir -p /tmp/.X11-unix 2>/dev/null || true
@@ -444,7 +266,7 @@ fi
 export NO_AT_SPI=1
 export NO_AT_BRIDGE=1
 
-echo "Starting Xvfb ${DISPLAY_NUM} at ${RESOLUTION}x24 (${DESKTOP})..."
+echo "Starting Xvfb ${DISPLAY_NUM} at ${RESOLUTION}x24 (rustx-shell + rustx-wm)..."
 Xvfb "${DISPLAY_NUM}" -screen 0 "${RESOLUTION}x24" -nolisten tcp +extension GLX +extension RANDR +extension RENDER &
 
 for i in $(seq 1 30); do
@@ -454,80 +276,19 @@ done
 
 export DISPLAY="${DISPLAY_NUM}"
 export XDG_SESSION_TYPE=x11
+export XDG_CURRENT_DESKTOP=rustx-shell
 xset s off -dpms s noblank 2>/dev/null || true
 
-case "$DESKTOP" in
-    rustx-shell)
-        export XDG_CURRENT_DESKTOP=rustx-shell
-        eval "$(dbus-launch --sh-syntax)"
-        export DBUS_SESSION_BUS_ADDRESS
-        /usr/local/bin/rustx-shell &
-        sleep 0.5
-        ;;
-    xfce)
-        export XDG_CURRENT_DESKTOP=XFCE
-        dbus-launch --exit-with-session startxfce4 &
-        sleep 2
-        ;;
-    gnome)
-        export XDG_CURRENT_DESKTOP=GNOME
-        export XDG_SESSION_DESKTOP=gnome-xorg
-        export LIBGL_ALWAYS_SOFTWARE=1
-        export GALLIUM_DRIVER=llvmpipe
-        export MESA_GL_VERSION_OVERRIDE=3.3
-        export CLUTTER_BACKEND=x11
-        export GDK_BACKEND=x11
-        eval "$(dbus-launch --sh-syntax)"
-        export DBUS_SESSION_BUS_ADDRESS
-        gsettings set org.gnome.desktop.interface enable-animations false 2>/dev/null || true
-        gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' 2>/dev/null || true
-        gsettings set org.gnome.desktop.screensaver lock-enabled false 2>/dev/null || true
-        gsettings set org.gnome.desktop.session idle-delay 0 2>/dev/null || true
-        gnome-session --builtin --session=gnome --disable-acceleration-check &
-        sleep 4
-        if ! pgrep -x gnome-shell >/dev/null 2>&1; then
-            gnome-shell --x11 --replace &
-            sleep 3
-        fi
-        ;;
-    kde)
-        export XDG_CURRENT_DESKTOP=KDE
-        export XDG_SESSION_DESKTOP=plasma
-        export KDE_FULL_SESSION=true
-        export QT_QPA_PLATFORMTHEME=kde
-        balooctl6 disable 2>/dev/null || balooctl disable 2>/dev/null || true
-        dbus-launch --exit-with-session startplasma-x11 &
-        sleep 3
-        ;;
-    term)
-        [ -f "${HOME}/.Xresources" ] && xrdb -merge "${HOME}/.Xresources" 2>/dev/null || true
-        xsetroot -solid "#0d1117" 2>/dev/null || true
-        (
-            while true; do
-                xterm -u8 -b 0 -fa "DejaVu Sans Mono" -fs 12 -bg "#0d1117" -fg "#e6edf3" +sb -e /bin/bash -l &
-                XTERM_PID=$!
-                for i in $(seq 1 30); do
-                    WIN_ID=$(xdotool search --onlyvisible --pid "$XTERM_PID" 2>/dev/null | head -n 1 || true)
-                    if [ -n "$WIN_ID" ]; then
-                        xdotool windowmove "$WIN_ID" 0 0 2>/dev/null || true
-                        xdotool windowsize "$WIN_ID" "$RES_W" "$RES_H" 2>/dev/null || true
-                        break
-                    fi
-                    sleep 0.1
-                done
-                wait "$XTERM_PID" || true
-                sleep 0.3
-            done
-        ) &
-        sleep 1
-        ;;
-esac
+eval "$(dbus-launch --sh-syntax)"
+export DBUS_SESSION_BUS_ADDRESS
+/usr/local/bin/rustx-shell &
+sleep 0.5
 
 exec /usr/local/bin/rustx-web-daemon
 EOF
 chmod 755 /usr/local/bin/rustx-web-session
 
-# 8. Install & start service (systemd or OpenRC)
+# 7. Install & start service (systemd or OpenRC)
 echo "[*] Step 5/5: Registering rustx-web service (${INIT_SYS})..."
 mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
 rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null || true
@@ -535,7 +296,7 @@ rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null || true
 if [ "$INIT_SYS" = "systemd" ]; then
     cat << EOF > /etc/systemd/system/rustx-web.service
 [Unit]
-Description=rustx-web (Xvfb + ${DESKTOP} + Rust TurboJPEG Browser Stream)
+Description=rustx-web (Xvfb + rustx-shell + rustx-wm + Rust TurboJPEG Stream)
 After=network.target
 
 [Service]
@@ -568,7 +329,7 @@ elif [ "$INIT_SYS" = "openrc" ]; then
 #!/sbin/openrc-run
 
 name="rustx-web"
-description="rustx-web (Xvfb + ${DESKTOP} + Rust TurboJPEG Browser Stream)"
+description="rustx-web (Xvfb + rustx-shell + rustx-wm + Rust TurboJPEG Stream)"
 command="/usr/local/bin/rustx-web-session"
 command_user="${DESK_USER}:${DESK_USER}"
 command_background=true
@@ -608,14 +369,14 @@ IP=$(ip -4 -o addr show scope global 2>/dev/null | awk '{split($4,a,"/"); print 
 [ -z "$IP" ] && IP=$(hostname -I 2>/dev/null | awk '{print $1}')
 [ -z "$IP" ] && IP="<CONTAINER_IP>"
 
-# 9. Final Summary Report
+# 8. Final Summary Report
 echo ""
 echo -e "${GREEN}==============================================================${NC}"
 echo -e "${BOLD}${GREEN}  rustx-web is ready!${NC}"
 echo -e "${GREEN}==============================================================${NC}"
 echo -e "  ${BOLD}URL:${NC}         ${CYAN}http://${IP}:${HTTP_PORT}${NC}"
 echo -e "  ${BOLD}Port:${NC}        ${HTTP_PORT}"
-echo -e "  ${BOLD}Environment:${NC} ${DESKTOP}"
+echo -e "  ${BOLD}Bundle:${NC}      rustx-shell + rustx-wm + rustx-web-daemon"
 echo -e "  ${BOLD}Resolution:${NC}  ${RESOLUTION} @ ${FPS_TARGET} FPS (JPEG quality ${JPEG_QUALITY})"
 echo -e "  ${BOLD}Login:${NC}       ${DESK_USER} / ${DESK_USER} ${DIM}(passwordless sudo)${NC}"
 echo -e "  ${BOLD}Config:${NC}      /etc/rustx-web/config.conf"
