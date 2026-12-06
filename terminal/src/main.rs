@@ -6,6 +6,7 @@ use grid::{Cell, TermGrid, CURSOR_BG, DEFAULT_BG, FLAG_BOLD, FLAG_DIM, FLAG_INVE
 use pty::Pty;
 use std::collections::HashMap;
 use std::os::unix::io::AsRawFd;
+use std::time::{Duration, Instant};
 use vte::Parser;
 use x11rb::connection::Connection;
 use x11rb::protocol::xfixes::ConnectionExt as XFixesExt;
@@ -194,6 +195,324 @@ impl TermRenderer {
         buf[idx + 3] = 255;
     }
 
+    fn draw_box_drawing(buf: &mut [u8], w: usize, x0: usize, cw: usize, ch: usize, c: char, fg: u32) -> bool {
+        let t = ((cw as f32) / 8.0).round().clamp(1.0, 3.0) as usize;
+        let ht = (t * 2).min(cw / 2).max(2);
+
+        if matches!(c, '\u{256D}'..='\u{2570}') {
+            let cx0 = x0 + (cw.saturating_sub(t)) / 2;
+            let cx1 = (cx0 + t).min(x0 + cw);
+            let cy0 = (ch.saturating_sub(t)) / 2;
+            let cy1 = (cy0 + t).min(ch);
+            let cx_f = cx0 as f32 + t as f32 * 0.5;
+            let cy_f = cy0 as f32 + t as f32 * 0.5;
+            let rf = (cw as f32 * 0.45).min(ch as f32 * 0.45).clamp(2.0, 5.0);
+
+            let (go_right, go_down) = match c {
+                '\u{256D}' => (true, true),   // ╭
+                '\u{256E}' => (false, true),  // ╮
+                '\u{256F}' => (false, false), // ╯
+                _ => (true, false),           // ╰
+            };
+            let ax_f = if go_right { cx_f + rf } else { cx_f - rf };
+            let ay_f = if go_down { cy_f + rf } else { cy_f - rf };
+            let ax_i = (ax_f.round().clamp(x0 as f32, (x0 + cw) as f32)) as usize;
+            let ay_i = (ay_f.round().clamp(0.0, ch as f32)) as usize;
+
+            if go_right {
+                Self::fill_strip(buf, w, ax_i, x0 + cw, cy0, cy1, fg);
+            } else {
+                Self::fill_strip(buf, w, x0, ax_i, cy0, cy1, fg);
+            }
+            if go_down {
+                Self::fill_strip(buf, w, cx0, cx1, ay_i, ch, fg);
+            } else {
+                Self::fill_strip(buf, w, cx0, cx1, 0, ay_i, fg);
+            }
+
+            let half_t = t as f32 * 0.5;
+            let px_start = if go_right { x0 } else { ax_i };
+            let px_end = if go_right { ax_i } else { x0 + cw };
+            let py_start = if go_down { 0 } else { ay_i };
+            let py_end = if go_down { ay_i } else { ch };
+            for py in py_start..py_end {
+                for px in px_start..px_end {
+                    let dx = (px as f32 + 0.5) - ax_f;
+                    let dy = (py as f32 + 0.5) - ay_f;
+                    let dist = (dx.hypot(dy) - rf).abs();
+                    let cov = (half_t + 0.55 - dist).clamp(0.0, 1.0);
+                    let a = (cov * 255.0).round() as u8;
+                    if a > 0 {
+                        Self::blend_strip_px(buf, w, px, py, fg, a);
+                    }
+                }
+            }
+            return true;
+        }
+
+        if let Some((up, right, down, left)) = match c {
+            '\u{2550}' => Some((false, true, false, true)),
+            '\u{2551}' => Some((true, false, true, false)),
+            '\u{2554}' => Some((false, true, true, false)),
+            '\u{2557}' => Some((false, false, true, true)),
+            '\u{255A}' => Some((true, true, false, false)),
+            '\u{255D}' => Some((true, false, false, true)),
+            '\u{2560}' => Some((true, true, true, false)),
+            '\u{2563}' => Some((true, false, true, true)),
+            '\u{2566}' => Some((false, true, true, true)),
+            '\u{2569}' => Some((true, true, false, true)),
+            '\u{256C}' => Some((true, true, true, true)),
+            _ => None,
+        } {
+            let gap = t.max(2);
+            let tot = (2 * t + gap).min(cw.max(1)).min(ch.max(1));
+            let vx0 = x0 + cw.saturating_sub(tot) / 2;
+            let vx1 = (vx0 + t).min(x0 + cw);
+            let vx2 = (vx0 + tot).saturating_sub(t).max(vx1).min(x0 + cw);
+            let vx3 = (vx2 + t).min(x0 + cw);
+            let hy0 = ch.saturating_sub(tot) / 2;
+            let hy1 = (hy0 + t).min(ch);
+            let hy2 = (hy0 + tot).saturating_sub(t).max(hy1).min(ch);
+            let hy3 = (hy2 + t).min(ch);
+
+            if up {
+                Self::fill_strip(buf, w, vx0, vx1, 0, if left { hy1 } else { hy3 }, fg);
+                Self::fill_strip(buf, w, vx2, vx3, 0, if right { hy1 } else { hy3 }, fg);
+            }
+            if down {
+                Self::fill_strip(buf, w, vx0, vx1, if left { hy2 } else { hy0 }, ch, fg);
+                Self::fill_strip(buf, w, vx2, vx3, if right { hy2 } else { hy0 }, ch, fg);
+            }
+            if left {
+                Self::fill_strip(buf, w, x0, if up { vx1 } else { vx3 }, hy0, hy1, fg);
+                Self::fill_strip(buf, w, x0, if down { vx1 } else { vx3 }, hy2, hy3, fg);
+            }
+            if right {
+                Self::fill_strip(buf, w, if up { vx2 } else { vx0 }, x0 + cw, hy0, hy1, fg);
+                Self::fill_strip(buf, w, if down { vx2 } else { vx0 }, x0 + cw, hy2, hy3, fg);
+            }
+            return true;
+        }
+
+        let arms: Option<(u8, u8, u8, u8)> = match c {
+            '\u{2500}' => Some((0, 1, 0, 1)),
+            '\u{2501}' => Some((0, 2, 0, 2)),
+            '\u{2502}' => Some((1, 0, 1, 0)),
+            '\u{2503}' => Some((2, 0, 2, 0)),
+            '\u{250C}' => Some((0, 1, 1, 0)),
+            '\u{250D}' => Some((0, 2, 1, 0)),
+            '\u{250E}' => Some((0, 1, 2, 0)),
+            '\u{250F}' => Some((0, 2, 2, 0)),
+            '\u{2510}' => Some((0, 0, 1, 1)),
+            '\u{2511}' => Some((0, 0, 1, 2)),
+            '\u{2512}' => Some((0, 0, 2, 1)),
+            '\u{2513}' => Some((0, 0, 2, 2)),
+            '\u{2514}' => Some((1, 1, 0, 0)),
+            '\u{2515}' => Some((1, 2, 0, 0)),
+            '\u{2516}' => Some((2, 1, 0, 0)),
+            '\u{2517}' => Some((2, 2, 0, 0)),
+            '\u{2518}' => Some((1, 0, 0, 1)),
+            '\u{2519}' => Some((1, 0, 0, 2)),
+            '\u{251A}' => Some((2, 0, 0, 1)),
+            '\u{251B}' => Some((2, 0, 0, 2)),
+            '\u{251C}' => Some((1, 1, 1, 0)),
+            '\u{251D}' => Some((1, 2, 1, 0)),
+            '\u{251E}' => Some((2, 1, 1, 0)),
+            '\u{251F}' => Some((1, 1, 2, 0)),
+            '\u{2520}' => Some((2, 1, 2, 0)),
+            '\u{2521}' => Some((2, 2, 1, 0)),
+            '\u{2522}' => Some((1, 2, 2, 0)),
+            '\u{2523}' => Some((2, 2, 2, 0)),
+            '\u{2524}' => Some((1, 0, 1, 1)),
+            '\u{2525}' => Some((1, 0, 1, 2)),
+            '\u{2526}' => Some((2, 0, 1, 1)),
+            '\u{2527}' => Some((1, 0, 2, 1)),
+            '\u{2528}' => Some((2, 0, 2, 1)),
+            '\u{2529}' => Some((2, 0, 1, 2)),
+            '\u{252A}' => Some((1, 0, 2, 2)),
+            '\u{252B}' => Some((2, 0, 2, 2)),
+            '\u{252C}' => Some((0, 1, 1, 1)),
+            '\u{252D}' => Some((0, 1, 1, 2)),
+            '\u{252E}' => Some((0, 2, 1, 1)),
+            '\u{252F}' => Some((0, 2, 1, 2)),
+            '\u{2530}' => Some((0, 1, 2, 1)),
+            '\u{2531}' => Some((0, 1, 2, 2)),
+            '\u{2532}' => Some((0, 2, 2, 1)),
+            '\u{2533}' => Some((0, 2, 2, 2)),
+            '\u{2534}' => Some((1, 1, 0, 1)),
+            '\u{2535}' => Some((1, 1, 0, 2)),
+            '\u{2536}' => Some((1, 2, 0, 1)),
+            '\u{2537}' => Some((1, 2, 0, 2)),
+            '\u{2538}' => Some((2, 1, 0, 1)),
+            '\u{2539}' => Some((2, 1, 0, 2)),
+            '\u{253A}' => Some((2, 2, 0, 1)),
+            '\u{253B}' => Some((2, 2, 0, 2)),
+            '\u{253C}' => Some((1, 1, 1, 1)),
+            '\u{253D}' => Some((1, 1, 1, 2)),
+            '\u{253E}' => Some((1, 2, 1, 1)),
+            '\u{253F}' => Some((1, 2, 1, 2)),
+            '\u{2540}' => Some((2, 1, 1, 1)),
+            '\u{2541}' => Some((1, 1, 2, 1)),
+            '\u{2542}' => Some((2, 1, 2, 1)),
+            '\u{2543}' => Some((2, 1, 1, 2)),
+            '\u{2544}' => Some((2, 2, 1, 1)),
+            '\u{2545}' => Some((1, 1, 2, 2)),
+            '\u{2546}' => Some((1, 2, 2, 1)),
+            '\u{2547}' => Some((2, 2, 1, 2)),
+            '\u{2548}' => Some((1, 2, 2, 2)),
+            '\u{2549}' => Some((2, 1, 2, 2)),
+            '\u{254A}' => Some((2, 2, 2, 1)),
+            '\u{254B}' => Some((2, 2, 2, 2)),
+            '\u{2574}' => Some((0, 0, 0, 1)),
+            '\u{2575}' => Some((1, 0, 0, 0)),
+            '\u{2576}' => Some((0, 1, 0, 0)),
+            '\u{2577}' => Some((0, 0, 1, 0)),
+            '\u{2578}' => Some((0, 0, 0, 2)),
+            '\u{2579}' => Some((2, 0, 0, 0)),
+            '\u{257A}' => Some((0, 2, 0, 0)),
+            '\u{257B}' => Some((0, 0, 2, 0)),
+            '\u{257C}' => Some((0, 2, 0, 1)),
+            '\u{257D}' => Some((1, 0, 2, 0)),
+            '\u{257E}' => Some((0, 1, 0, 2)),
+            '\u{257F}' => Some((2, 0, 1, 0)),
+            _ => None,
+        };
+        let Some((up, right, down, left)) = arms else {
+            return false;
+        };
+
+        let max_vw = if up == 2 || down == 2 { ht } else { t };
+        let max_hh = if left == 2 || right == 2 { ht } else { t };
+        let vx_mid0 = x0 + cw.saturating_sub(max_vw) / 2;
+        let vx_mid1 = (vx_mid0 + max_vw).min(x0 + cw);
+        let hy_mid0 = ch.saturating_sub(max_hh) / 2;
+        let hy_mid1 = (hy_mid0 + max_hh).min(ch);
+
+        let v_span = |weight: u8| -> (usize, usize) {
+            let sw = if weight == 2 { ht } else { t };
+            let a = x0 + cw.saturating_sub(sw) / 2;
+            (a, (a + sw).min(x0 + cw))
+        };
+        let h_span = |weight: u8| -> (usize, usize) {
+            let sh = if weight == 2 { ht } else { t };
+            let a = ch.saturating_sub(sh) / 2;
+            (a, (a + sh).min(ch))
+        };
+
+        if up > 0 {
+            let (vx0, vx1) = v_span(up);
+            Self::fill_strip(buf, w, vx0, vx1, 0, hy_mid1, fg);
+        }
+        if down > 0 {
+            let (vx0, vx1) = v_span(down);
+            Self::fill_strip(buf, w, vx0, vx1, hy_mid0, ch, fg);
+        }
+        if left > 0 {
+            let (hy0, hy1) = h_span(left);
+            Self::fill_strip(buf, w, x0, vx_mid1, hy0, hy1, fg);
+        }
+        if right > 0 {
+            let (hy0, hy1) = h_span(right);
+            Self::fill_strip(buf, w, vx_mid0, x0 + cw, hy0, hy1, fg);
+        }
+        true
+    }
+
+    fn draw_procedural_glyph(buf: &mut [u8], w: usize, x0: usize, cw: usize, ch: usize, c: char, fg: u32) -> bool {
+        if ('\u{2800}'..='\u{28FF}').contains(&c) {
+            let bits = (c as u32 - 0x2800) as u8;
+            if bits == 0 {
+                return true;
+            }
+            const DOT_BITS: [[u8; 4]; 2] = [
+                [0x01, 0x02, 0x04, 0x40],
+                [0x08, 0x10, 0x20, 0x80],
+            ];
+            for (col, col_bits) in DOT_BITS.iter().enumerate() {
+                let dx0 = x0 + (col * cw) / 2;
+                let dx1_raw = x0 + ((col + 1) * cw) / 2;
+                let dx1 = if dx1_raw - dx0 >= 3 { dx1_raw - 1 } else { dx1_raw }.max(dx0 + 1);
+                for (row, &bit) in col_bits.iter().enumerate() {
+                    if bits & bit != 0 {
+                        let dy0 = (row * ch) / 4;
+                        let dy1_raw = ((row + 1) * ch) / 4;
+                        let dy1 = if dy1_raw - dy0 >= 3 { dy1_raw - 1 } else { dy1_raw }.max(dy0 + 1);
+                        Self::fill_strip(buf, w, dx0, dx1, dy0, dy1, fg);
+                    }
+                }
+            }
+            return true;
+        }
+
+        if ('\u{2580}'..='\u{259F}').contains(&c) {
+            let cp = c as u32;
+            match cp {
+                0x2580 => Self::fill_strip(buf, w, x0, x0 + cw, 0, ch / 2, fg),
+                0x2581..=0x2587 => {
+                    let k = (cp - 0x2580) as usize;
+                    let h = ((ch * k + 4) / 8).max(1).min(ch);
+                    Self::fill_strip(buf, w, x0, x0 + cw, ch - h, ch, fg);
+                }
+                0x2588 => Self::fill_strip(buf, w, x0, x0 + cw, 0, ch, fg),
+                0x2589..=0x258F => {
+                    let k = (0x2590 - cp) as usize;
+                    let xw = ((cw * k + 4) / 8).max(1).min(cw);
+                    Self::fill_strip(buf, w, x0, x0 + xw, 0, ch, fg);
+                }
+                0x2590 => Self::fill_strip(buf, w, x0 + cw / 2, x0 + cw, 0, ch, fg),
+                0x2591..=0x2593 => {
+                    let alpha = match cp {
+                        0x2591 => 64u8,
+                        0x2592 => 128u8,
+                        _ => 192u8,
+                    };
+                    for py in 0..ch {
+                        for px in x0..(x0 + cw) {
+                            Self::blend_strip_px(buf, w, px, py, fg, alpha);
+                        }
+                    }
+                }
+                0x2594 => {
+                    let yh = ((ch + 4) / 8).max(1).min(ch);
+                    Self::fill_strip(buf, w, x0, x0 + cw, 0, yh, fg);
+                }
+                0x2595 => {
+                    let xw = ((cw + 4) / 8).max(1).min(cw);
+                    Self::fill_strip(buf, w, x0 + cw - xw, x0 + cw, 0, ch, fg);
+                }
+                0x2596..=0x259F => {
+                    // Bits: 0=UL, 1=UR, 2=LL, 3=LR
+                    let mask: u8 = match cp {
+                        0x2596 => 0b0100,
+                        0x2597 => 0b1000,
+                        0x2598 => 0b0001,
+                        0x2599 => 0b1101,
+                        0x259A => 0b1001,
+                        0x259B => 0b0111,
+                        0x259C => 0b1011,
+                        0x259D => 0b0010,
+                        0x259E => 0b0110,
+                        _ => 0b1110,
+                    };
+                    let hx = x0 + cw / 2;
+                    let hy = ch / 2;
+                    if mask & 1 != 0 { Self::fill_strip(buf, w, x0, hx, 0, hy, fg); }
+                    if mask & 2 != 0 { Self::fill_strip(buf, w, hx, x0 + cw, 0, hy, fg); }
+                    if mask & 4 != 0 { Self::fill_strip(buf, w, x0, hx, hy, ch, fg); }
+                    if mask & 8 != 0 { Self::fill_strip(buf, w, hx, x0 + cw, hy, ch, fg); }
+                }
+                _ => {}
+            }
+            return true;
+        }
+
+        if ('\u{2500}'..='\u{257F}').contains(&c) {
+            return Self::draw_box_drawing(buf, w, x0, cw, ch, c, fg);
+        }
+
+        false
+    }
+
     fn put_chunked(conn: &RustConnection, win: Window, gc: Gcontext, depth: u8, w: u16, y_off: i16, h: u16, data: &[u8]) {
         let row_bytes = (w as usize) * 4;
         if row_bytes == 0 || h == 0 {
@@ -308,26 +627,29 @@ impl TermRenderer {
                 }
 
                 if cell.ch != ' ' && cell.ch != '\0' {
-                    let is_bold = cell.flags & FLAG_BOLD != 0;
-                    let (metrics, bitmap) = {
-                        let entry = atlas.get(cell.ch, is_bold);
-                        (entry.0, entry.1.clone())
-                    };
-                    let gx = (x0 as i32) + metrics.xmin;
-                    let gy = atlas.baseline - metrics.height as i32 - metrics.ymin;
-                    for gr in 0..metrics.height {
-                        let py = gy + gr as i32;
-                        if py < 0 || py >= ch as i32 {
-                            continue;
-                        }
-                        for gc_x in 0..metrics.width {
-                            let px = gx + gc_x as i32;
-                            if px < 0 || px >= w as i32 {
+                    if !Self::draw_procedural_glyph(&mut self.row_buf, w, x0, cw, ch, cell.ch, fg) {
+                        let is_bold = cell.flags & FLAG_BOLD != 0;
+                        let baseline = atlas.baseline;
+                        let (metrics, bitmap) = {
+                            let entry = atlas.get(cell.ch, is_bold);
+                            (entry.0, &entry.1)
+                        };
+                        let gx = (x0 as i32) + metrics.xmin;
+                        let gy = baseline - metrics.height as i32 - metrics.ymin;
+                        for gr in 0..metrics.height {
+                            let py = gy + gr as i32;
+                            if py < 0 || py >= ch as i32 {
                                 continue;
                             }
-                            let a = bitmap[gr * metrics.width + gc_x];
-                            if a > 0 {
-                                Self::blend_strip_px(&mut self.row_buf, w, px as usize, py as usize, fg, a);
+                            for gc_x in 0..metrics.width {
+                                let px = gx + gc_x as i32;
+                                if px < 0 || px >= w as i32 {
+                                    continue;
+                                }
+                                let a = bitmap[gr * metrics.width + gc_x];
+                                if a > 0 {
+                                    Self::blend_strip_px(&mut self.row_buf, w, px as usize, py as usize, fg, a);
+                                }
                             }
                         }
                     }
@@ -393,6 +715,36 @@ fn encode_key(sym: u32, state: u16, app_cursor: bool) -> Vec<u8> {
     let ctrl = state & u16::from(KeyButMask::CONTROL) != 0;
     let alt = state & u16::from(KeyButMask::MOD1) != 0;
     let shift = state & u16::from(KeyButMask::SHIFT) != 0;
+    let mod_code = 1 + (shift as u8) + (alt as u8) * 2 + (ctrl as u8) * 4;
+
+    if let Some((prefix, final_ch)) = match sym {
+        0xFF51 => Some(('O', 'D')), // Left
+        0xFF52 => Some(('O', 'A')), // Up
+        0xFF53 => Some(('O', 'C')), // Right
+        0xFF54 => Some(('O', 'B')), // Down
+        0xFF50 => Some(('[', 'H')), // Home
+        0xFF57 => Some(('[', 'F')), // End
+        _ => None,
+    } {
+        if mod_code > 1 {
+            return format!("\x1b[1;{}{}", mod_code, final_ch).into_bytes();
+        }
+        let lead = if app_cursor && prefix == 'O' { 'O' } else { '[' };
+        return format!("\x1b{}{}", lead, final_ch).into_bytes();
+    }
+
+    if let Some(tilde_num) = match sym {
+        0xFF63 => Some(2),  // Insert
+        0xFFFF => Some(3),  // Delete
+        0xFF55 => Some(5),  // PageUp
+        0xFF56 => Some(6),  // PageDown
+        _ => None,
+    } {
+        if mod_code > 1 {
+            return format!("\x1b[{};{}~", tilde_num, mod_code).into_bytes();
+        }
+        return format!("\x1b[{}~", tilde_num).into_bytes();
+    }
 
     let mut out = Vec::new();
     match sym {
@@ -401,16 +753,6 @@ fn encode_key(sym: u32, state: u16, app_cursor: bool) -> Vec<u8> {
         0xFF09 => out.push(b'\t'),
         0xFE20 => out.extend_from_slice(b"\x1b[Z"), // ISO_Left_Tab
         0xFF1B => out.push(0x1B),
-        0xFF51 => out.extend_from_slice(if app_cursor { b"\x1bOD" } else { b"\x1b[D" }), // Left
-        0xFF52 => out.extend_from_slice(if app_cursor { b"\x1bOA" } else { b"\x1b[A" }), // Up
-        0xFF53 => out.extend_from_slice(if app_cursor { b"\x1bOC" } else { b"\x1b[C" }), // Right
-        0xFF54 => out.extend_from_slice(if app_cursor { b"\x1bOB" } else { b"\x1b[B" }), // Down
-        0xFF50 => out.extend_from_slice(b"\x1b[H"), // Home
-        0xFF57 => out.extend_from_slice(b"\x1b[F"), // End
-        0xFF63 => out.extend_from_slice(b"\x1b[2~"), // Insert
-        0xFFFF => out.extend_from_slice(b"\x1b[3~"), // Delete
-        0xFF55 => out.extend_from_slice(b"\x1b[5~"), // PageUp
-        0xFF56 => out.extend_from_slice(b"\x1b[6~"), // PageDown
         0xFFBE => out.extend_from_slice(b"\x1bOP"),   // F1
         0xFFBF => out.extend_from_slice(b"\x1bOQ"),   // F2
         0xFFC0 => out.extend_from_slice(b"\x1bOR"),   // F3
@@ -472,12 +814,30 @@ fn set_window_title(conn: &RustConnection, win: Window, net_wm_name: Atom, utf8:
     let _ = conn.change_property8(PropMode::REPLACE, win, net_wm_name, utf8, title.as_bytes());
 }
 
-fn wait_fds(x11_fd: i32, pty_fd: i32) -> (bool, bool, bool) {
+fn encode_mouse(btn_code: u8, col: usize, row: usize, press: bool, sgr: bool) -> Vec<u8> {
+    if sgr {
+        format!(
+            "\x1b[<{};{};{}{}",
+            btn_code,
+            col + 1,
+            row + 1,
+            if press { 'M' } else { 'm' }
+        )
+        .into_bytes()
+    } else if col < 223 && row < 223 {
+        let cb = if press { btn_code } else { 3 };
+        vec![0x1B, b'[', b'M', 32 + cb, 33 + col as u8, 33 + row as u8]
+    } else {
+        Vec::new()
+    }
+}
+
+fn wait_fds(x11_fd: i32, pty_fd: i32, timeout_ms: i32) -> (bool, bool, bool) {
     let mut fds = [
         PollFd { fd: x11_fd, events: POLLIN, revents: 0 },
         PollFd { fd: pty_fd, events: POLLIN, revents: 0 },
     ];
-    let rc = unsafe { poll(fds.as_mut_ptr(), 2, -1) };
+    let rc = unsafe { poll(fds.as_mut_ptr(), 2, timeout_ms) };
     if rc <= 0 {
         return (false, false, false);
     }
@@ -673,6 +1033,11 @@ fn main() {
     let mut sel_active = false;
     let mut sel_start: Option<(usize, usize)> = None;
     let mut sel_end: Option<(usize, usize)> = None;
+    let mut mouse_btn_down: Option<u8> = None;
+    let mut last_mouse_cell: Option<(usize, usize)> = None;
+    let mut last_click_time: Option<Instant> = None;
+    let mut last_click_pos: (usize, usize) = (0, 0);
+    let mut sync_start: Option<Instant> = None;
     let mut pty_buf = [0u8; 65536];
     let mut carry_over: Option<Event> = None;
 
@@ -793,12 +1158,55 @@ fn main() {
                     }
                 }
                 Event::ButtonPress(e) => {
-                    if e.detail == 1 {
-                        let pos = pixel_to_cell(e.event_x, e.event_y, &atlas, &grid);
-                        sel_active = true;
-                        sel_start = Some(pos);
-                        sel_end = Some(pos);
-                        grid.mark_all_dirty();
+                    let state = u16::from(e.state);
+                    let shift = (state & u16::from(KeyButMask::SHIFT)) != 0;
+                    let pos = pixel_to_cell(e.event_x, e.event_y, &atlas, &grid);
+
+                    if grid.mouse_mode != 0 && !shift {
+                        if let Some(mut cb) = match e.detail {
+                            1 => Some(0u8),
+                            2 => Some(1u8),
+                            3 => Some(2u8),
+                            4 => Some(64u8),
+                            5 => Some(65u8),
+                            _ => None,
+                        } {
+                            if (state & u16::from(KeyButMask::MOD1)) != 0 {
+                                cb |= 8;
+                            }
+                            if (state & u16::from(KeyButMask::CONTROL)) != 0 {
+                                cb |= 16;
+                            }
+                            let seq = encode_mouse(cb, pos.1, pos.0, true, grid.mouse_sgr);
+                            if !seq.is_empty() {
+                                pty.write_all(&seq);
+                            }
+                            if e.detail <= 3 {
+                                mouse_btn_down = Some(cb & 3);
+                                last_mouse_cell = Some(pos);
+                            }
+                        }
+                    } else if e.detail == 1 {
+                        if last_click_time.is_some_and(|t| t.elapsed() < Duration::from_millis(350))
+                            && last_click_pos == pos
+                        {
+                            if let Some((a, b)) = grid.word_bounds_at(pos.0, pos.1) {
+                                sel_start = Some(a);
+                                sel_end = Some(b);
+                                sel_active = false;
+                                clipboard_text = grid.extract_selection(a, b);
+                                let _ = conn.set_selection_owner(win, AtomEnum::PRIMARY.into(), e.time);
+                                grid.mark_all_dirty();
+                            }
+                            last_click_time = None;
+                        } else {
+                            sel_active = true;
+                            sel_start = Some(pos);
+                            sel_end = Some(pos);
+                            last_click_time = Some(Instant::now());
+                            last_click_pos = pos;
+                            grid.mark_all_dirty();
+                        }
                     } else if e.detail == 2 {
                         let _ = conn.convert_selection(win, AtomEnum::PRIMARY.into(), utf8_string, rx_sel_prop, e.time);
                     } else if e.detail == 4 {
@@ -821,23 +1229,47 @@ fn main() {
                         }
                     }
                 }
-                Event::MotionNotify(e) if sel_active => {
-                    let pos = pixel_to_cell(e.event_x, e.event_y, &atlas, &grid);
-                    if sel_end != Some(pos) {
-                        sel_end = Some(pos);
-                        grid.mark_all_dirty();
+                Event::MotionNotify(e) => {
+                    if sel_active {
+                        let pos = pixel_to_cell(e.event_x, e.event_y, &atlas, &grid);
+                        if sel_end != Some(pos) {
+                            sel_end = Some(pos);
+                            grid.mark_all_dirty();
+                        }
+                    } else if grid.mouse_mode == 1003
+                        || (grid.mouse_mode == 1002 && mouse_btn_down.is_some())
+                    {
+                        let pos = pixel_to_cell(e.event_x, e.event_y, &atlas, &grid);
+                        if last_mouse_cell != Some(pos) {
+                            last_mouse_cell = Some(pos);
+                            let base = mouse_btn_down.unwrap_or(3);
+                            let seq = encode_mouse(base + 32, pos.1, pos.0, true, grid.mouse_sgr);
+                            if !seq.is_empty() {
+                                pty.write_all(&seq);
+                            }
+                        }
                     }
                 }
-                Event::ButtonRelease(e) if e.detail == 1 && sel_active => {
-                    sel_active = false;
-                    if let (Some(a), Some(b)) = (sel_start, sel_end) {
-                        if a != b {
-                            clipboard_text = grid.extract_selection(a, b);
-                            let _ = conn.set_selection_owner(win, AtomEnum::PRIMARY.into(), e.time);
-                        } else {
-                            sel_start = None;
-                            sel_end = None;
-                            grid.mark_all_dirty();
+                Event::ButtonRelease(e) => {
+                    if e.detail <= 3 && mouse_btn_down.is_some() && grid.mouse_mode != 0 {
+                        let pos = pixel_to_cell(e.event_x, e.event_y, &atlas, &grid);
+                        let btn = mouse_btn_down.take().unwrap();
+                        last_mouse_cell = None;
+                        let seq = encode_mouse(btn, pos.1, pos.0, false, grid.mouse_sgr);
+                        if !seq.is_empty() {
+                            pty.write_all(&seq);
+                        }
+                    } else if e.detail == 1 && sel_active {
+                        sel_active = false;
+                        if let (Some(a), Some(b)) = (sel_start, sel_end) {
+                            if a != b {
+                                clipboard_text = grid.extract_selection(a, b);
+                                let _ = conn.set_selection_owner(win, AtomEnum::PRIMARY.into(), e.time);
+                            } else {
+                                sel_start = None;
+                                sel_end = None;
+                                grid.mark_all_dirty();
+                            }
                         }
                     }
                 }
@@ -949,14 +1381,31 @@ fn main() {
             set_window_title(&conn, win, net_wm_name, utf8_string, &grid.title);
             grid.title_changed = false;
         }
+        if grid.alt_switched {
+            sel_active = false;
+            sel_start = None;
+            sel_end = None;
+            mouse_btn_down = None;
+            last_mouse_cell = None;
+            grid.alt_switched = false;
+        }
 
         // 3. Incrementally repaint dirty rows and flush X11
-        let sel = match (sel_start, sel_end) {
-            (Some(a), Some(b)) if a != b => Some((a, b)),
-            _ => None,
+        let should_render = if grid.sync_output {
+            let started = sync_start.get_or_insert_with(Instant::now);
+            started.elapsed() >= Duration::from_millis(80)
+        } else {
+            sync_start = None;
+            true
         };
-        renderer.render_dirty(&conn, win, gc, depth, &mut grid, &mut atlas, focused, sel);
-        let _ = conn.flush();
+        if should_render {
+            let sel = match (sel_start, sel_end) {
+                (Some(a), Some(b)) if a != b => Some((a, b)),
+                _ => None,
+            };
+            renderer.render_dirty(&conn, win, gc, depth, &mut grid, &mut atlas, focused, sel);
+            let _ = conn.flush();
+        }
 
         // Check carry-over buffered X11 events before blocking on poll()
         match conn.poll_for_event() {
@@ -968,7 +1417,8 @@ fn main() {
             Err(_) => break,
         }
 
-        let (_, _, x_err) = wait_fds(x11_fd, pty.master_fd);
+        let poll_timeout = if grid.sync_output { 20 } else { -1 };
+        let (_, _, x_err) = wait_fds(x11_fd, pty.master_fd, poll_timeout);
         if x_err {
             break;
         }

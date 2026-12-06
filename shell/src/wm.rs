@@ -1370,6 +1370,28 @@ impl WindowManager {
         let max_cx = cw - s(52);
         let min_cx = if is_internal_settings { cw - s(52) } else { cw - s(82) };
 
+        let min_fg = if hover_btn == 1 {
+            0xFFFFFF
+        } else if is_active {
+            0xF1F5F9
+        } else {
+            0x7B859B
+        };
+        let max_fg = if hover_btn == 2 {
+            0xFFFFFF
+        } else if is_active {
+            0xF1F5F9
+        } else {
+            0x7B859B
+        };
+        let close_fg = if hover_btn == 3 {
+            0xFFFFFF
+        } else if is_active {
+            0xF1F5F9
+        } else {
+            0x7B859B
+        };
+
         // Minimize button
         let min_bg = if hover_btn == 1 {
             BTN_HOVER_BG
@@ -1381,9 +1403,9 @@ impl WindowManager {
         if min_bg != title_bot {
             tb.fill_circle(min_cx, cy, r_btn, min_bg, 255);
         }
-        let icon_col = if is_active || hover_btn != 0 { 0xE2E8F0 } else { 0x64748B };
-        let mw = s(8).max(4);
-        tb.fill_rect(min_cx - mw / 2, cy + s(2), mw, t.max(2), icon_col, 255);
+        let mw = s(9).max(5);
+        let mh = t.max(2);
+        tb.fill_rect(min_cx - mw / 2, cy - mh / 2, mw, mh, min_fg, 255);
 
         // Maximize / Restore button (only for resizable windows)
         if !is_internal_settings {
@@ -1398,24 +1420,25 @@ impl WindowManager {
                 tb.fill_circle(max_cx, cy, r_btn, max_bg, 255);
             }
             if maximized {
-                let o2 = s(2);
-                let o3 = s(3);
-                let o4 = s(4);
-                let o5 = s(5);
-                let bx_s = s(7).max(4);
-                tb.fill_rect(max_cx - o2, cy - o5, bx_s, t, icon_col, 255);
-                tb.fill_rect(max_cx - o2 + bx_s - t, cy - o5, t, bx_s, icon_col, 255);
-                tb.fill_rect(max_cx - o4, cy - o3, bx_s, t, icon_col, 255);
-                tb.fill_rect(max_cx - o4, cy - o3 + bx_s - t, bx_s, t, icon_col, 255);
-                tb.fill_rect(max_cx - o4, cy - o3, t, bx_s, icon_col, 255);
-                tb.fill_rect(max_cx - o4 + bx_s - t, cy - o3, t, bx_s, icon_col, 255);
+                let o = s(2).max(2);
+                let bx_s = s(7).max(5);
+                let total = bx_s + o;
+                let left = max_cx - total / 2;
+                let top = cy - total / 2;
+                tb.fill_rect(left + o, top, bx_s, t, max_fg, 255);
+                tb.fill_rect(left + o + bx_s - t, top, t, bx_s, max_fg, 255);
+                tb.fill_rect(left, top + o, bx_s, t, max_fg, 255);
+                tb.fill_rect(left, top + o + bx_s - t, bx_s, t, max_fg, 255);
+                tb.fill_rect(left, top + o, t, bx_s, max_fg, 255);
+                tb.fill_rect(left + bx_s - t, top + o, t, bx_s, max_fg, 255);
             } else {
-                let half = s(4).max(3);
-                let full = half * 2 + t;
-                tb.fill_rect(max_cx - half, cy - half, full, t, icon_col, 255);
-                tb.fill_rect(max_cx - half, cy + half, full, t, icon_col, 255);
-                tb.fill_rect(max_cx - half, cy - half, t, full, icon_col, 255);
-                tb.fill_rect(max_cx + half, cy - half, t, full, icon_col, 255);
+                let full = s(9).max(7);
+                let x0 = max_cx - full / 2;
+                let y0 = cy - full / 2;
+                tb.fill_rect(x0, y0, full, t, max_fg, 255);
+                tb.fill_rect(x0, y0 + full - t, full, t, max_fg, 255);
+                tb.fill_rect(x0, y0, t, full, max_fg, 255);
+                tb.fill_rect(x0 + full - t, y0, t, full, max_fg, 255);
             }
         }
 
@@ -1430,11 +1453,11 @@ impl WindowManager {
         if close_bg != title_bot {
             tb.fill_circle(close_cx, cy, r_btn, close_bg, 255);
         }
-        let close_fg = if hover_btn == 3 || is_active { 0xF8FAFC } else { 0x64748B };
         let span = s(4).max(3);
+        let half_t = t / 2;
         for d in -span..=span {
-            tb.fill_rect(close_cx + d, cy + d, t, t, close_fg, 255);
-            tb.fill_rect(close_cx + d, cy - d, t, t, close_fg, 255);
+            tb.fill_rect(close_cx + d - half_t, cy + d - half_t, t, t, close_fg, 255);
+            tb.fill_rect(close_cx + d - half_t, cy - d - half_t, t, t, close_fg, 255);
         }
 
         tb.put_to_x11(conn, frame, gc, depth);

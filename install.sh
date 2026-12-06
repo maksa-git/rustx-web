@@ -286,6 +286,13 @@ fi
 
 export NO_AT_SPI=1
 export NO_AT_BRIDGE=1
+if [ -z "${LANG:-}" ] || [ "${LANG}" = "C" ] || [ "${LANG}" = "POSIX" ]; then
+    export LANG="C.UTF-8"
+fi
+if [ -n "${LC_ALL:-}" ] && { [ "${LC_ALL}" = "C" ] || [ "${LC_ALL}" = "POSIX" ]; }; then
+    unset LC_ALL
+fi
+export LC_CTYPE="${LANG}"
 
 echo "Starting Xvfb ${DISPLAY_NUM} at ${RESOLUTION}x24 (rustx-shell + rustx-wm)..."
 Xvfb "${DISPLAY_NUM}" -screen 0 "${RESOLUTION}x24" -nolisten tcp +extension GLX +extension RANDR +extension RENDER &
@@ -328,6 +335,7 @@ WorkingDirectory=${USER_HOME}
 Environment=HOME=${USER_HOME}
 Environment=USER=${DESK_USER}
 Environment=LOGNAME=${DESK_USER}
+Environment=LANG=C.UTF-8
 Nice=-5
 ExecStartPre=+/bin/sh -c 'mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix && rm -f /tmp/.X0-lock /tmp/.X11-unix/X0'
 ExecStart=/usr/local/bin/rustx-web-session
@@ -360,6 +368,7 @@ error_log="/var/log/rustx-web.log"
 export HOME="${USER_HOME}"
 export USER="${DESK_USER}"
 export LOGNAME="${DESK_USER}"
+export LANG="C.UTF-8"
 
 depend() {
     need net

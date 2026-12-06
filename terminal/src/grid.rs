@@ -84,6 +84,11 @@ pub struct TermGrid {
     pub cursor_visible: bool,
     pub app_cursor_keys: bool,
     pub bracketed_paste: bool,
+    pub mouse_mode: u16,
+    pub mouse_sgr: bool,
+    pub sync_output: bool,
+    pub alt_switched: bool,
+    last_char: char,
     scroll_top: usize,
     scroll_bottom: usize,
     saved_cursor: (usize, usize, u32, u32, u8),
@@ -116,6 +121,11 @@ impl TermGrid {
             cursor_visible: true,
             app_cursor_keys: false,
             bracketed_paste: false,
+            mouse_mode: 0,
+            mouse_sgr: false,
+            sync_output: false,
+            alt_switched: false,
+            last_char: ' ',
             scroll_top: 0,
             scroll_bottom: rows - 1,
             saved_cursor: (0, 0, DEFAULT_FG, DEFAULT_BG, 0),
@@ -385,11 +395,38 @@ impl TermGrid {
         }
         out
     }
+
+    pub fn word_bounds_at(&self, row: usize, col: usize) -> Option<((usize, usize), (usize, usize))> {
+        let line = self.visible_row(row)?;
+        if col >= line.len() {
+            return None;
+        }
+        let ch = line[col].ch;
+        if ch == ' ' || ch == '\0' {
+            return None;
+        }
+        let is_word_char = |c: char| {
+            c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':' | '~')
+        };
+        if !is_word_char(ch) {
+            return Some(((row, col), (row, col)));
+        }
+        let mut c0 = col;
+        while c0 > 0 && is_word_char(line[c0 - 1].ch) {
+            c0 -= 1;
+        }
+        let mut c1 = col;
+        while c1 + 1 < line.len() && is_word_char(line[c1 + 1].ch) {
+            c1 += 1;
+        }
+        Some(((row, c0), (row, c1)))
+    }
 }
 
 impl Perform for TermGrid {
     fn print(&mut self, c: char) {
         self.scroll_offset = 0;
+        self.last_char = c;
         if self.pending_wrap {
             self.pending_wrap = false;
             self.cur_col = 0;
@@ -475,7 +512,16 @@ impl Perform for TermGrid {
                             self.cursor_visible = enable;
                             self.dirty_rows[self.cur_row] = true;
                         }
+                        1000 | 1002 | 1003 => {
+                            if enable {
+                                self.mouse_mode = sub[0];
+                            } else if self.mouse_mode == sub[0] {
+                                self.mouse_mode = 0;
+                            }
+                        }
+                        1006 => self.mouse_sgr = enable,
                         2004 => self.bracketed_paste = enable,
+                        2026 => self.sync_output = enable,
                         47 | 1047 | 1049 => {
                             if enable && !self.using_alt {
                                 if sub[0] == 1049 {
@@ -493,6 +539,8 @@ impl Perform for TermGrid {
                                 }
                                 self.scroll_offset = 0;
                                 self.pending_wrap = false;
+                                self.alt_switched = true;
+                                self.last_char = ' ';
                                 self.mark_all_dirty();
                             } else if !enable && self.using_alt {
                                 self.using_alt = false;
@@ -505,6 +553,8 @@ impl Perform for TermGrid {
                                     self.cur_flags = fl;
                                 }
                                 self.pending_wrap = false;
+                                self.alt_switched = true;
+                                self.last_char = ' ';
                                 self.mark_all_dirty();
                             }
                         }
@@ -703,6 +753,13 @@ impl Perform for TermGrid {
             'c' => {
                 if intermediates.is_empty() {
                     self.pending_reply.extend_from_slice(b"\x1b[?62;c");
+                }
+            }
+            'b' => {
+                let n = p(0, 1).min(self.cols * self.rows);
+                let ch = self.last_char;
+                for _ in 0..n {
+                    self.print(ch);
                 }
             }
             _ => {}
