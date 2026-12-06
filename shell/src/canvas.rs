@@ -213,6 +213,28 @@ impl Canvas {
         }
     }
 
+    /// Alpha-blend an RGBA8888 icon image onto the canvas
+    pub fn blit_rgba(&mut self, dst_x: i32, dst_y: i32, src_w: u32, src_h: u32, rgba: &[u8]) {
+        for sy in 0..src_h {
+            for sx in 0..src_w {
+                let idx = ((sy * src_w + sx) * 4) as usize;
+                if idx + 3 < rgba.len() {
+                    let a = rgba[idx + 3];
+                    if a > 0 {
+                        self.blend_pixel(
+                            dst_x + sx as i32,
+                            dst_y + sy as i32,
+                            rgba[idx],
+                            rgba[idx + 1],
+                            rgba[idx + 2],
+                            a,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Modern GNOME Adwaita Dark geometric gradient wallpaper
     pub fn draw_adwaita_wallpaper(&mut self) {
         let w = self.width as f32;
