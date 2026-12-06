@@ -4,7 +4,7 @@
 
 **Pure-Rust Linux desktop, custom X11 window manager (`rustx-wm`), and zero-passthrough TurboJPEG portal streamed straight to your browser.**
 
-Zero Openbox · Zero Electron · No GPU passthrough · No `/dev/uinput` · Single curl installer
+Zero Openbox · Zero Electron · No GPU passthrough · No `/dev/uinput` · Proxmox VE Host & In-Container Installers
 
 [![Distros](https://img.shields.io/badge/Debian%20%7C%20Ubuntu%20%7C%20Arch%20%7C%20Fedora%20%7C%20openSUSE%20%7C%20Alpine-Supported-0F172A?style=flat-square)](#quick-start)
 [![Rust](https://img.shields.io/badge/Stack-Pure%20Rust%20(shell%20%2B%20wm%20%2B%20daemon)-3B82F6?style=flat-square)](#architecture)
@@ -41,6 +41,19 @@ Zero Openbox · Zero Electron · No GPU passthrough · No `/dev/uinput` · Singl
 ---
 
 ## Quick Start
+
+### Option 1 — Proxmox VE Host *(Fresh LXC via TUI Wizard)*
+
+Run directly in the **Proxmox VE host shell** as `root`:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/pve-install.sh)"
+```
+
+- Interactive `whiptail` TUI asks for target storage disk, disk size, CPU cores, RAM, display resolution, and network (or pick **Default** for one-click smart values).
+- Automatically enforces **unprivileged LXC + `nesting=1`**, uses a cached Debian 13/12 template (or downloads one via `pveam`), installs `rustx-web`, and writes the portal URL right into the container's Proxmox **Notes**.
+
+### Option 2 — Inside an Existing Linux Container / VM
 
 Run inside any **Debian**, **Ubuntu**, **Arch**, **Fedora**, **openSUSE**, or **Alpine** `x86_64` container as `root`:
 
@@ -148,7 +161,8 @@ rustx-web/
 ├── shell/                   # Desktop shell, canvas renderer, settings app & rustx-wm
 ├── web-client/              # Zero-dependency HTML/CSS/JS browser portal
 ├── docs/                    # Showcase screenshots
-├── install.sh               # Multi-distro installer (apt, pacman, dnf, zypper, apk)
+├── install.sh               # Existing container installer (apt, pacman, dnf, zypper, apk)
+├── pve-install.sh           # Proxmox VE host TUI LXC provisioner
 └── LICENSE
 ```
 
