@@ -1,5 +1,5 @@
 [Unit]
-Description=Headless Gaming Lite (Xvfb + Modern IceWM + TurboJPEG Browser Streaming)
+Description=Headless Gaming Lite (Xvfb + Minimal GNOME + TurboJPEG Browser Streaming)
 After=network.target
 
 [Service]
@@ -12,7 +12,7 @@ Environment=USER=gamer
 Environment=LOGNAME=gamer
 Nice=-5
 ExecStartPre=+/bin/sh -c 'mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix && rm -f /tmp/.X0-lock /tmp/.X11-unix/X0'
-ExecStart=/usr/local/bin/headless-lite-icewm-session
+ExecStart=/usr/local/bin/headless-lite-gnome-session
 Restart=always
 RestartSec=2
 StandardOutput=journal

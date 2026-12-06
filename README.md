@@ -1,136 +1,107 @@
-# 🚀 Headless Gaming Lite
+<div align="center">
 
-> **Ultra-Low Latency, Browser-Only Headless Linux Desktop for Unprivileged LXC & Containers**  
-> *Zero GPU Passthrough • Zero `/dev/uinput` • Zero Sunshine/Moonlight • 100% Unprivileged Container Friendly*
+# Headless Gaming Lite
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Stream: 60 FPS TurboJPEG](https://img.shields.io/badge/Stream-60%20FPS%20TurboJPEG-success.svg)](#)
-[![No Passthrough](https://img.shields.io/badge/Passthrough-None%20Required-brightgreen.svg)](#)
+**Minimal, browser-only Linux desktop for unprivileged Debian LXC containers.**
 
----
+No GPU passthrough · No `/dev/uinput` · No client app required
 
-## 🌟 Overview
+[![Debian 12/13](https://img.shields.io/badge/Debian-12%20%2F%2013-A81D33?style=flat-square)](https://www.debian.org/)
+[![Unprivileged LXC](https://img.shields.io/badge/Proxmox%20LXC-Unprivileged-222222?style=flat-square)](https://www.proxmox.com/)
+[![Stream](https://img.shields.io/badge/Stream-60%20FPS%20TurboJPEG-1f6feb?style=flat-square)](#)
+[![License: MIT](https://img.shields.io/badge/License-MIT-444444?style=flat-square)](LICENSE)
 
-**Headless Gaming Lite** gives you a responsive, full-featured Linux desktop accessible directly in any web browser without needing Moonlight, Sunshine, or GPU passthrough.
-
-It runs in standard, unprivileged Debian 12 / 13 containers (LXC, Docker, Proxmox VE) with **factory-default container profiles**—no custom kernel modules, no `/dev/dri` passthrough, and no `/dev/uinput` permissions required.
+</div>
 
 ---
 
-## ✨ Key Capabilities
+## Editions
 
-* 🌐 **100% In-Browser Access**: Open `http://<CONTAINER_IP>:8080` in Chrome, Safari, Firefox, Edge, iPad, or Android. No client apps, plugins, or Moonlight pairing needed.
-* ⚡ **High-Speed Rust Streaming Daemon**:
-  * Direct X11 Shared Memory (`XShm`) screen grabbing.
-  * SIMD-accelerated **TurboJPEG** compression for locked 60 FPS streaming with minimal CPU overhead.
-  * Direct `XTest` input injection with zero input lag and automatic modifier key unsticking.
-* 🛡️ **True Unprivileged Container Support**:
-  * Runs in standard Proxmox unprivileged LXC (`unprivileged: 1`).
-  * Requires zero hardware passthroughs and zero cgroup device whitelists.
-* 📋 **Modern Web Client**:
-  * Full keyboard and mouse capture with Pointer Lock API.
-  * Dedicated top-right collapsible toolbar.
-  * Clipboard modal for bidirectional text copy/pasting.
-  * F11 fullscreen toggle.
+Choose one of three pre-tuned desktop editions. All run on `Xvfb` + a Rust `XShm`/TurboJPEG streaming daemon and open directly in any browser at `http://<CONTAINER_IP>:8080`.
+
+| Edition | Flag | RAM *(idle)* | CPU | Highlights |
+|---|---|---:|---|---|
+| **XFCE4** *(default)* | `xfce` | ~135 MB | Low | Classic desktop, compositing disabled, lowest footprint |
+| **GNOME 48** | `gnome` | ~320 MB | Medium | Minimal GNOME Shell on `llvmpipe`, dark mode, animations off |
+| **KDE Plasma 6** | `kde` | ~580 MB | Low–Medium | Minimal Plasma 6 + KWin, compositing & Baloo disabled |
 
 ---
 
-## 🎨 Choose Your Desktop Flavor
+## Quick Start
 
-| Flavor | Directory | Base Memory | Description |
-|---|---|---|---|
-| **XFCE4** *(Default)* | `lite-xfce/` | ~120 MB | Full classic desktop with panel, file manager, terminal, and low-RAM tuning. |
-| **IceWM** | `lite-icewm/` | ~35 MB | Featherweight Nordic-Dark theme, Inter typography, and Rofi spotlight launcher (`Super+Space`). |
-| **LXQt** | `lite-lxqt/` | ~85 MB | Modern Qt desktop paired with Openbox window manager and Papirus icons. |
-| **KDE Plasma** | `lite-kde/` | ~250 MB | Minimal KDE Plasma 6 + KWin with compositing disabled for pure CPU rendering. |
+Run inside a fresh, unprivileged Debian 12 or 13 container as `root`:
 
----
+### From GitHub
 
-## 🚀 1-Line Instant Installs
-
-Paste any of these into a fresh, unprivileged Debian 12 / 13 container:
-
-### From Local Network (Fastest • Instant • No Token Needed)
-
-| Desktop Flavor | One-Line Command | RAM Usage |
-|---|---|---|
-| **XFCE4** *(Full Desktop)* | `curl -fsSL http://192.168.1.41:8000/xfce.sh \| bash` | ~120 MB |
-| **IceWM** *(Nordic Dark)* | `curl -fsSL http://192.168.1.41:8000/icewm.sh \| bash` | ~35 MB |
-| **LXQt** *(Modern Qt)* | `curl -fsSL http://192.168.1.41:8000/lxqt.sh \| bash` | ~85 MB |
-| **KDE Plasma** *(Minimal)* | `curl -fsSL http://192.168.1.41:8000/kde.sh \| bash` | ~250 MB |
-
-Universal local installer:
 ```bash
-curl -fsSL http://192.168.1.41:8000/setup.sh | bash -s -- [xfce|icewm|lxqt|kde]
+# Public repo (or export GITHUB_TOKEN="..." if private)
+curl -fsSL https://raw.githubusercontent.com/maksa-git/headless-gaming-lite/main/quick-install.sh \
+  | bash -s -- xfce
 ```
 
----
+Replace `xfce` with `gnome` or `kde`.
 
-### From GitHub (Works in Any Cloud VM or Container Anywhere)
+### From Clone
 
-Using your GitHub Personal Access Token:
 ```bash
-curl -sSL -H "Authorization: token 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" \
-  https://raw.githubusercontent.com/maksa-git/headless-gaming-lite/main/quick-install.sh | bash -s -- xfce
+git clone git@github.com:maksa-git/headless-gaming-lite.git
+cd headless-gaming-lite
+./install.sh [xfce|gnome|kde]
 ```
-*(Replace `xfce` with `icewm`, `lxqt`, or `kde` as desired)*
 
-> **Tip**: If you toggle your repository visibility to **Public** on GitHub, you can drop the `-H "Authorization: ..."` header entirely:
-> ```bash
-> curl -sSL https://raw.githubusercontent.com/maksa-git/headless-gaming-lite/main/quick-install.sh | bash -s -- xfce
-> ```
+### From Local LAN Server
+
+```bash
+curl -fsSL http://192.168.1.41:8000/setup.sh | bash -s -- [xfce|gnome|kde]
+```
 
 ---
 
-## 🎨 Manual Clone Installation
+## Connect
 
----
+Open your browser and go to:
 
-## 🌐 Connecting to Your Desktop
-
-Once installed, navigate in any browser to:
-```
+```text
 http://<CONTAINER_IP>:8080
 ```
 
-* **Default User**: `gamer` (password: `gamer`, passwordless `sudo` enabled)
-* **Default Display**: `:0` (1920x1080 @ 60 Hz)
-* **Fullscreen**: Press `F11` or click the Fullscreen icon in the top toolbar.
-* **Clipboard**: Click the Clipboard icon in the top toolbar to paste text into your headless session.
+- **Login:** `gamer` / `gamer` *(passwordless `sudo` enabled)*
+- **Display:** `:0` (`1920x1080` @ 60 FPS)
+- **Controls:** `F11` for fullscreen, top-right collapsible bar for clipboard & pointer lock
 
 ---
 
-## ⚙️ Service Management
+<details>
+<summary><strong>Configuration, Services &amp; Proxmox LXC</strong></summary>
 
-The stream runs under systemd as `headless-lite`:
+### Stream Config (`/etc/headless-gaming/headless.conf`)
 
-```bash
-# Check status
-systemctl status headless-lite
-
-# View live streaming logs
-journalctl -u headless-lite -f
-
-# Restart session
-systemctl restart headless-lite
-```
-
-Configuration file: `/etc/headless-gaming/headless.conf`
-```conf
+```ini
 DISPLAY_NUM=":0"
 HTTP_PORT=8080
 FPS_TARGET=60
-JPEG_QUALITY=75
+JPEG_QUALITY=78
 ```
 
----
+### Systemd Services
 
-## 📦 Proxmox VE LXC Notes
+| Edition | Service Name |
+|---|---|
+| XFCE4 | `headless-lite` |
+| GNOME 48 | `headless-lite-gnome` |
+| KDE Plasma 6 | `headless-lite-kde` |
 
-No special configurations needed! A completely standard unprivileged container template works out-of-the-box:
+```bash
+systemctl status headless-lite
+journalctl -u headless-lite -f
+systemctl restart headless-lite
+```
 
-```conf
-# /etc/pve/lxc/<ID>.conf
+### Proxmox VE LXC Profile
+
+Works on a factory-default unprivileged Debian LXC template—no device passthroughs or cgroup edits needed:
+
+```ini
 arch: amd64
 cores: 4
 features: nesting=1
@@ -139,8 +110,26 @@ ostype: debian
 unprivileged: 1
 ```
 
+</details>
+
 ---
 
-## 📄 License
+## Architecture
 
-MIT License. Designed and maintained for lightweight headless cloud and homelab workstations.
+```text
+headless-gaming-lite/
+├── daemon/       # Rust XShm + TurboJPEG streaming server
+├── web-client/   # Zero-dependency HTML/JS browser client
+├── lite-xfce/    # XFCE4 edition installer & session
+├── lite-gnome/   # GNOME 48 edition installer & session
+├── lite-kde/     # KDE Plasma 6 edition installer & session
+├── serve/        # Pre-packaged LAN bootstrap bundles
+├── install.sh    # Interactive / CLI multi-edition installer
+└── quick-install.sh
+```
+
+---
+
+## License
+
+MIT
