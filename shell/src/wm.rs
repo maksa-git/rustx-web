@@ -1,4 +1,7 @@
 use crate::canvas::{Canvas, FontCache};
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::xfixes::ConnectionExt as XFixesExt;
@@ -232,6 +235,7 @@ pub struct ManagedClient {
     pub hover_btn: u8,
     pub ignore_unmap: u32,
     pub is_internal_settings: bool,
+    pub app_id: Option<String>,
 }
 
 impl ManagedClient {
@@ -283,7 +287,7 @@ pub struct WindowManager {
     snap_visible: bool,
     drag: Option<ActiveDrag>,
     last_title_click: Option<(Window, Instant)>,
-    cascade_offset: i32,
+    saved_sizes: HashMap<String, (i32, i32)>,
     keybinds: Vec<(u8, u16, KeyAction)>,
     super_kc: Option<u8>,
     super_held: bool,
@@ -453,7 +457,7 @@ impl WindowManager {
             snap_visible: false,
             drag: None,
             last_title_click: None,
-            cascade_offset: 0,
+            saved_sizes: load_saved_sizes(),
             keybinds: Vec::new(),
             super_kc: None,
             super_held: false,
@@ -711,6 +715,31 @@ impl WindowManager {
         "Application".to_string()
     }
 
+    fn read_window_class(&self, conn: &RustConnection, win: Window) -> Option<String> {
+        let reply = conn
+            .get_property(false, win, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 128)
+            .ok()?
+            .reply()
+            .ok()?;
+        if reply.value.is_empty() {
+            return None;
+        }
+        let parts: Vec<&[u8]> = reply.value.split(|&b| b == 0).filter(|s| !s.is_empty()).collect();
+        let raw = parts.get(1).or_else(|| parts.first())?;
+        let s = String::from_utf8_lossy(raw);
+        sanitize_app_id(&s)
+    }
+
+    fn remember_app_size(&mut self, app_id: String, cw: i32, ch: i32) {
+        if cw < MIN_WIN_W || ch < MIN_WIN_H {
+            return;
+        }
+        if self.saved_sizes.get(&app_id).copied() != Some((cw, ch)) {
+            self.saved_sizes.insert(app_id, (cw, ch));
+            save_window_sizes(&self.saved_sizes);
+        }
+    }
+
     pub fn frame_window(
         &mut self,
         conn: &RustConnection,
@@ -738,11 +767,34 @@ impl WindowManager {
         let border = if decorated { BORDER } else { CSD_BORDER };
         let top_pad = if decorated { TITLE_H } else { CSD_BORDER };
 
+        let title = if is_internal_settings {
+            "RustX Settings".to_string()
+        } else {
+            self.read_window_title(conn, client)
+        };
+        let is_dialog = is_internal_settings || self.is_dialog_window(conn, client);
+        let app_id = if !is_internal_settings && !is_dialog {
+            self.read_window_class(conn, client).or_else(|| {
+                if title != "Application" {
+                    sanitize_app_id(&title)
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+
         let geom = conn.get_geometry(client).ok().and_then(|c| c.reply().ok());
-        let (mut cw, mut ch) = geom
-            .as_ref()
-            .map(|g| (g.width as i32, g.height as i32))
-            .unwrap_or((800, 560));
+        let (mut cw, mut ch) = if let Some((sw_saved, sh_saved)) =
+            app_id.as_ref().and_then(|id| self.saved_sizes.get(id).copied())
+        {
+            (sw_saved, sh_saved)
+        } else {
+            geom.as_ref()
+                .map(|g| (g.width as i32, g.height as i32))
+                .unwrap_or((800, 560))
+        };
 
         let work_h = (self.sh - self.top_bar_h - self.dock_reserve_h).max(200);
         let max_cw = (self.sw - border * 2).max(MIN_WIN_W);
@@ -759,21 +811,8 @@ impl WindowManager {
         let fw = cw + border * 2;
         let fh = ch + top_pad + border;
 
-        let is_dialog = is_internal_settings || self.is_dialog_window(conn, client);
-        let (fx, fy) = if is_dialog {
-            (
-                ((self.sw - fw) / 2).max(0),
-                (self.top_bar_h + (work_h - fh) / 2).max(self.top_bar_h),
-            )
-        } else {
-            let cx = 110 + self.cascade_offset;
-            let cy = self.top_bar_h + 44 + self.cascade_offset;
-            self.cascade_offset = (self.cascade_offset + 32) % 224;
-            (
-                cx.min((self.sw - fw).max(0)).max(0),
-                cy.min((self.top_bar_h + work_h - fh).max(self.top_bar_h)).max(self.top_bar_h),
-            )
-        };
+        let fx = ((self.sw - fw) / 2).max(0);
+        let fy = (self.top_bar_h + (work_h - fh) / 2).max(self.top_bar_h);
 
         let frame = match conn.generate_id() {
             Ok(id) => id,
@@ -877,12 +916,6 @@ impl WindowManager {
         );
         self.set_client_wm_state(conn, client, 1);
 
-        let title = if is_internal_settings {
-            "RustX Settings".to_string()
-        } else {
-            self.read_window_title(conn, client)
-        };
-
         let managed = ManagedClient {
             client,
             frame,
@@ -901,6 +934,7 @@ impl WindowManager {
             hover_btn: 0,
             ignore_unmap,
             is_internal_settings,
+            app_id,
         };
         self.clients.push(managed);
 
@@ -2050,6 +2084,12 @@ impl WindowManager {
                             self.apply_snap(conn, fonts, idx, d.armed_snap);
                         } else {
                             self.send_configure_notify(conn, idx);
+                            if matches!(d.kind, DragKind::Resize(_)) {
+                                if let Some(app_id) = self.clients[idx].app_id.clone() {
+                                    let (_, _, cw, ch) = self.clients[idx].client_rect();
+                                    self.remember_app_size(app_id, cw, ch);
+                                }
+                            }
                         }
                     }
                     let _ = conn.flush();
@@ -2060,4 +2100,61 @@ impl WindowManager {
             _ => (false, WmAction::None),
         }
     }
+}
+
+fn sanitize_app_id(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == '.')
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn window_sizes_path() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    PathBuf::from(home).join(".config/rustx-shell/window-sizes.conf")
+}
+
+fn load_saved_sizes() -> HashMap<String, (i32, i32)> {
+    let mut map = HashMap::new();
+    if let Ok(content) = fs::read_to_string(window_sizes_path()) {
+        for line in content.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((key, dims)) = line.split_once('=') {
+                if let Some((ws, hs)) = dims.trim().split_once('x') {
+                    if let (Ok(w), Ok(h)) = (ws.parse::<i32>(), hs.parse::<i32>()) {
+                        if w >= MIN_WIN_W && h >= MIN_WIN_H {
+                            if let Some(id) = sanitize_app_id(key) {
+                                map.insert(id, (w, h));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+fn save_window_sizes(sizes: &HashMap<String, (i32, i32)>) {
+    let path = window_sizes_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut entries: Vec<(&String, &(i32, i32))> = sizes.iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    let mut out = String::new();
+    for (k, (w, h)) in entries {
+        out.push_str(&format!("{}={}x{}\n", k, w, h));
+    }
+    let _ = fs::write(path, out);
 }
