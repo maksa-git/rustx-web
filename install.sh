@@ -2,7 +2,7 @@
 # ==============================================================================
 # rustx-web — Zero-Passthrough Browser Desktop & Terminal Installer
 # Works on: Debian • Ubuntu • Arch • Fedora • openSUSE • Alpine (x86_64 LXC)
-# Variants: gnome (default) | xfce | kde | term (fullscreen terminal)
+# Variants: rustx-shell (default) | xfce | gnome | kde | term
 # ==============================================================================
 set -e
 
@@ -26,7 +26,7 @@ if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
 fi
 
 REPO="${RUSTX_REPO:-maksa-git/rustx-web}"
-BRANCH="${RUSTX_BRANCH:-master}"
+BRANCH="${RUSTX_BRANCH:-rustx-shell}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 
 DESKTOP=""
@@ -47,16 +47,15 @@ while [ $# -gt 0 ]; do
         --quality) JPEG_QUALITY="$2"; shift 2 ;;
         --user) DESK_USER="$2"; shift 2 ;;
         -y|--yes) NON_INTERACTIVE=1; shift ;;
-        gnome|xfce|xfce4|kde|plasma|term|terminal|tty) DESKTOP="$1"; shift ;;
+        rustx-shell|shell|gnome|xfce|xfce4|kde|plasma|term|terminal|tty) DESKTOP="$1"; shift ;;
         -h|--help)
-            echo "Usage: $0 [--de gnome|xfce|kde|term] [--res WIDTHxHEIGHT] [--port 8080] [--user desk] [-y]"
+            echo "Usage: $0 [--de rustx-shell|xfce|gnome|kde|term] [--res WIDTHxHEIGHT] [--port 8080] [--user desk] [-y]"
             exit 0
             ;;
         *) echo -e "${RED}[ERROR] Unknown option: $1${NC}"; exit 1 ;;
     esac
 done
 
-# Helper to prompt cleanly even when piped via `curl ... | bash`
 prompt_read() {
     local prompt_text="$1"
     local var_name="$2"
@@ -69,7 +68,7 @@ prompt_read() {
 
 echo ""
 echo -e "${BLUE}==============================================================${NC}"
-echo -e "${BOLD}${CYAN}  rustx-web — Browser-Only Linux Desktop & Terminal${NC}"
+echo -e "${BOLD}${CYAN}  rustx-web — Browser-Only Linux Desktop & rustx-shell${NC}"
 echo -e "${BLUE}==============================================================${NC}"
 echo -e "  ${DIM}Debian · Ubuntu · Arch · Fedora · openSUSE · Alpine${NC}"
 echo ""
@@ -78,32 +77,35 @@ echo ""
 if [ -z "$DESKTOP" ]; then
     if [ "$NON_INTERACTIVE" -eq 0 ] && [ -r /dev/tty ]; then
         echo -e "${BOLD}1) Choose environment:${NC}"
-        echo -e "   ${GREEN}1)${NC} ${BOLD}GNOME${NC}      — Minimal GNOME Shell, software GL (~320 MB RAM) ${DIM}[default]${NC}"
-        echo -e "   ${GREEN}2)${NC} ${BOLD}XFCE4${NC}      — Classic lightweight desktop (~135 MB RAM)"
-        echo -e "   ${GREEN}3)${NC} ${BOLD}KDE Plasma${NC} — Minimal Plasma + KWin, no compositing (~580 MB RAM)"
-        echo -e "   ${GREEN}4)${NC} ${BOLD}Terminal${NC}   — Pure fullscreen terminal only (~40 MB RAM)"
+        echo -e "   ${GREEN}1)${NC} ${BOLD}rustx-shell${NC} — GNOME-style Rust shell + Openbox (~55 MB RAM, all distros) ${DIM}[default]${NC}"
+        echo -e "   ${GREEN}2)${NC} ${BOLD}XFCE4${NC}       — Classic lightweight desktop (~135 MB RAM)"
+        echo -e "   ${GREEN}3)${NC} ${BOLD}GNOME${NC}       — Native GNOME ≤ 48 (Debian 13 / Ubuntu 24.04)"
+        echo -e "   ${GREEN}4)${NC} ${BOLD}KDE Plasma${NC}  — Minimal Plasma + KWin, no compositing (~580 MB RAM)"
+        echo -e "   ${GREEN}5)${NC} ${BOLD}Terminal${NC}    — Pure fullscreen terminal only (~40 MB RAM)"
         echo ""
-        prompt_read "Select [1-4] (default 1): " DE_CHOICE
+        prompt_read "Select [1-5] (default 1): " DE_CHOICE
         case "$DE_CHOICE" in
             2|xfce|xfce4)        DESKTOP="xfce" ;;
-            3|kde|plasma)        DESKTOP="kde" ;;
-            4|term|terminal|tty) DESKTOP="term" ;;
-            *)                   DESKTOP="gnome" ;;
+            3|gnome)             DESKTOP="gnome" ;;
+            4|kde|plasma)        DESKTOP="kde" ;;
+            5|term|terminal|tty) DESKTOP="term" ;;
+            *)                   DESKTOP="rustx-shell" ;;
         esac
         echo ""
     else
-        DESKTOP="gnome"
+        DESKTOP="rustx-shell"
     fi
 fi
 
 # Normalize variant name
 case "$DESKTOP" in
+    rustx-shell|shell) DESKTOP="rustx-shell" ;;
     gnome)             DESKTOP="gnome" ;;
     xfce|xfce4)        DESKTOP="xfce" ;;
     kde|plasma)        DESKTOP="kde" ;;
     term|terminal|tty) DESKTOP="term" ;;
     *)
-        echo -e "${RED}[ERROR] Invalid environment '${DESKTOP}'. Choose: gnome, xfce, kde, term${NC}"
+        echo -e "${RED}[ERROR] Invalid environment '${DESKTOP}'. Choose: rustx-shell, xfce, gnome, kde, term${NC}"
         exit 1
         ;;
 esac
@@ -135,7 +137,6 @@ if [ -z "$RESOLUTION" ]; then
     fi
 fi
 
-# Validate WIDTHxHEIGHT format
 if ! [[ "$RESOLUTION" =~ ^[0-9]{3,4}x[0-9]{3,4}$ ]]; then
     echo -e "${RED}[ERROR] Invalid resolution '${RESOLUTION}'. Expected WIDTHxHEIGHT (e.g. 1920x1080).${NC}"
     exit 1
@@ -182,7 +183,7 @@ elif [ "$INIT_SYS" = "openrc" ]; then
     rc-service rustx-web stop 2>/dev/null || true
 fi
 
-for proc in rustx-web-daemon startxfce4 xfwm4 xfce4-session gnome-shell gnome-session startplasma-x11 kwin_x11 plasmashell xterm Xvfb; do
+for proc in rustx-web-daemon rustx-shell openbox startxfce4 xfwm4 xfce4-session gnome-shell gnome-session startplasma-x11 kwin_x11 plasmashell xterm Xvfb; do
     pkill -9 -x "$proc" 2>/dev/null || true
 done
 
@@ -194,21 +195,14 @@ case "$PKG_MGR" in
         apt-get update -y
         BASE_PKGS=(xvfb dbus-x11 x11-xserver-utils xdotool curl ca-certificates procps sudo fonts-dejavu-core)
         case "$DESKTOP" in
-            xfce)
-                DE_PKGS=(xfce4 xfce4-terminal)
-                ;;
+            rustx-shell) DE_PKGS=(openbox xfce4-terminal) ;;
+            xfce)        DE_PKGS=(xfce4 xfce4-terminal) ;;
             gnome)
                 DE_PKGS=(gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme libgl1-mesa-dri libglx-mesa0 dconf-cli)
-                if apt-cache show gnome-session-xsession >/dev/null 2>&1; then
-                    DE_PKGS+=(gnome-session-xsession)
-                fi
+                apt-cache show gnome-session-xsession >/dev/null 2>&1 && DE_PKGS+=(gnome-session-xsession)
                 ;;
-            kde)
-                DE_PKGS=(plasma-desktop kwin-x11 konsole dolphin breeze-icon-theme)
-                ;;
-            term)
-                DE_PKGS=(xterm)
-                ;;
+            kde)         DE_PKGS=(plasma-desktop kwin-x11 konsole dolphin breeze-icon-theme) ;;
+            term)        DE_PKGS=(xterm) ;;
         esac
         apt-get install -y --no-install-recommends "${BASE_PKGS[@]}" "${DE_PKGS[@]}"
         apt-get clean 2>/dev/null || true
@@ -219,30 +213,26 @@ case "$PKG_MGR" in
         pacman -Sy --noconfirm --needed \
             xorg-server-xvfb dbus xorg-xset xdotool curl ca-certificates procps-ng sudo ttf-dejavu
         case "$DESKTOP" in
-            xfce)  pacman -S --noconfirm --needed xfce4 xfce4-terminal ;;
-            gnome) pacman -S --noconfirm --needed gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme mesa dconf ;;
-            kde)   pacman -S --noconfirm --needed plasma-desktop kwin konsole dolphin breeze-icons ;;
-            term)  pacman -S --noconfirm --needed xterm ;;
+            rustx-shell) pacman -S --noconfirm --needed openbox xfce4-terminal ;;
+            xfce)        pacman -S --noconfirm --needed xfce4 xfce4-terminal ;;
+            gnome)       pacman -S --noconfirm --needed gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme mesa dconf ;;
+            kde)         pacman -S --noconfirm --needed plasma-desktop kwin konsole dolphin breeze-icons ;;
+            term)        pacman -S --noconfirm --needed xterm ;;
         esac
         ;;
 
     dnf)
         BASE_PKGS=(xorg-x11-server-Xvfb dbus-x11 xset xdotool curl ca-certificates procps-ng sudo dejavu-sans-mono-fonts dejavu-sans-fonts)
         case "$DESKTOP" in
-            xfce)
-                DE_PKGS=(xfce4-session xfwm4 xfce4-panel xfdesktop thunar xfce4-terminal xfce4-settings)
-                ;;
-            gnome)
-                DE_PKGS=(gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme mesa-dri-drivers dconf)
-                ;;
+            rustx-shell) DE_PKGS=(openbox xfce4-terminal) ;;
+            xfce)        DE_PKGS=(xfce4-session xfwm4 xfce4-panel xfdesktop thunar xfce4-terminal xfce4-settings) ;;
+            gnome)       DE_PKGS=(gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme mesa-dri-drivers dconf) ;;
             kde)
                 KWIN_PKG="kwin"
                 dnf list --available kwin-x11 >/dev/null 2>&1 && KWIN_PKG="kwin-x11"
                 DE_PKGS=(plasma-desktop "$KWIN_PKG" konsole dolphin breeze-icon-theme)
                 ;;
-            term)
-                DE_PKGS=(xterm)
-                ;;
+            term)        DE_PKGS=(xterm) ;;
         esac
         dnf install -y --setopt=install_weak_deps=False "${BASE_PKGS[@]}" "${DE_PKGS[@]}"
         dnf clean all 2>/dev/null || true
@@ -252,12 +242,9 @@ case "$PKG_MGR" in
         zypper --non-interactive refresh
         BASE_PKGS=(xorg-x11-server-extra dbus-1-x11 xset xdotool curl ca-certificates procps sudo dejavu-fonts)
         case "$DESKTOP" in
-            xfce)
-                DE_PKGS=(xfce4-session xfwm4 xfce4-panel xfdesktop thunar xfce4-terminal xfce4-settings)
-                ;;
-            gnome)
-                DE_PKGS=(gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme Mesa-dri dconf)
-                ;;
+            rustx-shell) DE_PKGS=(openbox xfce4-terminal) ;;
+            xfce)        DE_PKGS=(xfce4-session xfwm4 xfce4-panel xfdesktop thunar xfce4-terminal xfce4-settings) ;;
+            gnome)       DE_PKGS=(gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme Mesa-dri dconf) ;;
             kde)
                 if zypper search -x plasma6-desktop >/dev/null 2>&1; then
                     DE_PKGS=(plasma6-desktop kwin6 konsole dolphin breeze6-icons)
@@ -265,26 +252,24 @@ case "$PKG_MGR" in
                     DE_PKGS=(plasma5-desktop kwin5 konsole dolphin breeze5-icons)
                 fi
                 ;;
-            term)
-                DE_PKGS=(xterm)
-                ;;
+            term)        DE_PKGS=(xterm) ;;
         esac
         zypper --non-interactive install --no-recommends "${BASE_PKGS[@]}" "${DE_PKGS[@]}"
         zypper clean --all 2>/dev/null || true
         ;;
 
     apk)
-        # Ensure community repository is enabled for desktop & X11 packages
         if [ -f /etc/apk/repositories ]; then
             sed -i 's|^#\(.*community\)|\1|' /etc/apk/repositories 2>/dev/null || true
         fi
         apk update
         BASE_PKGS=(bash shadow sudo curl ca-certificates procps xvfb dbus dbus-x11 xset xdotool font-dejavu)
         case "$DESKTOP" in
-            xfce)  DE_PKGS=(xfce4 xfce4-terminal) ;;
-            gnome) DE_PKGS=(gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme mesa-dri-gallium dconf) ;;
-            kde)   DE_PKGS=(plasma-desktop kwin konsole dolphin breeze-icons) ;;
-            term)  DE_PKGS=(xterm) ;;
+            rustx-shell) DE_PKGS=(openbox xfce4-terminal) ;;
+            xfce)        DE_PKGS=(xfce4 xfce4-terminal) ;;
+            gnome)       DE_PKGS=(gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme mesa-dri-gallium dconf) ;;
+            kde)         DE_PKGS=(plasma-desktop kwin konsole dolphin breeze-icons) ;;
+            term)        DE_PKGS=(xterm) ;;
         esac
         apk add --no-cache "${BASE_PKGS[@]}" "${DE_PKGS[@]}"
         ;;
@@ -294,7 +279,7 @@ esac
 if [ "$DESKTOP" = "gnome" ] && command -v gnome-shell >/dev/null 2>&1; then
     GS_VER=$(gnome-shell --version 2>/dev/null | awk '{print $3}' | cut -d. -f1 || echo "0")
     if [ "${GS_VER:-0}" -ge 49 ] 2>/dev/null; then
-        echo -e "${YELLOW}[!] Note: GNOME ${GS_VER} removed X11 support upstream. If GNOME fails to start on ${DISTRO_ID}, re-run with --de xfce, --de kde, or --de term.${NC}"
+        echo -e "${YELLOW}[!] Note: GNOME ${GS_VER} removed X11 support upstream. Use --de rustx-shell, --de xfce, --de kde, or --de term on ${DISTRO_ID}.${NC}"
     fi
 fi
 
@@ -319,6 +304,97 @@ USER_HOME="$(getent passwd "${DESK_USER}" | cut -d: -f6)"
 mkdir -p "${USER_HOME}/.config"
 
 case "$DESKTOP" in
+    rustx-shell)
+        # Install flat GNOME Adwaita Dark Openbox theme
+        mkdir -p /usr/share/themes/RustX-Adwaita/openbox-3
+        cat << 'EOF' > /usr/share/themes/RustX-Adwaita/openbox-3/themerc
+border.width: 1
+border.color: #383838
+padding.width: 8
+padding.height: 6
+window.handle.width: 0
+window.client.padding.width: 0
+window.client.padding.height: 0
+
+window.active.title.bg: flat solid
+window.active.title.bg.color: #242424
+window.active.label.bg: parentrelative
+window.active.label.text.color: #ffffff
+window.active.button.unpressed.bg: parentrelative
+window.active.button.unpressed.image.color: #d0d0d0
+window.active.button.hover.bg: flat solid
+window.active.button.hover.bg.color: #3584e4
+window.active.button.hover.image.color: #ffffff
+window.active.button.pressed.bg: flat solid
+window.active.button.pressed.bg.color: #1c71d8
+window.active.button.pressed.image.color: #ffffff
+
+window.inactive.title.bg: flat solid
+window.inactive.title.bg.color: #1c1c1c
+window.inactive.label.bg: parentrelative
+window.inactive.label.text.color: #8c8c8c
+window.inactive.button.unpressed.bg: parentrelative
+window.inactive.button.unpressed.image.color: #6e6e6e
+window.inactive.button.hover.bg: flat solid
+window.inactive.button.hover.bg.color: #303030
+window.inactive.button.hover.image.color: #ffffff
+
+menu.border.width: 1
+menu.border.color: #383838
+menu.items.bg: flat solid
+menu.items.bg.color: #242424
+menu.items.text.color: #ffffff
+menu.items.active.bg: flat solid
+menu.items.active.bg.color: #3584e4
+menu.items.active.text.color: #ffffff
+menu.title.bg: flat solid
+menu.title.bg.color: #181818
+menu.title.text.color: #a8a8a8
+EOF
+
+        # Configure Openbox with RustX-Adwaita theme & Super/Alt+Space Activities shortcut
+        mkdir -p "${USER_HOME}/.config/openbox"
+        cat << 'EOF' > "${USER_HOME}/.config/openbox/rc.xml"
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <resistance><strength>10</strength><screen_edge_strength>20</screen_edge_strength></resistance>
+  <focus><focusNew>yes</focusNew><followMouse>no</followMouse></focus>
+  <placement><policy>Smart</policy><center>yes</center></placement>
+  <theme>
+    <name>RustX-Adwaita</name>
+    <titleLayout>LIMC</titleLayout>
+    <keepBorder>yes</keepBorder>
+    <animateIconify>no</animateIconify>
+    <font place="ActiveWindow"><name>DejaVu Sans</name><size>10</size><weight>Bold</weight></font>
+    <font place="InactiveWindow"><name>DejaVu Sans</name><size>10</size><weight>Normal</weight></font>
+  </theme>
+  <desktops><number>2</number><firstdesk>1</firstdesk></desktops>
+  <keyboard>
+    <keybind key="Super_L"><action name="Execute"><command>pkill -USR1 rustx-shell</command></action></keybind>
+    <keybind key="A-space"><action name="Execute"><command>pkill -USR1 rustx-shell</command></action></keybind>
+    <keybind key="A-F4"><action name="Close"/></keybind>
+    <keybind key="A-Tab"><action name="NextWindow"/></keybind>
+    <keybind key="C-A-t"><action name="Execute"><command>xfce4-terminal</command></action></keybind>
+  </keyboard>
+  <mouse>
+    <context name="Frame">
+      <mousebind button="A-Left" action="Drag"><action name="Move"/></mousebind>
+      <mousebind button="A-Right" action="Drag"><action name="Resize"/></mousebind>
+    </context>
+    <context name="Titlebar">
+      <mousebind button="Left" action="Drag"><action name="Move"/></mousebind>
+      <mousebind button="Left" action="DoubleClick"><action name="ToggleMaximize"/></mousebind>
+    </context>
+    <context name="Close"><mousebind button="Left" action="Click"><action name="Close"/></mousebind></context>
+    <context name="Maximize"><mousebind button="Left" action="Click"><action name="ToggleMaximize"/></mousebind></context>
+    <context name="Iconify"><mousebind button="Left" action="Click"><action name="Iconify"/></mousebind></context>
+    <context name="Client">
+      <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+    </context>
+  </mouse>
+</openbox_config>
+EOF
+        ;;
     xfce)
         mkdir -p "${USER_HOME}/.config/xfce4/xfconf/xfce-perchannel-xml"
         cat << 'EOF' > "${USER_HOME}/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"
@@ -393,17 +469,29 @@ EOF
 esac
 chown -R "${DESK_USER}:${DESK_USER}" "${USER_HOME}" 2>/dev/null || true
 
-# 7. Install Rust daemon binary, config, and unified session launcher
-echo "[*] Step 4/5: Installing rustx-web daemon & session script..."
+# 7. Install Rust binaries, config, and unified session launcher
+echo "[*] Step 4/5: Installing rustx-web binaries & session script..."
+AUTH_HEADER=()
+[ -n "$GITHUB_TOKEN" ] && AUTH_HEADER=(-H "Authorization: token ${GITHUB_TOKEN}")
+
 if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/bin/rustx-web-daemon" ]; then
     install -m 755 "${SCRIPT_DIR}/bin/rustx-web-daemon" /usr/local/bin/rustx-web-daemon
 else
-    AUTH_HEADER=()
-    [ -n "$GITHUB_TOKEN" ] && AUTH_HEADER=(-H "Authorization: token ${GITHUB_TOKEN}")
     curl -fsSL "${AUTH_HEADER[@]}" \
         "https://raw.githubusercontent.com/${REPO}/${BRANCH}/bin/rustx-web-daemon" \
         -o /usr/local/bin/rustx-web-daemon
     chmod 755 /usr/local/bin/rustx-web-daemon
+fi
+
+if [ "$DESKTOP" = "rustx-shell" ]; then
+    if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/bin/rustx-shell" ]; then
+        install -m 755 "${SCRIPT_DIR}/bin/rustx-shell" /usr/local/bin/rustx-shell
+    else
+        curl -fsSL "${AUTH_HEADER[@]}" \
+            "https://raw.githubusercontent.com/${REPO}/${BRANCH}/bin/rustx-shell" \
+            -o /usr/local/bin/rustx-shell
+        chmod 755 /usr/local/bin/rustx-shell
+    fi
 fi
 
 mkdir -p /etc/rustx-web
@@ -421,8 +509,7 @@ cat << 'EOF' > /usr/local/bin/rustx-web-session
 #!/usr/bin/env bash
 set -e
 
-# Load configuration
-DESKTOP="gnome"
+DESKTOP="rustx-shell"
 RESOLUTION="1920x1080"
 DISPLAY_NUM=":0"
 # shellcheck disable=SC1091
@@ -458,6 +545,15 @@ export XDG_SESSION_TYPE=x11
 xset s off -dpms s noblank 2>/dev/null || true
 
 case "$DESKTOP" in
+    rustx-shell)
+        export XDG_CURRENT_DESKTOP=rustx-shell
+        eval "$(dbus-launch --sh-syntax)"
+        export DBUS_SESSION_BUS_ADDRESS
+        openbox &
+        sleep 0.5
+        /usr/local/bin/rustx-shell &
+        sleep 0.5
+        ;;
     xfce)
         export XDG_CURRENT_DESKTOP=XFCE
         dbus-launch --exit-with-session startxfce4 &

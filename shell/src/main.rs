@@ -1,0 +1,796 @@
+mod apps;
+mod canvas;
+
+use apps::{
+    detect_browser_cmd, detect_files_cmd, detect_terminal_cmd, launch_command, read_ram_usage_mb,
+    scan_applications, AppEntry,
+};
+use canvas::{Canvas, FontCache};
+use chrono::Local;
+use signal_hook::consts::SIGUSR1;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use x11rb::connection::Connection;
+use x11rb::protocol::xproto::*;
+use x11rb::protocol::Event;
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
+
+// GNOME Adwaita Dark color palette
+const TOP_BAR_BG: u32 = 0x141414;
+const TOP_BAR_BORDER: u32 = 0x2A2A2A;
+const PILL_HOVER: u32 = 0x2E2E2E;
+const PILL_ACTIVE: u32 = 0x3584E4;
+const SURFACE_BG: u32 = 0x222222;
+const SURFACE_BORDER: u32 = 0x3D3D3D;
+const INPUT_BG: u32 = 0x303030;
+const TEXT_PRIMARY: u32 = 0xFFFFFF;
+const TEXT_SECONDARY: u32 = 0xA8A8A8;
+const ACCENT_BLUE: u32 = 0x3584E4;
+
+const TOP_BAR_H: u32 = 32;
+const DOCK_H: u32 = 58;
+const DOCK_MARGIN_B: u32 = 10;
+const LAUNCHER_W: u32 = 540;
+const LAUNCHER_H: u32 = 430;
+
+struct DockItem {
+    label: String,
+    glyph: String,
+    color: u32,
+    cmd: Option<String>, // None = toggle app launcher
+}
+
+struct Atoms {
+    wm_type: Atom,
+    wm_type_dock: Atom,
+    wm_state: Atom,
+    wm_state_sticky: Atom,
+    wm_state_above: Atom,
+    wm_state_skip_taskbar: Atom,
+    wm_state_skip_pager: Atom,
+    wm_strut: Atom,
+    wm_strut_partial: Atom,
+    xrootpmap_id: Atom,
+}
+
+impl Atoms {
+    fn intern(conn: &RustConnection) -> Self {
+        let get = |name: &[u8]| -> Atom {
+            conn.intern_atom(false, name)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map(|r| r.atom)
+                .unwrap_or(0)
+        };
+        Self {
+            wm_type: get(b"_NET_WM_WINDOW_TYPE"),
+            wm_type_dock: get(b"_NET_WM_WINDOW_TYPE_DOCK"),
+            wm_state: get(b"_NET_WM_STATE"),
+            wm_state_sticky: get(b"_NET_WM_STATE_STICKY"),
+            wm_state_above: get(b"_NET_WM_STATE_ABOVE"),
+            wm_state_skip_taskbar: get(b"_NET_WM_STATE_SKIP_TASKBAR"),
+            wm_state_skip_pager: get(b"_NET_WM_STATE_SKIP_PAGER"),
+            wm_strut: get(b"_NET_WM_STRUT"),
+            wm_strut_partial: get(b"_NET_WM_STRUT_PARTIAL"),
+            xrootpmap_id: get(b"_XROOTPMAP_ID"),
+        }
+    }
+}
+
+fn set_dock_props(
+    conn: &RustConnection,
+    atoms: &Atoms,
+    win: Window,
+    x: u32,
+    w: u32,
+    top: u32,
+    bottom: u32,
+) {
+    let _ = conn.change_property32(
+        PropMode::REPLACE,
+        win,
+        atoms.wm_type,
+        AtomEnum::ATOM,
+        &[atoms.wm_type_dock],
+    );
+    let _ = conn.change_property32(
+        PropMode::REPLACE,
+        win,
+        atoms.wm_state,
+        AtomEnum::ATOM,
+        &[
+            atoms.wm_state_sticky,
+            atoms.wm_state_above,
+            atoms.wm_state_skip_taskbar,
+            atoms.wm_state_skip_pager,
+        ],
+    );
+    let _ = conn.change_property32(
+        PropMode::REPLACE,
+        win,
+        atoms.wm_strut,
+        AtomEnum::CARDINAL,
+        &[0, 0, top, bottom],
+    );
+    let top_start = if top > 0 { x } else { 0 };
+    let top_end = if top > 0 { x + w.saturating_sub(1) } else { 0 };
+    let bot_start = if bottom > 0 { x } else { 0 };
+    let bot_end = if bottom > 0 { x + w.saturating_sub(1) } else { 0 };
+    let _ = conn.change_property32(
+        PropMode::REPLACE,
+        win,
+        atoms.wm_strut_partial,
+        AtomEnum::CARDINAL,
+        &[0, 0, top, bottom, 0, 0, 0, 0, top_start, top_end, bot_start, bot_end],
+    );
+}
+
+fn set_root_wallpaper(conn: &RustConnection, screen: &Screen, atoms: &Atoms) {
+    let w = screen.width_in_pixels as u32;
+    let h = screen.height_in_pixels as u32;
+    let depth = screen.root_depth;
+
+    let mut wp = Canvas::new(w, h);
+    wp.draw_adwaita_wallpaper();
+
+    let Ok(pixmap) = conn.generate_id() else {
+        return;
+    };
+    let Ok(gc) = conn.generate_id() else {
+        return;
+    };
+    if conn
+        .create_pixmap(depth, pixmap, screen.root, w as u16, h as u16)
+        .is_err()
+    {
+        return;
+    }
+    let _ = conn.create_gc(gc, pixmap, &CreateGCAux::new());
+    wp.put_to_x11(conn, pixmap, gc, depth);
+    let _ = conn.free_gc(gc);
+
+    let _ = conn.change_window_attributes(
+        screen.root,
+        &ChangeWindowAttributesAux::new().background_pixmap(pixmap),
+    );
+    let _ = conn.change_property32(
+        PropMode::REPLACE,
+        screen.root,
+        atoms.xrootpmap_id,
+        AtomEnum::PIXMAP,
+        &[pixmap],
+    );
+    let _ = conn.clear_area(false, screen.root, 0, 0, w as u16, h as u16);
+    let _ = conn.flush();
+}
+
+fn build_dock_items() -> Vec<DockItem> {
+    let mut items = vec![DockItem {
+        label: "Terminal".to_string(),
+        glyph: ">_".to_string(),
+        color: 0x3584E4,
+        cmd: Some(detect_terminal_cmd()),
+    }];
+    if let Some(files) = detect_files_cmd() {
+        items.push(DockItem {
+            label: "Files".to_string(),
+            glyph: "F".to_string(),
+            color: 0x2EC27E,
+            cmd: Some(files),
+        });
+    }
+    if let Some(browser) = detect_browser_cmd() {
+        items.push(DockItem {
+            label: "Web".to_string(),
+            glyph: "W".to_string(),
+            color: 0xE66100,
+            cmd: Some(browser),
+        });
+    }
+    items.push(DockItem {
+        label: "Apps".to_string(),
+        glyph: ":::".to_string(),
+        color: 0x3D3D3D,
+        cmd: None,
+    });
+    items
+}
+
+fn draw_top_bar(
+    canvas: &mut Canvas,
+    fonts: &mut FontCache,
+    hover_zone: u8,
+    launcher_open: bool,
+    clock_str: &str,
+    ram_str: &str,
+) {
+    let w = canvas.width as i32;
+    let h = canvas.height as i32;
+    canvas.clear(TOP_BAR_BG);
+    canvas.fill_rect(0, h - 1, w, 1, TOP_BAR_BORDER, 255);
+
+    // Left: Activities pill
+    let act_bg = if launcher_open {
+        PILL_ACTIVE
+    } else if hover_zone == 1 {
+        PILL_HOVER
+    } else {
+        TOP_BAR_BG
+    };
+    if act_bg != TOP_BAR_BG {
+        canvas.fill_rounded_rect(6, 4, 108, 24, 12, act_bg, 255);
+    }
+    canvas.fill_circle(21, 16, 4.0, if launcher_open { TEXT_PRIMARY } else { ACCENT_BLUE }, 255);
+    canvas.draw_text(fonts, "Activities", 32, 21, 13.0, TEXT_PRIMARY);
+
+    // Center: Date & Time
+    let cw = fonts.measure_text(clock_str, 13.5);
+    canvas.draw_text(fonts, clock_str, (w - cw) / 2, 21, 13.5, TEXT_PRIMARY);
+
+    // Right: RAM badge + Terminal pill + Apps pill
+    let mut rx = w - 8;
+
+    // Apps pill
+    let apps_w = 54;
+    rx -= apps_w;
+    if hover_zone == 3 {
+        canvas.fill_rounded_rect(rx, 4, apps_w, 24, 12, PILL_HOVER, 255);
+    }
+    canvas.draw_text(fonts, "Apps", rx + 11, 21, 12.5, TEXT_PRIMARY);
+
+    // Terminal pill
+    rx -= 6;
+    let term_w = 72;
+    rx -= term_w;
+    if hover_zone == 2 {
+        canvas.fill_rounded_rect(rx, 4, term_w, 24, 12, PILL_HOVER, 255);
+    }
+    canvas.draw_text(fonts, ">_ Term", rx + 10, 21, 12.5, TEXT_PRIMARY);
+
+    // RAM indicator
+    if !ram_str.is_empty() {
+        rx -= 10;
+        let rw = fonts.measure_text(ram_str, 12.0) + 16;
+        rx -= rw;
+        canvas.fill_rounded_rect(rx, 5, rw, 22, 11, 0x222222, 255);
+        canvas.draw_text(fonts, ram_str, rx + 8, 20, 12.0, TEXT_SECONDARY);
+    }
+}
+
+fn draw_dock(canvas: &mut Canvas, fonts: &mut FontCache, items: &[DockItem], hover_idx: Option<usize>) {
+    let w = canvas.width as i32;
+    let h = canvas.height as i32;
+    canvas.clear(0x192334); // blends cleanly with dark wallpaper
+    canvas.fill_rounded_rect(0, 0, w, h, 18, SURFACE_BG, 255);
+    canvas.stroke_rounded_rect(0, 0, w, h, 18, SURFACE_BORDER, 255);
+
+    let tile = 42i32;
+    let gap = 10i32;
+    let mut x = 12i32;
+
+    for (idx, item) in items.iter().enumerate() {
+        let is_hover = hover_idx == Some(idx);
+        if is_hover {
+            canvas.fill_rounded_rect(x - 3, 5, tile + 6, tile + 6, 14, 0x383838, 255);
+        }
+        canvas.fill_rounded_rect(x, 8, tile, tile, 11, item.color, 255);
+
+        if item.cmd.is_none() {
+            // Draw crisp 3x3 GNOME app-grid dots
+            for gy in 0..3 {
+                for gx in 0..3 {
+                    canvas.fill_circle(x + 12 + gx * 9, 8 + 12 + gy * 9, 2.2, TEXT_PRIMARY, 255);
+                }
+            }
+        } else {
+            let gw = fonts.measure_text(&item.glyph, 16.0);
+            canvas.draw_text(fonts, &item.glyph, x + (tile - gw) / 2, 8 + 27, 16.0, TEXT_PRIMARY);
+        }
+
+        // Subtle dot indicator under hovered icon
+        if is_hover {
+            canvas.fill_circle(x + tile / 2, h - 4, 2.0, ACCENT_BLUE, 255);
+        }
+        x += tile + gap;
+    }
+}
+
+fn draw_launcher(
+    canvas: &mut Canvas,
+    fonts: &mut FontCache,
+    query: &str,
+    filtered: &[&AppEntry],
+    selected: usize,
+) {
+    let w = canvas.width as i32;
+    let h = canvas.height as i32;
+    canvas.clear(SURFACE_BG);
+    canvas.fill_rounded_rect(0, 0, w, h, 16, SURFACE_BG, 255);
+    canvas.stroke_rounded_rect(0, 0, w, h, 16, SURFACE_BORDER, 255);
+
+    // Search bar
+    canvas.fill_rounded_rect(18, 18, w - 36, 40, 12, INPUT_BG, 255);
+    canvas.stroke_rounded_rect(18, 18, w - 36, 40, 12, ACCENT_BLUE, 180);
+    if query.is_empty() {
+        canvas.draw_text(fonts, "Type to search applications...", 32, 43, 14.0, TEXT_SECONDARY);
+    } else {
+        let display = format!("{}|", query);
+        canvas.draw_text(fonts, &display, 32, 43, 14.0, TEXT_PRIMARY);
+    }
+
+    // Results list (up to 7 visible rows)
+    let row_h = 46i32;
+    let start_y = 72i32;
+    let max_rows = 7usize;
+
+    if filtered.is_empty() {
+        canvas.draw_text(fonts, "No matching applications", 32, start_y + 28, 14.0, TEXT_SECONDARY);
+    } else {
+        let scroll = selected.saturating_sub(max_rows - 1);
+        for (i, app) in filtered.iter().skip(scroll).take(max_rows).enumerate() {
+            let abs_idx = scroll + i;
+            let ry = start_y + (i as i32) * row_h;
+            if abs_idx == selected {
+                canvas.fill_rounded_rect(16, ry, w - 32, row_h - 4, 10, ACCENT_BLUE, 220);
+            }
+            // App badge circle
+            let initial = app
+                .name
+                .chars()
+                .next()
+                .unwrap_or('A')
+                .to_uppercase()
+                .to_string();
+            canvas.fill_rounded_rect(26, ry + 6, 30, 30, 8, app.color, 255);
+            let iw = fonts.measure_text(&initial, 14.0);
+            canvas.draw_text(fonts, &initial, 26 + (30 - iw) / 2, ry + 26, 14.0, TEXT_PRIMARY);
+
+            // Name & Comment
+            canvas.draw_text(fonts, &app.name, 68, ry + 22, 14.0, TEXT_PRIMARY);
+            if !app.comment.is_empty() {
+                let short: String = app.comment.chars().take(52).collect();
+                let sub_color = if abs_idx == selected { 0xE0EEFF } else { TEXT_SECONDARY };
+                canvas.draw_text(fonts, &short, 68, ry + 37, 11.0, sub_color);
+            }
+        }
+    }
+
+    // Footer hint
+    canvas.draw_text(
+        fonts,
+        "Enter: Launch   Up/Down: Select   Esc: Close",
+        24,
+        h - 14,
+        11.5,
+        TEXT_SECONDARY,
+    );
+}
+
+fn keycode_to_char(conn: &RustConnection, keycode: u8, shift: bool) -> Option<char> {
+    let reply = conn.get_keyboard_mapping(keycode, 1).ok()?.reply().ok()?;
+    let per = reply.keysyms_per_keycode as usize;
+    if per == 0 || reply.keysyms.is_empty() {
+        return None;
+    }
+    let idx = if shift && per > 1 && reply.keysyms[1] != 0 { 1 } else { 0 };
+    let sym = reply.keysyms[idx];
+    if (0x20..=0x7E).contains(&sym) {
+        char::from_u32(sym)
+    } else {
+        None
+    }
+}
+
+fn main() {
+    let toggle_signal = Arc::new(AtomicBool::new(false));
+    let _ = signal_hook::flag::register(SIGUSR1, Arc::clone(&toggle_signal));
+
+    let (conn, screen_num) = match x11rb::connect(None) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("rustx-shell: failed to connect to X11: {}", e);
+            std::process::exit(1);
+        }
+    };
+
+    let screen = conn.setup().roots[screen_num].clone();
+    let sw = screen.width_in_pixels as u32;
+    let sh = screen.height_in_pixels as u32;
+    let depth = screen.root_depth;
+    let atoms = Atoms::intern(&conn);
+
+    // 1. Paint sleek GNOME Adwaita Dark wallpaper on root window
+    set_root_wallpaper(&conn, &screen, &atoms);
+
+    let mut fonts = FontCache::new();
+    let mut all_apps = scan_applications();
+    let dock_items = build_dock_items();
+    let dock_w = (dock_items.len() as u32) * 52 + 14;
+    let dock_x = sw.saturating_sub(dock_w) / 2;
+    let dock_y = sh.saturating_sub(DOCK_H + DOCK_MARGIN_B);
+
+    // 2. Create Top Bar window
+    let bar_win = conn.generate_id().unwrap();
+    conn.create_window(
+        depth,
+        bar_win,
+        screen.root,
+        0,
+        0,
+        sw as u16,
+        TOP_BAR_H as u16,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        screen.root_visual,
+        &CreateWindowAux::new()
+            .background_pixel(TOP_BAR_BG)
+            .event_mask(
+                EventMask::EXPOSURE
+                    | EventMask::BUTTON_PRESS
+                    | EventMask::POINTER_MOTION
+                    | EventMask::LEAVE_WINDOW,
+            ),
+    )
+    .unwrap();
+    set_dock_props(&conn, &atoms, bar_win, 0, sw, TOP_BAR_H, 0);
+    let _ = conn.map_window(bar_win);
+
+    // 3. Create Bottom Dock window
+    let dock_win = conn.generate_id().unwrap();
+    conn.create_window(
+        depth,
+        dock_win,
+        screen.root,
+        dock_x as i16,
+        dock_y as i16,
+        dock_w as u16,
+        DOCK_H as u16,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        screen.root_visual,
+        &CreateWindowAux::new()
+            .background_pixel(SURFACE_BG)
+            .event_mask(
+                EventMask::EXPOSURE
+                    | EventMask::BUTTON_PRESS
+                    | EventMask::POINTER_MOTION
+                    | EventMask::LEAVE_WINDOW,
+            ),
+    )
+    .unwrap();
+    set_dock_props(&conn, &atoms, dock_win, dock_x, dock_w, 0, DOCK_H + DOCK_MARGIN_B);
+    let _ = conn.map_window(dock_win);
+
+    // 4. Create Activities / App Launcher overlay window (initially unmapped)
+    let launch_win = conn.generate_id().unwrap();
+    let lx = sw.saturating_sub(LAUNCHER_W) / 2;
+    let ly = sh.saturating_sub(LAUNCHER_H) / 2;
+    conn.create_window(
+        depth,
+        launch_win,
+        screen.root,
+        lx as i16,
+        ly as i16,
+        LAUNCHER_W as u16,
+        LAUNCHER_H as u16,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        screen.root_visual,
+        &CreateWindowAux::new()
+            .background_pixel(SURFACE_BG)
+            .override_redirect(1)
+            .event_mask(
+                EventMask::EXPOSURE
+                    | EventMask::BUTTON_PRESS
+                    | EventMask::POINTER_MOTION
+                    | EventMask::KEY_PRESS,
+            ),
+    )
+    .unwrap();
+
+    let gc = conn.generate_id().unwrap();
+    let _ = conn.create_gc(gc, bar_win, &CreateGCAux::new());
+
+    let mut bar_canvas = Canvas::new(sw, TOP_BAR_H);
+    let mut dock_canvas = Canvas::new(dock_w, DOCK_H);
+    let mut launch_canvas = Canvas::new(LAUNCHER_W, LAUNCHER_H);
+
+    let mut bar_hover: u8 = 0;
+    let mut dock_hover: Option<usize> = None;
+    let mut launcher_open = false;
+    let mut query = String::new();
+    let mut selected: usize = 0;
+    let mut last_clock = String::new();
+    let mut ram_str = read_ram_usage_mb();
+    let mut last_ram_tick = Instant::now();
+
+    let mut bar_dirty = true;
+    let mut dock_dirty = true;
+    let mut launch_dirty = false;
+
+    let open_launcher = |conn: &RustConnection,
+                         launch_win: Window,
+                         launcher_open: &mut bool,
+                         all_apps: &mut Vec<AppEntry>,
+                         query: &mut String,
+                         selected: &mut usize,
+                         bar_dirty: &mut bool,
+                         launch_dirty: &mut bool| {
+        *all_apps = scan_applications();
+        query.clear();
+        *selected = 0;
+        *launcher_open = true;
+        let _ = conn.map_window(launch_win);
+        let _ = conn.configure_window(
+            launch_win,
+            &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+        );
+        let _ = conn.set_input_focus(InputFocus::POINTER_ROOT, launch_win, x11rb::CURRENT_TIME);
+        let _ = conn.flush();
+        *bar_dirty = true;
+        *launch_dirty = true;
+    };
+
+    let close_launcher = |conn: &RustConnection,
+                          launch_win: Window,
+                          launcher_open: &mut bool,
+                          bar_dirty: &mut bool| {
+        *launcher_open = false;
+        let _ = conn.unmap_window(launch_win);
+        let _ = conn.flush();
+        *bar_dirty = true;
+    };
+
+    let _ = conn.flush();
+
+    loop {
+        // Handle SIGUSR1 toggle (from Openbox Super / Alt+Space keybind)
+        if toggle_signal.swap(false, Ordering::SeqCst) {
+            if launcher_open {
+                close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
+            } else {
+                open_launcher(
+                    &conn,
+                    launch_win,
+                    &mut launcher_open,
+                    &mut all_apps,
+                    &mut query,
+                    &mut selected,
+                    &mut bar_dirty,
+                    &mut launch_dirty,
+                );
+            }
+        }
+
+        // Process all pending X11 events
+        while let Ok(Some(event)) = conn.poll_for_event() {
+            match event {
+                Event::Expose(e) => {
+                    if e.window == bar_win {
+                        bar_dirty = true;
+                    } else if e.window == dock_win {
+                        dock_dirty = true;
+                    } else if e.window == launch_win && launcher_open {
+                        launch_dirty = true;
+                    }
+                }
+                Event::MotionNotify(e) => {
+                    if e.event == bar_win {
+                        let x = e.event_x as i32;
+                        let new_hover = if x < 120 {
+                            1
+                        } else if x > sw as i32 - 64 {
+                            3
+                        } else if x > sw as i32 - 142 {
+                            2
+                        } else {
+                            0
+                        };
+                        if new_hover != bar_hover {
+                            bar_hover = new_hover;
+                            bar_dirty = true;
+                        }
+                    } else if e.event == dock_win {
+                        let x = e.event_x as i32 - 12;
+                        let new_idx = if x >= 0 {
+                            let idx = (x / 52) as usize;
+                            if idx < dock_items.len() { Some(idx) } else { None }
+                        } else {
+                            None
+                        };
+                        if new_idx != dock_hover {
+                            dock_hover = new_idx;
+                            dock_dirty = true;
+                        }
+                    } else if e.event == launch_win && launcher_open {
+                        let y = e.event_y as i32 - 72;
+                        if y >= 0 {
+                            let row = (y / 46) as usize;
+                            let q = query.to_lowercase();
+                            let count = all_apps
+                                .iter()
+                                .filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q) || a.comment.to_lowercase().contains(&q))
+                                .count();
+                            let scroll = selected.saturating_sub(6);
+                            let idx = scroll + row;
+                            if row < 7 && idx < count && idx != selected {
+                                selected = idx;
+                                launch_dirty = true;
+                            }
+                        }
+                    }
+                }
+                Event::LeaveNotify(e) => {
+                    if e.event == bar_win && bar_hover != 0 {
+                        bar_hover = 0;
+                        bar_dirty = true;
+                    } else if e.event == dock_win && dock_hover.is_some() {
+                        dock_hover = None;
+                        dock_dirty = true;
+                    }
+                }
+                Event::ButtonPress(e) if e.detail == 1 => {
+                    if e.event == bar_win {
+                        let x = e.event_x as i32;
+                        if x < 120 || x > sw as i32 - 64 {
+                            if launcher_open {
+                                close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
+                            } else {
+                                open_launcher(
+                                    &conn,
+                                    launch_win,
+                                    &mut launcher_open,
+                                    &mut all_apps,
+                                    &mut query,
+                                    &mut selected,
+                                    &mut bar_dirty,
+                                    &mut launch_dirty,
+                                );
+                            }
+                        } else if x > sw as i32 - 142 {
+                            launch_command(&detect_terminal_cmd(), false);
+                        }
+                    } else if e.event == dock_win {
+                        let x = e.event_x as i32 - 12;
+                        if x >= 0 {
+                            let idx = (x / 52) as usize;
+                            if let Some(item) = dock_items.get(idx) {
+                                if let Some(cmd) = &item.cmd {
+                                    launch_command(cmd, false);
+                                    if launcher_open {
+                                        close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
+                                    }
+                                } else if launcher_open {
+                                    close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
+                                } else {
+                                    open_launcher(
+                                        &conn,
+                                        launch_win,
+                                        &mut launcher_open,
+                                        &mut all_apps,
+                                        &mut query,
+                                        &mut selected,
+                                        &mut bar_dirty,
+                                        &mut launch_dirty,
+                                    );
+                                }
+                            }
+                        }
+                    } else if e.event == launch_win && launcher_open {
+                        let y = e.event_y as i32 - 72;
+                        if y >= 0 {
+                            let row = (y / 46) as usize;
+                            let q = query.to_lowercase();
+                            let filtered: Vec<&AppEntry> = all_apps
+                                .iter()
+                                .filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q) || a.comment.to_lowercase().contains(&q))
+                                .collect();
+                            let scroll = selected.saturating_sub(6);
+                            if row < 7 {
+                                if let Some(app) = filtered.get(scroll + row) {
+                                    launch_command(&app.exec, app.terminal);
+                                    close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
+                                }
+                            }
+                        }
+                    }
+                }
+                Event::KeyPress(e) if launcher_open => {
+                    let sym = conn
+                        .get_keyboard_mapping(e.detail, 1)
+                        .ok()
+                        .and_then(|c| c.reply().ok())
+                        .and_then(|r| r.keysyms.first().copied())
+                        .unwrap_or(0);
+                    match sym {
+                        0xFF1B => {
+                            // Escape
+                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
+                        }
+                        0xFF0D => {
+                            // Return / Enter
+                            let q = query.to_lowercase();
+                            let filtered: Vec<&AppEntry> = all_apps
+                                .iter()
+                                .filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q) || a.comment.to_lowercase().contains(&q))
+                                .collect();
+                            if let Some(app) = filtered.get(selected) {
+                                launch_command(&app.exec, app.terminal);
+                            }
+                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
+                        }
+                        0xFF08 => {
+                            // Backspace
+                            query.pop();
+                            selected = 0;
+                            launch_dirty = true;
+                        }
+                        0xFF52 => {
+                            // Up
+                            selected = selected.saturating_sub(1);
+                            launch_dirty = true;
+                        }
+                        0xFF54 => {
+                            // Down
+                            let q = query.to_lowercase();
+                            let count = all_apps
+                                .iter()
+                                .filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q) || a.comment.to_lowercase().contains(&q))
+                                .count();
+                            if selected + 1 < count {
+                                selected += 1;
+                                launch_dirty = true;
+                            }
+                        }
+                        _ => {
+                            let shift = u16::from(e.state) & u16::from(KeyButMask::SHIFT) != 0;
+                            if let Some(ch) = keycode_to_char(&conn, e.detail, shift) {
+                                query.push(ch);
+                                selected = 0;
+                                launch_dirty = true;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Update clock & RAM periodically (zero CPU waste)
+        let now_clock = Local::now().format("%a %b %-d  %H:%M").to_string();
+        if now_clock != last_clock {
+            last_clock = now_clock;
+            bar_dirty = true;
+        }
+        if last_ram_tick.elapsed() >= Duration::from_secs(3) {
+            ram_str = read_ram_usage_mb();
+            last_ram_tick = Instant::now();
+            bar_dirty = true;
+        }
+
+        if bar_dirty {
+            draw_top_bar(&mut bar_canvas, &mut fonts, bar_hover, launcher_open, &last_clock, &ram_str);
+            bar_canvas.put_to_x11(&conn, bar_win, gc, depth);
+            bar_dirty = false;
+        }
+        if dock_dirty {
+            draw_dock(&mut dock_canvas, &mut fonts, &dock_items, dock_hover);
+            dock_canvas.put_to_x11(&conn, dock_win, gc, depth);
+            dock_dirty = false;
+        }
+        if launcher_open && launch_dirty {
+            let q = query.to_lowercase();
+            let filtered: Vec<&AppEntry> = all_apps
+                .iter()
+                .filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q) || a.comment.to_lowercase().contains(&q))
+                .collect();
+            draw_launcher(&mut launch_canvas, &mut fonts, &query, &filtered, selected);
+            launch_canvas.put_to_x11(&conn, launch_win, gc, depth);
+            launch_dirty = false;
+        }
+
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
