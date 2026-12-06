@@ -19,14 +19,15 @@ echo "  🚀 Installing Headless Gaming Lite (Minimal KDE)    "
 echo "  (Xvfb + Plasma 6 + KWin + Dolphin + TurboJPEG 60)   "
 echo "======================================================"
 
-# 0. Stop conflicting services and sessions
+# 0. Stop & disable conflicting services and sessions
 echo "[*] Step 1/5: Preparing environment..."
-systemctl stop headless-lite 2>/dev/null || true
-systemctl stop headless-lite-icewm 2>/dev/null || true
-systemctl stop headless-lite-kde 2>/dev/null || true
+for svc in headless-lite headless-lite-kde headless-lite-gnome headless-gaming; do
+    systemctl stop "$svc" 2>/dev/null || true
+    systemctl disable "$svc" 2>/dev/null || true
+done
 
 # Exact process kill (avoids self-matching)
-for proc in startplasma-x11 kwin_x11 plasmashell icewm startxfce4 xfwm4 lxqt-session headless-gaming-daemon Xvfb; do
+for proc in startplasma-x11 kwin_x11 plasmashell gnome-shell gnome-session startxfce4 xfwm4 xfce4-session headless-gaming-daemon Xvfb; do
     pkill -9 -x "$proc" 2>/dev/null || true
 done
 

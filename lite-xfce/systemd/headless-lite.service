@@ -1,5 +1,5 @@
 [Unit]
-Description=Headless Gaming Lite (Xvfb + LXQt + TurboJPEG Browser Streaming)
+Description=Headless Gaming Lite (Xvfb + XFCE4 + TurboJPEG Browser Streaming)
 After=network.target
 
 [Service]

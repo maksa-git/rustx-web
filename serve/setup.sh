@@ -2,13 +2,9 @@
 set -e
 
 # ==============================================================================
-# Headless Gaming Lite: Universal 1-Line Bootstrap Installer
+# Headless Gaming Lite — Local Network Bootstrap Installer
 # Usage:
-#   curl -fsSL http://192.168.1.41:8000/setup.sh | bash
-#   curl -fsSL http://192.168.1.41:8000/setup.sh | bash -s -- xfce
-#   curl -fsSL http://192.168.1.41:8000/setup.sh | bash -s -- icewm
-#   curl -fsSL http://192.168.1.41:8000/setup.sh | bash -s -- lxqt
-#   curl -fsSL http://192.168.1.41:8000/setup.sh | bash -s -- kde
+#   curl -fsSL http://192.168.1.41:8000/setup.sh | bash -s -- [xfce|gnome|kde]
 # ==============================================================================
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -18,11 +14,8 @@ fi
 
 FLAVOR="${1:-xfce}"
 case "$FLAVOR" in
-    icewm)
-        PKG="dist-lite-icewm.tar.gz"
-        ;;
-    lxqt)
-        PKG="dist-lite-lxqt.tar.gz"
+    gnome)
+        PKG="dist-lite-gnome.tar.gz"
         ;;
     kde|plasma)
         PKG="dist-lite-kde.tar.gz"

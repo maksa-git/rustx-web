@@ -20,14 +20,14 @@ echo "  (Xvfb + XFCE4 + TurboJPEG Browser Streaming)        "
 echo "  Zero GPU Passthrough • 100% Container Friendly      "
 echo "======================================================"
 
-# 0. Stop conflicting services and sessions
+# 0. Stop & disable conflicting services and sessions
 echo "[*] Step 1/5: Preparing environment & stopping existing sessions..."
-systemctl stop headless-lite 2>/dev/null || true
-systemctl stop headless-lite-icewm 2>/dev/null || true
-systemctl stop headless-lite-kde 2>/dev/null || true
-systemctl stop headless-gaming 2>/dev/null || true
+for svc in headless-lite headless-lite-kde headless-lite-gnome headless-gaming; do
+    systemctl stop "$svc" 2>/dev/null || true
+    systemctl disable "$svc" 2>/dev/null || true
+done
 
-for proc in startxfce4 xfwm4 xfce4-session icewm startplasma-x11 lxqt-session headless-gaming-daemon Xvfb; do
+for proc in startxfce4 xfwm4 xfce4-session gnome-shell gnome-session startplasma-x11 kwin_x11 plasmashell headless-gaming-daemon Xvfb; do
     pkill -9 -x "$proc" 2>/dev/null || true
 done
 

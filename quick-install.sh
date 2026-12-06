@@ -2,10 +2,11 @@
 set -e
 
 # ==============================================================================
-# Headless Gaming Lite: Universal 1-Line Remote Installer from GitHub
+# Headless Gaming Lite — Remote Installer
 # Usage:
-#   curl -sSL -H "Authorization: token <PAT>" \
-#     https://raw.githubusercontent.com/maksa-git/headless-gaming-lite/main/quick-install.sh | bash -s -- [xfce|icewm|lxqt|kde]
+#   curl -fsSL https://raw.githubusercontent.com/maksa-git/headless-gaming-lite/main/quick-install.sh \
+#     | bash -s -- [xfce|gnome|kde]
+# Private repo? Export GITHUB_TOKEN="<your_token>" before running.
 # ==============================================================================
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -14,7 +15,7 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 FLAVOR="${1:-xfce}"
-GITHUB_TOKEN="${GITHUB_TOKEN:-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}"
+GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 REPO="maksa-git/headless-gaming-lite"
 BRANCH="main"
 
@@ -32,7 +33,6 @@ if [ -n "$GITHUB_TOKEN" ]; then
     AUTH_HEADER=(-H "Authorization: token ${GITHUB_TOKEN}")
 fi
 
-# Download repo tarball from GitHub
 curl -fsSL "${AUTH_HEADER[@]}" "https://api.github.com/repos/${REPO}/tarball/${BRANCH}" -o "${TMP_DIR}/repo.tar.gz"
 
 echo "==> [3/3] Extracting and running installer..."
