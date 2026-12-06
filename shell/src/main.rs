@@ -36,7 +36,7 @@ const LAUNCHER_W: u32 = 540;
 const LAUNCHER_H: u32 = 430;
 
 struct DockItem {
-    label: String,
+    _label: String,
     glyph: String,
     color: u32,
     cmd: Option<String>, // None = toggle app launcher
@@ -127,6 +127,28 @@ fn set_dock_props(
     );
 }
 
+/// Set WM_NORMAL_HINTS with USPosition|USSize|PPosition|PSize so Openbox never centers dock windows
+fn set_fixed_geometry_hints(conn: &RustConnection, win: Window, x: i32, y: i32, w: u32, h: u32) {
+    // XSizeHints struct layout: 18 u32 fields (flags, x, y, width, height, min_w, min_h, max_w, max_h, ...)
+    let mut hints = [0u32; 18];
+    hints[0] = 1 | 2 | 4 | 8 | 16 | 32; // USPosition | USSize | PPosition | PSize | PMinSize | PMaxSize
+    hints[1] = x as u32;
+    hints[2] = y as u32;
+    hints[3] = w;
+    hints[4] = h;
+    hints[5] = w;
+    hints[6] = h;
+    hints[7] = w;
+    hints[8] = h;
+    let _ = conn.change_property32(
+        PropMode::REPLACE,
+        win,
+        AtomEnum::WM_NORMAL_HINTS,
+        AtomEnum::WM_SIZE_HINTS,
+        &hints,
+    );
+}
+
 fn set_root_wallpaper(conn: &RustConnection, screen: &Screen, atoms: &Atoms) {
     let w = screen.width_in_pixels as u32;
     let h = screen.height_in_pixels as u32;
@@ -168,14 +190,14 @@ fn set_root_wallpaper(conn: &RustConnection, screen: &Screen, atoms: &Atoms) {
 
 fn build_dock_items() -> Vec<DockItem> {
     let mut items = vec![DockItem {
-        label: "Terminal".to_string(),
+        _label: "Terminal".to_string(),
         glyph: ">_".to_string(),
         color: 0x3584E4,
         cmd: Some(detect_terminal_cmd()),
     }];
     if let Some(files) = detect_files_cmd() {
         items.push(DockItem {
-            label: "Files".to_string(),
+            _label: "Files".to_string(),
             glyph: "F".to_string(),
             color: 0x2EC27E,
             cmd: Some(files),
@@ -183,14 +205,14 @@ fn build_dock_items() -> Vec<DockItem> {
     }
     if let Some(browser) = detect_browser_cmd() {
         items.push(DockItem {
-            label: "Web".to_string(),
+            _label: "Web".to_string(),
             glyph: "W".to_string(),
             color: 0xE66100,
             cmd: Some(browser),
         });
     }
     items.push(DockItem {
-        label: "Apps".to_string(),
+        _label: "Apps".to_string(),
         glyph: ":::".to_string(),
         color: 0x3D3D3D,
         cmd: None,
@@ -435,7 +457,9 @@ fn main() {
     )
     .unwrap();
     set_dock_props(&conn, &atoms, bar_win, 0, sw, TOP_BAR_H, 0);
+    set_fixed_geometry_hints(&conn, bar_win, 0, 0, sw, TOP_BAR_H);
     let _ = conn.map_window(bar_win);
+    let _ = conn.configure_window(bar_win, &ConfigureWindowAux::new().x(0).y(0));
 
     // 3. Create Bottom Dock window
     let dock_win = conn.generate_id().unwrap();
@@ -461,7 +485,12 @@ fn main() {
     )
     .unwrap();
     set_dock_props(&conn, &atoms, dock_win, dock_x, dock_w, 0, DOCK_H + DOCK_MARGIN_B);
+    set_fixed_geometry_hints(&conn, dock_win, dock_x as i32, dock_y as i32, dock_w, DOCK_H);
     let _ = conn.map_window(dock_win);
+    let _ = conn.configure_window(
+        dock_win,
+        &ConfigureWindowAux::new().x(dock_x as i32).y(dock_y as i32),
+    );
 
     // 4. Create Activities / App Launcher overlay window (initially unmapped)
     let launch_win = conn.generate_id().unwrap();

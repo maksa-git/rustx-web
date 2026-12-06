@@ -308,11 +308,19 @@ case "$DESKTOP" in
         # Install flat GNOME Adwaita Dark Openbox theme
         mkdir -p /usr/share/themes/RustX-Adwaita/openbox-3
         cat << 'EOF' > /usr/share/themes/RustX-Adwaita/openbox-3/themerc
-border.width: 1
+border.width: 2
 border.color: #383838
 padding.width: 8
 padding.height: 6
-window.handle.width: 0
+window.handle.width: 4
+window.active.handle.bg: flat solid
+window.active.handle.bg.color: #242424
+window.inactive.handle.bg: flat solid
+window.inactive.handle.bg.color: #1c1c1c
+window.active.grip.bg: flat solid
+window.active.grip.bg.color: #3584e4
+window.inactive.grip.bg: flat solid
+window.inactive.grip.bg.color: #2c2c2c
 window.client.padding.width: 0
 window.client.padding.height: 0
 
@@ -385,6 +393,14 @@ EOF
       <mousebind button="Left" action="Drag"><action name="Move"/></mousebind>
       <mousebind button="Left" action="DoubleClick"><action name="ToggleMaximize"/></mousebind>
     </context>
+    <context name="Top"><mousebind button="Left" action="Drag"><action name="Resize"><edge>top</edge></action></mousebind></context>
+    <context name="Bottom"><mousebind button="Left" action="Drag"><action name="Resize"><edge>bottom</edge></action></mousebind></context>
+    <context name="Left"><mousebind button="Left" action="Drag"><action name="Resize"><edge>left</edge></action></mousebind></context>
+    <context name="Right"><mousebind button="Left" action="Drag"><action name="Resize"><edge>right</edge></action></mousebind></context>
+    <context name="TLCorner"><mousebind button="Left" action="Drag"><action name="Resize"><edge>topleft</edge></action></mousebind></context>
+    <context name="TRCorner"><mousebind button="Left" action="Drag"><action name="Resize"><edge>topright</edge></action></mousebind></context>
+    <context name="BLCorner"><mousebind button="Left" action="Drag"><action name="Resize"><edge>bottomleft</edge></action></mousebind></context>
+    <context name="BRCorner"><mousebind button="Left" action="Drag"><action name="Resize"><edge>bottomright</edge></action></mousebind></context>
     <context name="Close"><mousebind button="Left" action="Click"><action name="Close"/></mousebind></context>
     <context name="Maximize"><mousebind button="Left" action="Click"><action name="ToggleMaximize"/></mousebind></context>
     <context name="Iconify"><mousebind button="Left" action="Click"><action name="Iconify"/></mousebind></context>
