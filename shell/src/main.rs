@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
+use x11rb::protocol::xfixes::ConnectionExt as XFixesExt;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
@@ -496,9 +497,10 @@ fn draw_launcher(
     );
 }
 
-fn create_font_cursor(conn: &RustConnection, font: Font, glyph: u16) -> Cursor {
+fn create_font_cursor(conn: &RustConnection, font: Font, glyph: u16, name: &[u8]) -> Cursor {
     let cid = conn.generate_id().unwrap();
     let _ = conn.create_glyph_cursor(cid, font, font, glyph, glyph + 1, 65535, 65535, 65535, 0, 0, 0);
+    let _ = conn.xfixes_set_cursor_name(cid, name);
     cid
 }
 
@@ -639,12 +641,13 @@ fn main() {
     let gc = conn.generate_id().unwrap();
     let _ = conn.create_gc(gc, bar_win, &CreateGCAux::new());
 
-    // Standard X11 font cursors (automatically exposed to browser via XFixes!)
+    // Standard X11 font cursors with explicit XFixes names for live browser sync
+    let _ = conn.xfixes_query_version(4, 0);
     let cursor_font = conn.generate_id().unwrap();
     let _ = conn.open_font(cursor_font, b"cursor");
-    let cur_default = create_font_cursor(&conn, cursor_font, 68);  // left_ptr
-    let cur_pointer = create_font_cursor(&conn, cursor_font, 60);  // hand2
-    let cur_text = create_font_cursor(&conn, cursor_font, 152);    // xterm
+    let cur_default = create_font_cursor(&conn, cursor_font, 68, b"default");
+    let cur_pointer = create_font_cursor(&conn, cursor_font, 60, b"pointer");
+    let cur_text = create_font_cursor(&conn, cursor_font, 152, b"text");
     set_win_cursor(&conn, screen.root, cur_default);
     set_win_cursor(&conn, bar_win, cur_default);
     set_win_cursor(&conn, dock_win, cur_default);
