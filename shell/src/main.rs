@@ -4,7 +4,7 @@ mod settings;
 mod wm;
 
 use apps::{
-    detect_browser_cmd, detect_files_cmd, detect_terminal_cmd, launch_command, read_ram_usage_mb,
+    detect_browser_cmd, detect_terminal_cmd, launch_command, read_ram_usage_mb,
     scan_applications, AppEntry, IconCache,
 };
 use canvas::{Canvas, FontCache};
@@ -106,18 +106,10 @@ fn set_root_wallpaper(conn: &RustConnection, screen: &Screen, xrootpmap_atom: At
 fn build_dock_items() -> Vec<DockItem> {
     let mut items = vec![DockItem {
         glyph: ">_".to_string(),
-        icon_name: "org.xfce.terminal".to_string(),
-        color: 0x3584E4,
+        icon_name: "__rustx_terminal__".to_string(),
+        color: 0x3B82F6,
         action: DockAction::Command(detect_terminal_cmd()),
     }];
-    if let Some((files, icon)) = detect_files_cmd() {
-        items.push(DockItem {
-            glyph: "F".to_string(),
-            icon_name: icon,
-            color: 0x2EC27E,
-            action: DockAction::Command(files),
-        });
-    }
     if let Some((browser, icon)) = detect_browser_cmd() {
         items.push(DockItem {
             glyph: "W".to_string(),
@@ -139,6 +131,22 @@ fn build_dock_items() -> Vec<DockItem> {
         action: DockAction::ToggleLauncher,
     });
     items
+}
+
+fn draw_terminal_tile(canvas: &mut Canvas, fonts: &mut FontCache, x: i32, y: i32, size: i32) {
+    let rad = if size >= 40 { 12 } else { 9 };
+    canvas.fill_vgradient_rounded_rect(x, y, size, size, rad, 0x161D2E, 0x0C1018, 255);
+    canvas.stroke_rounded_rect(x, y, size, size, rad, 0x334155, 220);
+    canvas.draw_top_specular(x, y + 1, size, rad, 0xFFFFFF, 30);
+    // Tiny top window bar dots
+    let dy = y + (size / 5).max(6);
+    canvas.fill_circle(x + 8, dy, 1.5, 0x475569, 255);
+    canvas.fill_circle(x + 13, dy, 1.5, 0x475569, 255);
+    // Prompt ">_"
+    let px = if size >= 40 { 14.0 } else { 11.5 };
+    let by = y + (size * 68) / 100;
+    canvas.draw_text(fonts, ">", x + size / 5, by, px, ACCENT_BLUE);
+    canvas.fill_rect(x + size / 2, by - 1, (size / 4).max(6), 2, TEXT_PRIMARY, 255);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -311,6 +319,8 @@ fn draw_dock(
                 canvas.fill_rect(x + 10, ty + 28, 24, 2, 0xCBD5E1, 255);
                 canvas.fill_circle(x + 27, ty + 29, 4.0, ACCENT_BLUE, 255);
             }
+        } else if item.icon_name == "__rustx_terminal__" {
+            draw_terminal_tile(canvas, fonts, x, ty, tile);
         } else if let Some(ico) = icons.get(&item.icon_name, 36) {
             canvas.blit_rgba(x + 4, ty + 4, ico.width, ico.height, &ico.data);
         } else {
@@ -380,7 +390,9 @@ fn draw_launcher(
                 canvas.draw_top_specular(18, ry + 1, w - 36, 12, 0xFFFFFF, 40);
             }
 
-            if let Some(ico) = icons.get(&app.icon_name, 32) {
+            if app.icon_name == "__rustx_terminal__" {
+                draw_terminal_tile(canvas, fonts, 28, ry + 6, 32);
+            } else if let Some(ico) = icons.get(&app.icon_name, 32) {
                 canvas.blit_rgba(28, ry + 6, ico.width, ico.height, &ico.data);
             } else {
                 let initial = app

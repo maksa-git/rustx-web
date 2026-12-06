@@ -54,7 +54,7 @@ fn resolve_icon_png(icon_name: &str) -> Option<PathBuf> {
         return None;
     }
 
-    let themes = ["Papirus-Dark", "Papirus", "breeze-dark", "breeze", "Adwaita", "hicolor", "gnome", "Tango"];
+    let themes = ["Papirus-Dark", "Papirus", "hicolor"];
     let sizes = ["48x48", "64x64", "32x32", "128x128", "256x256", "24x24", "48", "64", "32"];
     let cats = ["apps", "categories", "places", "utilities", "devices", "actions", "status"];
 
@@ -205,12 +205,12 @@ pub fn scan_applications() -> Vec<AppEntry> {
         entries.insert(
             0,
             AppEntry {
-                name: "Terminal".to_string(),
-                comment: "Open command line shell".to_string(),
+                name: "RustX Terminal".to_string(),
+                comment: "Pure-Rust lightweight X11 terminal".to_string(),
                 exec: detect_terminal_cmd(),
-                icon_name: "utilities-terminal".to_string(),
+                icon_name: "__rustx_terminal__".to_string(),
                 terminal: false,
-                color: 0x3584E4,
+                color: 0x3B82F6,
             },
         );
     }
@@ -303,29 +303,13 @@ pub fn command_exists(bin: &str) -> bool {
 }
 
 pub fn detect_terminal_cmd() -> String {
-    for cmd in ["xfce4-terminal", "gnome-terminal", "konsole", "alacritty", "lxterminal", "xterm"] {
-        if command_exists(cmd) {
-            if cmd == "xterm" {
-                return "xterm -u8 -fa 'DejaVu Sans Mono' -fs 11 -bg '#1e1e1e' -fg '#ffffff'".to_string();
-            }
-            return cmd.to_string();
-        }
+    if Path::new("/usr/local/bin/rustx-terminal").is_file() {
+        return "/usr/local/bin/rustx-terminal".to_string();
     }
-    "xterm".to_string()
-}
-
-pub fn detect_files_cmd() -> Option<(String, String)> {
-    for (cmd, icon) in [
-        ("nautilus", "org.gnome.Nautilus"),
-        ("thunar", "org.xfce.thunar"),
-        ("dolphin", "system-file-manager"),
-        ("pcmanfm", "system-file-manager"),
-    ] {
-        if command_exists(cmd) {
-            return Some((cmd.to_string(), icon.to_string()));
-        }
+    if command_exists("rustx-terminal") {
+        return "rustx-terminal".to_string();
     }
-    None
+    "/usr/local/bin/rustx-terminal".to_string()
 }
 
 pub fn detect_browser_cmd() -> Option<(String, String)> {
