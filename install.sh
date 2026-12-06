@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # rustx-web — Zero-Passthrough Browser Desktop & Terminal Installer
-# Works on: Debian 12/13 • Ubuntu 22.04+ • Arch Linux (Unprivileged LXC Ready)
-# Variants: xfce | gnome | kde | term (fullscreen terminal)
+# Works on: Debian • Ubuntu • Arch • Fedora • openSUSE • Alpine (x86_64 LXC)
+# Variants: gnome (default) | xfce | kde | term (fullscreen terminal)
 # ==============================================================================
 set -e
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 CYAN='\033[0;36m'
 BOLD='\033[1m'
@@ -46,9 +47,9 @@ while [ $# -gt 0 ]; do
         --quality) JPEG_QUALITY="$2"; shift 2 ;;
         --user) DESK_USER="$2"; shift 2 ;;
         -y|--yes) NON_INTERACTIVE=1; shift ;;
-        xfce|xfce4|gnome|kde|plasma|term|terminal|tty) DESKTOP="$1"; shift ;;
+        gnome|xfce|xfce4|kde|plasma|term|terminal|tty) DESKTOP="$1"; shift ;;
         -h|--help)
-            echo "Usage: $0 [--de xfce|gnome|kde|term] [--res WIDTHxHEIGHT] [--port 8080] [--user desk] [-y]"
+            echo "Usage: $0 [--de gnome|xfce|kde|term] [--res WIDTHxHEIGHT] [--port 8080] [--user desk] [-y]"
             exit 0
             ;;
         *) echo -e "${RED}[ERROR] Unknown option: $1${NC}"; exit 1 ;;
@@ -70,7 +71,7 @@ echo ""
 echo -e "${BLUE}==============================================================${NC}"
 echo -e "${BOLD}${CYAN}  rustx-web — Browser-Only Linux Desktop & Terminal${NC}"
 echo -e "${BLUE}==============================================================${NC}"
-echo -e "  ${DIM}Zero GPU passthrough · Unprivileged LXC · Debian / Ubuntu / Arch${NC}"
+echo -e "  ${DIM}Debian · Ubuntu · Arch · Fedora · openSUSE · Alpine${NC}"
 echo ""
 
 # 1. Choose Variant
@@ -97,12 +98,12 @@ fi
 
 # Normalize variant name
 case "$DESKTOP" in
-    xfce|xfce4)        DESKTOP="xfce" ;;
     gnome)             DESKTOP="gnome" ;;
+    xfce|xfce4)        DESKTOP="xfce" ;;
     kde|plasma)        DESKTOP="kde" ;;
     term|terminal|tty) DESKTOP="term" ;;
     *)
-        echo -e "${RED}[ERROR] Invalid environment '${DESKTOP}'. Choose: xfce, gnome, kde, term${NC}"
+        echo -e "${RED}[ERROR] Invalid environment '${DESKTOP}'. Choose: gnome, xfce, kde, term${NC}"
         exit 1
         ;;
 esac
@@ -140,7 +141,7 @@ if ! [[ "$RESOLUTION" =~ ^[0-9]{3,4}x[0-9]{3,4}$ ]]; then
     exit 1
 fi
 
-# 3. Detect Distro / Package Manager
+# 3. Detect Distro, Package Manager & Init System
 DISTRO_ID="unknown"
 if [ -f /etc/os-release ]; then
     # shellcheck disable=SC1091
@@ -153,16 +154,33 @@ if command -v apt-get >/dev/null 2>&1; then
     PKG_MGR="apt"
 elif command -v pacman >/dev/null 2>&1; then
     PKG_MGR="pacman"
+elif command -v dnf >/dev/null 2>&1; then
+    PKG_MGR="dnf"
+elif command -v zypper >/dev/null 2>&1; then
+    PKG_MGR="zypper"
+elif command -v apk >/dev/null 2>&1; then
+    PKG_MGR="apk"
 else
-    echo -e "${RED}[ERROR] Unsupported distribution (${DISTRO_ID}). Supported: Debian, Ubuntu, Arch Linux.${NC}"
+    echo -e "${RED}[ERROR] Unsupported distribution (${DISTRO_ID}). Supported: Debian, Ubuntu, Arch, Fedora, openSUSE, Alpine.${NC}"
     exit 1
 fi
 
-echo -e "${CYAN}[*] Plan:${NC} ${BOLD}${DESKTOP}${NC} @ ${BOLD}${RESOLUTION}${NC} on ${BOLD}${DISTRO_ID}${NC} (${PKG_MGR}), port ${BOLD}${HTTP_PORT}${NC}"
+INIT_SYS="none"
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    INIT_SYS="systemd"
+elif command -v rc-service >/dev/null 2>&1; then
+    INIT_SYS="openrc"
+fi
 
-# 4. Stop & disable any previous rustx-web session
+echo -e "${CYAN}[*] Plan:${NC} ${BOLD}${DESKTOP}${NC} @ ${BOLD}${RESOLUTION}${NC} on ${BOLD}${DISTRO_ID}${NC} (${PKG_MGR} / ${INIT_SYS}), port ${BOLD}${HTTP_PORT}${NC}"
+
+# 4. Stop any previous rustx-web session
 echo "[*] Step 1/5: Stopping existing session..."
-systemctl stop rustx-web 2>/dev/null || true
+if [ "$INIT_SYS" = "systemd" ]; then
+    systemctl stop rustx-web 2>/dev/null || true
+elif [ "$INIT_SYS" = "openrc" ]; then
+    rc-service rustx-web stop 2>/dev/null || true
+fi
 
 for proc in rustx-web-daemon startxfce4 xfwm4 xfce4-session gnome-shell gnome-session startplasma-x11 kwin_x11 plasmashell xterm Xvfb; do
     pkill -9 -x "$proc" 2>/dev/null || true
@@ -170,47 +188,114 @@ done
 
 # 5. Install minimal packages for detected distro
 echo "[*] Step 2/5: Installing minimal packages (${DESKTOP})..."
-if [ "$PKG_MGR" = "apt" ]; then
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get update -y
-    BASE_PKGS=(xvfb dbus-x11 libturbojpeg0 x11-xserver-utils xdotool curl ca-certificates procps sudo fonts-dejavu-core)
-    case "$DESKTOP" in
-        xfce)
-            DE_PKGS=(xfce4 xfce4-terminal)
-            ;;
-        gnome)
-            DE_PKGS=(gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme libgl1-mesa-dri libglx-mesa0 dconf-cli)
-            if apt-cache show gnome-session-xsession >/dev/null 2>&1; then
-                DE_PKGS+=(gnome-session-xsession)
-            fi
-            ;;
-        kde)
-            DE_PKGS=(plasma-desktop kwin-x11 konsole dolphin breeze-icon-theme)
-            ;;
-        term)
-            DE_PKGS=(xterm)
-            ;;
-    esac
-    apt-get install -y --no-install-recommends "${BASE_PKGS[@]}" "${DE_PKGS[@]}"
-    apt-get clean 2>/dev/null || true
-    rm -rf /var/lib/apt/lists/* 2>/dev/null || true
-elif [ "$PKG_MGR" = "pacman" ]; then
-    pacman -Sy --noconfirm --needed \
-        xorg-server-xvfb dbus libjpeg-turbo xorg-xset xdotool curl ca-certificates procps-ng sudo ttf-dejavu
-    case "$DESKTOP" in
-        xfce)
-            pacman -S --noconfirm --needed xfce4 xfce4-terminal
-            ;;
-        gnome)
-            pacman -S --noconfirm --needed gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme mesa dconf
-            ;;
-        kde)
-            pacman -S --noconfirm --needed plasma-desktop kwin konsole dolphin breeze-icons
-            ;;
-        term)
-            pacman -S --noconfirm --needed xterm
-            ;;
-    esac
+case "$PKG_MGR" in
+    apt)
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update -y
+        BASE_PKGS=(xvfb dbus-x11 x11-xserver-utils xdotool curl ca-certificates procps sudo fonts-dejavu-core)
+        case "$DESKTOP" in
+            xfce)
+                DE_PKGS=(xfce4 xfce4-terminal)
+                ;;
+            gnome)
+                DE_PKGS=(gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme libgl1-mesa-dri libglx-mesa0 dconf-cli)
+                if apt-cache show gnome-session-xsession >/dev/null 2>&1; then
+                    DE_PKGS+=(gnome-session-xsession)
+                fi
+                ;;
+            kde)
+                DE_PKGS=(plasma-desktop kwin-x11 konsole dolphin breeze-icon-theme)
+                ;;
+            term)
+                DE_PKGS=(xterm)
+                ;;
+        esac
+        apt-get install -y --no-install-recommends "${BASE_PKGS[@]}" "${DE_PKGS[@]}"
+        apt-get clean 2>/dev/null || true
+        rm -rf /var/lib/apt/lists/* 2>/dev/null || true
+        ;;
+
+    pacman)
+        pacman -Sy --noconfirm --needed \
+            xorg-server-xvfb dbus xorg-xset xdotool curl ca-certificates procps-ng sudo ttf-dejavu
+        case "$DESKTOP" in
+            xfce)  pacman -S --noconfirm --needed xfce4 xfce4-terminal ;;
+            gnome) pacman -S --noconfirm --needed gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme mesa dconf ;;
+            kde)   pacman -S --noconfirm --needed plasma-desktop kwin konsole dolphin breeze-icons ;;
+            term)  pacman -S --noconfirm --needed xterm ;;
+        esac
+        ;;
+
+    dnf)
+        BASE_PKGS=(xorg-x11-server-Xvfb dbus-x11 xset xdotool curl ca-certificates procps-ng sudo dejavu-sans-mono-fonts dejavu-sans-fonts)
+        case "$DESKTOP" in
+            xfce)
+                DE_PKGS=(xfce4-session xfwm4 xfce4-panel xfdesktop thunar xfce4-terminal xfce4-settings)
+                ;;
+            gnome)
+                DE_PKGS=(gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme mesa-dri-drivers dconf)
+                ;;
+            kde)
+                KWIN_PKG="kwin"
+                dnf list --available kwin-x11 >/dev/null 2>&1 && KWIN_PKG="kwin-x11"
+                DE_PKGS=(plasma-desktop "$KWIN_PKG" konsole dolphin breeze-icon-theme)
+                ;;
+            term)
+                DE_PKGS=(xterm)
+                ;;
+        esac
+        dnf install -y --setopt=install_weak_deps=False "${BASE_PKGS[@]}" "${DE_PKGS[@]}"
+        dnf clean all 2>/dev/null || true
+        ;;
+
+    zypper)
+        zypper --non-interactive refresh
+        BASE_PKGS=(xorg-x11-server-extra dbus-1-x11 xset xdotool curl ca-certificates procps sudo dejavu-fonts)
+        case "$DESKTOP" in
+            xfce)
+                DE_PKGS=(xfce4-session xfwm4 xfce4-panel xfdesktop thunar xfce4-terminal xfce4-settings)
+                ;;
+            gnome)
+                DE_PKGS=(gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme Mesa-dri dconf)
+                ;;
+            kde)
+                if zypper search -x plasma6-desktop >/dev/null 2>&1; then
+                    DE_PKGS=(plasma6-desktop kwin6 konsole dolphin breeze6-icons)
+                else
+                    DE_PKGS=(plasma5-desktop kwin5 konsole dolphin breeze5-icons)
+                fi
+                ;;
+            term)
+                DE_PKGS=(xterm)
+                ;;
+        esac
+        zypper --non-interactive install --no-recommends "${BASE_PKGS[@]}" "${DE_PKGS[@]}"
+        zypper clean --all 2>/dev/null || true
+        ;;
+
+    apk)
+        # Ensure community repository is enabled for desktop & X11 packages
+        if [ -f /etc/apk/repositories ]; then
+            sed -i 's|^#\(.*community\)|\1|' /etc/apk/repositories 2>/dev/null || true
+        fi
+        apk update
+        BASE_PKGS=(bash shadow sudo curl ca-certificates procps xvfb dbus dbus-x11 xset xdotool font-dejavu)
+        case "$DESKTOP" in
+            xfce)  DE_PKGS=(xfce4 xfce4-terminal) ;;
+            gnome) DE_PKGS=(gnome-shell gnome-session gnome-terminal nautilus gnome-control-center adwaita-icon-theme mesa-dri-gallium dconf) ;;
+            kde)   DE_PKGS=(plasma-desktop kwin konsole dolphin breeze-icons) ;;
+            term)  DE_PKGS=(xterm) ;;
+        esac
+        apk add --no-cache "${BASE_PKGS[@]}" "${DE_PKGS[@]}"
+        ;;
+esac
+
+# Warn if GNOME 49+ (Wayland-only) is installed on a rolling distro
+if [ "$DESKTOP" = "gnome" ] && command -v gnome-shell >/dev/null 2>&1; then
+    GS_VER=$(gnome-shell --version 2>/dev/null | awk '{print $3}' | cut -d. -f1 || echo "0")
+    if [ "${GS_VER:-0}" -ge 49 ] 2>/dev/null; then
+        echo -e "${YELLOW}[!] Note: GNOME ${GS_VER} removed X11 support upstream. If GNOME fails to start on ${DISTRO_ID}, re-run with --de xfce, --de kde, or --de term.${NC}"
+    fi
 fi
 
 # 6. Configure user & desktop headless tuning
@@ -436,9 +521,13 @@ exec /usr/local/bin/rustx-web-daemon
 EOF
 chmod 755 /usr/local/bin/rustx-web-session
 
-# 8. Install & start systemd service
-echo "[*] Step 5/5: Registering rustx-web systemd service..."
-cat << EOF > /etc/systemd/system/rustx-web.service
+# 8. Install & start service (systemd or OpenRC)
+echo "[*] Step 5/5: Registering rustx-web service (${INIT_SYS})..."
+mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
+rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null || true
+
+if [ "$INIT_SYS" = "systemd" ]; then
+    cat << EOF > /etc/systemd/system/rustx-web.service
 [Unit]
 Description=rustx-web (Xvfb + ${DESKTOP} + Rust TurboJPEG Browser Stream)
 After=network.target
@@ -462,15 +551,55 @@ StandardError=journal
 [Install]
 WantedBy=multi-user.target
 EOF
+    systemctl daemon-reload
+    systemctl enable rustx-web
+    systemctl restart rustx-web
+    MANAGE_STATUS="systemctl status rustx-web"
+    MANAGE_RESTART="systemctl restart rustx-web"
+    MANAGE_LOGS="journalctl -u rustx-web -f"
+elif [ "$INIT_SYS" = "openrc" ]; then
+    cat << EOF > /etc/init.d/rustx-web
+#!/sbin/openrc-run
 
-mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
-rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null || true
+name="rustx-web"
+description="rustx-web (Xvfb + ${DESKTOP} + Rust TurboJPEG Browser Stream)"
+command="/usr/local/bin/rustx-web-session"
+command_user="${DESK_USER}:${DESK_USER}"
+command_background=true
+pidfile="/run/rustx-web.pid"
+output_log="/var/log/rustx-web.log"
+error_log="/var/log/rustx-web.log"
+export HOME="${USER_HOME}"
+export USER="${DESK_USER}"
+export LOGNAME="${DESK_USER}"
 
-systemctl daemon-reload
-systemctl enable rustx-web
-systemctl restart rustx-web
+depend() {
+    need net
+}
 
-IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+start_pre() {
+    mkdir -p /tmp/.X11-unix
+    chmod 1777 /tmp/.X11-unix
+    rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
+    touch /var/log/rustx-web.log
+    chown "${DESK_USER}:${DESK_USER}" /var/log/rustx-web.log
+}
+EOF
+    chmod 755 /etc/init.d/rustx-web
+    rc-update add rustx-web default 2>/dev/null || true
+    rc-service rustx-web restart
+    MANAGE_STATUS="rc-service rustx-web status"
+    MANAGE_RESTART="rc-service rustx-web restart"
+    MANAGE_LOGS="tail -f /var/log/rustx-web.log"
+else
+    su - "${DESK_USER}" -c "nohup /usr/local/bin/rustx-web-session >/var/log/rustx-web.log 2>&1 &"
+    MANAGE_STATUS="pgrep -af rustx-web"
+    MANAGE_RESTART="pkill -f rustx-web && su - ${DESK_USER} -c 'nohup /usr/local/bin/rustx-web-session >/var/log/rustx-web.log 2>&1 &'"
+    MANAGE_LOGS="tail -f /var/log/rustx-web.log"
+fi
+
+IP=$(ip -4 -o addr show scope global 2>/dev/null | awk '{split($4,a,"/"); print a[1]; exit}')
+[ -z "$IP" ] && IP=$(hostname -I 2>/dev/null | awk '{print $1}')
 [ -z "$IP" ] && IP="<CONTAINER_IP>"
 
 # 9. Final Summary Report
@@ -485,8 +614,8 @@ echo -e "  ${BOLD}Resolution:${NC}  ${RESOLUTION} @ ${FPS_TARGET} FPS (JPEG qual
 echo -e "  ${BOLD}Login:${NC}       ${DESK_USER} / ${DESK_USER} ${DIM}(passwordless sudo)${NC}"
 echo -e "  ${BOLD}Config:${NC}      /etc/rustx-web/config.conf"
 echo -e "${GREEN}--------------------------------------------------------------${NC}"
-echo -e "  ${BOLD}Manage:${NC}      systemctl status rustx-web"
-echo -e "               systemctl restart rustx-web"
-echo -e "               journalctl -u rustx-web -f"
+echo -e "  ${BOLD}Manage:${NC}      ${MANAGE_STATUS}"
+echo -e "               ${MANAGE_RESTART}"
+echo -e "               ${MANAGE_LOGS}"
 echo -e "${GREEN}==============================================================${NC}"
 echo ""
