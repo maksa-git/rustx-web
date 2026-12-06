@@ -292,6 +292,7 @@ pub struct WindowManager {
     drag: Option<ActiveDrag>,
     last_title_click: Option<(Window, Instant)>,
     saved_sizes: HashMap<String, (i32, i32)>,
+    tb_canvas: Canvas,
     keybinds: Vec<(u8, u16, KeyAction)>,
     super_kc: Option<u8>,
     super_held: bool,
@@ -463,6 +464,7 @@ impl WindowManager {
             drag: None,
             last_title_click: None,
             saved_sizes: load_saved_sizes(),
+            tb_canvas: Canvas::new(1, TITLE_H as u32),
             keybinds: Vec::new(),
             super_kc: None,
             super_held: false,
@@ -499,10 +501,6 @@ impl WindowManager {
                 }
             }
         }
-    }
-
-    pub fn is_dragging(&self) -> bool {
-        self.drag.is_some()
     }
 
     pub fn active_title(&self) -> Option<&str> {
@@ -1126,12 +1124,33 @@ impl WindowManager {
         }
     }
 
-    pub fn draw_frame(&self, conn: &RustConnection, fonts: &mut FontCache, idx: usize) {
-        let c = &self.clients[idx];
-        if c.fullscreen || c.w <= 0 || c.h <= 0 {
-            return;
-        }
-        let is_active = self.active == Some(c.client);
+    pub fn draw_frame(&mut self, conn: &RustConnection, fonts: &mut FontCache, idx: usize) {
+        let (frame, client, cw, ch, decorated, border_i32, hover_btn, is_internal_settings, title_disp) = {
+            let c = &self.clients[idx];
+            if c.fullscreen || c.w <= 0 || c.h <= 0 {
+                return;
+            }
+            let max_title_chars = ((c.w - 118).max(40) / 8) as usize;
+            let title_disp: String = if c.title.chars().count() > max_title_chars {
+                let mut s: String = c.title.chars().take(max_title_chars.saturating_sub(1)).collect();
+                s.push('…');
+                s
+            } else {
+                c.title.clone()
+            };
+            (
+                c.frame,
+                c.client,
+                c.w,
+                c.h,
+                c.decorated,
+                c.border(),
+                c.hover_btn,
+                c.is_internal_settings,
+                title_disp,
+            )
+        };
+        let is_active = self.active == Some(client);
         let border_col = if is_active {
             FRAME_BORDER_ACTIVE
         } else {
@@ -1145,58 +1164,53 @@ impl WindowManager {
 
         // Draw crisp side & bottom borders directly using GC (zero large buffer allocation)
         let _ = conn.change_gc(self.gc, &ChangeGCAux::new().foreground(bg_col));
-        let b = c.border() as u16;
-        let w = c.w as u16;
-        let h = c.h as u16;
+        let b = border_i32 as u16;
+        let w = cw as u16;
+        let h = ch as u16;
         let rects = [
             Rectangle { x: 0, y: 0, width: b, height: h },
-            Rectangle { x: (c.w - c.border()) as i16, y: 0, width: b, height: h },
-            Rectangle { x: 0, y: (c.h - c.border()) as i16, width: w, height: b },
+            Rectangle { x: (cw - border_i32) as i16, y: 0, width: b, height: h },
+            Rectangle { x: 0, y: (ch - border_i32) as i16, width: w, height: b },
         ];
-        let _ = conn.poly_fill_rectangle(c.frame, self.gc, &rects);
+        let _ = conn.poly_fill_rectangle(frame, self.gc, &rects);
 
         let _ = conn.change_gc(self.gc, &ChangeGCAux::new().foreground(border_col));
         let outer = [
             Rectangle { x: 0, y: 0, width: 1, height: h },
-            Rectangle { x: (c.w - 1) as i16, y: 0, width: 1, height: h },
-            Rectangle { x: 0, y: (c.h - 1) as i16, width: w, height: 1 },
+            Rectangle { x: (cw - 1) as i16, y: 0, width: 1, height: h },
+            Rectangle { x: 0, y: (ch - 1) as i16, width: w, height: 1 },
             Rectangle { x: 0, y: 0, width: w, height: 1 },
         ];
-        let _ = conn.poly_fill_rectangle(c.frame, self.gc, &outer);
+        let _ = conn.poly_fill_rectangle(frame, self.gc, &outer);
 
-        if !c.decorated {
+        if !decorated {
             let _ = conn.flush();
             return;
         }
 
-        // Render sleek GNOME Adwaita Dark titlebar strip
-        let mut tb = Canvas::new(c.w as u32, TITLE_H as u32);
+        // Reuse persistent titlebar buffer instead of allocating on every frame/resize tick
+        let gc = self.gc;
+        let depth = self.depth;
+        let tb = &mut self.tb_canvas;
+        tb.resize(cw as u32, TITLE_H as u32);
         tb.clear(bg_col);
-        tb.fill_rect(0, 0, c.w, 1, border_col, 255);
+        tb.fill_rect(0, 0, cw, 1, border_col, 255);
         tb.fill_rect(0, 0, 1, TITLE_H, border_col, 255);
-        tb.fill_rect(c.w - 1, 0, 1, TITLE_H, border_col, 255);
-        tb.fill_rect(0, TITLE_H - 1, c.w, 1, TITLE_HAIRLINE, 255);
+        tb.fill_rect(cw - 1, 0, 1, TITLE_H, border_col, 255);
+        tb.fill_rect(0, TITLE_H - 1, cw, 1, TITLE_HAIRLINE, 255);
 
-        // Title text (left-aligned or centered cleanly inside remaining width)
-        let max_title_chars = ((c.w - 118).max(40) / 8) as usize;
-        let title_disp: String = if c.title.chars().count() > max_title_chars {
-            let mut s: String = c.title.chars().take(max_title_chars.saturating_sub(1)).collect();
-            s.push('…');
-            s
-        } else {
-            c.title.clone()
-        };
+        // Title text (left-aligned cleanly inside remaining width)
         let title_col = if is_active { 0xFFFFFF } else { 0x8C8C8C };
         tb.draw_text(fonts, &title_disp, 14, 22, 13.0, title_col);
 
         // Right-aligned GNOME circular buttons: Minimize (1), Maximize (2), Close (3)
         let cy = TITLE_H / 2;
-        let close_cx = c.w - 20;
-        let max_cx = c.w - 48;
-        let min_cx = if c.is_internal_settings { c.w - 48 } else { c.w - 76 };
+        let close_cx = cw - 20;
+        let max_cx = cw - 48;
+        let min_cx = if is_internal_settings { cw - 48 } else { cw - 76 };
 
         // Minimize button
-        let min_bg = if c.hover_btn == 1 {
+        let min_bg = if hover_btn == 1 {
             BTN_HOVER_BG
         } else if is_active {
             BTN_IDLE_BG
@@ -1206,12 +1220,12 @@ impl WindowManager {
         if min_bg != bg_col {
             tb.fill_circle(min_cx, cy, 10.5, min_bg, 255);
         }
-        let icon_col = if is_active || c.hover_btn != 0 { 0xE6E6E6 } else { 0x7A7A7A };
+        let icon_col = if is_active || hover_btn != 0 { 0xE6E6E6 } else { 0x7A7A7A };
         tb.fill_rect(min_cx - 4, cy + 2, 8, 2, icon_col, 255);
 
         // Maximize button (only for resizable windows)
-        if !c.is_internal_settings {
-            let max_bg = if c.hover_btn == 2 {
+        if !is_internal_settings {
+            let max_bg = if hover_btn == 2 {
                 BTN_HOVER_BG
             } else if is_active {
                 BTN_IDLE_BG
@@ -1228,7 +1242,7 @@ impl WindowManager {
         }
 
         // Close button
-        let close_bg = if c.hover_btn == 3 {
+        let close_bg = if hover_btn == 3 {
             BTN_CLOSE_HOVER
         } else if is_active {
             BTN_IDLE_BG
@@ -1238,7 +1252,7 @@ impl WindowManager {
         if close_bg != bg_col {
             tb.fill_circle(close_cx, cy, 10.5, close_bg, 255);
         }
-        let close_fg = if c.hover_btn == 3 || is_active { 0xFFFFFF } else { 0x7A7A7A };
+        let close_fg = if hover_btn == 3 || is_active { 0xFFFFFF } else { 0x7A7A7A };
         for d in -4i32..=4 {
             tb.blend_pixel(close_cx + d, cy + d, ((close_fg >> 16) & 0xFF) as u8, ((close_fg >> 8) & 0xFF) as u8, (close_fg & 0xFF) as u8, 255);
             tb.blend_pixel(close_cx + d + 1, cy + d, ((close_fg >> 16) & 0xFF) as u8, ((close_fg >> 8) & 0xFF) as u8, (close_fg & 0xFF) as u8, 180);
@@ -1246,7 +1260,7 @@ impl WindowManager {
             tb.blend_pixel(close_cx + d + 1, cy - d, ((close_fg >> 16) & 0xFF) as u8, ((close_fg >> 8) & 0xFF) as u8, (close_fg & 0xFF) as u8, 180);
         }
 
-        tb.put_to_x11(conn, c.frame, self.gc, self.depth);
+        tb.put_to_x11(conn, frame, gc, depth);
     }
 
     fn frame_hit(&self, c: &ManagedClient, fx: i32, fy: i32) -> FrameHit {

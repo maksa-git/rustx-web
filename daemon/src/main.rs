@@ -21,7 +21,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use tower_http::cors::CorsLayer;
 use tracing::{info, warn};
@@ -89,7 +89,7 @@ pub struct AppState {
     pub need_keyframe: AtomicBool,
     pub width: AtomicU16,
     pub height: AtomicU16,
-    pub active_until_ms: AtomicU64,
+    pub lag_events: AtomicU64,
 }
 
 #[derive(Deserialize, Debug)]
@@ -129,7 +129,7 @@ async fn main() -> Result<()> {
         need_keyframe: AtomicBool::new(true),
         width: AtomicU16::new(1920),
         height: AtomicU16::new(1080),
-        active_until_ms: AtomicU64::new(0),
+        lag_events: AtomicU64::new(0),
     });
 
     // Spawn 2-gear XDamage + dirty-rect TurboJPEG capture loop
@@ -170,14 +170,30 @@ async fn main() -> Result<()> {
             let mut needs_crisp_refine = false;
             let mut next_deadline = Instant::now();
             let mut tick: u64 = 0;
+            let mut last_lag_seen: u64 = state_clone.lag_events.load(Ordering::Relaxed);
+            let mut quality_penalty: u8 = 0;
+            let mut last_lag_time = Instant::now();
 
             loop {
                 // 0-client power save: sleep at 0.0% CPU when no browser is connected
                 if state_clone.frame_tx.receiver_count() == 0 {
                     let _ = capture.poll_damage();
+                    quality_penalty = 0;
+                    last_lag_seen = state_clone.lag_events.load(Ordering::Relaxed);
                     std::thread::sleep(Duration::from_millis(100));
                     next_deadline = Instant::now();
                     continue;
+                }
+
+                // Adapt JPEG quality downward when slow Wi-Fi / client send stalls or lags
+                let cur_lag = state_clone.lag_events.load(Ordering::Relaxed);
+                if cur_lag != last_lag_seen {
+                    last_lag_seen = cur_lag;
+                    last_lag_time = Instant::now();
+                    quality_penalty = (quality_penalty + 10).min(30);
+                } else if quality_penalty > 0 && last_lag_time.elapsed() >= Duration::from_secs(3) {
+                    quality_penalty = quality_penalty.saturating_sub(5);
+                    last_lag_time = Instant::now();
                 }
 
                 tick = tick.wrapping_add(1);
@@ -223,7 +239,8 @@ async fn main() -> Result<()> {
                             base_quality
                         };
 
-                        match capture.capture_rect(x, y, w, h, q) {
+                        let eff_q = q.saturating_sub(quality_penalty).max(42);
+                        match capture.capture_rect(x, y, w, h, eff_q) {
                             Ok(packet) => {
                                 let _ = state_clone.frame_tx.send(packet);
                                 last_idle_sent = Instant::now();
@@ -255,9 +272,9 @@ async fn main() -> Result<()> {
                                 next_deadline = now;
                             }
                         } else {
-                            // Idle gear: send one crisp refinement frame if motion was downscaled,
-                            // then exact 1.0 FPS zero-bandwidth heartbeat at ~0.0% CPU!
-                            if needs_crisp_refine {
+                            // Idle gear: send one crisp refinement frame if motion was downscaled
+                            // and the link isn't throttled, then 1.0 FPS zero-bandwidth heartbeat
+                            if needs_crisp_refine && quality_penalty < 15 {
                                 if let Ok(crisp) = capture.capture_full(crisp_quality) {
                                     let _ = state_clone.frame_tx.send(crisp);
                                     last_idle_sent = now;
@@ -366,6 +383,7 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
 
     let mut frame_rx = state.frame_tx.subscribe();
     let mut cursor_rx = state.cursor_tx.subscribe();
+    let state_for_send = state.clone();
 
     // Outgoing video frame + live cursor streaming task
     let mut send_task = tokio::spawn(async move {
@@ -373,11 +391,18 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
             tokio::select! {
                 res = frame_rx.recv() => match res {
                     Ok(frame_bytes) => {
+                        let t0 = Instant::now();
                         if sender.send(Message::Binary(frame_bytes)).await.is_err() {
                             break;
                         }
+                        if t0.elapsed() > Duration::from_millis(80) {
+                            state_for_send.lag_events.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        state_for_send.lag_events.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
                 res = cursor_rx.recv() => match res {
@@ -393,38 +418,44 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
         }
     });
 
-    // Incoming input events task (mouse, keyboard, gamepad)
+    // Incoming input events task (compact binary mouse/key + JSON fallback for paste/gamepad)
     let input = state.input.clone();
-    let state_for_input = state.clone();
     let mut recv_task = tokio::spawn(async move {
         while let Some(Ok(msg)) = receiver.next().await {
-            if let Message::Text(text) = msg {
-                if let Ok(event) = serde_json::from_str::<ClientInputMessage>(&text) {
-                    // Touch active timestamp to burst capture to 60 FPS on user interaction
-                    let now_ms = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64;
-                    state_for_input.active_until_ms.store(now_ms + 1200, Ordering::Relaxed);
-
-                    match event {
-                        ClientInputMessage::MouseMove { x, y } => {
-                            input.handle_mouse_move(x, y);
-                        }
-                        ClientInputMessage::MouseButton { button, down } => {
-                            input.handle_mouse_button(button, down);
-                        }
-                        ClientInputMessage::Key { keycode, down } => {
-                            input.handle_key(keycode, down);
-                        }
-                        ClientInputMessage::Gamepad { axes, buttons } => {
-                            input.handle_gamepad(&axes, &buttons);
-                        }
-                        ClientInputMessage::Paste { text } => {
-                            input.handle_paste(&text);
+            match msg {
+                Message::Binary(data) => {
+                    if data.len() == 5 && data[0] == 1 {
+                        let x = u16::from_be_bytes([data[1], data[2]]).min(i16::MAX as u16) as i16;
+                        let y = u16::from_be_bytes([data[3], data[4]]).min(i16::MAX as u16) as i16;
+                        input.handle_mouse_move(x, y);
+                    } else if data.len() == 3 && data[0] == 2 {
+                        input.handle_mouse_button(data[1], data[2] != 0);
+                    } else if data.len() == 3 && data[0] == 3 {
+                        input.handle_key(data[1], data[2] != 0);
+                    }
+                }
+                Message::Text(text) => {
+                    if let Ok(event) = serde_json::from_str::<ClientInputMessage>(&text) {
+                        match event {
+                            ClientInputMessage::MouseMove { x, y } => {
+                                input.handle_mouse_move(x, y);
+                            }
+                            ClientInputMessage::MouseButton { button, down } => {
+                                input.handle_mouse_button(button, down);
+                            }
+                            ClientInputMessage::Key { keycode, down } => {
+                                input.handle_key(keycode, down);
+                            }
+                            ClientInputMessage::Gamepad { axes, buttons } => {
+                                input.handle_gamepad(&axes, &buttons);
+                            }
+                            ClientInputMessage::Paste { text } => {
+                                input.handle_paste(&text);
+                            }
                         }
                     }
                 }
+                _ => {}
             }
         }
     });

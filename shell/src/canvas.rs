@@ -54,6 +54,15 @@ impl Canvas {
         }
     }
 
+    pub fn resize(&mut self, width: u32, height: u32) {
+        let needed = (width * height * 4) as usize;
+        self.width = width;
+        self.height = height;
+        if self.data.len() != needed {
+            self.data.resize(needed, 0);
+        }
+    }
+
     #[inline]
     pub fn blend_pixel(&mut self, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8) {
         if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 || a == 0 {

@@ -158,10 +158,50 @@
         isDecoding = false;
     }
 
+    const mouseMoveBuf = new Uint8Array(5);
+    const btnKeyBuf = new Uint8Array(3);
+
     function sendInput(payload) {
         if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify(payload));
         }
+    }
+
+    function sendMouseMoveBin(x, y) {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        const cx = Math.max(0, Math.min(65535, Math.round(x)));
+        const cy = Math.max(0, Math.min(65535, Math.round(y)));
+        mouseMoveBuf[0] = 1;
+        mouseMoveBuf[1] = (cx >> 8) & 0xff;
+        mouseMoveBuf[2] = cx & 0xff;
+        mouseMoveBuf[3] = (cy >> 8) & 0xff;
+        mouseMoveBuf[4] = cy & 0xff;
+        ws.send(mouseMoveBuf);
+    }
+
+    function flushPendingMouse() {
+        if (pendingMouseX !== null) {
+            sendMouseMoveBin(pendingMouseX, pendingMouseY);
+            pendingMouseX = null;
+            pendingMouseY = null;
+        }
+    }
+
+    function sendMouseButtonBin(btn, down) {
+        flushPendingMouse();
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        btnKeyBuf[0] = 2;
+        btnKeyBuf[1] = btn & 0xff;
+        btnKeyBuf[2] = down ? 1 : 0;
+        ws.send(btnKeyBuf);
+    }
+
+    function sendKeyBin(code, down) {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        btnKeyBuf[0] = 3;
+        btnKeyBuf[1] = code & 0xff;
+        btnKeyBuf[2] = down ? 1 : 0;
+        ws.send(btnKeyBuf);
     }
 
     function scheduleMouseMove(x, y) {
@@ -170,11 +210,7 @@
         if (!mouseScheduled) {
             mouseScheduled = true;
             requestAnimationFrame(() => {
-                if (pendingMouseX !== null) {
-                    sendInput({ type: 'mouse_move', x: pendingMouseX, y: pendingMouseY });
-                    pendingMouseX = null;
-                    pendingMouseY = null;
-                }
+                flushPendingMouse();
                 mouseScheduled = false;
             });
         }
@@ -231,22 +267,22 @@
             canvas.requestPointerLock();
         }
         const btn = e.button === 0 ? 1 : (e.button === 1 ? 2 : (e.button === 2 ? 3 : 1));
-        sendInput({ type: 'mouse_button', button: btn, down: true });
+        sendMouseButtonBin(btn, true);
     });
 
     window.addEventListener('mouseup', (e) => {
         isMouseDown = false;
         const btn = e.button === 0 ? 1 : (e.button === 1 ? 2 : (e.button === 2 ? 3 : 1));
-        sendInput({ type: 'mouse_button', button: btn, down: false });
+        sendMouseButtonBin(btn, false);
     });
 
     window.addEventListener('blur', () => {
         isMouseDown = false;
         for (let btn = 1; btn <= 5; btn++) {
-            sendInput({ type: 'mouse_button', button: btn, down: false });
+            sendMouseButtonBin(btn, false);
         }
         for (const code of activeKeys) {
-            sendInput({ type: 'key', keycode: code, down: false });
+            sendKeyBin(code, false);
         }
         activeKeys.clear();
     });
@@ -255,8 +291,8 @@
     canvas.addEventListener('wheel', (e) => {
         e.preventDefault();
         const btn = e.deltaY < 0 ? 4 : 5;
-        sendInput({ type: 'mouse_button', button: btn, down: true });
-        setTimeout(() => sendInput({ type: 'mouse_button', button: btn, down: false }), 25);
+        sendMouseButtonBin(btn, true);
+        setTimeout(() => sendMouseButtonBin(btn, false), 25);
     }, { passive: false });
 
     // Block browser context menu for natural right-clicking
@@ -291,7 +327,7 @@
         const code = keyMap[e.code];
         if (code) {
             activeKeys.add(code);
-            sendInput({ type: 'key', keycode: code, down: true });
+            sendKeyBin(code, true);
         }
     });
 
@@ -307,7 +343,7 @@
         const code = keyMap[e.code];
         if (code) {
             activeKeys.delete(code);
-            sendInput({ type: 'key', keycode: code, down: false });
+            sendKeyBin(code, false);
         }
     });
 
@@ -357,7 +393,7 @@
             }
             // Release any keys held during fullscreen transition
             for (const code of activeKeys) {
-                sendInput({ type: 'key', keycode: code, down: false });
+                sendKeyBin(code, false);
             }
             activeKeys.clear();
         } else {

@@ -14,9 +14,11 @@ use settings::{
     SettingsTab, SystemInfo, WallpaperThumbs, SETTINGS_H, SETTINGS_W,
 };
 use signal_hook::consts::SIGUSR1;
+use std::fs;
+use std::os::unix::io::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use wm::{WindowManager, WmAction};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
@@ -357,6 +359,63 @@ fn draw_launcher(
     );
 }
 
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+const POLLIN: i16 = 0x0001;
+const POLLERR: i16 = 0x0008;
+const POLLHUP: i16 = 0x0010;
+const POLLNVAL: i16 = 0x0020;
+
+extern "C" {
+    fn poll(fds: *mut PollFd, nfds: usize, timeout: i32) -> i32;
+}
+
+fn wait_x11_or_timeout(fd: i32, timeout_ms: i32) -> bool {
+    let mut pfd = PollFd {
+        fd,
+        events: POLLIN,
+        revents: 0,
+    };
+    let rc = unsafe { poll(&mut pfd as *mut PollFd, 1, timeout_ms) };
+    if rc > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 {
+        return false;
+    }
+    true
+}
+
+fn apps_dirs_mtime() -> (Option<SystemTime>, Option<SystemTime>) {
+    let sys_m = fs::metadata("/usr/share/applications")
+        .and_then(|m| m.modified())
+        .ok();
+    let usr_m = std::env::var("HOME").ok().and_then(|home| {
+        fs::metadata(format!("{}/.local/share/applications", home))
+            .and_then(|m| m.modified())
+            .ok()
+    });
+    (sys_m, usr_m)
+}
+
+fn load_all_apps() -> Vec<AppEntry> {
+    let mut apps = scan_applications();
+    apps.insert(
+        0,
+        AppEntry {
+            name: "RustX Settings".to_string(),
+            comment: "Change desktop wallpaper & view container system info".to_string(),
+            exec: "__rustx_settings__".to_string(),
+            icon_name: "preferences-system".to_string(),
+            terminal: false,
+            color: 0x3584E4,
+        },
+    );
+    apps
+}
+
 fn set_win_cursor(conn: &RustConnection, win: Window, cursor: Cursor) {
     let _ = conn.change_window_attributes(win, &ChangeWindowAttributesAux::new().cursor(cursor));
     let _ = conn.flush();
@@ -398,6 +457,7 @@ fn main() {
         }
     };
 
+    let x11_fd = conn.stream().as_raw_fd();
     let screen = conn.setup().roots[screen_num].clone();
     let sw = screen.width_in_pixels as u32;
     let sh = screen.height_in_pixels as u32;
@@ -415,9 +475,10 @@ fn main() {
 
     let mut fonts = FontCache::new();
     let mut icons = IconCache::new();
-    let wp_thumbs = WallpaperThumbs::new();
+    let mut wp_thumbs: Option<WallpaperThumbs> = None;
     let mut sys_info = SystemInfo::collect(sw, sh);
-    let mut all_apps = scan_applications();
+    let mut apps_mtime = apps_dirs_mtime();
+    let mut all_apps = load_all_apps();
     let dock_items = build_dock_items();
     let dock_w = (dock_items.len() as u32) * 52 + 14;
     let dock_x = sw.saturating_sub(dock_w) / 2;
@@ -561,8 +622,8 @@ fn main() {
 
     let mut bar_canvas = Canvas::new(sw, TOP_BAR_H);
     let mut dock_canvas = Canvas::new(dock_w, DOCK_H);
-    let mut launch_canvas = Canvas::new(LAUNCHER_W, LAUNCHER_H);
-    let mut settings_canvas = Canvas::new(SETTINGS_W, SETTINGS_H);
+    let mut launch_canvas: Option<Canvas> = None;
+    let mut settings_canvas: Option<Canvas> = None;
 
     let mut bar_hover: u8 = 0;
     let mut dock_hover: Option<usize> = None;
@@ -573,6 +634,7 @@ fn main() {
     let mut query = String::new();
     let mut selected: usize = 0;
     let mut last_clock = String::new();
+    let mut last_clock_tick = Instant::now() - Duration::from_secs(2);
     let mut ram_str = read_ram_usage_mb();
     let mut last_ram_tick = Instant::now();
     let mut last_active_title: Option<String> = None;
@@ -587,22 +649,16 @@ fn main() {
                          launch_win: Window,
                          launcher_open: &mut bool,
                          all_apps: &mut Vec<AppEntry>,
+                         apps_mtime: &mut (Option<SystemTime>, Option<SystemTime>),
                          query: &mut String,
                          selected: &mut usize,
                          bar_dirty: &mut bool,
                          launch_dirty: &mut bool| {
-        *all_apps = scan_applications();
-        all_apps.insert(
-            0,
-            AppEntry {
-                name: "RustX Settings".to_string(),
-                comment: "Change desktop wallpaper & view container system info".to_string(),
-                exec: "__rustx_settings__".to_string(),
-                icon_name: "preferences-system".to_string(),
-                terminal: false,
-                color: 0x3584E4,
-            },
-        );
+        let cur_mtime = apps_dirs_mtime();
+        if cur_mtime != *apps_mtime {
+            *all_apps = load_all_apps();
+            *apps_mtime = cur_mtime;
+        }
         query.clear();
         *selected = 0;
         *launcher_open = true;
@@ -620,9 +676,11 @@ fn main() {
     let close_launcher = |conn: &RustConnection,
                           launch_win: Window,
                           launcher_open: &mut bool,
+                          launch_canvas: &mut Option<Canvas>,
                           bar_dirty: &mut bool,
                           wm: &WindowManager| {
         *launcher_open = false;
+        *launch_canvas = None;
         let _ = conn.unmap_window(launch_win);
         if let Some(active) = wm.active {
             let _ = conn.set_input_focus(InputFocus::POINTER_ROOT, active, x11rb::CURRENT_TIME);
@@ -632,17 +690,20 @@ fn main() {
     };
 
     let _ = conn.flush();
+    let mut carry_over: Option<x11rb::protocol::Event> = None;
+    let mut event_batch: Vec<x11rb::protocol::Event> = Vec::with_capacity(32);
 
     loop {
         if toggle_signal.swap(false, Ordering::SeqCst) {
             if launcher_open {
-                close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty, &wm);
+                close_launcher(&conn, launch_win, &mut launcher_open, &mut launch_canvas, &mut bar_dirty, &wm);
             } else {
                 open_launcher(
                     &conn,
                     launch_win,
                     &mut launcher_open,
                     &mut all_apps,
+                    &mut apps_mtime,
                     &mut query,
                     &mut selected,
                     &mut bar_dirty,
@@ -651,18 +712,46 @@ fn main() {
             }
         }
 
-        while let Ok(Some(event)) = conn.poll_for_event() {
-            let (consumed, action) = wm.handle_event(&conn, &mut fonts, &event);
+        event_batch.clear();
+        if let Some(ev) = carry_over.take() {
+            event_batch.push(ev);
+        }
+        let mut x11_broken = false;
+        loop {
+            match conn.poll_for_event() {
+                Ok(Some(ev)) => event_batch.push(ev),
+                Ok(None) => break,
+                Err(_) => {
+                    x11_broken = true;
+                    break;
+                }
+            }
+        }
+        if x11_broken {
+            break;
+        }
+
+        for ev_idx in 0..event_batch.len() {
+            if let x11rb::protocol::Event::MotionNotify(cur) = &event_batch[ev_idx] {
+                if let Some(x11rb::protocol::Event::MotionNotify(next)) = event_batch.get(ev_idx + 1) {
+                    if cur.event == next.event {
+                        continue;
+                    }
+                }
+            }
+            let event = &event_batch[ev_idx];
+            let (consumed, action) = wm.handle_event(&conn, &mut fonts, event);
             match action {
                 WmAction::ToggleLauncher => {
                     if launcher_open {
-                        close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty, &wm);
+                        close_launcher(&conn, launch_win, &mut launcher_open, &mut launch_canvas, &mut bar_dirty, &wm);
                     } else {
                         open_launcher(
                             &conn,
                             launch_win,
                             &mut launcher_open,
                             &mut all_apps,
+                            &mut apps_mtime,
                             &mut query,
                             &mut selected,
                             &mut bar_dirty,
@@ -675,6 +764,8 @@ fn main() {
                 }
                 WmAction::CloseInternalSettings => {
                     settings_open = false;
+                    settings_canvas = None;
+                    wp_thumbs = None;
                 }
                 WmAction::None => {}
             }
@@ -791,13 +882,14 @@ fn main() {
                         let x = e.event_x as i32;
                         if x < 120 || x > sw as i32 - 64 {
                             if launcher_open {
-                                close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty, &wm);
+                                close_launcher(&conn, launch_win, &mut launcher_open, &mut launch_canvas, &mut bar_dirty, &wm);
                             } else {
                                 open_launcher(
                                     &conn,
                                     launch_win,
                                     &mut launcher_open,
                                     &mut all_apps,
+                                    &mut apps_mtime,
                                     &mut query,
                                     &mut selected,
                                     &mut bar_dirty,
@@ -819,15 +911,17 @@ fn main() {
                                     DockAction::Command(cmd) => {
                                         launch_command(cmd, false);
                                         if launcher_open {
-                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty, &wm);
+                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut launch_canvas, &mut bar_dirty, &wm);
                                         }
                                     }
                                     DockAction::OpenSettings => {
                                         if launcher_open {
-                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty, &wm);
+                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut launch_canvas, &mut bar_dirty, &wm);
                                         }
                                         if settings_open {
                                             settings_open = false;
+                                            settings_canvas = None;
+                                            wp_thumbs = None;
                                             wm.hide_internal_window(&conn, &mut fonts, settings_win);
                                         } else {
                                             sys_info = SystemInfo::collect(sw, sh);
@@ -838,13 +932,14 @@ fn main() {
                                     }
                                     DockAction::ToggleLauncher => {
                                         if launcher_open {
-                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty, &wm);
+                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut launch_canvas, &mut bar_dirty, &wm);
                                         } else {
                                             open_launcher(
                                                 &conn,
                                                 launch_win,
                                                 &mut launcher_open,
                                                 &mut all_apps,
+                                                &mut apps_mtime,
                                                 &mut query,
                                                 &mut selected,
                                                 &mut bar_dirty,
@@ -896,7 +991,7 @@ fn main() {
                                     } else {
                                         launch_command(&app.exec, app.terminal);
                                     }
-                                    close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty, &wm);
+                                    close_launcher(&conn, launch_win, &mut launcher_open, &mut launch_canvas, &mut bar_dirty, &wm);
                                 }
                             }
                         }
@@ -911,6 +1006,8 @@ fn main() {
                         .unwrap_or(0);
                     if sym == 0xFF1B {
                         settings_open = false;
+                        settings_canvas = None;
+                        wp_thumbs = None;
                         wm.hide_internal_window(&conn, &mut fonts, settings_win);
                     }
                 }
@@ -923,7 +1020,7 @@ fn main() {
                         .unwrap_or(0);
                     match sym {
                         0xFF1B => {
-                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty, &wm);
+                            close_launcher(&conn, launch_win, &mut launcher_open, &mut launch_canvas, &mut bar_dirty, &wm);
                         }
                         0xFF0D => {
                             let q = query.to_lowercase();
@@ -941,7 +1038,7 @@ fn main() {
                                     launch_command(&app.exec, app.terminal);
                                 }
                             }
-                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty, &wm);
+                            close_launcher(&conn, launch_win, &mut launcher_open, &mut launch_canvas, &mut bar_dirty, &wm);
                         }
                         0xFF08 => {
                             query.pop();
@@ -986,10 +1083,13 @@ fn main() {
             bar_dirty = true;
         }
 
-        let now_clock = Local::now().format("%a %b %-d  %H:%M").to_string();
-        if now_clock != last_clock {
-            last_clock = now_clock;
-            bar_dirty = true;
+        if last_clock_tick.elapsed() >= Duration::from_secs(1) {
+            let now_clock = Local::now().format("%a %b %-d  %H:%M").to_string();
+            if now_clock != last_clock {
+                last_clock = now_clock;
+                bar_dirty = true;
+            }
+            last_clock_tick = Instant::now();
         }
         if last_ram_tick.elapsed() >= Duration::from_secs(10) {
             let new_ram = read_ram_usage_mb();
@@ -1027,24 +1127,38 @@ fn main() {
                 .iter()
                 .filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q) || a.comment.to_lowercase().contains(&q))
                 .collect();
-            draw_launcher(&mut launch_canvas, &mut fonts, &mut icons, &query, &filtered, selected);
-            launch_canvas.put_to_x11(&conn, launch_win, gc, depth);
+            let lc = launch_canvas.get_or_insert_with(|| Canvas::new(LAUNCHER_W, LAUNCHER_H));
+            draw_launcher(lc, &mut fonts, &mut icons, &query, &filtered, selected);
+            lc.put_to_x11(&conn, launch_win, gc, depth);
             launch_dirty = false;
         }
         if settings_open && settings_dirty {
+            let sc = settings_canvas.get_or_insert_with(|| Canvas::new(SETTINGS_W, SETTINGS_H));
+            let wt = wp_thumbs.get_or_insert_with(WallpaperThumbs::new);
             draw_settings(
-                &mut settings_canvas,
+                sc,
                 &mut fonts,
-                &wp_thumbs,
+                wt,
                 settings_tab,
                 active_wp,
                 settings_hover,
                 &sys_info,
             );
-            settings_canvas.put_to_x11(&conn, settings_win, gc, depth);
+            sc.put_to_x11(&conn, settings_win, gc, depth);
             settings_dirty = false;
         }
 
-        std::thread::sleep(Duration::from_millis(if wm.is_dragging() { 4 } else { 30 }));
+        let _ = conn.flush();
+        match conn.poll_for_event() {
+            Ok(Some(ev)) => {
+                carry_over = Some(ev);
+                continue;
+            }
+            Ok(None) => {}
+            Err(_) => break,
+        }
+        if !wait_x11_or_timeout(x11_fd, 1000) {
+            break;
+        }
     }
 }
