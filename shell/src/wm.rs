@@ -167,12 +167,14 @@ pub struct WmAtoms {
     pub net_wm_state_fullscreen: Atom,
     pub net_wm_state_hidden: Atom,
     pub net_close_window: Atom,
+    pub net_wm_moveresize: Atom,
     pub net_moveresize_window: Atom,
     pub net_frame_extents: Atom,
     pub motif_wm_hints: Atom,
     pub wm_protocols: Atom,
     pub wm_delete_window: Atom,
     pub wm_state: Atom,
+    pub wm_change_state: Atom,
 }
 
 impl WmAtoms {
@@ -207,12 +209,14 @@ impl WmAtoms {
             net_wm_state_fullscreen: get(b"_NET_WM_STATE_FULLSCREEN"),
             net_wm_state_hidden: get(b"_NET_WM_STATE_HIDDEN"),
             net_close_window: get(b"_NET_CLOSE_WINDOW"),
+            net_wm_moveresize: get(b"_NET_WM_MOVERESIZE"),
             net_moveresize_window: get(b"_NET_MOVERESIZE_WINDOW"),
             net_frame_extents: get(b"_NET_FRAME_EXTENTS"),
             motif_wm_hints: get(b"_MOTIF_WM_HINTS"),
             wm_protocols: get(b"WM_PROTOCOLS"),
             wm_delete_window: get(b"WM_DELETE_WINDOW"),
             wm_state: get(b"WM_STATE"),
+            wm_change_state: get(b"WM_CHANGE_STATE"),
         }
     }
 }
@@ -396,6 +400,7 @@ impl WindowManager {
             atoms.net_wm_state_fullscreen,
             atoms.net_wm_state_hidden,
             atoms.net_close_window,
+            atoms.net_wm_moveresize,
             atoms.net_moveresize_window,
             atoms.net_frame_extents,
         ];
@@ -953,6 +958,8 @@ impl WindowManager {
             app_id,
         };
         self.clients.push(managed);
+        let new_idx = self.clients.len() - 1;
+        self.sync_net_wm_state(conn, new_idx);
 
         let _ = conn.map_window(frame);
         let _ = conn.map_window(client);
@@ -1771,6 +1778,49 @@ impl WindowManager {
                                 1 => self.apply_snap(conn, fonts, idx, SnapZone::Maximize),
                                 _ => self.toggle_maximize(conn, fonts, idx),
                             }
+                        }
+                        return (true, WmAction::None);
+                    } else if e.type_ == self.atoms.net_wm_moveresize {
+                        let d = e.data.as_data32();
+                        let rx = d[0] as i32;
+                        let ry = d[1] as i32;
+                        let dir = d[2];
+                        if dir == 11 {
+                            // _NET_WM_MOVERESIZE_CANCEL
+                            if self.drag.is_some() {
+                                self.drag = None;
+                                self.hide_snap_preview(conn);
+                                let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
+                                let _ = conn.flush();
+                            }
+                            return (true, WmAction::None);
+                        }
+                        let kind = match dir {
+                            0 => Some(DragKind::Resize(ResizeEdge::TopLeft)),
+                            1 => Some(DragKind::Resize(ResizeEdge::Top)),
+                            2 => Some(DragKind::Resize(ResizeEdge::TopRight)),
+                            3 => Some(DragKind::Resize(ResizeEdge::Right)),
+                            4 => Some(DragKind::Resize(ResizeEdge::BottomRight)),
+                            5 => Some(DragKind::Resize(ResizeEdge::Bottom)),
+                            6 => Some(DragKind::Resize(ResizeEdge::BottomLeft)),
+                            7 => Some(DragKind::Resize(ResizeEdge::Left)),
+                            8 => Some(DragKind::Move),
+                            _ => None,
+                        };
+                        if let Some(kind) = kind {
+                            let client = self.clients[idx].client;
+                            self.focus_client(conn, fonts, client);
+                            if let Some(fidx) = self.clients.iter().position(|c| c.client == client) {
+                                self.start_drag(conn, fidx, kind, rx, ry, x11rb::CURRENT_TIME);
+                                let _ = conn.flush();
+                            }
+                        }
+                        return (true, WmAction::None);
+                    } else if e.type_ == self.atoms.wm_change_state {
+                        let d = e.data.as_data32();
+                        if d[0] == 3 {
+                            // IconicState (minimize from CSD button)
+                            self.minimize_client(conn, fonts, idx);
                         }
                         return (true, WmAction::None);
                     } else if e.type_ == self.atoms.net_moveresize_window {

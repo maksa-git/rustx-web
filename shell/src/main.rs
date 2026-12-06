@@ -381,11 +381,20 @@ fn main() {
     let toggle_signal = Arc::new(AtomicBool::new(false));
     let _ = signal_hook::flag::register(SIGUSR1, Arc::clone(&toggle_signal));
 
-    let (conn, screen_num) = match x11rb::connect(None) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("rustx-shell: failed to connect to X11: {}", e);
-            std::process::exit(1);
+    let (conn, screen_num) = {
+        let mut attempt = 0;
+        loop {
+            match x11rb::connect(None) {
+                Ok(c) => break c,
+                Err(e) => {
+                    attempt += 1;
+                    if attempt >= 30 {
+                        eprintln!("rustx-shell: failed to connect to X11 after 30 attempts: {}", e);
+                        std::process::exit(1);
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
         }
     };
 
