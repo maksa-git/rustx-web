@@ -235,33 +235,77 @@ impl Canvas {
         }
     }
 
-    /// Modern GNOME Adwaita Dark geometric gradient wallpaper
-    pub fn draw_adwaita_wallpaper(&mut self) {
-        let w = self.width as f32;
-        let h = self.height as f32;
+    /// Render one of 6 modern GNOME-style dark wallpapers (also used for Settings thumbnails)
+    pub fn draw_wallpaper_preset(&mut self, preset: usize) {
+        let w = self.width.max(1) as f32;
+        let h = self.height.max(1) as f32;
         for y in 0..self.height {
             let ty = y as f32 / h;
             for x in 0..self.width {
                 let tx = x as f32 / w;
-                // Deep GNOME blue-slate base gradient
-                let mut r = 18.0 + 18.0 * (1.0 - ty) + 16.0 * tx * (1.0 - ty);
-                let mut g = 28.0 + 26.0 * (1.0 - ty) + 22.0 * tx;
-                let mut b = 46.0 + 44.0 * (1.0 - ty) + 38.0 * tx;
+                let (mut r, mut g, mut b) = match preset {
+                    // 1: Midnight Purple
+                    1 => (
+                        24.0 + 28.0 * (1.0 - ty) + 34.0 * tx * (1.0 - ty),
+                        16.0 + 18.0 * (1.0 - ty) + 14.0 * tx,
+                        46.0 + 48.0 * (1.0 - ty) + 42.0 * tx,
+                    ),
+                    // 2: Emerald Forest
+                    2 => (
+                        12.0 + 14.0 * (1.0 - ty) + 10.0 * tx,
+                        32.0 + 36.0 * (1.0 - ty) + 28.0 * tx * (1.0 - ty),
+                        34.0 + 32.0 * (1.0 - ty) + 26.0 * tx,
+                    ),
+                    // 3: Sunset Ember
+                    3 => (
+                        42.0 + 54.0 * (1.0 - ty) + 36.0 * tx * (1.0 - ty),
+                        18.0 + 24.0 * (1.0 - ty) + 18.0 * tx,
+                        28.0 + 22.0 * (1.0 - ty) + 16.0 * tx,
+                    ),
+                    // 4: Obsidian Minimal
+                    4 => (
+                        20.0 + 12.0 * (1.0 - ty),
+                        21.0 + 12.0 * (1.0 - ty),
+                        24.0 + 14.0 * (1.0 - ty),
+                    ),
+                    // 5: Nordic Frost
+                    5 => (
+                        22.0 + 22.0 * (1.0 - ty) + 18.0 * tx,
+                        34.0 + 40.0 * (1.0 - ty) + 30.0 * tx,
+                        50.0 + 52.0 * (1.0 - ty) + 36.0 * tx,
+                    ),
+                    // 0: Adwaita Blue (default)
+                    _ => (
+                        18.0 + 18.0 * (1.0 - ty) + 16.0 * tx * (1.0 - ty),
+                        28.0 + 26.0 * (1.0 - ty) + 22.0 * tx,
+                        46.0 + 44.0 * (1.0 - ty) + 38.0 * tx,
+                    ),
+                };
 
-                // Subtle Adwaita geometric wave / ridge bands
-                let wave1 = (tx * 3.14159 * 1.15 - ty * 2.2 + 0.4).sin();
-                if wave1 > 0.15 {
-                    let s = ((wave1 - 0.15) * 0.45).min(0.35);
-                    r += 24.0 * s;
-                    g += 46.0 * s;
-                    b += 78.0 * s;
-                }
-                let wave2 = (tx * 2.4 + ty * 1.9 - 1.1).cos();
-                if wave2 > 0.35 {
-                    let s = ((wave2 - 0.35) * 0.35).min(0.25);
-                    r += 16.0 * s;
-                    g += 28.0 * s;
-                    b += 54.0 * s;
+                if preset == 4 {
+                    // Subtle dark geometric diagonal highlight for Obsidian Minimal
+                    let diag = ((tx * 2.0 + ty * 1.4) * 3.14159).sin();
+                    if diag > 0.4 {
+                        let s = (diag - 0.4) * 14.0;
+                        r += s;
+                        g += s;
+                        b += s + 2.0;
+                    }
+                } else {
+                    let wave1 = (tx * 3.14159 * 1.15 - ty * 2.2 + 0.4).sin();
+                    if wave1 > 0.15 {
+                        let s = ((wave1 - 0.15) * 0.45).min(0.35);
+                        r += 26.0 * s;
+                        g += 42.0 * s;
+                        b += 72.0 * s;
+                    }
+                    let wave2 = (tx * 2.4 + ty * 1.9 - 1.1).cos();
+                    if wave2 > 0.35 {
+                        let s = ((wave2 - 0.35) * 0.35).min(0.25);
+                        r += 18.0 * s;
+                        g += 28.0 * s;
+                        b += 50.0 * s;
+                    }
                 }
 
                 let idx = ((y * self.width + x) * 4) as usize;
