@@ -1,11 +1,16 @@
 mod apps;
 mod canvas;
+mod settings;
 
 use apps::{
     detect_browser_cmd, detect_files_cmd, detect_terminal_cmd, launch_command, read_ram_usage_mb,
     scan_applications, AppEntry, IconCache,
 };
 use canvas::{Canvas, FontCache};
+use settings::{
+    draw_settings, hit_test, load_wallpaper_preset, save_wallpaper_preset, SettingsHit,
+    SettingsTab, SystemInfo, WallpaperThumbs, SETTINGS_H, SETTINGS_W,
+};
 use chrono::Local;
 use signal_hook::consts::SIGUSR1;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,11 +49,18 @@ enum SnapZone {
     Maximize,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum DockAction {
+    Command(String),
+    OpenSettings,
+    ToggleLauncher,
+}
+
 struct DockItem {
     glyph: String,
     icon_name: String,
     color: u32,
-    cmd: Option<String>, // None = toggle app launcher
+    action: DockAction,
 }
 
 struct Atoms {
@@ -67,6 +79,8 @@ struct Atoms {
     moveresize_window: Atom,
     frame_extents: Atom,
     xrootpmap_id: Atom,
+    wm_protocols: Atom,
+    wm_delete_window: Atom,
 }
 
 impl Atoms {
@@ -94,6 +108,8 @@ impl Atoms {
             moveresize_window: get(b"_NET_MOVERESIZE_WINDOW"),
             frame_extents: get(b"_NET_FRAME_EXTENTS"),
             xrootpmap_id: get(b"_XROOTPMAP_ID"),
+            wm_protocols: get(b"WM_PROTOCOLS"),
+            wm_delete_window: get(b"WM_DELETE_WINDOW"),
         }
     }
 }
@@ -250,13 +266,13 @@ fn apply_snap(conn: &RustConnection, root: Window, atoms: &Atoms, win: Window, z
     }
 }
 
-fn set_root_wallpaper(conn: &RustConnection, screen: &Screen, atoms: &Atoms) {
+fn set_root_wallpaper(conn: &RustConnection, screen: &Screen, atoms: &Atoms, preset: usize) {
     let w = screen.width_in_pixels as u32;
     let h = screen.height_in_pixels as u32;
     let depth = screen.root_depth;
 
     let mut wp = Canvas::new(w, h);
-    wp.draw_adwaita_wallpaper();
+    wp.draw_wallpaper_preset(preset);
 
     let Ok(pixmap) = conn.generate_id() else {
         return;
@@ -294,14 +310,14 @@ fn build_dock_items() -> Vec<DockItem> {
         glyph: ">_".to_string(),
         icon_name: "org.xfce.terminal".to_string(),
         color: 0x3584E4,
-        cmd: Some(detect_terminal_cmd()),
+        action: DockAction::Command(detect_terminal_cmd()),
     }];
     if let Some((files, icon)) = detect_files_cmd() {
         items.push(DockItem {
             glyph: "F".to_string(),
             icon_name: icon,
             color: 0x2EC27E,
-            cmd: Some(files),
+            action: DockAction::Command(files),
         });
     }
     if let Some((browser, icon)) = detect_browser_cmd() {
@@ -309,14 +325,20 @@ fn build_dock_items() -> Vec<DockItem> {
             glyph: "W".to_string(),
             icon_name: icon,
             color: 0xE66100,
-            cmd: Some(browser),
+            action: DockAction::Command(browser),
         });
     }
+    items.push(DockItem {
+        glyph: "S".to_string(),
+        icon_name: "preferences-system".to_string(),
+        color: 0x5E5C64,
+        action: DockAction::OpenSettings,
+    });
     items.push(DockItem {
         glyph: ":::".to_string(),
         icon_name: String::new(),
         color: 0x3D3D3D,
-        cmd: None,
+        action: DockAction::ToggleLauncher,
     });
     items
 }
@@ -402,12 +424,23 @@ fn draw_dock(
             canvas.fill_rounded_rect(x - 3, 5, tile + 6, tile + 6, 14, 0x383838, 255);
         }
 
-        if item.cmd.is_none() {
+        if item.action == DockAction::ToggleLauncher {
             canvas.fill_rounded_rect(x, 8, tile, tile, 11, item.color, 255);
             for gy in 0..3 {
                 for gx in 0..3 {
                     canvas.fill_circle(x + 12 + gx * 9, 8 + 12 + gy * 9, 2.2, TEXT_PRIMARY, 255);
                 }
+            }
+        } else if item.action == DockAction::OpenSettings {
+            if let Some(ico) = icons.get(&item.icon_name, 36) {
+                canvas.blit_rgba(x + 3, 11, ico.width, ico.height, &ico.data);
+            } else {
+                // Crisp GNOME-style sliders icon fallback
+                canvas.fill_rounded_rect(x, 8, tile, tile, 11, item.color, 255);
+                canvas.fill_rect(x + 9, 8 + 14, 24, 2, 0xCCCCCC, 255);
+                canvas.fill_circle(x + 16, 8 + 15, 4.0, TEXT_PRIMARY, 255);
+                canvas.fill_rect(x + 9, 8 + 27, 24, 2, 0xCCCCCC, 255);
+                canvas.fill_circle(x + 26, 8 + 28, 4.0, ACCENT_BLUE, 255);
             }
         } else if let Some(ico) = icons.get(&item.icon_name, 36) {
             canvas.blit_rgba(x + 3, 11, ico.width, ico.height, &ico.data);
@@ -542,10 +575,13 @@ fn main() {
     let depth = screen.root_depth;
     let atoms = Atoms::intern(&conn);
 
-    set_root_wallpaper(&conn, &screen, &atoms);
+    let mut active_wp = load_wallpaper_preset();
+    set_root_wallpaper(&conn, &screen, &atoms, active_wp);
 
     let mut fonts = FontCache::new();
     let mut icons = IconCache::new();
+    let wp_thumbs = WallpaperThumbs::new();
+    let mut sys_info = SystemInfo::collect(sw, sh);
     let mut all_apps = scan_applications();
     let dock_items = build_dock_items();
     let dock_w = (dock_items.len() as u32) * 52 + 14;
@@ -638,6 +674,48 @@ fn main() {
     )
     .unwrap();
 
+    // Built-in RustX Settings window (managed by Openbox so user can drag/close cleanly)
+    let settings_win = conn.generate_id().unwrap();
+    let sx = sw.saturating_sub(SETTINGS_W) / 2;
+    let sy = sh.saturating_sub(SETTINGS_H) / 2;
+    conn.create_window(
+        depth,
+        settings_win,
+        screen.root,
+        sx as i16,
+        sy as i16,
+        SETTINGS_W as u16,
+        SETTINGS_H as u16,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        screen.root_visual,
+        &CreateWindowAux::new()
+            .background_pixel(0x242424)
+            .event_mask(
+                EventMask::EXPOSURE
+                    | EventMask::BUTTON_PRESS
+                    | EventMask::POINTER_MOTION
+                    | EventMask::LEAVE_WINDOW
+                    | EventMask::KEY_PRESS,
+            ),
+    )
+    .unwrap();
+    let _ = conn.change_property8(
+        PropMode::REPLACE,
+        settings_win,
+        AtomEnum::WM_NAME,
+        AtomEnum::STRING,
+        b"RustX Settings",
+    );
+    let _ = conn.change_property32(
+        PropMode::REPLACE,
+        settings_win,
+        atoms.wm_protocols,
+        AtomEnum::ATOM,
+        &[atoms.wm_delete_window],
+    );
+    set_fixed_geometry_hints(&conn, settings_win, sx as i32, sy as i32, SETTINGS_W, SETTINGS_H);
+
     let gc = conn.generate_id().unwrap();
     let _ = conn.create_gc(gc, bar_win, &CreateGCAux::new());
 
@@ -652,14 +730,19 @@ fn main() {
     set_win_cursor(&conn, bar_win, cur_default);
     set_win_cursor(&conn, dock_win, cur_default);
     set_win_cursor(&conn, launch_win, cur_default);
+    set_win_cursor(&conn, settings_win, cur_default);
 
     let mut bar_canvas = Canvas::new(sw, TOP_BAR_H);
     let mut dock_canvas = Canvas::new(dock_w, DOCK_H);
     let mut launch_canvas = Canvas::new(LAUNCHER_W, LAUNCHER_H);
+    let mut settings_canvas = Canvas::new(SETTINGS_W, SETTINGS_H);
 
     let mut bar_hover: u8 = 0;
     let mut dock_hover: Option<usize> = None;
     let mut launcher_open = false;
+    let mut settings_open = false;
+    let mut settings_tab = SettingsTab::Appearance;
+    let mut settings_hover = SettingsHit::None;
     let mut query = String::new();
     let mut selected: usize = 0;
     let mut last_clock = String::new();
@@ -669,6 +752,7 @@ fn main() {
     let mut bar_dirty = true;
     let mut dock_dirty = true;
     let mut launch_dirty = false;
+    let mut settings_dirty = false;
 
     // Edge-snap drag tracker
     let mut was_lmb_down = false;
@@ -686,6 +770,17 @@ fn main() {
                          bar_dirty: &mut bool,
                          launch_dirty: &mut bool| {
         *all_apps = scan_applications();
+        all_apps.insert(
+            0,
+            AppEntry {
+                name: "RustX Settings".to_string(),
+                comment: "Change desktop wallpaper & view container system info".to_string(),
+                exec: "__rustx_settings__".to_string(),
+                icon_name: "preferences-system".to_string(),
+                terminal: false,
+                color: 0x3584E4,
+            },
+        );
         query.clear();
         *selected = 0;
         *launcher_open = true;
@@ -780,6 +875,16 @@ fn main() {
 
         while let Ok(Some(event)) = conn.poll_for_event() {
             match event {
+                Event::ClientMessage(e) => {
+                    if e.window == settings_win
+                        && e.type_ == atoms.wm_protocols
+                        && e.data.as_data32()[0] == atoms.wm_delete_window
+                    {
+                        settings_open = false;
+                        let _ = conn.unmap_window(settings_win);
+                        let _ = conn.flush();
+                    }
+                }
                 Event::Expose(e) => {
                     if e.window == bar_win {
                         bar_dirty = true;
@@ -787,6 +892,8 @@ fn main() {
                         dock_dirty = true;
                     } else if e.window == launch_win && launcher_open {
                         launch_dirty = true;
+                    } else if e.window == settings_win && settings_open {
+                        settings_dirty = true;
                     }
                 }
                 Event::MotionNotify(e) => {
@@ -843,6 +950,17 @@ fn main() {
                                 launch_dirty = true;
                             }
                         }
+                    } else if e.event == settings_win && settings_open {
+                        let new_hit = hit_test(settings_tab, e.event_x as i32, e.event_y as i32);
+                        if new_hit != settings_hover {
+                            settings_hover = new_hit;
+                            set_win_cursor(
+                                &conn,
+                                settings_win,
+                                if settings_hover != SettingsHit::None { cur_pointer } else { cur_default },
+                            );
+                            settings_dirty = true;
+                        }
                     }
                 }
                 Event::LeaveNotify(e) => {
@@ -854,6 +972,10 @@ fn main() {
                         dock_hover = None;
                         set_win_cursor(&conn, dock_win, cur_default);
                         dock_dirty = true;
+                    } else if e.event == settings_win && settings_hover != SettingsHit::None {
+                        settings_hover = SettingsHit::None;
+                        set_win_cursor(&conn, settings_win, cur_default);
+                        settings_dirty = true;
                     }
                 }
                 Event::ButtonPress(e) if e.detail == 1 => {
@@ -882,26 +1004,71 @@ fn main() {
                         if x >= 0 {
                             let idx = (x / 52) as usize;
                             if let Some(item) = dock_items.get(idx) {
-                                if let Some(cmd) = &item.cmd {
-                                    launch_command(cmd, false);
-                                    if launcher_open {
-                                        close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
+                                match &item.action {
+                                    DockAction::Command(cmd) => {
+                                        launch_command(cmd, false);
+                                        if launcher_open {
+                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
+                                        }
                                     }
-                                } else if launcher_open {
-                                    close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
-                                } else {
-                                    open_launcher(
-                                        &conn,
-                                        launch_win,
-                                        &mut launcher_open,
-                                        &mut all_apps,
-                                        &mut query,
-                                        &mut selected,
-                                        &mut bar_dirty,
-                                        &mut launch_dirty,
-                                    );
+                                    DockAction::OpenSettings => {
+                                        if launcher_open {
+                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
+                                        }
+                                        if settings_open {
+                                            settings_open = false;
+                                            let _ = conn.unmap_window(settings_win);
+                                        } else {
+                                            sys_info = SystemInfo::collect(sw, sh);
+                                            settings_open = true;
+                                            settings_dirty = true;
+                                            let _ = conn.map_window(settings_win);
+                                            let _ = conn.configure_window(
+                                                settings_win,
+                                                &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+                                            );
+                                        }
+                                        let _ = conn.flush();
+                                    }
+                                    DockAction::ToggleLauncher => {
+                                        if launcher_open {
+                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
+                                        } else {
+                                            open_launcher(
+                                                &conn,
+                                                launch_win,
+                                                &mut launcher_open,
+                                                &mut all_apps,
+                                                &mut query,
+                                                &mut selected,
+                                                &mut bar_dirty,
+                                                &mut launch_dirty,
+                                            );
+                                        }
+                                    }
                                 }
                             }
+                        }
+                    } else if e.event == settings_win && settings_open {
+                        match hit_test(settings_tab, e.event_x as i32, e.event_y as i32) {
+                            SettingsHit::TabAppearance => {
+                                settings_tab = SettingsTab::Appearance;
+                                settings_dirty = true;
+                            }
+                            SettingsHit::TabAbout => {
+                                sys_info = SystemInfo::collect(sw, sh);
+                                settings_tab = SettingsTab::About;
+                                settings_dirty = true;
+                            }
+                            SettingsHit::Wallpaper(idx) => {
+                                if idx != active_wp {
+                                    active_wp = idx;
+                                    save_wallpaper_preset(active_wp);
+                                    set_root_wallpaper(&conn, &screen, &atoms, active_wp);
+                                    settings_dirty = true;
+                                }
+                            }
+                            SettingsHit::None => {}
                         }
                     } else if e.event == launch_win && launcher_open {
                         let y = e.event_y as i32 - 72;
@@ -915,11 +1082,36 @@ fn main() {
                             let scroll = selected.saturating_sub(6);
                             if row < 7 {
                                 if let Some(app) = filtered.get(scroll + row) {
-                                    launch_command(&app.exec, app.terminal);
+                                    if app.exec == "__rustx_settings__" {
+                                        sys_info = SystemInfo::collect(sw, sh);
+                                        settings_open = true;
+                                        settings_dirty = true;
+                                        let _ = conn.map_window(settings_win);
+                                        let _ = conn.configure_window(
+                                            settings_win,
+                                            &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+                                        );
+                                        let _ = conn.flush();
+                                    } else {
+                                        launch_command(&app.exec, app.terminal);
+                                    }
                                     close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
                                 }
                             }
                         }
+                    }
+                }
+                Event::KeyPress(e) if e.event == settings_win && settings_open => {
+                    let sym = conn
+                        .get_keyboard_mapping(e.detail, 1)
+                        .ok()
+                        .and_then(|c| c.reply().ok())
+                        .and_then(|r| r.keysyms.first().copied())
+                        .unwrap_or(0);
+                    if sym == 0xFF1B {
+                        settings_open = false;
+                        let _ = conn.unmap_window(settings_win);
+                        let _ = conn.flush();
                     }
                 }
                 Event::KeyPress(e) if launcher_open => {
@@ -940,7 +1132,19 @@ fn main() {
                                 .filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q) || a.comment.to_lowercase().contains(&q))
                                 .collect();
                             if let Some(app) = filtered.get(selected) {
-                                launch_command(&app.exec, app.terminal);
+                                if app.exec == "__rustx_settings__" {
+                                    sys_info = SystemInfo::collect(sw, sh);
+                                    settings_open = true;
+                                    settings_dirty = true;
+                                    let _ = conn.map_window(settings_win);
+                                    let _ = conn.configure_window(
+                                        settings_win,
+                                        &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+                                    );
+                                    let _ = conn.flush();
+                                } else {
+                                    launch_command(&app.exec, app.terminal);
+                                }
                             }
                             close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
                         }
@@ -1013,6 +1217,19 @@ fn main() {
             draw_launcher(&mut launch_canvas, &mut fonts, &mut icons, &query, &filtered, selected);
             launch_canvas.put_to_x11(&conn, launch_win, gc, depth);
             launch_dirty = false;
+        }
+        if settings_open && settings_dirty {
+            draw_settings(
+                &mut settings_canvas,
+                &mut fonts,
+                &wp_thumbs,
+                settings_tab,
+                active_wp,
+                settings_hover,
+                &sys_info,
+            );
+            settings_canvas.put_to_x11(&conn, settings_win, gc, depth);
+            settings_dirty = false;
         }
 
         std::thread::sleep(Duration::from_millis(30));
