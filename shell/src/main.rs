@@ -983,10 +983,15 @@ fn main() {
             last_clock = now_clock;
             bar_dirty = true;
         }
-        if last_ram_tick.elapsed() >= Duration::from_secs(3) {
-            ram_str = read_ram_usage_mb();
+        if last_ram_tick.elapsed() >= Duration::from_secs(10) {
+            let new_ram = read_ram_usage_mb();
+            let old_mb: i64 = ram_str.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            let new_mb: i64 = new_ram.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            if (new_mb - old_mb).abs() >= 5 || ram_str.is_empty() {
+                ram_str = new_ram;
+                bar_dirty = true;
+            }
             last_ram_tick = Instant::now();
-            bar_dirty = true;
         }
 
         if bar_dirty {

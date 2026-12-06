@@ -28,9 +28,9 @@
     let virtualY = 540;
     let isFullscreen = false;
 
-    // Zero-latency decode queue
+    // Zero-latency dirty-rect decode queue
     let isDecoding = false;
-    let pendingBlob = null;
+    let frameQueue = [];
 
     let frameCount = 0;
     let lastFpsUpdate = performance.now();
@@ -73,7 +73,7 @@
 
         showOverlay('Connecting to remote desktop...');
         ws = new WebSocket(wsUrl);
-        ws.binaryType = 'blob';
+        ws.binaryType = 'arraybuffer';
 
         ws.onopen = () => {
             hideOverlay();
@@ -108,10 +108,27 @@
                         if (!isFpsMode && msg.cursor) {
                             canvas.style.cursor = msg.cursor;
                         }
+                    } else if (msg.type === 'idle') {
+                        if (fpsBadge) fpsBadge.textContent = '1 FPS (Idle)';
+                        frameCount = 0;
+                        lastFpsUpdate = performance.now();
                     }
                 } catch (e) {}
-            } else if (event.data instanceof Blob) {
-                pendingBlob = event.data;
+            } else if (event.data instanceof ArrayBuffer) {
+                const buf = event.data;
+                if (buf.byteLength <= 8) return;
+                const view = new DataView(buf);
+                const x = view.getUint16(0, false);
+                const y = view.getUint16(2, false);
+                const w = view.getUint16(4, false);
+                const h = view.getUint16(6, false);
+                // If a full-screen frame arrives, discard stale queued partial frames
+                if (x === 0 && y === 0 && w === screenWidth && h === screenHeight) {
+                    frameQueue.length = 0;
+                } else if (frameQueue.length > 6) {
+                    frameQueue.shift();
+                }
+                frameQueue.push({ x, y, w, h, blob: new Blob([buf.slice(8)], { type: 'image/jpeg' }) });
                 if (!isDecoding) {
                     processFrames();
                 }
@@ -121,12 +138,11 @@
 
     async function processFrames() {
         isDecoding = true;
-        while (pendingBlob) {
-            const blob = pendingBlob;
-            pendingBlob = null;
+        while (frameQueue.length > 0) {
+            const item = frameQueue.shift();
             try {
-                const bitmap = await createImageBitmap(blob);
-                ctx.drawImage(bitmap, 0, 0, screenWidth, screenHeight);
+                const bitmap = await createImageBitmap(item.blob);
+                ctx.drawImage(bitmap, item.x, item.y, item.w, item.h);
                 bitmap.close();
 
                 frameCount++;

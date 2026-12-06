@@ -4,9 +4,11 @@ use bytes::Bytes;
 use std::sync::Mutex;
 use tracing::{info, warn};
 use x11rb::connection::Connection;
+use x11rb::protocol::damage::{ConnectionExt as DamageExt, Damage, ReportLevel};
 use x11rb::protocol::shm::{ConnectionExt as ShmExt, Seg};
 use x11rb::protocol::xfixes::ConnectionExt as XFixesExt;
 use x11rb::protocol::xproto::{ConnectionExt as XProtoExt, ImageFormat};
+use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 
 struct ShmContext {
@@ -34,10 +36,8 @@ pub struct ScreenCapture {
     pub width: u16,
     pub height: u16,
     shm: Option<ShmContext>,
+    damage: Option<Damage>,
     compressor: Mutex<TurboJpegCompressor>,
-    prev_frame: Mutex<Vec<u8>>,
-    idle_count: Mutex<u32>,
-    cached_jpeg: Mutex<Option<Bytes>>,
 }
 
 impl ScreenCapture {
@@ -51,18 +51,18 @@ impl ScreenCapture {
         let width = screen.width_in_pixels;
         let height = screen.height_in_pixels;
 
-        let compressor = TurboJpegCompressor::new()?;
+        let compressor = TurboJpegCompressor::new(width, height)?;
         let shm = Self::try_init_shm(&conn, width, height);
         let _ = conn.xfixes_query_version(4, 0);
-
-        let frame_size = (width as usize) * (height as usize) * 4;
+        let damage = Self::try_init_damage(&conn, root);
 
         info!(
-            "Connected to X11 '{}' ({}x{}) - SHM Zero-Copy: {}",
+            "Connected to X11 '{}' ({}x{}) - SHM: {}, XDamage: {}",
             display_name,
             width,
             height,
-            if shm.is_some() { "ENABLED" } else { "DISABLED (Fallback to GetImage)" }
+            if shm.is_some() { "ON" } else { "OFF" },
+            if damage.is_some() { "ON" } else { "OFF" }
         );
 
         Ok(Self {
@@ -71,80 +71,137 @@ impl ScreenCapture {
             width,
             height,
             shm,
+            damage,
             compressor: Mutex::new(compressor),
-            prev_frame: Mutex::new(vec![0u8; frame_size]),
-            idle_count: Mutex::new(0),
-            cached_jpeg: Mutex::new(None),
         })
     }
 
     fn try_init_shm(conn: &RustConnection, width: u16, height: u16) -> Option<ShmContext> {
-        let version = conn.shm_query_version().ok()?.reply().ok()?;
-        info!("X11 MIT-SHM Version: {}.{}", version.major_version, version.minor_version);
+        let ver = conn.shm_query_version().ok()?.reply().ok()?;
+        info!("X11 MIT-SHM Version: {}.{}", ver.major_version, ver.minor_version);
 
         let size = (width as usize) * (height as usize) * 4;
-        let shmid = unsafe { libc::shmget(libc::IPC_PRIVATE, size, libc::IPC_CREAT | 0o777) };
-        if shmid < 0 {
-            warn!("Failed to allocate shared memory via shmget");
-            return None;
-        }
-
-        let addr = unsafe { libc::shmat(shmid, std::ptr::null(), 0) as *mut u8 };
-        if addr as isize == -1 {
-            warn!("Failed to attach shared memory via shmat");
-            unsafe { libc::shmctl(shmid, libc::IPC_RMID, std::ptr::null_mut()); }
-            return None;
-        }
-
-        // Mark for deletion upon detach
-        unsafe { libc::shmctl(shmid, libc::IPC_RMID, std::ptr::null_mut()); }
-
-        let seg = match conn.generate_id() {
-            Ok(id) => id,
-            Err(_) => {
-                unsafe { libc::shmdt(addr as *const libc::c_void); }
-                return None;
-            }
+        let shmid = unsafe {
+            libc::shmget(
+                libc::IPC_PRIVATE,
+                size,
+                libc::IPC_CREAT | 0o600,
+            )
         };
-
-        if conn.shm_attach(seg, shmid as u32, false).is_err() {
-            warn!("X server rejected shm_attach");
-            unsafe { libc::shmdt(addr as *const libc::c_void); }
+        if shmid < 0 {
+            warn!("shmget failed, falling back to X11 GetImage");
             return None;
         }
 
-        Some(ShmContext { seg, addr, size })
+        let addr = unsafe { libc::shmat(shmid, std::ptr::null(), 0) };
+        unsafe { libc::shmctl(shmid, libc::IPC_RMID, std::ptr::null_mut()) };
+
+        if addr == (-1isize) as *mut libc::c_void {
+            warn!("shmat failed, falling back to X11 GetImage");
+            return None;
+        }
+
+        let seg = conn.generate_id().ok()?;
+        if conn.shm_attach(seg, shmid as u32, false).is_err() {
+            unsafe { libc::shmdt(addr) };
+            return None;
+        }
+        let _ = conn.flush();
+
+        Some(ShmContext {
+            seg,
+            addr: addr as *mut u8,
+            size,
+        })
     }
 
-    /// Captures the screen. Returns `Ok(Some(Bytes))` if dirty or keepalive,
-    /// or `Ok(None)` if identical to previous frame (saves CPU & bandwidth).
-    pub fn capture_jpeg(&self, quality: u8) -> Result<Option<Bytes>> {
-        let conn = self.conn.lock().unwrap();
+    fn try_init_damage(conn: &RustConnection, root: u32) -> Option<Damage> {
+        conn.damage_query_version(1, 1).ok()?.reply().ok()?;
+        let dmg = conn.generate_id().ok()?;
+        conn.damage_create(dmg, root, ReportLevel::RAW_RECTANGLES).ok()?;
+        let _ = conn.flush();
+        Some(dmg)
+    }
 
-        // 1. Fetch raw BGRX frame buffer
+    /// Drains all pending XDamage events and returns the unioned dirty rectangle (aligned to 16px MCU).
+    /// Returns Ok(None) if nothing on screen changed since the last check (0 bytes copied!).
+    pub fn poll_damage(&self) -> Result<Option<(u16, u16, u16, u16)>> {
+        let Some(dmg) = self.damage else {
+            return Ok(Some((0, 0, self.width, self.height)));
+        };
+
+        let conn = self.conn.lock().unwrap();
+        let mut min_x = u16::MAX;
+        let mut min_y = u16::MAX;
+        let mut max_x = 0u16;
+        let mut max_y = 0u16;
+        let mut any = false;
+
+        while let Some(ev) = conn.poll_for_event()? {
+            if let Event::DamageNotify(d) = ev {
+                let x0 = d.area.x.max(0) as u16;
+                let y0 = d.area.y.max(0) as u16;
+                let x1 = x0.saturating_add(d.area.width).min(self.width);
+                let y1 = y0.saturating_add(d.area.height).min(self.height);
+                if x1 > x0 && y1 > y0 {
+                    min_x = min_x.min(x0);
+                    min_y = min_y.min(y0);
+                    max_x = max_x.max(x1);
+                    max_y = max_y.max(y1);
+                    any = true;
+                }
+            }
+        }
+
+        if !any {
+            return Ok(None);
+        }
+
+        let _ = conn.damage_subtract(dmg, 0u32, 0u32);
+        let _ = conn.flush();
+
+        // Align to 16px JPEG MCU grid for zero edge artifacts & faster SIMD encoding
+        let ax0 = min_x & !15;
+        let ay0 = min_y & !15;
+        let ax1 = ((max_x + 15) & !15).min(self.width);
+        let ay1 = ((max_y + 15) & !15).min(self.height);
+
+        let w = ax1.saturating_sub(ax0);
+        let h = ay1.saturating_sub(ay0);
+        if w == 0 || h == 0 {
+            return Ok(None);
+        }
+        Ok(Some((ax0, ay0, w, h)))
+    }
+
+    /// Captures and TurboJPEG-compresses ONLY the requested rectangle (x, y, w, h).
+    pub fn capture_rect(&self, x: u16, y: u16, w: u16, h: u16, quality: u8) -> Result<Bytes> {
+        let conn = self.conn.lock().unwrap();
+        let rect_bytes = (w as usize) * (h as usize) * 4;
+
         let (raw_slice, fallback_data) = if let Some(ref shm) = self.shm {
             let cookie = conn.shm_get_image(
                 self.root,
-                0,
-                0,
-                self.width,
-                self.height,
+                x as i16,
+                y as i16,
+                w,
+                h,
                 !0,
                 ImageFormat::Z_PIXMAP.into(),
                 shm.seg,
                 0,
             )?;
             let _ = cookie.reply()?;
-            let slice = unsafe { std::slice::from_raw_parts(shm.addr, shm.size) };
+            let slice = unsafe { std::slice::from_raw_parts(shm.addr, rect_bytes.min(shm.size)) };
             (slice, None)
         } else {
             let cookie = conn.get_image(
                 ImageFormat::Z_PIXMAP,
                 self.root,
-                0,
-                0,
-                self.width,
-                self.height,
+                x as i16,
+                y as i16,
+                w,
+                h,
                 !0,
             )?;
             let reply = cookie.reply()?;
@@ -152,48 +209,22 @@ impl ScreenCapture {
             (unsafe { &*(&data[..] as *const [u8]) }, Some(data))
         };
 
-        // 2. High-speed dirty check using libc::memcmp (early-exits on 1st modified byte)
-        let mut prev = self.prev_frame.lock().unwrap();
-        let mut idle = self.idle_count.lock().unwrap();
-        let mut cached = self.cached_jpeg.lock().unwrap();
-
-        let is_dirty = if prev.len() == raw_slice.len() {
-            unsafe {
-                libc::memcmp(
-                    raw_slice.as_ptr() as *const libc::c_void,
-                    prev.as_ptr() as *const libc::c_void,
-                    raw_slice.len(),
-                ) != 0
-            }
-        } else {
-            true
-        };
-
-        if !is_dirty {
-            *idle += 1;
-            // Send keepalive frame periodically (~500ms) so client clock/status stays alive
-            if *idle >= 30 {
-                *idle = 0;
-                if let Some(ref jpeg) = *cached {
-                    return Ok(Some(jpeg.clone()));
-                }
-            } else {
-                // Buffer is unchanged: completely skip TurboJPEG compression!
-                return Ok(None);
-            }
-        }
-
-        // Screen changed: reset idle counter, update previous frame buffer
-        *idle = 0;
-        prev.copy_from_slice(raw_slice);
-        drop(fallback_data); // free if used fallback
-
-        // 3. Compress using zero-allocation TurboJPEG
         let mut compressor = self.compressor.lock().unwrap();
-        let jpeg_bytes = compressor.compress_bgrx(raw_slice, self.width, self.height, quality)?;
+        let jpeg_packet = compressor.compress_rect_bgrx(
+            raw_slice,
+            (w as usize) * 4,
+            x,
+            y,
+            w,
+            h,
+            quality,
+        )?;
+        drop(fallback_data);
+        Ok(jpeg_packet)
+    }
 
-        *cached = Some(jpeg_bytes.clone());
-        Ok(Some(jpeg_bytes))
+    pub fn capture_full(&self, quality: u8) -> Result<Bytes> {
+        self.capture_rect(0, 0, self.width, self.height, quality)
     }
 
     /// Poll X11 XFixes cursor shape & map to CSS cursor string (returns Some only on change)
@@ -211,28 +242,20 @@ impl ScreenCapture {
 
 fn map_x11_cursor_to_css(name: &str) -> &'static str {
     match name {
-        // Clickable / pointer (including legacy X11/GTK/Firefox cursor hashes)
         "hand" | "hand1" | "hand2" | "pointer" | "pointing_hand" | "pointing-hand" | "openhand"
         | "link" | "9d800788f1b08800ae810202380a0822" | "e29285e634086352946a0e7090d73106" => "pointer",
-        // Text selection
         "xterm" | "text" | "ibeam" | "vertical-text" => "text",
-        // Horizontal resize
         "sb_h_double_arrow" | "ew-resize" | "e-resize" | "w-resize" | "left_side" | "right_side"
         | "col-resize" | "size_hor" | "h_double_arrow" => "ew-resize",
-        // Vertical resize
         "sb_v_double_arrow" | "ns-resize" | "n-resize" | "s-resize" | "top_side" | "bottom_side"
         | "row-resize" | "size_ver" | "v_double_arrow" => "ns-resize",
-        // Diagonal NW-SE resize
         "top_left_corner" | "bottom_right_corner" | "nwse-resize" | "nw-resize" | "se-resize"
         | "size_fdiag" | "bd_double_arrow" => "nwse-resize",
-        // Diagonal NE-SW resize
         "top_right_corner" | "bottom_left_corner" | "nesw-resize" | "ne-resize" | "sw-resize"
         | "size_bdiag" | "fd_double_arrow" => "nesw-resize",
-        // Move / drag
         "fleur" | "move" | "all-scroll" | "size_all" => "move",
         "grab" => "grab",
         "grabbing" | "closedhand" | "dnd-move" => "grabbing",
-        // Busy / wait / crosshair / forbidden
         "watch" | "wait" => "wait",
         "left_ptr_watch" | "progress" | "half-busy" => "progress",
         "crosshair" | "cross" | "tcross" | "plus" => "crosshair",

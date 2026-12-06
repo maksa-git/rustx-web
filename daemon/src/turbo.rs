@@ -1,11 +1,11 @@
 use anyhow::{anyhow, Result};
-use bytes::Bytes;
+use bytes::{BufMut, Bytes, BytesMut};
 use std::os::raw::{c_int, c_uchar, c_ulong, c_void};
 
 pub const TJPF_BGRX: c_int = 3;
-pub const TJSAMP_420: c_int = 2; // 4:2:0 chroma subsampling (sweet spot: sharp text, low bandwidth)
-pub const TJFLAG_FASTDCT: c_int = 2048; // Fast integer DCT (compatible with all CPUs, zero AVX2 requirement)
-pub const TJFLAG_NOREALLOC: c_int = 1024; // Zero-allocation in-place compression
+pub const TJSAMP_420: c_int = 2;
+pub const TJFLAG_FASTDCT: c_int = 2048;
+pub const TJFLAG_NOREALLOC: c_int = 1024;
 
 extern "C" {
     fn tjInitCompress() -> *mut c_void;
@@ -34,25 +34,29 @@ pub struct TurboJpegCompressor {
 unsafe impl Send for TurboJpegCompressor {}
 
 impl TurboJpegCompressor {
-    pub fn new() -> Result<Self> {
+    pub fn new(width: u16, height: u16) -> Result<Self> {
         let handle = unsafe { tjInitCompress() };
         if handle.is_null() {
             return Err(anyhow!("Failed to initialize TurboJPEG compressor"));
         }
-        // Pre-allocate buffer for up to 1080p to eliminate per-frame heap allocations
-        let max_size = unsafe { tjBufSize(1920, 1080, TJSAMP_420) } as usize;
-        let buffer = vec![0u8; max_size.max(1024 * 1024)];
+        let max_size = unsafe { tjBufSize(width as c_int, height as c_int, TJSAMP_420) } as usize;
+        let buffer = vec![0u8; max_size.max(256 * 1024)];
         Ok(Self { handle, buffer })
     }
 
-    pub fn compress_bgrx(
+    /// Zero-copy sub-rectangle compression directly from a tightly packed or strided BGRX buffer.
+    /// Prepends an 8-byte big-endian header: [x: u16, y: u16, w: u16, h: u16] + JPEG bytes.
+    pub fn compress_rect_bgrx(
         &mut self,
         src: &[u8],
-        width: u16,
-        height: u16,
+        src_pitch_bytes: usize,
+        x: u16,
+        y: u16,
+        w: u16,
+        h: u16,
         quality: u8,
     ) -> Result<Bytes> {
-        let needed_size = unsafe { tjBufSize(width as c_int, height as c_int, TJSAMP_420) } as usize;
+        let needed_size = unsafe { tjBufSize(w as c_int, h as c_int, TJSAMP_420) } as usize;
         if self.buffer.len() < needed_size {
             self.buffer.resize(needed_size, 0);
         }
@@ -64,9 +68,9 @@ impl TurboJpegCompressor {
             tjCompress2(
                 self.handle,
                 src.as_ptr(),
-                width as c_int,
-                0,
-                height as c_int,
+                w as c_int,
+                src_pitch_bytes as c_int,
+                h as c_int,
                 TJPF_BGRX,
                 &mut jpeg_buf,
                 &mut jpeg_size,
@@ -80,7 +84,14 @@ impl TurboJpegCompressor {
             return Err(anyhow!("TurboJPEG compression failed (code {})", ret));
         }
 
-        Ok(Bytes::copy_from_slice(&self.buffer[..jpeg_size as usize]))
+        let total = 8 + jpeg_size as usize;
+        let mut out = BytesMut::with_capacity(total);
+        out.put_u16(x);
+        out.put_u16(y);
+        out.put_u16(w);
+        out.put_u16(h);
+        out.extend_from_slice(&self.buffer[..jpeg_size as usize]);
+        Ok(out.freeze())
     }
 }
 

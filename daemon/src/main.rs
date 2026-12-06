@@ -19,7 +19,7 @@ use input::InputManager;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
@@ -86,6 +86,7 @@ pub struct AppState {
     pub input: Arc<InputManager>,
     pub frame_tx: broadcast::Sender<Bytes>,
     pub cursor_tx: broadcast::Sender<String>,
+    pub need_keyframe: AtomicBool,
     pub width: AtomicU16,
     pub height: AtomicU16,
     pub active_until_ms: AtomicU64,
@@ -116,8 +117,8 @@ async fn main() -> Result<()> {
     let config = load_config();
 
     let input = Arc::new(InputManager::new(&config.display));
-    // Small broadcast buffer to prevent latency accumulation / lag buildup
-    let (frame_tx, _) = broadcast::channel::<Bytes>(2);
+    // Broadcast channel (small buffer so slow WiFi clients never build up latency)
+    let (frame_tx, _) = broadcast::channel::<Bytes>(8);
     let (cursor_tx, _) = broadcast::channel::<String>(8);
 
     let state = Arc::new(AppState {
@@ -125,17 +126,22 @@ async fn main() -> Result<()> {
         input,
         frame_tx: frame_tx.clone(),
         cursor_tx: cursor_tx.clone(),
+        need_keyframe: AtomicBool::new(true),
         width: AtomicU16::new(1920),
         height: AtomicU16::new(1080),
         active_until_ms: AtomicU64::new(0),
     });
 
-    // Spawn non-blocking TurboJPEG screen capture loop
+    // Spawn 2-gear XDamage + dirty-rect TurboJPEG capture loop
     let state_clone = state.clone();
     let target_display = config.display.clone();
-    let fps = config.fps.max(30).min(60);
-    let quality = config.quality;
-    let frame_interval = Duration::from_micros(1_000_000 / fps);
+    let fps = config.fps.clamp(15, 60);
+    let base_quality = config.quality.clamp(40, 95);
+    let motion_quality = base_quality.saturating_sub(16).max(50);
+    let crisp_quality = base_quality.saturating_add(8).min(88);
+    let active_interval = Duration::from_micros(1_000_000 / fps);
+    let idle_hold = Duration::from_millis(300);
+    let idle_keepalive = Duration::from_millis(1000); // Exact 1.0 FPS when idle
 
     std::thread::spawn(move || {
         loop {
@@ -151,18 +157,32 @@ async fn main() -> Result<()> {
 
             state_clone.width.store(capture.width, Ordering::Relaxed);
             state_clone.height.store(capture.height, Ordering::Relaxed);
+            let total_pixels = (capture.width as u32) * (capture.height as u32);
             info!(
-                "Screen capture ACTIVE on {} at {}x{} (Locked {} FPS, high-quality {})",
-                target_display, capture.width, capture.height, fps, quality
+                "Screen capture ACTIVE on {} at {}x{} (2-Gear: {} FPS active / 1 FPS idle, quality {})",
+                target_display, capture.width, capture.height, fps, base_quality
             );
 
             let mut last_cursor_serial: u32 = 0;
             let mut last_cursor_css: &str = "default";
+            let mut last_damage_at = Instant::now();
+            let mut last_idle_sent = Instant::now();
+            let mut needs_crisp_refine = false;
+            let mut next_deadline = Instant::now();
             let mut tick: u64 = 0;
 
             loop {
-                let start = Instant::now();
+                // 0-client power save: sleep at 0.0% CPU when no browser is connected
+                if state_clone.frame_tx.receiver_count() == 0 {
+                    let _ = capture.poll_damage();
+                    std::thread::sleep(Duration::from_millis(100));
+                    next_deadline = Instant::now();
+                    continue;
+                }
+
                 tick = tick.wrapping_add(1);
+
+                // Poll XFixes cursor (~20 Hz in active mode, ~25 Hz in idle)
                 if tick % 3 == 0 {
                     if let Some(css) = capture.poll_cursor_css(&mut last_cursor_serial) {
                         if css != last_cursor_css {
@@ -172,21 +192,90 @@ async fn main() -> Result<()> {
                         }
                     }
                 }
-                match capture.capture_jpeg(quality) {
-                    Ok(Some(jpeg_bytes)) => {
-                        let _ = state_clone.frame_tx.send(jpeg_bytes);
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        warn!("Frame capture error: {}. Reconnecting...", e);
-                        std::thread::sleep(Duration::from_millis(500));
-                        break;
+
+                // New browser client needs an immediate full-screen keyframe
+                if state_clone.need_keyframe.swap(false, Ordering::SeqCst) {
+                    let _ = capture.poll_damage();
+                    match capture.capture_full(crisp_quality) {
+                        Ok(kf) => {
+                            let _ = state_clone.frame_tx.send(kf);
+                            last_idle_sent = Instant::now();
+                            needs_crisp_refine = false;
+                        }
+                        Err(e) => {
+                            warn!("Keyframe capture error: {}. Reconnecting...", e);
+                            std::thread::sleep(Duration::from_millis(500));
+                            break;
+                        }
                     }
                 }
 
-                let elapsed = start.elapsed();
-                if elapsed < frame_interval {
-                    std::thread::sleep(frame_interval - elapsed);
+                // Check XDamage for changed screen region (zero bytes copied if idle!)
+                match capture.poll_damage() {
+                    Ok(Some((x, y, w, h))) => {
+                        last_damage_at = Instant::now();
+                        let rect_pixels = (w as u32) * (h as u32);
+                        let is_large = rect_pixels * 100 > total_pixels * 35;
+                        let q = if is_large {
+                            needs_crisp_refine = true;
+                            motion_quality
+                        } else {
+                            base_quality
+                        };
+
+                        match capture.capture_rect(x, y, w, h, q) {
+                            Ok(packet) => {
+                                let _ = state_clone.frame_tx.send(packet);
+                                last_idle_sent = Instant::now();
+                            }
+                            Err(e) => {
+                                warn!("Capture error: {}. Reconnecting...", e);
+                                std::thread::sleep(Duration::from_millis(500));
+                                break;
+                            }
+                        }
+
+                        // Deadline-paced active gear (pinned smooth FPS, zero drift)
+                        next_deadline += active_interval;
+                        let now = Instant::now();
+                        if next_deadline > now {
+                            std::thread::sleep(next_deadline - now);
+                        } else if now.duration_since(next_deadline) > active_interval * 2 {
+                            next_deadline = now;
+                        }
+                    }
+                    Ok(None) => {
+                        let now = Instant::now();
+                        if now.duration_since(last_damage_at) < idle_hold {
+                            // Still in active hold window: stay responsive at target FPS
+                            next_deadline += active_interval;
+                            if next_deadline > now {
+                                std::thread::sleep(next_deadline - now);
+                            } else {
+                                next_deadline = now;
+                            }
+                        } else {
+                            // Idle gear: send one crisp refinement frame if motion was downscaled,
+                            // then exact 1.0 FPS zero-bandwidth heartbeat at ~0.0% CPU!
+                            if needs_crisp_refine {
+                                if let Ok(crisp) = capture.capture_full(crisp_quality) {
+                                    let _ = state_clone.frame_tx.send(crisp);
+                                    last_idle_sent = now;
+                                }
+                                needs_crisp_refine = false;
+                            } else if now.duration_since(last_idle_sent) >= idle_keepalive {
+                                let _ = state_clone.cursor_tx.send(r#"{"type":"idle"}"#.to_string());
+                                last_idle_sent = now;
+                            }
+                            std::thread::sleep(Duration::from_millis(40));
+                            next_deadline = Instant::now();
+                        }
+                    }
+                    Err(e) => {
+                        warn!("XDamage poll error: {}. Reconnecting...", e);
+                        std::thread::sleep(Duration::from_millis(500));
+                        break;
+                    }
                 }
             }
         }
@@ -260,6 +349,7 @@ async fn ws_handler(
 async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
     info!("New browser client connected to stream");
     state.input.reset_state();
+    state.need_keyframe.store(true, Ordering::SeqCst);
 
     let (mut sender, mut receiver) = socket.split();
 
