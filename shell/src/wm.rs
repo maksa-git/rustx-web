@@ -1862,6 +1862,7 @@ impl WindowManager {
                     if can_cfg {
                         let b = self.client_border(&self.clients[idx]);
                         let tp = self.client_top_pad(&self.clients[idx]);
+                        let work_h = (self.sh - self.top_bar_h - self.dock_reserve_h).max(MIN_WIN_H);
                         let c = &self.clients[idx];
                         let mask = u16::from(e.value_mask);
                         let mut nx = c.x;
@@ -1872,7 +1873,7 @@ impl WindowManager {
                             nx = e.x as i32;
                         }
                         if mask & u16::from(ConfigWindow::Y) != 0 {
-                            ny = (e.y as i32).max(self.top_bar_h);
+                            ny = e.y as i32;
                         }
                         if mask & u16::from(ConfigWindow::WIDTH) != 0 {
                             nw = (e.width as i32 + b * 2).max(MIN_WIN_W);
@@ -1880,6 +1881,10 @@ impl WindowManager {
                         if mask & u16::from(ConfigWindow::HEIGHT) != 0 {
                             nh = (e.height as i32 + tp + b).max(MIN_WIN_H);
                         }
+                        nw = nw.min(self.sw);
+                        nh = nh.min(work_h);
+                        nx = nx.clamp(0, (self.sw - nw).max(0));
+                        ny = ny.clamp(self.top_bar_h, (self.sh - self.dock_reserve_h - nh).max(self.top_bar_h));
                         self.set_geometry(conn, fonts, idx, nx, ny, nw, nh);
                     } else {
                         self.send_configure_notify(conn, idx);
@@ -2038,10 +2043,27 @@ impl WindowManager {
                         let flags = d[0];
                         let b = self.client_border(&self.clients[idx]);
                         let tp = self.client_top_pad(&self.clients[idx]);
-                        let nx = if flags & (1 << 8) != 0 { d[1] as i32 } else { self.clients[idx].x };
-                        let ny = if flags & (1 << 9) != 0 { (d[2] as i32).max(self.top_bar_h) } else { self.clients[idx].y };
-                        let nw = if flags & (1 << 10) != 0 { d[3] as i32 + b * 2 } else { self.clients[idx].w };
-                        let nh = if flags & (1 << 11) != 0 { d[4] as i32 + tp + b } else { self.clients[idx].h };
+                        let work_h = (self.sh - self.top_bar_h - self.dock_reserve_h).max(MIN_WIN_H);
+                        let nw = if flags & (1 << 10) != 0 {
+                            (d[3] as i32 + b * 2).clamp(MIN_WIN_W, self.sw)
+                        } else {
+                            self.clients[idx].w.min(self.sw)
+                        };
+                        let nh = if flags & (1 << 11) != 0 {
+                            (d[4] as i32 + tp + b).clamp(MIN_WIN_H, work_h)
+                        } else {
+                            self.clients[idx].h.min(work_h)
+                        };
+                        let nx = if flags & (1 << 8) != 0 {
+                            (d[1] as i32).clamp(0, (self.sw - nw).max(0))
+                        } else {
+                            self.clients[idx].x.clamp(0, (self.sw - nw).max(0))
+                        };
+                        let ny = if flags & (1 << 9) != 0 {
+                            (d[2] as i32).clamp(self.top_bar_h, (self.sh - self.dock_reserve_h - nh).max(self.top_bar_h))
+                        } else {
+                            self.clients[idx].y.clamp(self.top_bar_h, (self.sh - self.dock_reserve_h - nh).max(self.top_bar_h))
+                        };
                         self.set_geometry(conn, fonts, idx, nx, ny, nw, nh);
                         return (true, WmAction::None);
                     }
