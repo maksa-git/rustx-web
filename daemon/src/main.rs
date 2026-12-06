@@ -85,6 +85,7 @@ pub struct AppState {
     pub config: AppConfig,
     pub input: Arc<InputManager>,
     pub frame_tx: broadcast::Sender<Bytes>,
+    pub cursor_tx: broadcast::Sender<String>,
     pub width: AtomicU16,
     pub height: AtomicU16,
     pub active_until_ms: AtomicU64,
@@ -117,11 +118,13 @@ async fn main() -> Result<()> {
     let input = Arc::new(InputManager::new(&config.display));
     // Small broadcast buffer to prevent latency accumulation / lag buildup
     let (frame_tx, _) = broadcast::channel::<Bytes>(2);
+    let (cursor_tx, _) = broadcast::channel::<String>(8);
 
     let state = Arc::new(AppState {
         config: config.clone(),
         input,
         frame_tx: frame_tx.clone(),
+        cursor_tx: cursor_tx.clone(),
         width: AtomicU16::new(1920),
         height: AtomicU16::new(1080),
         active_until_ms: AtomicU64::new(0),
@@ -153,8 +156,22 @@ async fn main() -> Result<()> {
                 target_display, capture.width, capture.height, fps, quality
             );
 
+            let mut last_cursor_serial: u32 = 0;
+            let mut last_cursor_css: &str = "default";
+            let mut tick: u64 = 0;
+
             loop {
                 let start = Instant::now();
+                tick = tick.wrapping_add(1);
+                if tick % 3 == 0 {
+                    if let Some(css) = capture.poll_cursor_css(&mut last_cursor_serial) {
+                        if css != last_cursor_css {
+                            last_cursor_css = css;
+                            let msg = format!(r#"{{"type":"cursor","cursor":"{}"}}"#, css);
+                            let _ = state_clone.cursor_tx.send(msg);
+                        }
+                    }
+                }
                 match capture.capture_jpeg(quality) {
                     Ok(Some(jpeg_bytes)) => {
                         let _ = state_clone.frame_tx.send(jpeg_bytes);
@@ -258,26 +275,29 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
     }
 
     let mut frame_rx = state.frame_tx.subscribe();
+    let mut cursor_rx = state.cursor_tx.subscribe();
 
-    // Outgoing video frame streaming task (zero-copy Bytes transmission)
+    // Outgoing video frame + live cursor streaming task
     let mut send_task = tokio::spawn(async move {
         loop {
-            match frame_rx.recv().await {
-                Ok(frame_bytes) => {
-                    if sender
-                        .send(Message::Binary(frame_bytes))
-                        .await
-                        .is_err()
-                    {
-                        break;
+            tokio::select! {
+                res = frame_rx.recv() => match res {
+                    Ok(frame_bytes) => {
+                        if sender.send(Message::Binary(frame_bytes)).await.is_err() {
+                            break;
+                        }
                     }
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    // Frame dropped due to client network buffer: continue streaming latest
-                    continue;
-                }
-                Err(broadcast::error::RecvError::Closed) => {
-                    break;
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                res = cursor_rx.recv() => match res {
+                    Ok(cursor_msg) => {
+                        if sender.send(Message::Text(cursor_msg.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
         }

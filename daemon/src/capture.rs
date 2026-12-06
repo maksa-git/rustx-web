@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use tracing::{info, warn};
 use x11rb::connection::Connection;
 use x11rb::protocol::shm::{ConnectionExt as ShmExt, Seg};
+use x11rb::protocol::xfixes::ConnectionExt as XFixesExt;
 use x11rb::protocol::xproto::{ConnectionExt as XProtoExt, ImageFormat};
 use x11rb::rust_connection::RustConnection;
 
@@ -52,6 +53,7 @@ impl ScreenCapture {
 
         let compressor = TurboJpegCompressor::new()?;
         let shm = Self::try_init_shm(&conn, width, height);
+        let _ = conn.xfixes_query_version(4, 0);
 
         let frame_size = (width as usize) * (height as usize) * 4;
 
@@ -192,5 +194,50 @@ impl ScreenCapture {
 
         *cached = Some(jpeg_bytes.clone());
         Ok(Some(jpeg_bytes))
+    }
+
+    /// Poll X11 XFixes cursor shape & map to CSS cursor string (returns Some only on change)
+    pub fn poll_cursor_css(&self, last_serial: &mut u32) -> Option<&'static str> {
+        let conn = self.conn.lock().unwrap();
+        let reply = conn.xfixes_get_cursor_image_and_name().ok()?.reply().ok()?;
+        if reply.cursor_serial == *last_serial {
+            return None;
+        }
+        *last_serial = reply.cursor_serial;
+        let name = String::from_utf8_lossy(&reply.name).to_lowercase();
+        Some(map_x11_cursor_to_css(&name))
+    }
+}
+
+fn map_x11_cursor_to_css(name: &str) -> &'static str {
+    match name {
+        // Clickable / pointer
+        "hand" | "hand1" | "hand2" | "pointer" | "pointing_hand" | "openhand" | "link" => "pointer",
+        // Text selection
+        "xterm" | "text" | "ibeam" | "vertical-text" => "text",
+        // Horizontal resize
+        "sb_h_double_arrow" | "ew-resize" | "e-resize" | "w-resize" | "left_side" | "right_side"
+        | "col-resize" | "size_hor" | "h_double_arrow" => "ew-resize",
+        // Vertical resize
+        "sb_v_double_arrow" | "ns-resize" | "n-resize" | "s-resize" | "top_side" | "bottom_side"
+        | "row-resize" | "size_ver" | "v_double_arrow" => "ns-resize",
+        // Diagonal NW-SE resize
+        "top_left_corner" | "bottom_right_corner" | "nwse-resize" | "nw-resize" | "se-resize"
+        | "size_fdiag" | "bd_double_arrow" => "nwse-resize",
+        // Diagonal NE-SW resize
+        "top_right_corner" | "bottom_left_corner" | "nesw-resize" | "ne-resize" | "sw-resize"
+        | "size_bdiag" | "fd_double_arrow" => "nesw-resize",
+        // Move / drag
+        "fleur" | "move" | "all-scroll" | "size_all" => "move",
+        "grab" => "grab",
+        "grabbing" | "closedhand" | "dnd-move" => "grabbing",
+        // Busy / wait / crosshair / forbidden
+        "watch" | "wait" => "wait",
+        "left_ptr_watch" | "progress" | "half-busy" => "progress",
+        "crosshair" | "cross" | "tcross" | "plus" => "crosshair",
+        "not-allowed" | "crossed_circle" | "no-drop" | "forbidden" => "not-allowed",
+        "copy" | "dnd-copy" => "copy",
+        "help" | "question_arrow" => "help",
+        _ => "default",
     }
 }

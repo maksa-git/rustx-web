@@ -496,6 +496,17 @@ fn draw_launcher(
     );
 }
 
+fn create_font_cursor(conn: &RustConnection, font: Font, glyph: u16) -> Cursor {
+    let cid = conn.generate_id().unwrap();
+    let _ = conn.create_glyph_cursor(cid, font, font, glyph, glyph + 1, 65535, 65535, 65535, 0, 0, 0);
+    cid
+}
+
+fn set_win_cursor(conn: &RustConnection, win: Window, cursor: Cursor) {
+    let _ = conn.change_window_attributes(win, &ChangeWindowAttributesAux::new().cursor(cursor));
+    let _ = conn.flush();
+}
+
 fn keycode_to_char(conn: &RustConnection, keycode: u8, shift: bool) -> Option<char> {
     let reply = conn.get_keyboard_mapping(keycode, 1).ok()?.reply().ok()?;
     let per = reply.keysyms_per_keycode as usize;
@@ -627,6 +638,17 @@ fn main() {
 
     let gc = conn.generate_id().unwrap();
     let _ = conn.create_gc(gc, bar_win, &CreateGCAux::new());
+
+    // Standard X11 font cursors (automatically exposed to browser via XFixes!)
+    let cursor_font = conn.generate_id().unwrap();
+    let _ = conn.open_font(cursor_font, b"cursor");
+    let cur_default = create_font_cursor(&conn, cursor_font, 68);  // left_ptr
+    let cur_pointer = create_font_cursor(&conn, cursor_font, 60);  // hand2
+    let cur_text = create_font_cursor(&conn, cursor_font, 152);    // xterm
+    set_win_cursor(&conn, screen.root, cur_default);
+    set_win_cursor(&conn, bar_win, cur_default);
+    set_win_cursor(&conn, dock_win, cur_default);
+    set_win_cursor(&conn, launch_win, cur_default);
 
     let mut bar_canvas = Canvas::new(sw, TOP_BAR_H);
     let mut dock_canvas = Canvas::new(dock_w, DOCK_H);
@@ -778,6 +800,7 @@ fn main() {
                         };
                         if new_hover != bar_hover {
                             bar_hover = new_hover;
+                            set_win_cursor(&conn, bar_win, if bar_hover != 0 { cur_pointer } else { cur_default });
                             bar_dirty = true;
                         }
                     } else if e.event == dock_win {
@@ -790,10 +813,19 @@ fn main() {
                         };
                         if new_idx != dock_hover {
                             dock_hover = new_idx;
+                            set_win_cursor(&conn, dock_win, if dock_hover.is_some() { cur_pointer } else { cur_default });
                             dock_dirty = true;
                         }
                     } else if e.event == launch_win && launcher_open {
-                        let y = e.event_y as i32 - 72;
+                        let ey = e.event_y as i32;
+                        if (18..=58).contains(&ey) {
+                            set_win_cursor(&conn, launch_win, cur_text);
+                        } else if ey >= 72 && ey < 72 + 7 * 46 {
+                            set_win_cursor(&conn, launch_win, cur_pointer);
+                        } else {
+                            set_win_cursor(&conn, launch_win, cur_default);
+                        }
+                        let y = ey - 72;
                         if y >= 0 {
                             let row = (y / 46) as usize;
                             let q = query.to_lowercase();
@@ -813,9 +845,11 @@ fn main() {
                 Event::LeaveNotify(e) => {
                     if e.event == bar_win && bar_hover != 0 {
                         bar_hover = 0;
+                        set_win_cursor(&conn, bar_win, cur_default);
                         bar_dirty = true;
                     } else if e.event == dock_win && dock_hover.is_some() {
                         dock_hover = None;
+                        set_win_cursor(&conn, dock_win, cur_default);
                         dock_dirty = true;
                     }
                 }
