@@ -607,6 +607,6 @@ main() {
     echo ""
 }
 
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]] && [ "${RUSTX_PVE_LIB_ONLY:-0}" -ne 1 ]; then
+if [ "${RUSTX_PVE_LIB_ONLY:-0}" -ne 1 ]; then
     main "$@"
 fi
