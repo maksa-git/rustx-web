@@ -47,7 +47,9 @@ impl Default for AppConfig {
 
 fn load_config() -> AppConfig {
     let mut config = AppConfig::default();
-    if let Ok(contents) = fs::read_to_string("/etc/headless-gaming/headless.conf") {
+    let contents = fs::read_to_string("/etc/rustx-web/config.conf")
+        .or_else(|_| fs::read_to_string("/etc/headless-gaming/headless.conf"));
+    if let Ok(contents) = contents {
         for line in contents.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
