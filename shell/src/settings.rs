@@ -348,7 +348,7 @@ pub fn draw_settings(
             // System details list card
             let rows: [(&str, &str); 7] = [
                 ("OS", &sys.os_name),
-                ("Desktop", "rustx-shell + Openbox (X11)"),
+                ("Desktop", "rustx-shell + rustx-wm (Pure Rust X11)"),
                 ("Display", &sys.display),
                 ("Processor", &sys.cpu),
                 ("Memory", &sys.memory),

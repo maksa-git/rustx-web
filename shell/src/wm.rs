@@ -1,0 +1,2063 @@
+use crate::canvas::{Canvas, FontCache};
+use std::time::{Duration, Instant};
+use x11rb::connection::Connection;
+use x11rb::protocol::xfixes::ConnectionExt as XFixesExt;
+use x11rb::protocol::xproto::*;
+use x11rb::protocol::Event;
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
+
+pub const TITLE_H: i32 = 34;
+pub const BORDER: i32 = 4;
+pub const CSD_BORDER: i32 = 3;
+pub const CORNER_GRAB: i32 = 14;
+pub const MIN_WIN_W: i32 = 220;
+pub const MIN_WIN_H: i32 = 120;
+
+const FRAME_BG_ACTIVE: u32 = 0x242424;
+const FRAME_BG_INACTIVE: u32 = 0x1B1B1B;
+const FRAME_BORDER_ACTIVE: u32 = 0x4A4A4A;
+const FRAME_BORDER_INACTIVE: u32 = 0x2E2E2E;
+const TITLE_HAIRLINE: u32 = 0x353535;
+const BTN_CLOSE_HOVER: u32 = 0xC01C28;
+const BTN_HOVER_BG: u32 = 0x3D3D3D;
+const BTN_IDLE_BG: u32 = 0x313131;
+const SNAP_PREVIEW_COLOR: u32 = 0x3584E4;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SnapZone {
+    None,
+    Left,
+    Right,
+    Maximize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ResizeEdge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameHit {
+    Titlebar,
+    BtnMin,
+    BtnMax,
+    BtnClose,
+    Resize(ResizeEdge),
+    ClientArea,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DragKind {
+    Move,
+    Resize(ResizeEdge),
+}
+
+struct ActiveDrag {
+    client: Window,
+    kind: DragKind,
+    start_rx: i32,
+    start_ry: i32,
+    orig_x: i32,
+    orig_y: i32,
+    orig_w: i32,
+    orig_h: i32,
+    armed_snap: SnapZone,
+    unmaxed_on_drag: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyAction {
+    SuperTap,
+    ToggleLauncher,
+    CycleWindow,
+    CloseActive,
+    LaunchTerminal,
+    SnapLeft,
+    SnapRight,
+    ToggleMax,
+    Unmaximize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WmAction {
+    None,
+    ToggleLauncher,
+    LaunchTerminal,
+    CloseInternalSettings,
+}
+
+pub struct WmCursors {
+    pub default: Cursor,
+    pub pointer: Cursor,
+    pub text: Cursor,
+    pub ew: Cursor,
+    pub ns: Cursor,
+    pub nwse: Cursor,
+    pub nesw: Cursor,
+    pub move_cur: Cursor,
+}
+
+impl WmCursors {
+    pub fn load(conn: &RustConnection) -> Self {
+        let _ = conn.xfixes_query_version(4, 0);
+        let font = conn.generate_id().unwrap();
+        let _ = conn.open_font(font, b"cursor");
+        let make = |glyph: u16, name: &[u8]| -> Cursor {
+            let cid = conn.generate_id().unwrap();
+            let _ = conn.create_glyph_cursor(
+                cid,
+                font,
+                font,
+                glyph,
+                glyph + 1,
+                65535,
+                65535,
+                65535,
+                0,
+                0,
+                0,
+            );
+            let _ = conn.xfixes_set_cursor_name(cid, name);
+            cid
+        };
+        Self {
+            default: make(68, b"default"),
+            pointer: make(60, b"pointer"),
+            text: make(152, b"text"),
+            ew: make(108, b"ew-resize"),
+            ns: make(116, b"ns-resize"),
+            nwse: make(134, b"nwse-resize"),
+            nesw: make(136, b"nesw-resize"),
+            move_cur: make(52, b"move"),
+        }
+    }
+}
+
+pub struct WmAtoms {
+    pub net_supported: Atom,
+    pub net_supporting_wm_check: Atom,
+    pub net_wm_name: Atom,
+    pub utf8_string: Atom,
+    pub net_client_list: Atom,
+    pub net_active_window: Atom,
+    pub net_workarea: Atom,
+    pub net_wm_window_type: Atom,
+    pub net_wm_window_type_dock: Atom,
+    pub net_wm_window_type_desktop: Atom,
+    pub net_wm_window_type_splash: Atom,
+    pub net_wm_window_type_dialog: Atom,
+    pub net_wm_window_type_popup_menu: Atom,
+    pub net_wm_window_type_dropdown_menu: Atom,
+    pub net_wm_window_type_tooltip: Atom,
+    pub net_wm_window_type_notification: Atom,
+    pub net_wm_state: Atom,
+    pub net_wm_state_max_h: Atom,
+    pub net_wm_state_max_v: Atom,
+    pub net_wm_state_fullscreen: Atom,
+    pub net_wm_state_hidden: Atom,
+    pub net_close_window: Atom,
+    pub net_moveresize_window: Atom,
+    pub net_frame_extents: Atom,
+    pub motif_wm_hints: Atom,
+    pub wm_protocols: Atom,
+    pub wm_delete_window: Atom,
+    pub wm_state: Atom,
+}
+
+impl WmAtoms {
+    pub fn intern(conn: &RustConnection) -> Self {
+        let get = |name: &[u8]| -> Atom {
+            conn.intern_atom(false, name)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map(|r| r.atom)
+                .unwrap_or(0)
+        };
+        Self {
+            net_supported: get(b"_NET_SUPPORTED"),
+            net_supporting_wm_check: get(b"_NET_SUPPORTING_WM_CHECK"),
+            net_wm_name: get(b"_NET_WM_NAME"),
+            utf8_string: get(b"UTF8_STRING"),
+            net_client_list: get(b"_NET_CLIENT_LIST"),
+            net_active_window: get(b"_NET_ACTIVE_WINDOW"),
+            net_workarea: get(b"_NET_WORKAREA"),
+            net_wm_window_type: get(b"_NET_WM_WINDOW_TYPE"),
+            net_wm_window_type_dock: get(b"_NET_WM_WINDOW_TYPE_DOCK"),
+            net_wm_window_type_desktop: get(b"_NET_WM_WINDOW_TYPE_DESKTOP"),
+            net_wm_window_type_splash: get(b"_NET_WM_WINDOW_TYPE_SPLASH"),
+            net_wm_window_type_dialog: get(b"_NET_WM_WINDOW_TYPE_DIALOG"),
+            net_wm_window_type_popup_menu: get(b"_NET_WM_WINDOW_TYPE_POPUP_MENU"),
+            net_wm_window_type_dropdown_menu: get(b"_NET_WM_WINDOW_TYPE_DROPDOWN_MENU"),
+            net_wm_window_type_tooltip: get(b"_NET_WM_WINDOW_TYPE_TOOLTIP"),
+            net_wm_window_type_notification: get(b"_NET_WM_WINDOW_TYPE_NOTIFICATION"),
+            net_wm_state: get(b"_NET_WM_STATE"),
+            net_wm_state_max_h: get(b"_NET_WM_STATE_MAXIMIZED_HORZ"),
+            net_wm_state_max_v: get(b"_NET_WM_STATE_MAXIMIZED_VERT"),
+            net_wm_state_fullscreen: get(b"_NET_WM_STATE_FULLSCREEN"),
+            net_wm_state_hidden: get(b"_NET_WM_STATE_HIDDEN"),
+            net_close_window: get(b"_NET_CLOSE_WINDOW"),
+            net_moveresize_window: get(b"_NET_MOVERESIZE_WINDOW"),
+            net_frame_extents: get(b"_NET_FRAME_EXTENTS"),
+            motif_wm_hints: get(b"_MOTIF_WM_HINTS"),
+            wm_protocols: get(b"WM_PROTOCOLS"),
+            wm_delete_window: get(b"WM_DELETE_WINDOW"),
+            wm_state: get(b"WM_STATE"),
+        }
+    }
+}
+
+pub struct ManagedClient {
+    pub client: Window,
+    pub frame: Window,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub saved_geom: Option<(i32, i32, i32, i32)>,
+    pub decorated: bool,
+    pub title: String,
+    pub maximized: bool,
+    pub snapped: SnapZone,
+    pub fullscreen: bool,
+    pub minimized: bool,
+    pub hidden: bool,
+    pub hover_btn: u8,
+    pub ignore_unmap: u32,
+    pub is_internal_settings: bool,
+}
+
+impl ManagedClient {
+    fn border(&self) -> i32 {
+        if self.fullscreen {
+            0
+        } else if self.decorated {
+            BORDER
+        } else {
+            CSD_BORDER
+        }
+    }
+
+    fn top_pad(&self) -> i32 {
+        if self.fullscreen {
+            0
+        } else if self.decorated {
+            TITLE_H
+        } else {
+            CSD_BORDER
+        }
+    }
+
+    fn client_rect(&self) -> (i32, i32, i32, i32) {
+        let b = self.border();
+        let tp = self.top_pad();
+        let cw = (self.w - b * 2).max(1);
+        let ch = (self.h - tp - b).max(1);
+        (b, tp, cw, ch)
+    }
+}
+
+pub struct WindowManager {
+    pub root: Window,
+    pub depth: u8,
+    pub visual: Visualid,
+    pub sw: i32,
+    pub sh: i32,
+    pub top_bar_h: i32,
+    pub dock_reserve_h: i32,
+    pub atoms: WmAtoms,
+    pub cursors: WmCursors,
+    gc: Gcontext,
+    wm_check_win: Window,
+    pub clients: Vec<ManagedClient>,
+    pub active: Option<Window>,
+    shell_wins: Vec<Window>,
+    snap_bars: [Window; 4],
+    snap_visible: bool,
+    drag: Option<ActiveDrag>,
+    last_title_click: Option<(Window, Instant)>,
+    cascade_offset: i32,
+    keybinds: Vec<(u8, u16, KeyAction)>,
+    super_kc: Option<u8>,
+    super_held: bool,
+    super_used_combo: bool,
+    kc_left: Option<u8>,
+    kc_right: Option<u8>,
+    kc_up: Option<u8>,
+    kc_down: Option<u8>,
+    last_btn1_time: Option<(Window, u32)>,
+}
+
+impl WindowManager {
+    pub fn new(
+        conn: &RustConnection,
+        screen: &Screen,
+        top_bar_h: i32,
+        dock_reserve_h: i32,
+    ) -> Result<Self, String> {
+        let root = screen.root;
+        let depth = screen.root_depth;
+        let visual = screen.root_visual;
+        let sw = screen.width_in_pixels as i32;
+        let sh = screen.height_in_pixels as i32;
+
+        // Become the exclusive X11 window manager
+        conn.change_window_attributes(
+            root,
+            &ChangeWindowAttributesAux::new().event_mask(
+                EventMask::SUBSTRUCTURE_REDIRECT
+                    | EventMask::SUBSTRUCTURE_NOTIFY
+                    | EventMask::BUTTON_PRESS
+                    | EventMask::PROPERTY_CHANGE,
+            ),
+        )
+        .map_err(|e| format!("Failed to send root event mask: {}", e))?
+        .check()
+        .map_err(|_| "Another window manager is already running on this X11 display".to_string())?;
+
+        let atoms = WmAtoms::intern(conn);
+        let cursors = WmCursors::load(conn);
+        let _ = conn.change_window_attributes(
+            root,
+            &ChangeWindowAttributesAux::new().cursor(cursors.default),
+        );
+
+        let gc = conn.generate_id().map_err(|e| e.to_string())?;
+        let _ = conn.create_gc(gc, root, &CreateGCAux::new());
+
+        // Hidden EWMH supporting WM check window
+        let wm_check_win = conn.generate_id().map_err(|e| e.to_string())?;
+        let _ = conn.create_window(
+            depth,
+            wm_check_win,
+            root,
+            -10,
+            -10,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            visual,
+            &CreateWindowAux::new().override_redirect(1),
+        );
+        let _ = conn.change_property32(
+            PropMode::REPLACE,
+            wm_check_win,
+            atoms.net_supporting_wm_check,
+            AtomEnum::WINDOW,
+            &[wm_check_win],
+        );
+        let _ = conn.change_property8(
+            PropMode::REPLACE,
+            wm_check_win,
+            atoms.net_wm_name,
+            atoms.utf8_string,
+            b"rustx-wm",
+        );
+        let _ = conn.change_property32(
+            PropMode::REPLACE,
+            root,
+            atoms.net_supporting_wm_check,
+            AtomEnum::WINDOW,
+            &[wm_check_win],
+        );
+        let _ = conn.change_property8(
+            PropMode::REPLACE,
+            root,
+            atoms.net_wm_name,
+            atoms.utf8_string,
+            b"rustx-wm",
+        );
+
+        let supported = [
+            atoms.net_supported,
+            atoms.net_supporting_wm_check,
+            atoms.net_wm_name,
+            atoms.net_client_list,
+            atoms.net_active_window,
+            atoms.net_workarea,
+            atoms.net_wm_window_type,
+            atoms.net_wm_window_type_dock,
+            atoms.net_wm_window_type_dialog,
+            atoms.net_wm_state,
+            atoms.net_wm_state_max_h,
+            atoms.net_wm_state_max_v,
+            atoms.net_wm_state_fullscreen,
+            atoms.net_wm_state_hidden,
+            atoms.net_close_window,
+            atoms.net_moveresize_window,
+            atoms.net_frame_extents,
+        ];
+        let _ = conn.change_property32(
+            PropMode::REPLACE,
+            root,
+            atoms.net_supported,
+            AtomEnum::ATOM,
+            &supported,
+        );
+
+        let work_h = (sh - top_bar_h - dock_reserve_h).max(100) as u32;
+        let _ = conn.change_property32(
+            PropMode::REPLACE,
+            root,
+            atoms.net_workarea,
+            AtomEnum::CARDINAL,
+            &[0, top_bar_h as u32, sw as u32, work_h],
+        );
+
+        // 4 override_redirect bars forming the live snap-zone preview outline
+        let mut snap_bars = [0u32; 4];
+        for slot in &mut snap_bars {
+            let wid = conn.generate_id().map_err(|e| e.to_string())?;
+            let _ = conn.create_window(
+                depth,
+                wid,
+                root,
+                0,
+                0,
+                4,
+                4,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                visual,
+                &CreateWindowAux::new()
+                    .background_pixel(SNAP_PREVIEW_COLOR)
+                    .override_redirect(1),
+            );
+            *slot = wid;
+        }
+
+        let mut wm = Self {
+            root,
+            depth,
+            visual,
+            sw,
+            sh,
+            top_bar_h,
+            dock_reserve_h,
+            atoms,
+            cursors,
+            gc,
+            wm_check_win,
+            clients: Vec::new(),
+            active: None,
+            shell_wins: Vec::new(),
+            snap_bars,
+            snap_visible: false,
+            drag: None,
+            last_title_click: None,
+            cascade_offset: 0,
+            keybinds: Vec::new(),
+            super_kc: None,
+            super_held: false,
+            super_used_combo: false,
+            kc_left: None,
+            kc_right: None,
+            kc_up: None,
+            kc_down: None,
+            last_btn1_time: None,
+        };
+        wm.grab_global_keys(conn);
+        let _ = conn.flush();
+        Ok(wm)
+    }
+
+    pub fn set_shell_windows(&mut self, wins: &[Window]) {
+        self.shell_wins = wins.to_vec();
+    }
+
+    pub fn adopt_existing_windows(&mut self, conn: &RustConnection, fonts: &mut FontCache) {
+        if let Ok(cookie) = conn.query_tree(self.root) {
+            if let Ok(reply) = cookie.reply() {
+                for win in reply.children {
+                    if self.should_ignore_window(conn, win) {
+                        continue;
+                    }
+                    if let Ok(attr_c) = conn.get_window_attributes(win) {
+                        if let Ok(attr) = attr_c.reply() {
+                            if attr.map_state == MapState::VIEWABLE && !attr.override_redirect {
+                                self.frame_window(conn, fonts, win, false);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    pub fn active_title(&self) -> Option<&str> {
+        let active_id = self.active?;
+        self.clients
+            .iter()
+            .find(|c| c.client == active_id && !c.minimized && !c.hidden)
+            .map(|c| c.title.as_str())
+    }
+
+    pub fn minimized_count(&self) -> usize {
+        self.clients.iter().filter(|c| c.minimized && !c.hidden).count()
+    }
+
+    pub fn restore_last_minimized(&mut self, conn: &RustConnection, fonts: &mut FontCache) {
+        if let Some(pos) = self.clients.iter().rposition(|c| c.minimized && !c.hidden) {
+            let client = self.clients[pos].client;
+            self.clients[pos].minimized = false;
+            self.set_client_wm_state(conn, client, 1);
+            self.sync_net_wm_state(conn, pos);
+            let _ = conn.map_window(self.clients[pos].frame);
+            let _ = conn.map_window(client);
+            self.focus_client(conn, fonts, client);
+        }
+    }
+
+    pub fn open_internal_window(&mut self, conn: &RustConnection, fonts: &mut FontCache, win: Window) {
+        if let Some(idx) = self.clients.iter().position(|c| c.client == win) {
+            self.clients[idx].minimized = false;
+            self.clients[idx].hidden = false;
+            let _ = conn.map_window(self.clients[idx].frame);
+            let _ = conn.map_window(win);
+            self.focus_client(conn, fonts, win);
+        } else {
+            self.frame_window(conn, fonts, win, true);
+        }
+    }
+
+    pub fn hide_internal_window(&mut self, conn: &RustConnection, fonts: &mut FontCache, win: Window) {
+        if let Some(idx) = self.clients.iter().position(|c| c.client == win) {
+            self.clients[idx].hidden = true;
+            self.clients[idx].minimized = false;
+            self.clients[idx].ignore_unmap += 1;
+            let _ = conn.unmap_window(self.clients[idx].frame);
+            let _ = conn.unmap_window(win);
+            if self.active == Some(win) {
+                self.active = None;
+                self.focus_top_remaining(conn, fonts);
+            }
+            let _ = conn.flush();
+        }
+    }
+
+    fn resolve_keycode(conn: &RustConnection, keysym: u32) -> Option<u8> {
+        let min_kc = conn.setup().min_keycode;
+        let max_kc = conn.setup().max_keycode;
+        let count = max_kc.saturating_sub(min_kc).saturating_add(1);
+        let reply = conn.get_keyboard_mapping(min_kc, count).ok()?.reply().ok()?;
+        let per = reply.keysyms_per_keycode as usize;
+        if per == 0 {
+            return None;
+        }
+        for i in 0..count as usize {
+            let base = i * per;
+            if reply.keysyms.get(base).copied() == Some(keysym)
+                || (per > 1 && reply.keysyms.get(base + 1).copied() == Some(keysym))
+            {
+                return Some(min_kc + i as u8);
+            }
+        }
+        None
+    }
+
+    fn grab_global_keys(&mut self, conn: &RustConnection) {
+        let mod_m1 = u16::from(ModMask::M1);
+        let mod_m4 = u16::from(ModMask::M4);
+        let mod_ctrl = u16::from(ModMask::CONTROL);
+        let mod_lock = u16::from(ModMask::LOCK);
+        let mod_m2 = u16::from(ModMask::M2);
+
+        self.super_kc = Self::resolve_keycode(conn, 0xFFEB);
+        self.kc_left = Self::resolve_keycode(conn, 0xFF51);
+        self.kc_up = Self::resolve_keycode(conn, 0xFF52);
+        self.kc_right = Self::resolve_keycode(conn, 0xFF53);
+        self.kc_down = Self::resolve_keycode(conn, 0xFF54);
+
+        let specs: &[(u32, u16, KeyAction)] = &[
+            (0xFFEB, 0, KeyAction::SuperTap),
+            (0x0020, mod_m1, KeyAction::ToggleLauncher),
+            (0xFF09, mod_m1, KeyAction::CycleWindow),
+            (0xFFC1, mod_m1, KeyAction::CloseActive),
+            (0x0074, mod_ctrl | mod_m1, KeyAction::LaunchTerminal),
+            (0xFF51, mod_m4, KeyAction::SnapLeft),
+            (0xFF53, mod_m4, KeyAction::SnapRight),
+            (0xFF52, mod_m4, KeyAction::ToggleMax),
+            (0xFF54, mod_m4, KeyAction::Unmaximize),
+        ];
+
+        let ignore_masks = [0u16, mod_lock, mod_m2, mod_lock | mod_m2];
+        for &(sym, base_mod, action) in specs {
+            if let Some(kc) = Self::resolve_keycode(conn, sym) {
+                self.keybinds.push((kc, base_mod, action));
+                for &extra in &ignore_masks {
+                    let _ = conn.grab_key(
+                        true,
+                        self.root,
+                        ModMask::from(base_mod | extra),
+                        kc,
+                        GrabMode::ASYNC,
+                        GrabMode::ASYNC,
+                    );
+                }
+            }
+        }
+    }
+
+    fn should_ignore_window(&self, conn: &RustConnection, win: Window) -> bool {
+        if win == self.root || win == self.wm_check_win {
+            return true;
+        }
+        if self.shell_wins.contains(&win) || self.snap_bars.contains(&win) {
+            return true;
+        }
+        if self.clients.iter().any(|c| c.client == win || c.frame == win) {
+            return true;
+        }
+        if let Ok(cookie) = conn.get_window_attributes(win) {
+            if let Ok(attr) = cookie.reply() {
+                if attr.override_redirect {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn is_unmanaged_window_type(&self, conn: &RustConnection, win: Window) -> bool {
+        if let Ok(cookie) = conn.get_property(false, win, self.atoms.net_wm_window_type, AtomEnum::ATOM, 0, 8) {
+            if let Ok(reply) = cookie.reply() {
+                if let Some(vals) = reply.value32() {
+                    for atom in vals {
+                        if atom == self.atoms.net_wm_window_type_dock
+                            || atom == self.atoms.net_wm_window_type_desktop
+                            || atom == self.atoms.net_wm_window_type_splash
+                            || atom == self.atoms.net_wm_window_type_popup_menu
+                            || atom == self.atoms.net_wm_window_type_dropdown_menu
+                            || atom == self.atoms.net_wm_window_type_tooltip
+                            || atom == self.atoms.net_wm_window_type_notification
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn is_dialog_window(&self, conn: &RustConnection, win: Window) -> bool {
+        if let Ok(cookie) = conn.get_property(false, win, self.atoms.net_wm_window_type, AtomEnum::ATOM, 0, 8) {
+            if let Ok(reply) = cookie.reply() {
+                if let Some(mut vals) = reply.value32() {
+                    if vals.any(|a| a == self.atoms.net_wm_window_type_dialog) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if let Ok(cookie) = conn.get_property(false, win, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, 0, 1) {
+            if let Ok(reply) = cookie.reply() {
+                if reply.value_len > 0 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn wants_decorations(&self, conn: &RustConnection, win: Window) -> bool {
+        if let Ok(cookie) = conn.get_property(false, win, self.atoms.motif_wm_hints, AtomEnum::ANY, 0, 5) {
+            if let Ok(reply) = cookie.reply() {
+                if let Some(vals) = reply.value32() {
+                    let v: Vec<u32> = vals.collect();
+                    // MotifHints: [flags, functions, decorations, input_mode, status]
+                    if v.len() >= 3 && (v[0] & 2) != 0 && v[2] == 0 {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn read_window_title(&self, conn: &RustConnection, win: Window) -> String {
+        if let Ok(cookie) = conn.get_property(false, win, self.atoms.net_wm_name, self.atoms.utf8_string, 0, 128) {
+            if let Ok(reply) = cookie.reply() {
+                if !reply.value.is_empty() {
+                    let s = String::from_utf8_lossy(&reply.value).trim().to_string();
+                    if !s.is_empty() {
+                        return s;
+                    }
+                }
+            }
+        }
+        if let Ok(cookie) = conn.get_property(false, win, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 128) {
+            if let Ok(reply) = cookie.reply() {
+                if !reply.value.is_empty() {
+                    let s = String::from_utf8_lossy(&reply.value).trim().to_string();
+                    if !s.is_empty() {
+                        return s;
+                    }
+                }
+            }
+        }
+        "Application".to_string()
+    }
+
+    pub fn frame_window(
+        &mut self,
+        conn: &RustConnection,
+        fonts: &mut FontCache,
+        client: Window,
+        is_internal_settings: bool,
+    ) {
+        if !is_internal_settings && self.should_ignore_window(conn, client) {
+            return;
+        }
+        if self.clients.iter().any(|c| c.client == client) {
+            return;
+        }
+        if !is_internal_settings && self.is_unmanaged_window_type(conn, client) {
+            let _ = conn.map_window(client);
+            let _ = conn.flush();
+            return;
+        }
+
+        let decorated = if is_internal_settings {
+            true
+        } else {
+            self.wants_decorations(conn, client)
+        };
+        let border = if decorated { BORDER } else { CSD_BORDER };
+        let top_pad = if decorated { TITLE_H } else { CSD_BORDER };
+
+        let geom = conn.get_geometry(client).ok().and_then(|c| c.reply().ok());
+        let (mut cw, mut ch) = geom
+            .as_ref()
+            .map(|g| (g.width as i32, g.height as i32))
+            .unwrap_or((800, 560));
+
+        let work_h = (self.sh - self.top_bar_h - self.dock_reserve_h).max(200);
+        let max_cw = (self.sw - border * 2).max(MIN_WIN_W);
+        let max_ch = (work_h - top_pad - border).max(MIN_WIN_H);
+        if cw < 64 {
+            cw = 800;
+        }
+        if ch < 64 {
+            ch = 560;
+        }
+        cw = cw.min(max_cw);
+        ch = ch.min(max_ch);
+
+        let fw = cw + border * 2;
+        let fh = ch + top_pad + border;
+
+        let is_dialog = is_internal_settings || self.is_dialog_window(conn, client);
+        let (fx, fy) = if is_dialog {
+            (
+                ((self.sw - fw) / 2).max(0),
+                (self.top_bar_h + (work_h - fh) / 2).max(self.top_bar_h),
+            )
+        } else {
+            let cx = 110 + self.cascade_offset;
+            let cy = self.top_bar_h + 44 + self.cascade_offset;
+            self.cascade_offset = (self.cascade_offset + 32) % 224;
+            (
+                cx.min((self.sw - fw).max(0)).max(0),
+                cy.min((self.top_bar_h + work_h - fh).max(self.top_bar_h)).max(self.top_bar_h),
+            )
+        };
+
+        let frame = match conn.generate_id() {
+            Ok(id) => id,
+            Err(_) => return,
+        };
+        if conn
+            .create_window(
+                self.depth,
+                frame,
+                self.root,
+                fx as i16,
+                fy as i16,
+                fw as u16,
+                fh as u16,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                self.visual,
+                &CreateWindowAux::new()
+                    .background_pixel(FRAME_BG_ACTIVE)
+                    .event_mask(
+                        EventMask::SUBSTRUCTURE_REDIRECT
+                            | EventMask::SUBSTRUCTURE_NOTIFY
+                            | EventMask::EXPOSURE
+                            | EventMask::BUTTON_PRESS
+                            | EventMask::BUTTON_RELEASE
+                            | EventMask::POINTER_MOTION
+                            | EventMask::LEAVE_WINDOW
+                            | EventMask::ENTER_WINDOW,
+                    ),
+            )
+            .is_err()
+        {
+            return;
+        }
+
+        if !is_internal_settings {
+            let _ = conn.change_save_set(SetMode::INSERT, client);
+            let _ = conn.change_window_attributes(
+                client,
+                &ChangeWindowAttributesAux::new()
+                    .event_mask(EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY),
+            );
+        }
+
+        // Alt+Left Move and Alt+Right Resize directly on client window
+        let mod_m1 = u16::from(ModMask::M1);
+        let mod_lock = u16::from(ModMask::LOCK);
+        let mod_m2 = u16::from(ModMask::M2);
+        for extra in [0u16, mod_lock, mod_m2, mod_lock | mod_m2] {
+            let _ = conn.grab_button(
+                true,
+                client,
+                EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+                x11rb::NONE,
+                x11rb::NONE,
+                ButtonIndex::M1,
+                ModMask::from(mod_m1 | extra),
+            );
+            let _ = conn.grab_button(
+                true,
+                client,
+                EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+                x11rb::NONE,
+                x11rb::NONE,
+                ButtonIndex::M3,
+                ModMask::from(mod_m1 | extra),
+            );
+        }
+
+        // Check if already mapped (e.g., adopted or reparenting emits synthetic UnmapNotify)
+        let was_mapped = geom.is_some()
+            && conn
+                .get_window_attributes(client)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map(|a| a.map_state != MapState::UNMAPPED)
+                .unwrap_or(false);
+        let ignore_unmap = if was_mapped { 1 } else { 0 };
+
+        let _ = conn.reparent_window(client, frame, border as i16, top_pad as i16);
+        let _ = conn.configure_window(
+            client,
+            &ConfigureWindowAux::new()
+                .x(border)
+                .y(top_pad)
+                .width(cw as u32)
+                .height(ch as u32)
+                .border_width(0),
+        );
+
+        let _ = conn.change_property32(
+            PropMode::REPLACE,
+            client,
+            self.atoms.net_frame_extents,
+            AtomEnum::CARDINAL,
+            &[border as u32, border as u32, top_pad as u32, border as u32],
+        );
+        self.set_client_wm_state(conn, client, 1);
+
+        let title = if is_internal_settings {
+            "RustX Settings".to_string()
+        } else {
+            self.read_window_title(conn, client)
+        };
+
+        let managed = ManagedClient {
+            client,
+            frame,
+            x: fx,
+            y: fy,
+            w: fw,
+            h: fh,
+            saved_geom: None,
+            decorated,
+            title,
+            maximized: false,
+            snapped: SnapZone::None,
+            fullscreen: false,
+            minimized: false,
+            hidden: false,
+            hover_btn: 0,
+            ignore_unmap,
+            is_internal_settings,
+        };
+        self.clients.push(managed);
+
+        let _ = conn.map_window(frame);
+        let _ = conn.map_window(client);
+        self.focus_client(conn, fonts, client);
+        self.send_configure_notify(conn, self.clients.len() - 1);
+        self.update_client_list(conn);
+        let _ = conn.flush();
+    }
+
+    fn update_grab_for_client(&self, conn: &RustConnection, client: Window, grab_click: bool) {
+        if grab_click {
+            let _ = conn.grab_button(
+                true,
+                client,
+                EventMask::BUTTON_PRESS,
+                GrabMode::SYNC,
+                GrabMode::ASYNC,
+                x11rb::NONE,
+                x11rb::NONE,
+                ButtonIndex::M1,
+                ModMask::ANY,
+            );
+        } else {
+            let _ = conn.ungrab_button(ButtonIndex::M1, client, ModMask::ANY);
+        }
+    }
+
+    fn set_client_wm_state(&self, conn: &RustConnection, client: Window, state: u32) {
+        let _ = conn.change_property32(
+            PropMode::REPLACE,
+            client,
+            self.atoms.wm_state,
+            self.atoms.wm_state,
+            &[state, 0],
+        );
+    }
+
+    fn sync_net_wm_state(&self, conn: &RustConnection, idx: usize) {
+        let c = &self.clients[idx];
+        let mut states = Vec::new();
+        if c.maximized {
+            states.push(self.atoms.net_wm_state_max_h);
+            states.push(self.atoms.net_wm_state_max_v);
+        }
+        if c.fullscreen {
+            states.push(self.atoms.net_wm_state_fullscreen);
+        }
+        if c.minimized {
+            states.push(self.atoms.net_wm_state_hidden);
+        }
+        let _ = conn.change_property32(
+            PropMode::REPLACE,
+            c.client,
+            self.atoms.net_wm_state,
+            AtomEnum::ATOM,
+            &states,
+        );
+    }
+
+    fn send_configure_notify(&self, conn: &RustConnection, idx: usize) {
+        let c = &self.clients[idx];
+        let (bx, by, cw, ch) = c.client_rect();
+        let ev = ConfigureNotifyEvent {
+            response_type: CONFIGURE_NOTIFY_EVENT,
+            sequence: 0,
+            event: c.client,
+            window: c.client,
+            above_sibling: x11rb::NONE,
+            x: (c.x + bx) as i16,
+            y: (c.y + by) as i16,
+            width: cw as u16,
+            height: ch as u16,
+            border_width: 0,
+            override_redirect: false,
+        };
+        let _ = conn.send_event(false, c.client, EventMask::STRUCTURE_NOTIFY, ev);
+    }
+
+    fn update_client_list(&self, conn: &RustConnection) {
+        let list: Vec<u32> = self
+            .clients
+            .iter()
+            .filter(|c| !c.is_internal_settings)
+            .map(|c| c.client)
+            .collect();
+        let _ = conn.change_property32(
+            PropMode::REPLACE,
+            self.root,
+            self.atoms.net_client_list,
+            AtomEnum::WINDOW,
+            &list,
+        );
+    }
+
+    pub fn focus_client(&mut self, conn: &RustConnection, fonts: &mut FontCache, client: Window) {
+        let Some(pos) = self.clients.iter().position(|c| c.client == client) else {
+            return;
+        };
+
+        // Re-enable click-to-focus grab on previously active window
+        if let Some(prev) = self.active {
+            if prev != client {
+                self.update_grab_for_client(conn, prev, true);
+            }
+        }
+        self.update_grab_for_client(conn, client, false);
+
+        // Move client to top of stacking order
+        let moved = self.clients.remove(pos);
+        self.clients.push(moved);
+        let new_idx = self.clients.len() - 1;
+        let frame = self.clients[new_idx].frame;
+        let is_fs = self.clients[new_idx].fullscreen;
+
+        let prev_active = self.active;
+        self.active = Some(client);
+
+        let _ = conn.configure_window(frame, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+        if !is_fs {
+            self.raise_shell_overlays(conn);
+        }
+
+        let _ = conn.set_input_focus(InputFocus::POINTER_ROOT, client, x11rb::CURRENT_TIME);
+        let _ = conn.change_property32(
+            PropMode::REPLACE,
+            self.root,
+            self.atoms.net_active_window,
+            AtomEnum::WINDOW,
+            &[client],
+        );
+
+        // Redraw previously active frame (now inactive) and newly active frame
+        if let Some(prev) = prev_active {
+            if prev != client {
+                if let Some(pidx) = self.clients.iter().position(|c| c.client == prev) {
+                    self.draw_frame(conn, fonts, pidx);
+                }
+            }
+        }
+        self.draw_frame(conn, fonts, new_idx);
+        let _ = conn.flush();
+    }
+
+    fn raise_shell_overlays(&self, conn: &RustConnection) {
+        for &w in &self.shell_wins {
+            let _ = conn.configure_window(w, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+        }
+    }
+
+    fn focus_top_remaining(&mut self, conn: &RustConnection, fonts: &mut FontCache) {
+        if let Some(pos) = self.clients.iter().rposition(|c| !c.minimized && !c.hidden) {
+            let client = self.clients[pos].client;
+            self.focus_client(conn, fonts, client);
+        } else {
+            self.active = None;
+            let _ = conn.set_input_focus(InputFocus::POINTER_ROOT, self.root, x11rb::CURRENT_TIME);
+            let _ = conn.change_property32(
+                PropMode::REPLACE,
+                self.root,
+                self.atoms.net_active_window,
+                AtomEnum::WINDOW,
+                &[0],
+            );
+        }
+    }
+
+    pub fn draw_frame(&self, conn: &RustConnection, fonts: &mut FontCache, idx: usize) {
+        let c = &self.clients[idx];
+        if c.fullscreen || c.w <= 0 || c.h <= 0 {
+            return;
+        }
+        let is_active = self.active == Some(c.client);
+        let border_col = if is_active {
+            FRAME_BORDER_ACTIVE
+        } else {
+            FRAME_BORDER_INACTIVE
+        };
+        let bg_col = if is_active {
+            FRAME_BG_ACTIVE
+        } else {
+            FRAME_BG_INACTIVE
+        };
+
+        // Draw crisp side & bottom borders directly using GC (zero large buffer allocation)
+        let _ = conn.change_gc(self.gc, &ChangeGCAux::new().foreground(bg_col));
+        let b = c.border() as u16;
+        let w = c.w as u16;
+        let h = c.h as u16;
+        let rects = [
+            Rectangle { x: 0, y: 0, width: b, height: h },
+            Rectangle { x: (c.w - c.border()) as i16, y: 0, width: b, height: h },
+            Rectangle { x: 0, y: (c.h - c.border()) as i16, width: w, height: b },
+        ];
+        let _ = conn.poly_fill_rectangle(c.frame, self.gc, &rects);
+
+        let _ = conn.change_gc(self.gc, &ChangeGCAux::new().foreground(border_col));
+        let outer = [
+            Rectangle { x: 0, y: 0, width: 1, height: h },
+            Rectangle { x: (c.w - 1) as i16, y: 0, width: 1, height: h },
+            Rectangle { x: 0, y: (c.h - 1) as i16, width: w, height: 1 },
+            Rectangle { x: 0, y: 0, width: w, height: 1 },
+        ];
+        let _ = conn.poly_fill_rectangle(c.frame, self.gc, &outer);
+
+        if !c.decorated {
+            let _ = conn.flush();
+            return;
+        }
+
+        // Render sleek GNOME Adwaita Dark titlebar strip
+        let mut tb = Canvas::new(c.w as u32, TITLE_H as u32);
+        tb.clear(bg_col);
+        tb.fill_rect(0, 0, c.w, 1, border_col, 255);
+        tb.fill_rect(0, 0, 1, TITLE_H, border_col, 255);
+        tb.fill_rect(c.w - 1, 0, 1, TITLE_H, border_col, 255);
+        tb.fill_rect(0, TITLE_H - 1, c.w, 1, TITLE_HAIRLINE, 255);
+
+        // Title text (left-aligned or centered cleanly inside remaining width)
+        let max_title_chars = ((c.w - 118).max(40) / 8) as usize;
+        let title_disp: String = if c.title.chars().count() > max_title_chars {
+            let mut s: String = c.title.chars().take(max_title_chars.saturating_sub(1)).collect();
+            s.push('…');
+            s
+        } else {
+            c.title.clone()
+        };
+        let title_col = if is_active { 0xFFFFFF } else { 0x8C8C8C };
+        tb.draw_text(fonts, &title_disp, 14, 22, 13.0, title_col);
+
+        // Right-aligned GNOME circular buttons: Minimize (1), Maximize (2), Close (3)
+        let cy = TITLE_H / 2;
+        let close_cx = c.w - 20;
+        let max_cx = c.w - 48;
+        let min_cx = if c.is_internal_settings { c.w - 48 } else { c.w - 76 };
+
+        // Minimize button
+        let min_bg = if c.hover_btn == 1 {
+            BTN_HOVER_BG
+        } else if is_active {
+            BTN_IDLE_BG
+        } else {
+            bg_col
+        };
+        if min_bg != bg_col {
+            tb.fill_circle(min_cx, cy, 10.5, min_bg, 255);
+        }
+        let icon_col = if is_active || c.hover_btn != 0 { 0xE6E6E6 } else { 0x7A7A7A };
+        tb.fill_rect(min_cx - 4, cy + 2, 8, 2, icon_col, 255);
+
+        // Maximize button (only for resizable windows)
+        if !c.is_internal_settings {
+            let max_bg = if c.hover_btn == 2 {
+                BTN_HOVER_BG
+            } else if is_active {
+                BTN_IDLE_BG
+            } else {
+                bg_col
+            };
+            if max_bg != bg_col {
+                tb.fill_circle(max_cx, cy, 10.5, max_bg, 255);
+            }
+            tb.fill_rect(max_cx - 4, cy - 4, 8, 1, icon_col, 255);
+            tb.fill_rect(max_cx - 4, cy + 3, 8, 1, icon_col, 255);
+            tb.fill_rect(max_cx - 4, cy - 4, 1, 8, icon_col, 255);
+            tb.fill_rect(max_cx + 3, cy - 4, 1, 8, icon_col, 255);
+        }
+
+        // Close button
+        let close_bg = if c.hover_btn == 3 {
+            BTN_CLOSE_HOVER
+        } else if is_active {
+            BTN_IDLE_BG
+        } else {
+            bg_col
+        };
+        if close_bg != bg_col {
+            tb.fill_circle(close_cx, cy, 10.5, close_bg, 255);
+        }
+        let close_fg = if c.hover_btn == 3 || is_active { 0xFFFFFF } else { 0x7A7A7A };
+        for d in -4i32..=4 {
+            tb.blend_pixel(close_cx + d, cy + d, ((close_fg >> 16) & 0xFF) as u8, ((close_fg >> 8) & 0xFF) as u8, (close_fg & 0xFF) as u8, 255);
+            tb.blend_pixel(close_cx + d + 1, cy + d, ((close_fg >> 16) & 0xFF) as u8, ((close_fg >> 8) & 0xFF) as u8, (close_fg & 0xFF) as u8, 180);
+            tb.blend_pixel(close_cx + d, cy - d, ((close_fg >> 16) & 0xFF) as u8, ((close_fg >> 8) & 0xFF) as u8, (close_fg & 0xFF) as u8, 255);
+            tb.blend_pixel(close_cx + d + 1, cy - d, ((close_fg >> 16) & 0xFF) as u8, ((close_fg >> 8) & 0xFF) as u8, (close_fg & 0xFF) as u8, 180);
+        }
+
+        tb.put_to_x11(conn, c.frame, self.gc, self.depth);
+    }
+
+    fn frame_hit(&self, c: &ManagedClient, fx: i32, fy: i32) -> FrameHit {
+        if c.fullscreen {
+            return FrameHit::ClientArea;
+        }
+        let w = c.w;
+        let h = c.h;
+        let b = c.border();
+
+        if !c.is_internal_settings {
+            let left_c = fx < CORNER_GRAB;
+            let right_c = fx >= w - CORNER_GRAB;
+            let top_c = fy < CORNER_GRAB;
+            let bot_c = fy >= h - CORNER_GRAB;
+
+            if fx < b && top_c || fy < b && left_c {
+                return FrameHit::Resize(ResizeEdge::TopLeft);
+            }
+            if fx >= w - b && top_c || fy < b && right_c {
+                return FrameHit::Resize(ResizeEdge::TopRight);
+            }
+            if fx < b && bot_c || fy >= h - b && left_c {
+                return FrameHit::Resize(ResizeEdge::BottomLeft);
+            }
+            if fx >= w - b && bot_c || fy >= h - b && right_c {
+                return FrameHit::Resize(ResizeEdge::BottomRight);
+            }
+            if fx < b {
+                return FrameHit::Resize(ResizeEdge::Left);
+            }
+            if fx >= w - b {
+                return FrameHit::Resize(ResizeEdge::Right);
+            }
+            if fy < b {
+                return FrameHit::Resize(ResizeEdge::Top);
+            }
+            if fy >= h - b {
+                return FrameHit::Resize(ResizeEdge::Bottom);
+            }
+        }
+
+        if c.decorated && fy < TITLE_H {
+            if (w - 32..=w - 8).contains(&fx) {
+                return FrameHit::BtnClose;
+            }
+            if c.is_internal_settings {
+                if (w - 60..=w - 36).contains(&fx) {
+                    return FrameHit::BtnMin;
+                }
+            } else {
+                if (w - 60..=w - 36).contains(&fx) {
+                    return FrameHit::BtnMax;
+                }
+                if (w - 88..=w - 64).contains(&fx) {
+                    return FrameHit::BtnMin;
+                }
+            }
+            return FrameHit::Titlebar;
+        }
+
+        FrameHit::ClientArea
+    }
+
+    fn cursor_for_hit(&self, hit: FrameHit) -> Cursor {
+        match hit {
+            FrameHit::BtnMin | FrameHit::BtnMax | FrameHit::BtnClose => self.cursors.pointer,
+            FrameHit::Resize(ResizeEdge::Left | ResizeEdge::Right) => self.cursors.ew,
+            FrameHit::Resize(ResizeEdge::Top | ResizeEdge::Bottom) => self.cursors.ns,
+            FrameHit::Resize(ResizeEdge::TopLeft | ResizeEdge::BottomRight) => self.cursors.nwse,
+            FrameHit::Resize(ResizeEdge::TopRight | ResizeEdge::BottomLeft) => self.cursors.nesw,
+            FrameHit::Titlebar | FrameHit::ClientArea => self.cursors.default,
+        }
+    }
+
+    fn set_geometry(&mut self, conn: &RustConnection, fonts: &mut FontCache, idx: usize, x: i32, y: i32, w: i32, h: i32) {
+        let w = w.max(MIN_WIN_W);
+        let h = h.max(MIN_WIN_H);
+        let c = &mut self.clients[idx];
+        c.x = x;
+        c.y = y;
+        c.w = w;
+        c.h = h;
+        let frame = c.frame;
+        let client = c.client;
+        let (bx, by, cw, ch) = c.client_rect();
+
+        let _ = conn.configure_window(
+            frame,
+            &ConfigureWindowAux::new().x(x).y(y).width(w as u32).height(h as u32),
+        );
+        let _ = conn.configure_window(
+            client,
+            &ConfigureWindowAux::new().x(bx).y(by).width(cw as u32).height(ch as u32),
+        );
+        self.send_configure_notify(conn, idx);
+        self.draw_frame(conn, fonts, idx);
+        let _ = conn.flush();
+    }
+
+    pub fn apply_snap(&mut self, conn: &RustConnection, fonts: &mut FontCache, idx: usize, zone: SnapZone) {
+        if zone == SnapZone::None {
+            return;
+        }
+        let work_h = (self.sh - self.top_bar_h - self.dock_reserve_h).max(200);
+        if self.clients[idx].saved_geom.is_none() {
+            let c = &self.clients[idx];
+            self.clients[idx].saved_geom = Some((c.x, c.y, c.w, c.h));
+        }
+
+        let (nx, ny, nw, nh) = match zone {
+            SnapZone::Left => {
+                self.clients[idx].maximized = false;
+                self.clients[idx].snapped = SnapZone::Left;
+                (0, self.top_bar_h, self.sw / 2, work_h)
+            }
+            SnapZone::Right => {
+                self.clients[idx].maximized = false;
+                self.clients[idx].snapped = SnapZone::Right;
+                (self.sw / 2, self.top_bar_h, self.sw - self.sw / 2, work_h)
+            }
+            SnapZone::Maximize => {
+                self.clients[idx].maximized = true;
+                self.clients[idx].snapped = SnapZone::Maximize;
+                (0, self.top_bar_h, self.sw, work_h)
+            }
+            SnapZone::None => return,
+        };
+        self.sync_net_wm_state(conn, idx);
+        self.set_geometry(conn, fonts, idx, nx, ny, nw, nh);
+    }
+
+    fn toggle_maximize(&mut self, conn: &RustConnection, fonts: &mut FontCache, idx: usize) {
+        if self.clients[idx].maximized {
+            self.unmaximize(conn, fonts, idx);
+        } else {
+            self.apply_snap(conn, fonts, idx, SnapZone::Maximize);
+        }
+    }
+
+    fn unmaximize(&mut self, conn: &RustConnection, fonts: &mut FontCache, idx: usize) {
+        let saved = self.clients[idx].saved_geom.take();
+        self.clients[idx].maximized = false;
+        self.clients[idx].snapped = SnapZone::None;
+        self.sync_net_wm_state(conn, idx);
+        if let Some((x, y, w, h)) = saved {
+            self.set_geometry(conn, fonts, idx, x, y, w, h);
+        }
+    }
+
+    fn minimize_client(&mut self, conn: &RustConnection, fonts: &mut FontCache, idx: usize) {
+        let c = &mut self.clients[idx];
+        c.minimized = true;
+        c.ignore_unmap += 1;
+        let frame = c.frame;
+        let client = c.client;
+        let _ = conn.unmap_window(frame);
+        let _ = conn.unmap_window(client);
+        self.set_client_wm_state(conn, client, 3); // IconicState
+        self.sync_net_wm_state(conn, idx);
+        if self.active == Some(client) {
+            self.focus_top_remaining(conn, fonts);
+        }
+        let _ = conn.flush();
+    }
+
+    fn set_fullscreen(&mut self, conn: &RustConnection, fonts: &mut FontCache, idx: usize, fs: bool) {
+        if self.clients[idx].fullscreen == fs {
+            return;
+        }
+        if fs {
+            if self.clients[idx].saved_geom.is_none() {
+                let c = &self.clients[idx];
+                self.clients[idx].saved_geom = Some((c.x, c.y, c.w, c.h));
+            }
+            self.clients[idx].fullscreen = true;
+            self.sync_net_wm_state(conn, idx);
+            let sw = self.sw;
+            let sh = self.sh;
+            self.set_geometry(conn, fonts, idx, 0, 0, sw, sh);
+            let frame = self.clients[idx].frame;
+            let _ = conn.configure_window(frame, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+        } else {
+            self.clients[idx].fullscreen = false;
+            self.sync_net_wm_state(conn, idx);
+            let work_h = (self.sh - self.top_bar_h - self.dock_reserve_h).max(200);
+            let (x, y, w, h) = self.clients[idx]
+                .saved_geom
+                .take()
+                .unwrap_or((80, self.top_bar_h + 40, (self.sw * 2) / 3, (work_h * 3) / 4));
+            self.set_geometry(conn, fonts, idx, x, y, w, h);
+            self.raise_shell_overlays(conn);
+        }
+        let _ = conn.flush();
+    }
+
+    fn close_client(&mut self, conn: &RustConnection, fonts: &mut FontCache, idx: usize) -> WmAction {
+        if self.clients[idx].is_internal_settings {
+            let win = self.clients[idx].client;
+            self.hide_internal_window(conn, fonts, win);
+            return WmAction::CloseInternalSettings;
+        }
+
+        let client = self.clients[idx].client;
+        let supports_delete = conn
+            .get_property(false, client, self.atoms.wm_protocols, AtomEnum::ATOM, 0, 16)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|r| r.value32().map(|mut v| v.any(|a| a == self.atoms.wm_delete_window)))
+            .unwrap_or(false);
+
+        if supports_delete {
+            let ev = ClientMessageEvent::new(
+                32,
+                client,
+                self.atoms.wm_protocols,
+                [self.atoms.wm_delete_window, x11rb::CURRENT_TIME, 0, 0, 0],
+            );
+            let _ = conn.send_event(false, client, EventMask::NO_EVENT, ev);
+        } else {
+            let _ = conn.kill_client(client);
+        }
+        let _ = conn.flush();
+        WmAction::None
+    }
+
+    fn unframe_client(&mut self, conn: &RustConnection, fonts: &mut FontCache, client: Window, destroyed: bool) {
+        let Some(pos) = self.clients.iter().position(|c| c.client == client) else {
+            return;
+        };
+        let c = self.clients.remove(pos);
+        if self.drag.as_ref().map(|d| d.client) == Some(client) {
+            self.drag = None;
+            self.hide_snap_preview(conn);
+            let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
+        }
+        if !destroyed {
+            let _ = conn.change_save_set(SetMode::DELETE, c.client);
+            let _ = conn.reparent_window(c.client, self.root, c.x as i16, c.y as i16);
+        }
+        let _ = conn.destroy_window(c.frame);
+        self.update_client_list(conn);
+        if self.active == Some(client) {
+            self.focus_top_remaining(conn, fonts);
+        }
+        let _ = conn.flush();
+    }
+
+    fn show_snap_preview(&mut self, conn: &RustConnection, zone: SnapZone) {
+        if zone == SnapZone::None {
+            self.hide_snap_preview(conn);
+            return;
+        }
+        let work_h = (self.sh - self.top_bar_h - self.dock_reserve_h).max(200);
+        let (x, y, w, h) = match zone {
+            SnapZone::Left => (6, self.top_bar_h + 6, self.sw / 2 - 12, work_h - 12),
+            SnapZone::Right => (self.sw / 2 + 6, self.top_bar_h + 6, self.sw - self.sw / 2 - 12, work_h - 12),
+            SnapZone::Maximize => (6, self.top_bar_h + 6, self.sw - 12, work_h - 12),
+            SnapZone::None => return,
+        };
+        let t = 3i32;
+        let coords = [
+            (x, y, w, t),                // Top
+            (x, y + h - t, w, t),        // Bottom
+            (x, y, t, h),                // Left
+            (x + w - t, y, t, h),        // Right
+        ];
+        for (i, &(bx, by, bw, bh)) in coords.iter().enumerate() {
+            let bar = self.snap_bars[i];
+            let _ = conn.configure_window(
+                bar,
+                &ConfigureWindowAux::new()
+                    .x(bx)
+                    .y(by)
+                    .width(bw.max(1) as u32)
+                    .height(bh.max(1) as u32)
+                    .stack_mode(StackMode::ABOVE),
+            );
+            if !self.snap_visible {
+                let _ = conn.map_window(bar);
+            }
+        }
+        self.snap_visible = true;
+        self.raise_shell_overlays(conn);
+        let _ = conn.flush();
+    }
+
+    fn hide_snap_preview(&mut self, conn: &RustConnection) {
+        if self.snap_visible {
+            for &bar in &self.snap_bars {
+                let _ = conn.unmap_window(bar);
+            }
+            self.snap_visible = false;
+            let _ = conn.flush();
+        }
+    }
+
+    fn start_drag(
+        &mut self,
+        conn: &RustConnection,
+        idx: usize,
+        kind: DragKind,
+        rx: i32,
+        ry: i32,
+        time: u32,
+    ) {
+        let c = &self.clients[idx];
+        let cursor = match kind {
+            DragKind::Move => self.cursors.move_cur,
+            DragKind::Resize(edge) => self.cursor_for_hit(FrameHit::Resize(edge)),
+        };
+        let _ = conn.grab_pointer(
+            false,
+            c.frame,
+            EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+            x11rb::NONE,
+            cursor,
+            time,
+        );
+        self.drag = Some(ActiveDrag {
+            client: c.client,
+            kind,
+            start_rx: rx,
+            start_ry: ry,
+            orig_x: c.x,
+            orig_y: c.y,
+            orig_w: c.w,
+            orig_h: c.h,
+            armed_snap: SnapZone::None,
+            unmaxed_on_drag: false,
+        });
+    }
+
+    fn execute_key_action(&mut self, conn: &RustConnection, fonts: &mut FontCache, action: KeyAction) -> WmAction {
+        match action {
+            KeyAction::SuperTap | KeyAction::ToggleLauncher => WmAction::ToggleLauncher,
+            KeyAction::LaunchTerminal => WmAction::LaunchTerminal,
+            KeyAction::CycleWindow => {
+                if let Some(pos) = self.clients.iter().position(|c| !c.hidden) {
+                    let target = self.clients[pos].client;
+                    if self.clients[pos].minimized {
+                        self.clients[pos].minimized = false;
+                        let frame = self.clients[pos].frame;
+                        let _ = conn.map_window(frame);
+                        let _ = conn.map_window(target);
+                    }
+                    self.focus_client(conn, fonts, target);
+                }
+                WmAction::None
+            }
+            KeyAction::CloseActive => {
+                if let Some(active) = self.active {
+                    if let Some(idx) = self.clients.iter().position(|c| c.client == active) {
+                        return self.close_client(conn, fonts, idx);
+                    }
+                }
+                WmAction::None
+            }
+            KeyAction::SnapLeft => {
+                if let Some(active) = self.active {
+                    if let Some(idx) = self.clients.iter().position(|c| c.client == active) {
+                        self.apply_snap(conn, fonts, idx, SnapZone::Left);
+                    }
+                }
+                WmAction::None
+            }
+            KeyAction::SnapRight => {
+                if let Some(active) = self.active {
+                    if let Some(idx) = self.clients.iter().position(|c| c.client == active) {
+                        self.apply_snap(conn, fonts, idx, SnapZone::Right);
+                    }
+                }
+                WmAction::None
+            }
+            KeyAction::ToggleMax => {
+                if let Some(active) = self.active {
+                    if let Some(idx) = self.clients.iter().position(|c| c.client == active) {
+                        self.toggle_maximize(conn, fonts, idx);
+                    }
+                }
+                WmAction::None
+            }
+            KeyAction::Unmaximize => {
+                if let Some(active) = self.active {
+                    if let Some(idx) = self.clients.iter().position(|c| c.client == active) {
+                        if self.clients[idx].maximized || self.clients[idx].snapped != SnapZone::None {
+                            self.unmaximize(conn, fonts, idx);
+                        } else {
+                            self.minimize_client(conn, fonts, idx);
+                        }
+                    }
+                }
+                WmAction::None
+            }
+        }
+    }
+
+    /// Process an X11 event for managed windows / WM grabs.
+    /// Returns `(consumed_by_wm, action_for_shell)`.
+    pub fn handle_event(&mut self, conn: &RustConnection, fonts: &mut FontCache, ev: &Event) -> (bool, WmAction) {
+        match ev {
+            Event::MapRequest(e) => {
+                self.frame_window(conn, fonts, e.window, false);
+                (true, WmAction::None)
+            }
+            Event::ConfigureRequest(e) => {
+                if let Some(idx) = self.clients.iter().position(|c| c.client == e.window) {
+                    let c = &mut self.clients[idx];
+                    let mask = u16::from(e.value_mask);
+                    if !c.maximized && !c.fullscreen && c.snapped == SnapZone::None {
+                        let b = c.border();
+                        let tp = c.top_pad();
+                        let mut nx = c.x;
+                        let mut ny = c.y;
+                        let mut nw = c.w;
+                        let mut nh = c.h;
+                        if mask & u16::from(ConfigWindow::X) != 0 {
+                            nx = e.x as i32;
+                        }
+                        if mask & u16::from(ConfigWindow::Y) != 0 {
+                            ny = (e.y as i32).max(self.top_bar_h);
+                        }
+                        if mask & u16::from(ConfigWindow::WIDTH) != 0 {
+                            nw = (e.width as i32 + b * 2).max(MIN_WIN_W);
+                        }
+                        if mask & u16::from(ConfigWindow::HEIGHT) != 0 {
+                            nh = (e.height as i32 + tp + b).max(MIN_WIN_H);
+                        }
+                        self.set_geometry(conn, fonts, idx, nx, ny, nw, nh);
+                    } else {
+                        self.send_configure_notify(conn, idx);
+                    }
+                } else {
+                    let mut aux = ConfigureWindowAux::new();
+                    let mask = u16::from(e.value_mask);
+                    if mask & u16::from(ConfigWindow::X) != 0 {
+                        aux = aux.x(e.x as i32);
+                    }
+                    if mask & u16::from(ConfigWindow::Y) != 0 {
+                        aux = aux.y(e.y as i32);
+                    }
+                    if mask & u16::from(ConfigWindow::WIDTH) != 0 {
+                        aux = aux.width(e.width as u32);
+                    }
+                    if mask & u16::from(ConfigWindow::HEIGHT) != 0 {
+                        aux = aux.height(e.height as u32);
+                    }
+                    if mask & u16::from(ConfigWindow::BORDER_WIDTH) != 0 {
+                        aux = aux.border_width(e.border_width as u32);
+                    }
+                    let _ = conn.configure_window(e.window, &aux);
+                }
+                let _ = conn.flush();
+                (true, WmAction::None)
+            }
+            Event::UnmapNotify(e) => {
+                if let Some(pos) = self.clients.iter().position(|c| c.client == e.window) {
+                    if self.clients[pos].ignore_unmap > 0 {
+                        self.clients[pos].ignore_unmap -= 1;
+                    } else if !self.clients[pos].is_internal_settings {
+                        self.unframe_client(conn, fonts, e.window, false);
+                    }
+                    return (true, WmAction::None);
+                }
+                (false, WmAction::None)
+            }
+            Event::DestroyNotify(e) => {
+                if self.clients.iter().any(|c| c.client == e.window) {
+                    self.unframe_client(conn, fonts, e.window, true);
+                    return (true, WmAction::None);
+                }
+                (false, WmAction::None)
+            }
+            Event::Expose(e) => {
+                if let Some(idx) = self.clients.iter().position(|c| c.frame == e.window) {
+                    if e.count == 0 {
+                        self.draw_frame(conn, fonts, idx);
+                    }
+                    return (true, WmAction::None);
+                }
+                (false, WmAction::None)
+            }
+            Event::PropertyNotify(e) => {
+                if let Some(idx) = self.clients.iter().position(|c| c.client == e.window) {
+                    if e.atom == self.atoms.net_wm_name || e.atom == AtomEnum::WM_NAME.into() {
+                        self.clients[idx].title = self.read_window_title(conn, e.window);
+                        self.draw_frame(conn, fonts, idx);
+                        let _ = conn.flush();
+                    }
+                    return (true, WmAction::None);
+                }
+                (false, WmAction::None)
+            }
+            Event::ClientMessage(e) => {
+                if let Some(idx) = self.clients.iter().position(|c| c.client == e.window) {
+                    if e.type_ == self.atoms.net_active_window {
+                        self.clients[idx].minimized = false;
+                        let frame = self.clients[idx].frame;
+                        let client = self.clients[idx].client;
+                        let _ = conn.map_window(frame);
+                        let _ = conn.map_window(client);
+                        self.focus_client(conn, fonts, client);
+                        return (true, WmAction::None);
+                    } else if e.type_ == self.atoms.net_close_window {
+                        let act = self.close_client(conn, fonts, idx);
+                        return (true, act);
+                    } else if e.type_ == self.atoms.net_wm_state {
+                        let d = e.data.as_data32();
+                        let action = d[0]; // 0=remove, 1=add, 2=toggle
+                        let a1 = d[1];
+                        let a2 = d[2];
+                        let is_max = a1 == self.atoms.net_wm_state_max_h
+                            || a1 == self.atoms.net_wm_state_max_v
+                            || a2 == self.atoms.net_wm_state_max_h
+                            || a2 == self.atoms.net_wm_state_max_v;
+                        let is_fs = a1 == self.atoms.net_wm_state_fullscreen || a2 == self.atoms.net_wm_state_fullscreen;
+                        if is_fs {
+                            let target = match action {
+                                0 => false,
+                                1 => true,
+                                _ => !self.clients[idx].fullscreen,
+                            };
+                            self.set_fullscreen(conn, fonts, idx, target);
+                        } else if is_max {
+                            match action {
+                                0 => self.unmaximize(conn, fonts, idx),
+                                1 => self.apply_snap(conn, fonts, idx, SnapZone::Maximize),
+                                _ => self.toggle_maximize(conn, fonts, idx),
+                            }
+                        }
+                        return (true, WmAction::None);
+                    } else if e.type_ == self.atoms.net_moveresize_window {
+                        let d = e.data.as_data32();
+                        let flags = d[0];
+                        let nx = if flags & (1 << 8) != 0 { d[1] as i32 } else { self.clients[idx].x };
+                        let ny = if flags & (1 << 9) != 0 { (d[2] as i32).max(self.top_bar_h) } else { self.clients[idx].y };
+                        let nw = if flags & (1 << 10) != 0 { d[3] as i32 + self.clients[idx].border() * 2 } else { self.clients[idx].w };
+                        let nh = if flags & (1 << 11) != 0 { d[4] as i32 + self.clients[idx].top_pad() + self.clients[idx].border() } else { self.clients[idx].h };
+                        self.set_geometry(conn, fonts, idx, nx, ny, nw, nh);
+                        return (true, WmAction::None);
+                    }
+                    return (true, WmAction::None);
+                }
+                (false, WmAction::None)
+            }
+            Event::KeyPress(e) => {
+                // Handle Super_L + Arrow key combos while Super is held
+                if self.super_held {
+                    let act = if Some(e.detail) == self.kc_left {
+                        self.super_used_combo = true;
+                        Some(KeyAction::SnapLeft)
+                    } else if Some(e.detail) == self.kc_right {
+                        self.super_used_combo = true;
+                        Some(KeyAction::SnapRight)
+                    } else if Some(e.detail) == self.kc_up {
+                        self.super_used_combo = true;
+                        Some(KeyAction::ToggleMax)
+                    } else if Some(e.detail) == self.kc_down {
+                        self.super_used_combo = true;
+                        Some(KeyAction::Unmaximize)
+                    } else {
+                        None
+                    };
+                    if let Some(a) = act {
+                        let res = self.execute_key_action(conn, fonts, a);
+                        return (true, res);
+                    }
+                }
+
+                if Some(e.detail) == self.super_kc {
+                    self.super_held = true;
+                    self.super_used_combo = false;
+                    return (true, WmAction::None);
+                }
+
+                let clean_state = u16::from(e.state)
+                    & !(u16::from(KeyButMask::LOCK) | u16::from(KeyButMask::MOD2));
+                if let Some(&(_, _, action)) = self
+                    .keybinds
+                    .iter()
+                    .find(|&&(kc, m, _)| kc == e.detail && m == clean_state)
+                {
+                    let res = self.execute_key_action(conn, fonts, action);
+                    return (true, res);
+                }
+                (false, WmAction::None)
+            }
+            Event::KeyRelease(e) => {
+                if Some(e.detail) == self.super_kc && self.super_held {
+                    self.super_held = false;
+                    if !self.super_used_combo {
+                        return (true, WmAction::ToggleLauncher);
+                    }
+                    self.super_used_combo = false;
+                    return (true, WmAction::None);
+                }
+                (false, WmAction::None)
+            }
+            Event::ButtonPress(e) => {
+                // Click on one of our managed frames
+                if let Some(idx) = self.clients.iter().position(|c| c.frame == e.event) {
+                    let client = self.clients[idx].client;
+                    self.focus_client(conn, fonts, client);
+                    let idx = self.clients.iter().position(|c| c.client == client).unwrap();
+                    let hit = self.frame_hit(&self.clients[idx], e.event_x as i32, e.event_y as i32);
+
+                    if e.detail == 1 {
+                        match hit {
+                            FrameHit::BtnClose => {
+                                let act = self.close_client(conn, fonts, idx);
+                                return (true, act);
+                            }
+                            FrameHit::BtnMax => {
+                                self.toggle_maximize(conn, fonts, idx);
+                                return (true, WmAction::None);
+                            }
+                            FrameHit::BtnMin => {
+                                self.minimize_client(conn, fonts, idx);
+                                return (true, WmAction::None);
+                            }
+                            FrameHit::Titlebar => {
+                                let is_internal = self.clients[idx].is_internal_settings;
+                                let is_double = !is_internal
+                                    && self
+                                        .last_title_click
+                                        .map(|(w, t)| w == client && t.elapsed() < Duration::from_millis(350))
+                                        .unwrap_or(false);
+                                if is_double {
+                                    self.last_title_click = None;
+                                    self.toggle_maximize(conn, fonts, idx);
+                                } else {
+                                    self.last_title_click = Some((client, Instant::now()));
+                                    self.start_drag(
+                                        conn,
+                                        idx,
+                                        DragKind::Move,
+                                        e.root_x as i32,
+                                        e.root_y as i32,
+                                        e.time,
+                                    );
+                                }
+                                return (true, WmAction::None);
+                            }
+                            FrameHit::Resize(edge) => {
+                                self.start_drag(
+                                    conn,
+                                    idx,
+                                    DragKind::Resize(edge),
+                                    e.root_x as i32,
+                                    e.root_y as i32,
+                                    e.time,
+                                );
+                                return (true, WmAction::None);
+                            }
+                            FrameHit::ClientArea => {}
+                        }
+                    }
+                    return (true, WmAction::None);
+                }
+
+                // Click on a managed client window (either passive focus grab or Alt+Drag)
+                if let Some(idx) = self.clients.iter().position(|c| c.client == e.event) {
+                    let client = self.clients[idx].client;
+                    let is_internal = self.clients[idx].is_internal_settings;
+                    if is_internal && e.detail == 1 && self.last_btn1_time == Some((client, e.time)) {
+                        return (true, WmAction::None);
+                    }
+                    let mod1 = u16::from(e.state) & u16::from(KeyButMask::MOD1) != 0;
+                    let was_focused = self.active == Some(client);
+                    self.focus_client(conn, fonts, client);
+                    let idx = self.clients.iter().position(|c| c.client == client).unwrap();
+
+                    if mod1 && e.detail == 1 {
+                        let _ = conn.allow_events(Allow::ASYNC_POINTER, e.time);
+                        self.start_drag(conn, idx, DragKind::Move, e.root_x as i32, e.root_y as i32, e.time);
+                        return (true, WmAction::None);
+                    }
+                    if mod1 && e.detail == 3 && !is_internal {
+                        let _ = conn.allow_events(Allow::ASYNC_POINTER, e.time);
+                        self.start_drag(
+                            conn,
+                            idx,
+                            DragKind::Resize(ResizeEdge::BottomRight),
+                            e.root_x as i32,
+                            e.root_y as i32,
+                            e.time,
+                        );
+                        return (true, WmAction::None);
+                    }
+
+                    // Normal click-to-focus replay so app receives the click
+                    if e.detail == 1 && !was_focused {
+                        let _ = conn.allow_events(Allow::REPLAY_POINTER, e.time);
+                        let _ = conn.flush();
+                        if is_internal {
+                            self.last_btn1_time = Some((client, e.time));
+                        }
+                    }
+                    return (!is_internal, WmAction::None);
+                }
+
+                (false, WmAction::None)
+            }
+            Event::MotionNotify(e) => {
+                if let Some(mut d) = self.drag.take() {
+                    let rx = e.root_x as i32;
+                    let ry = e.root_y as i32;
+                    let dx = rx - d.start_rx;
+                    let dy = ry - d.start_ry;
+
+                    if let Some(idx) = self.clients.iter().position(|c| c.client == d.client) {
+                        match d.kind {
+                            DragKind::Move => {
+                                // Smoothly unmaximize when dragging a maximized/snapped window
+                                if !d.unmaxed_on_drag
+                                    && (dx.abs() > 6 || dy.abs() > 6)
+                                    && (self.clients[idx].maximized || self.clients[idx].snapped != SnapZone::None)
+                                {
+                                    let (_, _, sw_saved, sh_saved) = self.clients[idx]
+                                        .saved_geom
+                                        .unwrap_or((d.orig_x, d.orig_y, (self.sw * 2) / 3, (self.sh * 2) / 3));
+                                    let ratio = ((rx - d.orig_x) as f32 / d.orig_w.max(1) as f32).clamp(0.1, 0.9);
+                                    let nx = (rx as f32 - sw_saved as f32 * ratio) as i32;
+                                    let ny = (ry - 16).max(self.top_bar_h);
+                                    self.clients[idx].maximized = false;
+                                    self.clients[idx].snapped = SnapZone::None;
+                                    self.clients[idx].saved_geom = None;
+                                    self.sync_net_wm_state(conn, idx);
+                                    self.set_geometry(conn, fonts, idx, nx, ny, sw_saved, sh_saved);
+                                    d.orig_x = nx;
+                                    d.orig_y = ny;
+                                    d.orig_w = sw_saved;
+                                    d.orig_h = sh_saved;
+                                    d.start_rx = rx;
+                                    d.start_ry = ry;
+                                    d.unmaxed_on_drag = true;
+                                } else {
+                                    let nx = d.orig_x + dx;
+                                    let ny = (d.orig_y + dy).max(self.top_bar_h);
+                                    self.clients[idx].x = nx;
+                                    self.clients[idx].y = ny;
+                                    let frame = self.clients[idx].frame;
+                                    let _ = conn.configure_window(
+                                        frame,
+                                        &ConfigureWindowAux::new().x(nx).y(ny),
+                                    );
+                                    self.send_configure_notify(conn, idx);
+                                    let _ = conn.flush();
+                                }
+
+                                let is_internal = self.clients[idx].is_internal_settings;
+                                let new_snap = if !is_internal && (dx.abs() > 6 || dy.abs() > 6) {
+                                    if ry <= self.top_bar_h + 6 {
+                                        SnapZone::Maximize
+                                    } else if rx <= 10 {
+                                        SnapZone::Left
+                                    } else if rx >= self.sw - 11 {
+                                        SnapZone::Right
+                                    } else {
+                                        SnapZone::None
+                                    }
+                                } else {
+                                    SnapZone::None
+                                };
+                                if new_snap != d.armed_snap {
+                                    d.armed_snap = new_snap;
+                                    self.show_snap_preview(conn, new_snap);
+                                }
+                            }
+                            DragKind::Resize(edge) => {
+                                let mut nx = d.orig_x;
+                                let mut ny = d.orig_y;
+                                let mut nw = d.orig_w;
+                                let mut nh = d.orig_h;
+
+                                match edge {
+                                    ResizeEdge::Right | ResizeEdge::TopRight | ResizeEdge::BottomRight => {
+                                        nw = (d.orig_w + dx).max(MIN_WIN_W);
+                                    }
+                                    ResizeEdge::Left | ResizeEdge::TopLeft | ResizeEdge::BottomLeft => {
+                                        let new_w = (d.orig_w - dx).max(MIN_WIN_W);
+                                        nx = d.orig_x + (d.orig_w - new_w);
+                                        nw = new_w;
+                                    }
+                                    _ => {}
+                                }
+                                match edge {
+                                    ResizeEdge::Bottom | ResizeEdge::BottomLeft | ResizeEdge::BottomRight => {
+                                        nh = (d.orig_h + dy).max(MIN_WIN_H);
+                                    }
+                                    ResizeEdge::Top | ResizeEdge::TopLeft | ResizeEdge::TopRight => {
+                                        let max_y = d.orig_y + d.orig_h - MIN_WIN_H;
+                                        ny = (d.orig_y + dy).clamp(self.top_bar_h, max_y);
+                                        nh = d.orig_y + d.orig_h - ny;
+                                    }
+                                    _ => {}
+                                }
+
+                                self.clients[idx].maximized = false;
+                                self.clients[idx].snapped = SnapZone::None;
+                                self.set_geometry(conn, fonts, idx, nx, ny, nw, nh);
+                            }
+                        }
+                        self.drag = Some(d);
+                    }
+                    return (true, WmAction::None);
+                }
+
+                // Hover cursor & titlebar button feedback when over a managed frame
+                if let Some(idx) = self.clients.iter().position(|c| c.frame == e.event) {
+                    let hit = self.frame_hit(&self.clients[idx], e.event_x as i32, e.event_y as i32);
+                    let cur = self.cursor_for_hit(hit);
+                    let new_btn = match hit {
+                        FrameHit::BtnMin => 1,
+                        FrameHit::BtnMax => 2,
+                        FrameHit::BtnClose => 3,
+                        _ => 0,
+                    };
+                    let frame = self.clients[idx].frame;
+                    let _ = conn.change_window_attributes(
+                        frame,
+                        &ChangeWindowAttributesAux::new().cursor(cur),
+                    );
+                    if self.clients[idx].hover_btn != new_btn {
+                        self.clients[idx].hover_btn = new_btn;
+                        self.draw_frame(conn, fonts, idx);
+                    }
+                    let _ = conn.flush();
+                    return (true, WmAction::None);
+                }
+
+                (false, WmAction::None)
+            }
+            Event::LeaveNotify(e) => {
+                if let Some(idx) = self.clients.iter().position(|c| c.frame == e.event) {
+                    let frame = self.clients[idx].frame;
+                    let _ = conn.change_window_attributes(
+                        frame,
+                        &ChangeWindowAttributesAux::new().cursor(self.cursors.default),
+                    );
+                    if self.clients[idx].hover_btn != 0 {
+                        self.clients[idx].hover_btn = 0;
+                        self.draw_frame(conn, fonts, idx);
+                    }
+                    let _ = conn.flush();
+                    return (true, WmAction::None);
+                }
+                (false, WmAction::None)
+            }
+            Event::ButtonRelease(_) => {
+                if let Some(d) = self.drag.take() {
+                    let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
+                    self.hide_snap_preview(conn);
+                    if let Some(idx) = self.clients.iter().position(|c| c.client == d.client) {
+                        if d.kind == DragKind::Move && d.armed_snap != SnapZone::None {
+                            self.apply_snap(conn, fonts, idx, d.armed_snap);
+                        } else {
+                            self.send_configure_notify(conn, idx);
+                        }
+                    }
+                    let _ = conn.flush();
+                    return (true, WmAction::None);
+                }
+                (false, WmAction::None)
+            }
+            _ => (false, WmAction::None),
+        }
+    }
+}
