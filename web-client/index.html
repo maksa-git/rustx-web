@@ -8,9 +8,12 @@
 </head>
 <body>
     <div id="app">
-        <!-- Floating Right-Aligned Collapsible Control Bar -->
+        <!-- Floating Right-Aligned Frosted Glass Control Bar -->
         <header id="control-bar" class="collapsed">
-            <button id="btn-toggle-menu" class="btn-menu-icon" title="Toggle Control Menu / Fullscreen">⛶</button>
+            <button id="btn-toggle-menu" class="btn-menu-icon" title="Toggle Control Menu / Fullscreen">
+                <svg class="icon-expand" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                <svg class="icon-compress" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+            </button>
             <div id="bar-content" class="bar-content">
                 <div class="bar-left">
                     <span id="status-dot" class="dot live"></span>
@@ -18,9 +21,18 @@
                     <span id="res-badge" class="badge">1920x1080</span>
                 </div>
                 <div class="bar-right">
-                    <button id="btn-paste" title="Paste text/commands to remote desktop">📋 Paste</button>
-                    <button id="btn-mode" title="Toggle Desktop / Pointer Lock Mouse Mode">🖱️ Desktop</button>
-                    <button id="btn-fullscreen" title="Toggle Fullscreen & Keyboard Capture">⛶ Fullscreen</button>
+                    <button id="btn-paste" class="btn-pill" title="Paste text/commands to remote desktop">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M9 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-3"/></svg>
+                        <span class="btn-label">Paste</span>
+                    </button>
+                    <button id="btn-mode" class="btn-pill" title="Toggle Desktop / Pointer Lock Mouse Mode">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/></svg>
+                        <span class="btn-label">Desktop</span>
+                    </button>
+                    <button id="btn-fullscreen" class="btn-pill" title="Toggle Fullscreen & Keyboard Capture">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                        <span class="btn-label">Fullscreen</span>
+                    </button>
                 </div>
             </div>
         </header>
@@ -34,11 +46,11 @@
         <!-- Paste Modal -->
         <div id="paste-modal" class="modal hidden">
             <div class="modal-box">
-                <h3>Paste Text into Desktop</h3>
-                <textarea id="paste-input" placeholder="Paste your text, URL, commands, or 2FA codes here..."></textarea>
+                <h3>Send Clipboard Text</h3>
+                <textarea id="paste-input" placeholder="Paste text, URLs, shell commands, or tokens here..."></textarea>
                 <div class="modal-actions">
-                    <button id="btn-paste-send" class="btn-primary">Send to Desktop</button>
                     <button id="btn-paste-cancel">Cancel</button>
+                    <button id="btn-paste-send" class="btn-primary">Send to Desktop</button>
                 </div>
             </div>
         </div>
@@ -46,7 +58,7 @@
         <!-- Connection Overlay -->
         <div id="overlay" class="overlay hidden">
             <div class="spinner"></div>
-            <p id="overlay-msg">Connecting to Desktop...</p>
+            <p id="overlay-msg">Connecting to rustx-shell...</p>
         </div>
     </div>
 

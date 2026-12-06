@@ -10,22 +10,26 @@ use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
 
-pub const TITLE_H: i32 = 34;
+pub const TITLE_H: i32 = 38;
 pub const BORDER: i32 = 4;
 pub const CSD_BORDER: i32 = 3;
 pub const CORNER_GRAB: i32 = 14;
 pub const MIN_WIN_W: i32 = 220;
 pub const MIN_WIN_H: i32 = 120;
 
-const FRAME_BG_ACTIVE: u32 = 0x242424;
-const FRAME_BG_INACTIVE: u32 = 0x1B1B1B;
-const FRAME_BORDER_ACTIVE: u32 = 0x4A4A4A;
-const FRAME_BORDER_INACTIVE: u32 = 0x2E2E2E;
-const TITLE_HAIRLINE: u32 = 0x353535;
-const BTN_CLOSE_HOVER: u32 = 0xC01C28;
-const BTN_HOVER_BG: u32 = 0x3D3D3D;
-const BTN_IDLE_BG: u32 = 0x313131;
-const SNAP_PREVIEW_COLOR: u32 = 0x3584E4;
+const FRAME_BG_ACTIVE: u32 = 0x171B24;
+const FRAME_TITLE_TOP_ACTIVE: u32 = 0x202634;
+const FRAME_TITLE_BOT_ACTIVE: u32 = 0x161A24;
+const FRAME_BG_INACTIVE: u32 = 0x11141C;
+const FRAME_TITLE_TOP_INACTIVE: u32 = 0x151922;
+const FRAME_TITLE_BOT_INACTIVE: u32 = 0x11141C;
+const FRAME_BORDER_ACTIVE: u32 = 0x3A455C;
+const FRAME_BORDER_INACTIVE: u32 = 0x232938;
+const TITLE_HAIRLINE: u32 = 0x283042;
+const BTN_CLOSE_HOVER: u32 = 0xE11D48;
+const BTN_HOVER_BG: u32 = 0x353F54;
+const BTN_IDLE_BG: u32 = 0x252C3D;
+const SNAP_PREVIEW_COLOR: u32 = 0x3B82F6;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SnapZone {
@@ -1125,12 +1129,12 @@ impl WindowManager {
     }
 
     pub fn draw_frame(&mut self, conn: &RustConnection, fonts: &mut FontCache, idx: usize) {
-        let (frame, client, cw, ch, decorated, border_i32, hover_btn, is_internal_settings, title_disp) = {
+        let (frame, client, cw, ch, decorated, maximized, border_i32, hover_btn, is_internal_settings, title_disp) = {
             let c = &self.clients[idx];
             if c.fullscreen || c.w <= 0 || c.h <= 0 {
                 return;
             }
-            let max_title_chars = ((c.w - 118).max(40) / 8) as usize;
+            let max_title_chars = ((c.w - 136).max(40) / 8) as usize;
             let title_disp: String = if c.title.chars().count() > max_title_chars {
                 let mut s: String = c.title.chars().take(max_title_chars.saturating_sub(1)).collect();
                 s.push('…');
@@ -1144,6 +1148,7 @@ impl WindowManager {
                 c.w,
                 c.h,
                 c.decorated,
+                c.maximized,
                 c.border(),
                 c.hover_btn,
                 c.is_internal_settings,
@@ -1160,6 +1165,16 @@ impl WindowManager {
             FRAME_BG_ACTIVE
         } else {
             FRAME_BG_INACTIVE
+        };
+        let title_top = if is_active {
+            FRAME_TITLE_TOP_ACTIVE
+        } else {
+            FRAME_TITLE_TOP_INACTIVE
+        };
+        let title_bot = if is_active {
+            FRAME_TITLE_BOT_ACTIVE
+        } else {
+            FRAME_TITLE_BOT_INACTIVE
         };
 
         // Draw crisp side & bottom borders directly using GC (zero large buffer allocation)
@@ -1188,26 +1203,31 @@ impl WindowManager {
             return;
         }
 
-        // Reuse persistent titlebar buffer instead of allocating on every frame/resize tick
+        // Reuse persistent titlebar buffer with gradient, specular rim & centered title
         let gc = self.gc;
         let depth = self.depth;
+        let tw = fonts.measure_text(&title_disp, 13.0);
         let tb = &mut self.tb_canvas;
         tb.resize(cw as u32, TITLE_H as u32);
-        tb.clear(bg_col);
+        tb.fill_vgradient_rect(0, 0, cw, TITLE_H, title_top, title_bot, 255);
         tb.fill_rect(0, 0, cw, 1, border_col, 255);
+        tb.fill_rect(1, 1, (cw - 2).max(0), 1, 0xFFFFFF, if is_active { 24 } else { 10 });
         tb.fill_rect(0, 0, 1, TITLE_H, border_col, 255);
         tb.fill_rect(cw - 1, 0, 1, TITLE_H, border_col, 255);
         tb.fill_rect(0, TITLE_H - 1, cw, 1, TITLE_HAIRLINE, 255);
 
-        // Title text (left-aligned cleanly inside remaining width)
-        let title_col = if is_active { 0xFFFFFF } else { 0x8C8C8C };
-        tb.draw_text(fonts, &title_disp, 14, 22, 13.0, title_col);
-
-        // Right-aligned GNOME circular buttons: Minimize (1), Maximize (2), Close (3)
         let cy = TITLE_H / 2;
-        let close_cx = cw - 20;
-        let max_cx = cw - 48;
-        let min_cx = if is_internal_settings { cw - 48 } else { cw - 76 };
+        tb.fill_circle(16, cy, 3.0, if is_active { 0x3B82F6 } else { 0x475569 }, 255);
+
+        let max_right = (cw - 110 - tw).max(30);
+        let tx = ((cw - tw) / 2).clamp(30, max_right);
+        let title_col = if is_active { 0xF1F5F9 } else { 0x7B859B };
+        tb.draw_text(fonts, &title_disp, tx, 24, 13.0, title_col);
+
+        // Modern right-aligned circular buttons: Minimize (1), Maximize/Restore (2), Close (3)
+        let close_cx = cw - 22;
+        let max_cx = cw - 52;
+        let min_cx = if is_internal_settings { cw - 52 } else { cw - 82 };
 
         // Minimize button
         let min_bg = if hover_btn == 1 {
@@ -1215,30 +1235,39 @@ impl WindowManager {
         } else if is_active {
             BTN_IDLE_BG
         } else {
-            bg_col
+            title_bot
         };
-        if min_bg != bg_col {
-            tb.fill_circle(min_cx, cy, 10.5, min_bg, 255);
+        if min_bg != title_bot {
+            tb.fill_circle(min_cx, cy, 11.0, min_bg, 255);
         }
-        let icon_col = if is_active || hover_btn != 0 { 0xE6E6E6 } else { 0x7A7A7A };
+        let icon_col = if is_active || hover_btn != 0 { 0xE2E8F0 } else { 0x64748B };
         tb.fill_rect(min_cx - 4, cy + 2, 8, 2, icon_col, 255);
 
-        // Maximize button (only for resizable windows)
+        // Maximize / Restore button (only for resizable windows)
         if !is_internal_settings {
             let max_bg = if hover_btn == 2 {
                 BTN_HOVER_BG
             } else if is_active {
                 BTN_IDLE_BG
             } else {
-                bg_col
+                title_bot
             };
-            if max_bg != bg_col {
-                tb.fill_circle(max_cx, cy, 10.5, max_bg, 255);
+            if max_bg != title_bot {
+                tb.fill_circle(max_cx, cy, 11.0, max_bg, 255);
             }
-            tb.fill_rect(max_cx - 4, cy - 4, 8, 1, icon_col, 255);
-            tb.fill_rect(max_cx - 4, cy + 3, 8, 1, icon_col, 255);
-            tb.fill_rect(max_cx - 4, cy - 4, 1, 8, icon_col, 255);
-            tb.fill_rect(max_cx + 3, cy - 4, 1, 8, icon_col, 255);
+            if maximized {
+                tb.fill_rect(max_cx - 2, cy - 5, 7, 1, icon_col, 255);
+                tb.fill_rect(max_cx + 4, cy - 5, 1, 7, icon_col, 255);
+                tb.fill_rect(max_cx - 4, cy - 3, 7, 1, icon_col, 255);
+                tb.fill_rect(max_cx - 4, cy + 3, 7, 1, icon_col, 255);
+                tb.fill_rect(max_cx - 4, cy - 3, 1, 7, icon_col, 255);
+                tb.fill_rect(max_cx + 2, cy - 3, 1, 7, icon_col, 255);
+            } else {
+                tb.fill_rect(max_cx - 4, cy - 4, 9, 1, icon_col, 255);
+                tb.fill_rect(max_cx - 4, cy + 4, 9, 1, icon_col, 255);
+                tb.fill_rect(max_cx - 4, cy - 4, 1, 9, icon_col, 255);
+                tb.fill_rect(max_cx + 4, cy - 4, 1, 9, icon_col, 255);
+            }
         }
 
         // Close button
@@ -1247,12 +1276,12 @@ impl WindowManager {
         } else if is_active {
             BTN_IDLE_BG
         } else {
-            bg_col
+            title_bot
         };
-        if close_bg != bg_col {
-            tb.fill_circle(close_cx, cy, 10.5, close_bg, 255);
+        if close_bg != title_bot {
+            tb.fill_circle(close_cx, cy, 11.0, close_bg, 255);
         }
-        let close_fg = if hover_btn == 3 || is_active { 0xFFFFFF } else { 0x7A7A7A };
+        let close_fg = if hover_btn == 3 || is_active { 0xF8FAFC } else { 0x64748B };
         for d in -4i32..=4 {
             tb.blend_pixel(close_cx + d, cy + d, ((close_fg >> 16) & 0xFF) as u8, ((close_fg >> 8) & 0xFF) as u8, (close_fg & 0xFF) as u8, 255);
             tb.blend_pixel(close_cx + d + 1, cy + d, ((close_fg >> 16) & 0xFF) as u8, ((close_fg >> 8) & 0xFF) as u8, (close_fg & 0xFF) as u8, 180);
@@ -1304,18 +1333,18 @@ impl WindowManager {
         }
 
         if c.decorated && fy < TITLE_H {
-            if (w - 32..=w - 8).contains(&fx) {
+            if (w - 35..=w - 9).contains(&fx) {
                 return FrameHit::BtnClose;
             }
             if c.is_internal_settings {
-                if (w - 60..=w - 36).contains(&fx) {
+                if (w - 65..=w - 39).contains(&fx) {
                     return FrameHit::BtnMin;
                 }
             } else {
-                if (w - 60..=w - 36).contains(&fx) {
+                if (w - 65..=w - 39).contains(&fx) {
                     return FrameHit::BtnMax;
                 }
-                if (w - 88..=w - 64).contains(&fx) {
+                if (w - 95..=w - 69).contains(&fx) {
                     return FrameHit::BtnMin;
                 }
             }
