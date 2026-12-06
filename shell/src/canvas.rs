@@ -520,6 +520,115 @@ pub fn wallpaper_rgb(preset: usize, tx: f32, ty: f32, px: u32, py: u32) -> (u8, 
 }
 
 #[inline]
+pub fn scale_i32(v: i32, scale: f32) -> i32 {
+    ((v as f32) * scale).round() as i32
+}
+
+#[inline]
+pub fn scale_u32(v: u32, scale: f32) -> u32 {
+    ((v as f32) * scale).round().max(1.0) as u32
+}
+
+pub struct ScaledCanvas<'a> {
+    pub inner: &'a mut Canvas,
+    pub scale: f32,
+}
+
+impl<'a> ScaledCanvas<'a> {
+    pub fn new(inner: &'a mut Canvas, scale: f32) -> Self {
+        Self { inner, scale }
+    }
+
+    #[inline]
+    pub fn s(&self, v: i32) -> i32 {
+        scale_i32(v, self.scale)
+    }
+
+    #[inline]
+    fn span(&self, pos: i32, len: i32) -> (i32, i32) {
+        let p0 = self.s(pos);
+        if len <= 0 {
+            return (p0, 0);
+        }
+        let p1 = self.s(pos + len);
+        (p0, (p1 - p0).max(1))
+    }
+
+    pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32, alpha: u8) {
+        let (sx, sw) = self.span(x, w);
+        let (sy, sh) = self.span(y, h);
+        self.inner.fill_rect(sx, sy, sw, sh, color, alpha);
+    }
+
+    pub fn fill_rounded_rect(&mut self, x: i32, y: i32, w: i32, h: i32, radius: i32, color: u32, alpha: u8) {
+        let (sx, sw) = self.span(x, w);
+        let (sy, sh) = self.span(y, h);
+        let sr = self.s(radius).max(1);
+        self.inner.fill_rounded_rect(sx, sy, sw, sh, sr, color, alpha);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_vgradient_rounded_rect(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        radius: i32,
+        top_col: u32,
+        bot_col: u32,
+        alpha: u8,
+    ) {
+        let (sx, sw) = self.span(x, w);
+        let (sy, sh) = self.span(y, h);
+        let sr = self.s(radius).max(1);
+        self.inner
+            .fill_vgradient_rounded_rect(sx, sy, sw, sh, sr, top_col, bot_col, alpha);
+    }
+
+    pub fn stroke_rounded_rect(&mut self, x: i32, y: i32, w: i32, h: i32, radius: i32, color: u32, alpha: u8) {
+        let (sx, sw) = self.span(x, w);
+        let (sy, sh) = self.span(y, h);
+        let sr = self.s(radius).max(1);
+        self.inner.stroke_rounded_rect(sx, sy, sw, sh, sr, color, alpha);
+    }
+
+    pub fn draw_top_specular(&mut self, x: i32, y: i32, w: i32, radius: i32, color: u32, alpha: u8) {
+        let (sx, sw) = self.span(x, w);
+        let sr = self.s(radius).max(1);
+        self.inner.draw_top_specular(sx, self.s(y), sw, sr, color, alpha);
+    }
+
+    pub fn fill_circle(&mut self, cx: i32, cy: i32, radius: f32, color: u32, alpha: u8) {
+        self.inner
+            .fill_circle(self.s(cx), self.s(cy), radius * self.scale, color, alpha);
+    }
+
+    pub fn draw_text(&mut self, fonts: &mut FontCache, text: &str, x: i32, baseline_y: i32, px: f32, color: u32) {
+        self.inner
+            .draw_text(fonts, text, self.s(x), self.s(baseline_y), px * self.scale, color);
+    }
+
+    pub fn measure_text(&self, fonts: &mut FontCache, text: &str, px: f32) -> i32 {
+        ((fonts.measure_text(text, px * self.scale) as f32) / self.scale).ceil() as i32
+    }
+
+    pub fn draw_stroke_dot(&mut self, x: i32, y: i32, color: u32, alpha: u8) {
+        let d = self.scale.round().max(1.0) as i32;
+        self.inner.fill_rect(self.s(x), self.s(y), d, d, color, alpha);
+    }
+
+    pub fn blit_rgba_scaled(&mut self, x: i32, y: i32, w: u32, h: u32, rgba: &[u8]) {
+        self.inner.blit_rgba(self.s(x), self.s(y), w, h, rgba);
+    }
+
+    pub fn blit_canvas_rounded_scaled(&mut self, x: i32, y: i32, radius: i32, src: &Canvas) {
+        let sr = self.s(radius).max(1);
+        self.inner.blit_canvas_rounded(self.s(x), self.s(y), sr, src);
+    }
+}
+
+#[inline]
 pub fn unpack_rgb(hex: u32) -> (u8, u8, u8) {
     (((hex >> 16) & 0xFF) as u8, ((hex >> 8) & 0xFF) as u8, (hex & 0xFF) as u8)
 }
