@@ -6,7 +6,7 @@
 
 No GPU passthrough · No `/dev/uinput` · No client app · Single curl installer
 
-[![Distros](https://img.shields.io/badge/Debian%20%7C%20Ubuntu%20%7C%20Arch-Supported-222222?style=flat-square)](#quick-start)
+[![Distros](https://img.shields.io/badge/Debian%20%7C%20Ubuntu%20%7C%20Arch%20%7C%20Fedora%20%7C%20openSUSE%20%7C%20Alpine-Supported-222222?style=flat-square)](#quick-start)
 [![Rust](https://img.shields.io/badge/Engine-Rust%20XShm%20%2B%20TurboJPEG-DE5833?style=flat-square)](#architecture)
 [![Unprivileged LXC](https://img.shields.io/badge/Proxmox%20LXC-Unprivileged-1f6feb?style=flat-square)](#)
 [![License: MIT](https://img.shields.io/badge/License-MIT-444444?style=flat-square)](LICENSE)
@@ -17,11 +17,13 @@ No GPU passthrough · No `/dev/uinput` · No client app · Single curl installer
 
 ## Quick Start
 
-Run inside any **Debian**, **Ubuntu**, or **Arch Linux** container as `root`:
+Run inside any **Debian**, **Ubuntu**, **Arch**, **Fedora**, **openSUSE**, or **Alpine** `x86_64` container as `root`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/main/install.sh | bash
 ```
+
+*(On minimal Alpine containers without `curl`/`bash`, run `apk add curl bash` first.)*
 
 The installer interactively asks you to pick:
 1. **Environment** — `GNOME` *(default)*, `XFCE4`, `KDE Plasma`, or `Terminal`
@@ -108,10 +110,10 @@ unprivileged: 1
 ```text
 rustx-web/
 ├── bin/
-│   └── rustx-web-daemon   # Precompiled Rust XShm + SIMD TurboJPEG server
+│   └── rustx-web-daemon   # Static x86_64 Rust XShm + SIMD TurboJPEG server
 ├── daemon/                # Rust server source (Axum + WebSockets + XTest)
 ├── web-client/            # Zero-dependency HTML/JS browser client
-├── install.sh             # Unified Debian / Ubuntu / Arch interactive installer
+├── install.sh             # Unified multi-distro interactive installer
 └── LICENSE
 ```
 
