@@ -3,7 +3,7 @@ mod canvas;
 
 use apps::{
     detect_browser_cmd, detect_files_cmd, detect_terminal_cmd, launch_command, read_ram_usage_mb,
-    scan_applications, AppEntry,
+    scan_applications, AppEntry, IconCache,
 };
 use canvas::{Canvas, FontCache};
 use chrono::Local;
@@ -35,9 +35,17 @@ const DOCK_MARGIN_B: u32 = 10;
 const LAUNCHER_W: u32 = 540;
 const LAUNCHER_H: u32 = 430;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SnapZone {
+    None,
+    Left,
+    Right,
+    Maximize,
+}
+
 struct DockItem {
-    _label: String,
     glyph: String,
+    icon_name: String,
     color: u32,
     cmd: Option<String>, // None = toggle app launcher
 }
@@ -50,8 +58,13 @@ struct Atoms {
     wm_state_above: Atom,
     wm_state_skip_taskbar: Atom,
     wm_state_skip_pager: Atom,
+    wm_state_max_h: Atom,
+    wm_state_max_v: Atom,
     wm_strut: Atom,
     wm_strut_partial: Atom,
+    active_window: Atom,
+    moveresize_window: Atom,
+    frame_extents: Atom,
     xrootpmap_id: Atom,
 }
 
@@ -72,8 +85,13 @@ impl Atoms {
             wm_state_above: get(b"_NET_WM_STATE_ABOVE"),
             wm_state_skip_taskbar: get(b"_NET_WM_STATE_SKIP_TASKBAR"),
             wm_state_skip_pager: get(b"_NET_WM_STATE_SKIP_PAGER"),
+            wm_state_max_h: get(b"_NET_WM_STATE_MAXIMIZED_HORZ"),
+            wm_state_max_v: get(b"_NET_WM_STATE_MAXIMIZED_VERT"),
             wm_strut: get(b"_NET_WM_STRUT"),
             wm_strut_partial: get(b"_NET_WM_STRUT_PARTIAL"),
+            active_window: get(b"_NET_ACTIVE_WINDOW"),
+            moveresize_window: get(b"_NET_MOVERESIZE_WINDOW"),
+            frame_extents: get(b"_NET_FRAME_EXTENTS"),
             xrootpmap_id: get(b"_XROOTPMAP_ID"),
         }
     }
@@ -127,11 +145,9 @@ fn set_dock_props(
     );
 }
 
-/// Set WM_NORMAL_HINTS with USPosition|USSize|PPosition|PSize so Openbox never centers dock windows
 fn set_fixed_geometry_hints(conn: &RustConnection, win: Window, x: i32, y: i32, w: u32, h: u32) {
-    // XSizeHints struct layout: 18 u32 fields (flags, x, y, width, height, min_w, min_h, max_w, max_h, ...)
     let mut hints = [0u32; 18];
-    hints[0] = 1 | 2 | 4 | 8 | 16 | 32; // USPosition | USSize | PPosition | PSize | PMinSize | PMaxSize
+    hints[0] = 1 | 2 | 4 | 8 | 16 | 32;
     hints[1] = x as u32;
     hints[2] = y as u32;
     hints[3] = w;
@@ -147,6 +163,90 @@ fn set_fixed_geometry_hints(conn: &RustConnection, win: Window, x: i32, y: i32, 
         AtomEnum::WM_SIZE_HINTS,
         &hints,
     );
+}
+
+fn get_active_window(conn: &RustConnection, root: Window, atoms: &Atoms) -> Option<Window> {
+    let reply = conn
+        .get_property(false, root, atoms.active_window, AtomEnum::WINDOW, 0, 1)
+        .ok()?
+        .reply()
+        .ok()?;
+    let win = reply.value32()?.next()?;
+    if win == 0 { None } else { Some(win) }
+}
+
+fn get_window_root_pos(conn: &RustConnection, root: Window, win: Window) -> Option<(i32, i32)> {
+    let reply = conn.translate_coordinates(win, root, 0, 0).ok()?.reply().ok()?;
+    Some((reply.dst_x as i32, reply.dst_y as i32))
+}
+
+fn get_frame_extents(conn: &RustConnection, win: Window, atoms: &Atoms) -> (u32, u32, u32, u32) {
+    if let Ok(cookie) = conn.get_property(false, win, atoms.frame_extents, AtomEnum::CARDINAL, 0, 4) {
+        if let Ok(reply) = cookie.reply() {
+            if let Some(mut vals) = reply.value32() {
+                let l = vals.next().unwrap_or(2);
+                let r = vals.next().unwrap_or(2);
+                let t = vals.next().unwrap_or(28);
+                let b = vals.next().unwrap_or(6);
+                return (l, r, t, b);
+            }
+        }
+    }
+    (2, 2, 28, 6)
+}
+
+fn send_wm_state(conn: &RustConnection, root: Window, atoms: &Atoms, win: Window, action: u32) {
+    let ev = ClientMessageEvent::new(
+        32,
+        win,
+        atoms.wm_state,
+        [action, atoms.wm_state_max_h, atoms.wm_state_max_v, 1, 0],
+    );
+    let _ = conn.send_event(
+        false,
+        root,
+        EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+        ev,
+    );
+    let _ = conn.flush();
+}
+
+fn apply_snap(conn: &RustConnection, root: Window, atoms: &Atoms, win: Window, zone: SnapZone, sw: u32, sh: u32) {
+    let usable_h = sh.saturating_sub(TOP_BAR_H + DOCK_H + DOCK_MARGIN_B);
+    match zone {
+        SnapZone::None => {}
+        SnapZone::Maximize => {
+            send_wm_state(conn, root, atoms, win, 1); // _NET_WM_STATE_ADD
+        }
+        SnapZone::Left | SnapZone::Right => {
+            // Unmaximize first so Openbox accepts exact half-screen geometry
+            send_wm_state(conn, root, atoms, win, 0); // _NET_WM_STATE_REMOVE
+            let (fl, fr, ft, fb) = get_frame_extents(conn, win, atoms);
+            let half_w = sw / 2;
+            let (x, target_w) = if zone == SnapZone::Left {
+                (0u32, half_w)
+            } else {
+                (half_w, sw - half_w)
+            };
+            let client_w = target_w.saturating_sub(fl + fr).max(100);
+            let client_h = usable_h.saturating_sub(ft + fb).max(100);
+            // Gravity = Static/NorthWest (1) | x(1<<8) | y(1<<9) | w(1<<10) | h(1<<11) | source=2 (1<<13)
+            let flags: u32 = 1 | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 11) | (2 << 12);
+            let ev = ClientMessageEvent::new(
+                32,
+                win,
+                atoms.moveresize_window,
+                [flags, x, TOP_BAR_H, client_w, client_h],
+            );
+            let _ = conn.send_event(
+                false,
+                root,
+                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                ev,
+            );
+            let _ = conn.flush();
+        }
+    }
 }
 
 fn set_root_wallpaper(conn: &RustConnection, screen: &Screen, atoms: &Atoms) {
@@ -190,30 +290,30 @@ fn set_root_wallpaper(conn: &RustConnection, screen: &Screen, atoms: &Atoms) {
 
 fn build_dock_items() -> Vec<DockItem> {
     let mut items = vec![DockItem {
-        _label: "Terminal".to_string(),
         glyph: ">_".to_string(),
+        icon_name: "org.xfce.terminal".to_string(),
         color: 0x3584E4,
         cmd: Some(detect_terminal_cmd()),
     }];
-    if let Some(files) = detect_files_cmd() {
+    if let Some((files, icon)) = detect_files_cmd() {
         items.push(DockItem {
-            _label: "Files".to_string(),
             glyph: "F".to_string(),
+            icon_name: icon,
             color: 0x2EC27E,
             cmd: Some(files),
         });
     }
-    if let Some(browser) = detect_browser_cmd() {
+    if let Some((browser, icon)) = detect_browser_cmd() {
         items.push(DockItem {
-            _label: "Web".to_string(),
             glyph: "W".to_string(),
+            icon_name: icon,
             color: 0xE66100,
             cmd: Some(browser),
         });
     }
     items.push(DockItem {
-        _label: "Apps".to_string(),
         glyph: ":::".to_string(),
+        icon_name: String::new(),
         color: 0x3D3D3D,
         cmd: None,
     });
@@ -254,7 +354,6 @@ fn draw_top_bar(
     // Right: RAM badge + Terminal pill + Apps pill
     let mut rx = w - 8;
 
-    // Apps pill
     let apps_w = 54;
     rx -= apps_w;
     if hover_zone == 3 {
@@ -262,7 +361,6 @@ fn draw_top_bar(
     }
     canvas.draw_text(fonts, "Apps", rx + 11, 21, 12.5, TEXT_PRIMARY);
 
-    // Terminal pill
     rx -= 6;
     let term_w = 72;
     rx -= term_w;
@@ -271,7 +369,6 @@ fn draw_top_bar(
     }
     canvas.draw_text(fonts, ">_ Term", rx + 10, 21, 12.5, TEXT_PRIMARY);
 
-    // RAM indicator
     if !ram_str.is_empty() {
         rx -= 10;
         let rw = fonts.measure_text(ram_str, 12.0) + 16;
@@ -281,10 +378,16 @@ fn draw_top_bar(
     }
 }
 
-fn draw_dock(canvas: &mut Canvas, fonts: &mut FontCache, items: &[DockItem], hover_idx: Option<usize>) {
+fn draw_dock(
+    canvas: &mut Canvas,
+    fonts: &mut FontCache,
+    icons: &mut IconCache,
+    items: &[DockItem],
+    hover_idx: Option<usize>,
+) {
     let w = canvas.width as i32;
     let h = canvas.height as i32;
-    canvas.clear(0x192334); // blends cleanly with dark wallpaper
+    canvas.clear(0x192334);
     canvas.fill_rounded_rect(0, 0, w, h, 18, SURFACE_BG, 255);
     canvas.stroke_rounded_rect(0, 0, w, h, 18, SURFACE_BORDER, 255);
 
@@ -297,21 +400,22 @@ fn draw_dock(canvas: &mut Canvas, fonts: &mut FontCache, items: &[DockItem], hov
         if is_hover {
             canvas.fill_rounded_rect(x - 3, 5, tile + 6, tile + 6, 14, 0x383838, 255);
         }
-        canvas.fill_rounded_rect(x, 8, tile, tile, 11, item.color, 255);
 
         if item.cmd.is_none() {
-            // Draw crisp 3x3 GNOME app-grid dots
+            canvas.fill_rounded_rect(x, 8, tile, tile, 11, item.color, 255);
             for gy in 0..3 {
                 for gx in 0..3 {
                     canvas.fill_circle(x + 12 + gx * 9, 8 + 12 + gy * 9, 2.2, TEXT_PRIMARY, 255);
                 }
             }
+        } else if let Some(ico) = icons.get(&item.icon_name, 36) {
+            canvas.blit_rgba(x + 3, 11, ico.width, ico.height, &ico.data);
         } else {
+            canvas.fill_rounded_rect(x, 8, tile, tile, 11, item.color, 255);
             let gw = fonts.measure_text(&item.glyph, 16.0);
             canvas.draw_text(fonts, &item.glyph, x + (tile - gw) / 2, 8 + 27, 16.0, TEXT_PRIMARY);
         }
 
-        // Subtle dot indicator under hovered icon
         if is_hover {
             canvas.fill_circle(x + tile / 2, h - 4, 2.0, ACCENT_BLUE, 255);
         }
@@ -322,6 +426,7 @@ fn draw_dock(canvas: &mut Canvas, fonts: &mut FontCache, items: &[DockItem], hov
 fn draw_launcher(
     canvas: &mut Canvas,
     fonts: &mut FontCache,
+    icons: &mut IconCache,
     query: &str,
     filtered: &[&AppEntry],
     selected: usize,
@@ -342,7 +447,6 @@ fn draw_launcher(
         canvas.draw_text(fonts, &display, 32, 43, 14.0, TEXT_PRIMARY);
     }
 
-    // Results list (up to 7 visible rows)
     let row_h = 46i32;
     let start_y = 72i32;
     let max_rows = 7usize;
@@ -357,19 +461,22 @@ fn draw_launcher(
             if abs_idx == selected {
                 canvas.fill_rounded_rect(16, ry, w - 32, row_h - 4, 10, ACCENT_BLUE, 220);
             }
-            // App badge circle
-            let initial = app
-                .name
-                .chars()
-                .next()
-                .unwrap_or('A')
-                .to_uppercase()
-                .to_string();
-            canvas.fill_rounded_rect(26, ry + 6, 30, 30, 8, app.color, 255);
-            let iw = fonts.measure_text(&initial, 14.0);
-            canvas.draw_text(fonts, &initial, 26 + (30 - iw) / 2, ry + 26, 14.0, TEXT_PRIMARY);
 
-            // Name & Comment
+            if let Some(ico) = icons.get(&app.icon_name, 30) {
+                canvas.blit_rgba(26, ry + 6, ico.width, ico.height, &ico.data);
+            } else {
+                let initial = app
+                    .name
+                    .chars()
+                    .next()
+                    .unwrap_or('A')
+                    .to_uppercase()
+                    .to_string();
+                canvas.fill_rounded_rect(26, ry + 6, 30, 30, 8, app.color, 255);
+                let iw = fonts.measure_text(&initial, 14.0);
+                canvas.draw_text(fonts, &initial, 26 + (30 - iw) / 2, ry + 26, 14.0, TEXT_PRIMARY);
+            }
+
             canvas.draw_text(fonts, &app.name, 68, ry + 22, 14.0, TEXT_PRIMARY);
             if !app.comment.is_empty() {
                 let short: String = app.comment.chars().take(52).collect();
@@ -379,7 +486,6 @@ fn draw_launcher(
         }
     }
 
-    // Footer hint
     canvas.draw_text(
         fonts,
         "Enter: Launch   Up/Down: Select   Esc: Close",
@@ -423,17 +529,17 @@ fn main() {
     let depth = screen.root_depth;
     let atoms = Atoms::intern(&conn);
 
-    // 1. Paint sleek GNOME Adwaita Dark wallpaper on root window
     set_root_wallpaper(&conn, &screen, &atoms);
 
     let mut fonts = FontCache::new();
+    let mut icons = IconCache::new();
     let mut all_apps = scan_applications();
     let dock_items = build_dock_items();
     let dock_w = (dock_items.len() as u32) * 52 + 14;
     let dock_x = sw.saturating_sub(dock_w) / 2;
     let dock_y = sh.saturating_sub(DOCK_H + DOCK_MARGIN_B);
 
-    // 2. Create Top Bar window
+    // Top Bar
     let bar_win = conn.generate_id().unwrap();
     conn.create_window(
         depth,
@@ -461,7 +567,7 @@ fn main() {
     let _ = conn.map_window(bar_win);
     let _ = conn.configure_window(bar_win, &ConfigureWindowAux::new().x(0).y(0));
 
-    // 3. Create Bottom Dock window
+    // Bottom Dock
     let dock_win = conn.generate_id().unwrap();
     conn.create_window(
         depth,
@@ -492,7 +598,7 @@ fn main() {
         &ConfigureWindowAux::new().x(dock_x as i32).y(dock_y as i32),
     );
 
-    // 4. Create Activities / App Launcher overlay window (initially unmapped)
+    // Activities / App Launcher overlay
     let launch_win = conn.generate_id().unwrap();
     let lx = sw.saturating_sub(LAUNCHER_W) / 2;
     let ly = sh.saturating_sub(LAUNCHER_H) / 2;
@@ -539,6 +645,13 @@ fn main() {
     let mut dock_dirty = true;
     let mut launch_dirty = false;
 
+    // Edge-snap drag tracker
+    let mut was_lmb_down = false;
+    let mut drag_win: Option<Window> = None;
+    let mut drag_start_pos: Option<(i32, i32)> = None;
+    let mut drag_moved = false;
+    let mut armed_snap = SnapZone::None;
+
     let open_launcher = |conn: &RustConnection,
                          launch_win: Window,
                          launcher_open: &mut bool,
@@ -575,7 +688,6 @@ fn main() {
     let _ = conn.flush();
 
     loop {
-        // Handle SIGUSR1 toggle (from Openbox Super / Alt+Space keybind)
         if toggle_signal.swap(false, Ordering::SeqCst) {
             if launcher_open {
                 close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
@@ -593,7 +705,54 @@ fn main() {
             }
         }
 
-        // Process all pending X11 events
+        // Edge-snap detection (drag window to Left, Right, or Top edge)
+        if !launcher_open {
+            if let Ok(cookie) = conn.query_pointer(screen.root) {
+                if let Ok(ptr) = cookie.reply() {
+                    let lmb_down = u16::from(ptr.mask) & u16::from(KeyButMask::BUTTON1) != 0;
+                    if lmb_down && !was_lmb_down {
+                        drag_win = get_active_window(&conn, screen.root, &atoms)
+                            .filter(|&w| w != bar_win && w != dock_win && w != launch_win);
+                        drag_start_pos = drag_win.and_then(|w| get_window_root_pos(&conn, screen.root, w));
+                        drag_moved = false;
+                        armed_snap = SnapZone::None;
+                    } else if lmb_down && was_lmb_down {
+                        if let (Some(w), Some((sx, sy))) = (drag_win, drag_start_pos) {
+                            if !drag_moved {
+                                if let Some((cx, cy)) = get_window_root_pos(&conn, screen.root, w) {
+                                    if (cx - sx).abs() > 8 || (cy - sy).abs() > 8 {
+                                        drag_moved = true;
+                                    }
+                                }
+                            }
+                            if drag_moved {
+                                armed_snap = if ptr.root_y <= TOP_BAR_H as i16 + 4 {
+                                    SnapZone::Maximize
+                                } else if ptr.root_x <= 8 {
+                                    SnapZone::Left
+                                } else if ptr.root_x >= sw as i16 - 9 {
+                                    SnapZone::Right
+                                } else {
+                                    SnapZone::None
+                                };
+                            }
+                        }
+                    } else if !lmb_down && was_lmb_down {
+                        if drag_moved && armed_snap != SnapZone::None {
+                            if let Some(w) = drag_win {
+                                apply_snap(&conn, screen.root, &atoms, w, armed_snap, sw, sh);
+                            }
+                        }
+                        drag_win = None;
+                        drag_start_pos = None;
+                        drag_moved = false;
+                        armed_snap = SnapZone::None;
+                    }
+                    was_lmb_down = lmb_down;
+                }
+            }
+        }
+
         while let Ok(Some(event)) = conn.poll_for_event() {
             match event {
                 Event::Expose(e) => {
@@ -735,11 +894,9 @@ fn main() {
                         .unwrap_or(0);
                     match sym {
                         0xFF1B => {
-                            // Escape
                             close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
                         }
                         0xFF0D => {
-                            // Return / Enter
                             let q = query.to_lowercase();
                             let filtered: Vec<&AppEntry> = all_apps
                                 .iter()
@@ -751,18 +908,15 @@ fn main() {
                             close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
                         }
                         0xFF08 => {
-                            // Backspace
                             query.pop();
                             selected = 0;
                             launch_dirty = true;
                         }
                         0xFF52 => {
-                            // Up
                             selected = selected.saturating_sub(1);
                             launch_dirty = true;
                         }
                         0xFF54 => {
-                            // Down
                             let q = query.to_lowercase();
                             let count = all_apps
                                 .iter()
@@ -787,7 +941,6 @@ fn main() {
             }
         }
 
-        // Update clock & RAM periodically (zero CPU waste)
         let now_clock = Local::now().format("%a %b %-d  %H:%M").to_string();
         if now_clock != last_clock {
             last_clock = now_clock;
@@ -805,7 +958,7 @@ fn main() {
             bar_dirty = false;
         }
         if dock_dirty {
-            draw_dock(&mut dock_canvas, &mut fonts, &dock_items, dock_hover);
+            draw_dock(&mut dock_canvas, &mut fonts, &mut icons, &dock_items, dock_hover);
             dock_canvas.put_to_x11(&conn, dock_win, gc, depth);
             dock_dirty = false;
         }
@@ -815,7 +968,7 @@ fn main() {
                 .iter()
                 .filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q) || a.comment.to_lowercase().contains(&q))
                 .collect();
-            draw_launcher(&mut launch_canvas, &mut fonts, &query, &filtered, selected);
+            draw_launcher(&mut launch_canvas, &mut fonts, &mut icons, &query, &filtered, selected);
             launch_canvas.put_to_x11(&conn, launch_win, gc, depth);
             launch_dirty = false;
         }
