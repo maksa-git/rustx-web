@@ -2,6 +2,11 @@ use std::ffi::CString;
 use std::io;
 use std::ptr;
 
+fn is_utf8_locale(val: &str) -> bool {
+    let lower = val.to_ascii_lowercase();
+    lower.contains("utf-8") || lower.contains("utf8")
+}
+
 pub struct Pty {
     pub master_fd: i32,
     pub child_pid: libc::pid_t,
@@ -86,6 +91,32 @@ impl Pty {
                 let cterm_k = CString::new("COLORTERM").unwrap();
                 let cterm_v = CString::new("truecolor").unwrap();
                 libc::setenv(cterm_k.as_ptr(), cterm_v.as_ptr(), 1);
+
+                let tprog_k = CString::new("TERM_PROGRAM").unwrap();
+                let tprog_v = CString::new("rustx-terminal").unwrap();
+                libc::setenv(tprog_k.as_ptr(), tprog_v.as_ptr(), 1);
+
+                let c_utf8 = CString::new("C.UTF-8").unwrap();
+                if let Ok(lc_all) = std::env::var("LC_ALL") {
+                    if !lc_all.is_empty() && !is_utf8_locale(&lc_all) {
+                        let lc_all_k = CString::new("LC_ALL").unwrap();
+                        libc::unsetenv(lc_all_k.as_ptr());
+                    }
+                }
+                let need_lang = std::env::var("LANG")
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .map_or(true, |v| !is_utf8_locale(&v));
+                if need_lang {
+                    let lang_k = CString::new("LANG").unwrap();
+                    libc::setenv(lang_k.as_ptr(), c_utf8.as_ptr(), 1);
+                }
+                if let Ok(lc_ctype) = std::env::var("LC_CTYPE") {
+                    if !lc_ctype.is_empty() && !is_utf8_locale(&lc_ctype) {
+                        let lc_ctype_k = CString::new("LC_CTYPE").unwrap();
+                        libc::setenv(lc_ctype_k.as_ptr(), c_utf8.as_ptr(), 1);
+                    }
+                }
 
                 if let Some(args) = exec_args.filter(|a| !a.is_empty()) {
                     let c_args: Vec<CString> = args

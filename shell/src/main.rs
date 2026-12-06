@@ -45,6 +45,8 @@ const ACCENT_BLUE: u32 = 0x3B82F6;
 const ACCENT_GREEN: u32 = 0x10B981;
 
 const TOP_BAR_H: u32 = 34;
+const TOP_APPS_W: i32 = 56;
+const TOP_TERM_W: i32 = 76;
 const DOCK_H: u32 = 54;
 const DOCK_TILE: i32 = 38;
 const DOCK_PAD_X: i32 = 12;
@@ -105,8 +107,6 @@ struct CtxMenuItem {
 struct CtxMenuState {
     slot: DockSlot,
     items: Vec<CtxMenuItem>,
-    x: i32,
-    y: i32,
     w: u32,
     h: u32,
     scale: f32,
@@ -476,20 +476,25 @@ fn draw_settings_tile(sc: &mut ScaledCanvas, x: i32, y: i32, size: i32, bg_top: 
     sc.fill_circle(x + pad + (track_w * 2) / 3, y2, r, ACCENT_BLUE, 255);
 }
 
-fn draw_terminal_tile(sc: &mut ScaledCanvas, fonts: &mut FontCache, x: i32, y: i32, size: i32) {
+fn draw_terminal_tile(sc: &mut ScaledCanvas, x: i32, y: i32, size: i32) {
     let rad = if size >= 36 { 10 } else { 9 };
-    sc.fill_vgradient_rounded_rect(x, y, size, size, rad, 0x161D2E, 0x0C1018, 255);
-    sc.stroke_rounded_rect(x, y, size, size, rad, 0x334155, 220);
-    sc.draw_top_specular(x, y + 1, size, rad, 0xFFFFFF, 30);
-    // Tiny top window bar dots
-    let dy = y + (size / 5).max(6);
-    sc.fill_circle(x + 8, dy, 1.4, 0x475569, 255);
-    sc.fill_circle(x + 13, dy, 1.4, 0x475569, 255);
-    // Prompt ">_"
-    let px = if size >= 36 { 13.5 } else { 11.5 };
-    let by = y + (size * 68) / 100;
-    sc.draw_text(fonts, ">", x + size / 5, by, px, ACCENT_BLUE);
-    sc.fill_rect(x + size / 2, by - 1, (size / 4).max(6), 2, TEXT_PRIMARY, 255);
+    sc.fill_vgradient_rounded_rect(x, y, size, size, rad, 0x182133, 0x0C111C, 255);
+    sc.stroke_rounded_rect(x, y, size, size, rad, 0x364460, 225);
+    sc.draw_top_specular(x, y + 1, size, rad, 0xFFFFFF, 28);
+    let cy = y + size / 2 - 1;
+    let arm = ((size * 15) / 100).max(4);
+    let lx = x + (size * 24) / 100;
+    for d in 0..=arm {
+        sc.fill_rect(lx + d, cy - arm + d, 2, 2, 0x60A5FA, 255);
+        sc.fill_rect(lx + d, cy + arm - d, 2, 2, 0x60A5FA, 255);
+    }
+    let uw = ((size * 24) / 100).max(6);
+    sc.fill_rect(lx + arm + 5, cy + arm, uw, 2, TEXT_PRIMARY, 255);
+}
+
+fn top_bar_act_w(fonts: &mut FontCache, scale: f32) -> i32 {
+    let tw = ((fonts.measure_text("Activities", 13.0 * scale) as f32) / scale).round() as i32;
+    (25 + tw + 13).clamp(90, 114)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -510,6 +515,7 @@ fn draw_top_bar(
     canvas.fill_vgradient_rect(0, 0, phys_w, phys_h - border_h, TOP_BAR_TOP, TOP_BAR_BOT, 255);
     canvas.fill_rect(0, phys_h - border_h, phys_w, border_h, TOP_BAR_BORDER, 255);
 
+    let act_w = top_bar_act_w(fonts, scale);
     let w = ((canvas.width as f32) / scale).round() as i32;
     let mut sc = ScaledCanvas::new(canvas, scale);
 
@@ -521,18 +527,18 @@ fn draw_top_bar(
     } else {
         (PILL_BG, 0x141924, PILL_BORDER)
     };
-    sc.fill_vgradient_rounded_rect(8, 5, 110, 24, 12, act_top, act_bot, 255);
-    sc.stroke_rounded_rect(8, 5, 110, 24, 12, act_border, 200);
+    sc.fill_vgradient_rounded_rect(8, 5, act_w, 24, 12, act_top, act_bot, 255);
+    sc.stroke_rounded_rect(8, 5, act_w, 24, 12, act_border, 200);
     sc.fill_circle(
-        22,
+        21,
         17,
-        3.8,
+        3.6,
         if launcher_open { TEXT_PRIMARY } else { ACCENT_BLUE },
         255,
     );
-    sc.draw_text(fonts, "Activities", 33, 22, 13.0, TEXT_PRIMARY);
+    sc.draw_text(fonts, "Activities", 32, 22, 13.0, TEXT_PRIMARY);
 
-    let mut left_x = 126;
+    let mut left_x = 8 + act_w + 8;
 
     // Optional restore chip for minimized windows
     if minimized_count > 0 {
@@ -576,34 +582,34 @@ fn draw_top_bar(
     // Right: Apps pill + Terminal pill + RAM pill
     let mut rx = w - 8;
 
-    let apps_w = 58;
-    rx -= apps_w;
+    rx -= TOP_APPS_W;
     sc.fill_rounded_rect(
         rx,
         5,
-        apps_w,
+        TOP_APPS_W,
         24,
         12,
         if hover_zone == 3 { PILL_HOVER } else { PILL_BG },
         255,
     );
-    sc.stroke_rounded_rect(rx, 5, apps_w, 24, 12, PILL_BORDER, 200);
-    sc.draw_text(fonts, "Apps", rx + 13, 21, 12.5, TEXT_PRIMARY);
+    sc.stroke_rounded_rect(rx, 5, TOP_APPS_W, 24, 12, PILL_BORDER, 200);
+    let aw = sc.measure_text(fonts, "Apps", 12.5);
+    sc.draw_text(fonts, "Apps", rx + (TOP_APPS_W - aw) / 2, 21, 12.5, TEXT_PRIMARY);
 
     rx -= 6;
-    let term_w = 76;
-    rx -= term_w;
+    rx -= TOP_TERM_W;
     sc.fill_rounded_rect(
         rx,
         5,
-        term_w,
+        TOP_TERM_W,
         24,
         12,
         if hover_zone == 2 { PILL_HOVER } else { PILL_BG },
         255,
     );
-    sc.stroke_rounded_rect(rx, 5, term_w, 24, 12, PILL_BORDER, 200);
-    sc.draw_text(fonts, ">_ Term", rx + 11, 21, 12.5, TEXT_PRIMARY);
+    sc.stroke_rounded_rect(rx, 5, TOP_TERM_W, 24, 12, PILL_BORDER, 200);
+    let tw = sc.measure_text(fonts, ">_ Term", 12.5);
+    sc.draw_text(fonts, ">_ Term", rx + (TOP_TERM_W - tw) / 2, 21, 12.5, TEXT_PRIMARY);
 
     if !ram_str.is_empty() {
         rx -= 8;
@@ -679,7 +685,7 @@ fn draw_dock(
                 draw_settings_tile(&mut sc, x, ty, tile, slot.color);
             }
         } else if slot.icon_name == "__rustx_terminal__" {
-            draw_terminal_tile(&mut sc, fonts, x, ty, tile);
+            draw_terminal_tile(&mut sc, x, ty, tile);
         } else if let Some(ico) = icons.get(&slot.icon_name, ico_px) {
             sc.blit_rgba_scaled(x + 4, ty + 4, ico.width, ico.height, &ico.data);
         } else {
@@ -745,23 +751,17 @@ fn truncate_to_width(fonts: &mut FontCache, text: &str, px: f32, max_w: i32) -> 
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_ctx_menu(
-    canvas: &mut Canvas,
-    fonts: &mut FontCache,
-    state: &CtxMenuState,
-    active_wp: usize,
-    sw: u32,
-    sh: u32,
-) {
+fn draw_ctx_menu(canvas: &mut Canvas, fonts: &mut FontCache, state: &CtxMenuState) {
     let scale = state.scale;
     let phys_w = canvas.width as i32;
     let phys_h = canvas.height as i32;
-    let rad = scale_i32(14, scale);
-    canvas.fill_wallpaper_region(active_wp, state.x, state.y, sw, sh);
-    canvas.fill_vgradient_rounded_rect(0, 0, phys_w, phys_h, rad, SURFACE_TOP, SURFACE_BOT, 244);
-    canvas.stroke_rounded_rect(0, 0, phys_w, phys_h, rad, SURFACE_BORDER, 220);
-    canvas.draw_top_specular(0, 1, phys_w, rad, 0xFFFFFF, 34);
+    let b = scale_i32(1, scale).max(1);
+    canvas.fill_vgradient_rect(0, 0, phys_w, phys_h, SURFACE_TOP, SURFACE_BOT, 255);
+    canvas.fill_rect(0, 0, phys_w, b, SURFACE_BORDER, 255);
+    canvas.fill_rect(0, phys_h - b, phys_w, b, SURFACE_BORDER, 255);
+    canvas.fill_rect(0, 0, b, phys_h, SURFACE_BORDER, 255);
+    canvas.fill_rect(phys_w - b, 0, b, phys_h, SURFACE_BORDER, 255);
+    canvas.fill_rect(b, b, (phys_w - b * 2).max(0), 1, 0xFFFFFF, 26);
 
     let mut sc = ScaledCanvas::new(canvas, scale);
     let w = CTX_W;
@@ -847,19 +847,16 @@ fn draw_launcher(
     selected: usize,
     pinned_apps: &[PinnedApp],
     pin_hover_row: Option<usize>,
-    active_wp: usize,
-    lx: i32,
-    ly: i32,
-    sw: u32,
-    sh: u32,
 ) {
     let phys_w = canvas.width as i32;
     let phys_h = canvas.height as i32;
-    let rad = scale_i32(18, scale);
-    canvas.fill_wallpaper_region(active_wp, lx, ly, sw, sh);
-    canvas.fill_vgradient_rounded_rect(0, 0, phys_w, phys_h, rad, SURFACE_TOP, SURFACE_BOT, 236);
-    canvas.stroke_rounded_rect(0, 0, phys_w, phys_h, rad, SURFACE_BORDER, 210);
-    canvas.draw_top_specular(0, 1, phys_w, rad, 0xFFFFFF, 32);
+    let b = scale_i32(1, scale).max(1);
+    canvas.fill_vgradient_rect(0, 0, phys_w, phys_h, SURFACE_TOP, SURFACE_BOT, 255);
+    canvas.fill_rect(0, 0, phys_w, b, SURFACE_BORDER, 255);
+    canvas.fill_rect(0, phys_h - b, phys_w, b, SURFACE_BORDER, 255);
+    canvas.fill_rect(0, 0, b, phys_h, SURFACE_BORDER, 255);
+    canvas.fill_rect(phys_w - b, 0, b, phys_h, SURFACE_BORDER, 255);
+    canvas.fill_rect(b, b, (phys_w - b * 2).max(0), 1, 0xFFFFFF, 26);
 
     let ico_px = scale_u32(32, scale);
     let mut sc = ScaledCanvas::new(canvas, scale);
@@ -901,7 +898,7 @@ fn draw_launcher(
             }
 
             if app.icon_name == "__rustx_terminal__" {
-                draw_terminal_tile(&mut sc, fonts, 28, ry + 6, 32);
+                draw_terminal_tile(&mut sc, 28, ry + 6, 32);
             } else if app.exec == "__rustx_settings__" {
                 if let Some(ico) = icons.get(&app.icon_name, ico_px) {
                     sc.blit_rgba_scaled(28, ry + 6, ico.width, ico.height, &ico.data);
@@ -1528,8 +1525,6 @@ fn main() {
         *ctx_menu = Some(CtxMenuState {
             slot: slot.clone(),
             items,
-            x: mx,
-            y: my,
             w: ctx_w,
             h: ctx_h,
             scale: ctx_scale,
@@ -1697,13 +1692,16 @@ fn main() {
                     } else if e.event == bar_win {
                         let x = to_logical_i32(e.event_x, ui_scale);
                         let log_sw = ((sw as f32) / ui_scale).round() as i32;
-                        let new_hover = if x < 122 {
+                        let act_w = top_bar_act_w(&mut fonts, ui_scale);
+                        let new_hover = if x < 8 + act_w + 4 {
                             1
-                        } else if wm.minimized_count() > 0 && (126..=236).contains(&x) {
+                        } else if wm.minimized_count() > 0
+                            && (8 + act_w + 8..=8 + act_w + 116).contains(&x)
+                        {
                             4
-                        } else if x > log_sw - 66 {
+                        } else if x >= log_sw - 8 - TOP_APPS_W {
                             3
-                        } else if x > log_sw - 148 {
+                        } else if x >= log_sw - 8 - TOP_APPS_W - 6 - TOP_TERM_W {
                             2
                         } else {
                             0
@@ -1973,7 +1971,8 @@ fn main() {
                     if e.event == bar_win {
                         let x = to_logical_i32(e.event_x, ui_scale);
                         let log_sw = ((sw as f32) / ui_scale).round() as i32;
-                        if x < 122 || x > log_sw - 66 {
+                        let act_w = top_bar_act_w(&mut fonts, ui_scale);
+                        if x < 8 + act_w + 4 || x >= log_sw - 8 - TOP_APPS_W {
                             if launcher_open {
                                 close_launcher(
                                     &conn,
@@ -2000,10 +1999,12 @@ fn main() {
                                     &mut launch_dirty,
                                 );
                             }
-                        } else if wm.minimized_count() > 0 && (126..=236).contains(&x) {
+                        } else if wm.minimized_count() > 0
+                            && (8 + act_w + 8..=8 + act_w + 116).contains(&x)
+                        {
                             wm.restore_last_minimized(&conn, &mut fonts);
                             bar_dirty = true;
-                        } else if x > log_sw - 148 {
+                        } else if x >= log_sw - 8 - TOP_APPS_W - 6 - TOP_TERM_W {
                             launch_command(&detect_terminal_cmd(), false);
                         }
                     } else if e.event == dock_win {
@@ -2550,11 +2551,6 @@ fn main() {
                 selected,
                 &pinned_apps,
                 launcher_pin_hover,
-                active_wp,
-                lx as i32,
-                ly as i32,
-                sw,
-                sh,
             );
             lc.put_to_x11(&conn, launch_win, gc, depth);
             launch_dirty = false;
@@ -2563,7 +2559,7 @@ fn main() {
             if let Some(menu) = &ctx_menu {
                 let cc = ctx_canvas.get_or_insert_with(|| Canvas::new(menu.w, menu.h));
                 cc.resize(menu.w, menu.h);
-                draw_ctx_menu(cc, &mut fonts, menu, active_wp, sw, sh);
+                draw_ctx_menu(cc, &mut fonts, menu);
                 cc.put_to_x11(&conn, ctx_win, gc, depth);
             }
             ctx_dirty = false;

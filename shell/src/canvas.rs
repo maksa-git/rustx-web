@@ -219,32 +219,6 @@ impl Canvas {
         }
     }
 
-    pub fn fill_wallpaper_region(
-        &mut self,
-        preset: usize,
-        origin_x: i32,
-        origin_y: i32,
-        full_w: u32,
-        full_h: u32,
-    ) {
-        let fw = full_w.max(1) as f32;
-        let fh = full_h.max(1) as f32;
-        for y in 0..self.height {
-            let gy = (origin_y + y as i32).clamp(0, full_h.max(1) as i32 - 1) as u32;
-            let ty = gy as f32 / fh;
-            for x in 0..self.width {
-                let gx = (origin_x + x as i32).clamp(0, full_w.max(1) as i32 - 1) as u32;
-                let tx = gx as f32 / fw;
-                let (r, g, b) = wallpaper_rgb(preset, tx, ty, gx, gy);
-                let idx = ((y * self.width + x) * 4) as usize;
-                self.data[idx] = b;
-                self.data[idx + 1] = g;
-                self.data[idx + 2] = r;
-                self.data[idx + 3] = 255;
-            }
-        }
-    }
-
     pub fn stroke_rounded_rect(&mut self, x: i32, y: i32, w: i32, h: i32, radius: i32, color: u32, alpha: u8) {
         if w <= 2 || h <= 2 {
             return;
