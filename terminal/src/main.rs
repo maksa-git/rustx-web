@@ -65,7 +65,7 @@ impl FontAtlas {
     }
 
     fn set_size(&mut self, px: f32) {
-        self.px = px.clamp(10.0, 26.0);
+        self.px = px.clamp(10.0, 42.0);
         self.glyphs.clear();
         let (m, _) = self.reg.rasterize('M', self.px);
         let lm = self.reg.horizontal_line_metrics(self.px);
@@ -487,6 +487,52 @@ fn wait_fds(x11_fd: i32, pty_fd: i32) -> (bool, bool, bool) {
     (x_in, p_in, x_err)
 }
 
+fn read_ui_scale(conn: &RustConnection, root: Window) -> f32 {
+    if let Ok(cookie) = conn.get_property(
+        false,
+        root,
+        AtomEnum::RESOURCE_MANAGER,
+        AtomEnum::STRING,
+        0,
+        65536,
+    ) {
+        if let Ok(reply) = cookie.reply() {
+            let txt = String::from_utf8_lossy(&reply.value);
+            for line in txt.lines() {
+                if let Some(val) = line.trim().strip_prefix("Xft.dpi:") {
+                    if let Ok(dpi) = val.trim().parse::<f32>() {
+                        if dpi.is_finite() && dpi >= 48.0 {
+                            return (dpi / 96.0).clamp(0.75, 2.5);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let cfg = format!("{}/.config/rustx-shell/settings.conf", home);
+        if let Ok(content) = std::fs::read_to_string(cfg) {
+            for line in content.lines() {
+                if let Some(val) = line.trim().strip_prefix("SCALE=") {
+                    if let Ok(sc) = val.trim().parse::<f32>() {
+                        if sc.is_finite() {
+                            return sc.clamp(0.75, 2.5);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(val) = std::env::var("RUSTX_SCALE") {
+        if let Ok(sc) = val.trim().parse::<f32>() {
+            if sc.is_finite() {
+                return sc.clamp(0.75, 2.5);
+            }
+        }
+    }
+    1.0
+}
+
 fn pixel_to_cell(px: i16, py: i16, atlas: &FontAtlas, grid: &TermGrid) -> (usize, usize) {
     let c = ((px as i32 - PAD_X).max(0) / atlas.cell_w) as usize;
     let r = ((py as i32 - PAD_Y).max(0) / atlas.cell_h) as usize;
@@ -529,9 +575,19 @@ fn main() {
     let depth = screen.root_depth;
     let x11_fd = conn.stream().as_raw_fd();
 
-    let init_w: i32 = 900;
-    let init_h: i32 = 560;
-    let mut atlas = FontAtlas::new(14.5);
+    let mut ui_scale = read_ui_scale(&conn, screen.root);
+    let _ = conn.change_window_attributes(
+        screen.root,
+        &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+    );
+
+    let init_w: i32 = ((900.0 * ui_scale).round() as i32)
+        .min((screen.width_in_pixels as i32) - 48)
+        .max(320);
+    let init_h: i32 = ((560.0 * ui_scale).round() as i32)
+        .min((screen.height_in_pixels as i32) - 120)
+        .max(200);
+    let mut atlas = FontAtlas::new(14.5 * ui_scale);
     let (init_cols, init_rows) = calc_dims(init_w, init_h, &atlas);
 
     let pty = match Pty::spawn(init_cols as u16, init_rows as u16, exec_args.as_deref()) {
@@ -675,7 +731,20 @@ fn main() {
                         break;
                     }
                 }
-                Event::DestroyNotify(_) => {
+                Event::PropertyNotify(e)
+                    if e.window == screen.root && e.atom == AtomEnum::RESOURCE_MANAGER.into() =>
+                {
+                    let new_scale = read_ui_scale(&conn, screen.root);
+                    if (new_scale - ui_scale).abs() > 0.01 {
+                        ui_scale = new_scale;
+                        atlas.set_size(14.5 * ui_scale);
+                        let (nc, nr) = calc_dims(renderer.win_w, renderer.win_h, &atlas);
+                        grid.resize(nc, nr);
+                        pty.resize(nc as u16, nr as u16);
+                        grid.mark_all_dirty();
+                    }
+                }
+                Event::DestroyNotify(e) if e.window == win => {
                     should_exit = true;
                     break;
                 }
@@ -796,7 +865,7 @@ fn main() {
                         continue;
                     }
                     if ctrl && sym == 0x0030 {
-                        atlas.set_size(14.5);
+                        atlas.set_size(14.5 * ui_scale);
                         let (nc, nr) = calc_dims(renderer.win_w, renderer.win_h, &atlas);
                         grid.resize(nc, nr);
                         pty.resize(nc as u16, nr as u16);
