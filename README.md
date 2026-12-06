@@ -2,16 +2,41 @@
 
 # rustx-web
 
-**Zero-passthrough X11 desktop & terminal streamed straight to your browser in Rust.**
+**Pure-Rust Linux desktop, custom X11 window manager (`rustx-wm`), and zero-passthrough TurboJPEG portal streamed straight to your browser.**
 
-No GPU passthrough · No `/dev/uinput` · No client app · Single curl installer
+Zero Openbox · Zero Electron · No GPU passthrough · No `/dev/uinput` · Single curl installer
 
-[![Distros](https://img.shields.io/badge/Debian%20%7C%20Ubuntu%20%7C%20Arch%20%7C%20Fedora%20%7C%20openSUSE%20%7C%20Alpine-Supported-222222?style=flat-square)](#quick-start)
-[![Rust](https://img.shields.io/badge/Engine-Rust%20XShm%20%2B%20TurboJPEG-DE5833?style=flat-square)](#architecture)
-[![Unprivileged LXC](https://img.shields.io/badge/Proxmox%20LXC-Unprivileged-1f6feb?style=flat-square)](#)
-[![License: MIT](https://img.shields.io/badge/License-MIT-444444?style=flat-square)](LICENSE)
+[![Distros](https://img.shields.io/badge/Debian%20%7C%20Ubuntu%20%7C%20Arch%20%7C%20Fedora%20%7C%20openSUSE%20%7C%20Alpine-Supported-0F172A?style=flat-square)](#quick-start)
+[![Rust](https://img.shields.io/badge/Stack-Pure%20Rust%20(shell%20%2B%20wm%20%2B%20daemon)-3B82F6?style=flat-square)](#architecture)
+[![Unprivileged LXC](https://img.shields.io/badge/Proxmox%20LXC-Unprivileged-10B981?style=flat-square)](#proxmox-ve-lxc-profile)
+[![License: MIT](https://img.shields.io/badge/License-MIT-334155?style=flat-square)](LICENSE)
 
 </div>
+
+---
+
+## Showcase
+
+<div align="center">
+
+![rustx-web desktop with Terminal and RustX Settings About](docs/desktop-overview.jpg)
+
+*Full pure-Rust `rustx-shell` + `rustx-wm` session running inside a Debian 13 unprivileged LXC container at 1920x1080 (`~152 MiB` total container RAM used).*
+
+![RustX Settings Appearance with 6 procedural aurora wallpapers](docs/settings-appearance.jpg)
+
+*Built-in **RustX Settings** app, procedural Aurora Cobalt backdrop, frosted wallpaper-blended dock, and rounded titlebar controls — all rendered without an external X11 compositor.*
+
+</div>
+
+---
+
+## Highlights
+
+- **Built-in `rustx-wm` (Pure-Rust X11 WM)** — Replaces Openbox (~27 MB of packages eliminated) directly inside `rustx-shell`: centered spawns, per-app remembered resized dimensions, live edge-snap previews, 8-edge resize with synced cursors, active/inactive gradient titlebars, CSD `_NET_WM_MOVERESIZE` & `WM_CHANGE_STATE` (Firefox, Chrome, VS Code, GTK3/4), and EWMH/ICCCM compliance.
+- **Obsidian Aurora Glass Desktop (`rustx-shell`)** — Floating top bar with RAM pill & minimized restore chip, wallpaper-blended frosted dock with real PNG app icons, `mtime`-cached launcher search, built-in **RustX Settings** (6 procedural radial-mesh wallpapers + live container specs), and event-driven POSIX `poll()` (`< 1%` idle CPU, lazy overlay buffers).
+- **2-Gear TurboJPEG Browser Stream (`rustx-web-daemon`)** — MIT-SHM + XDamage dirty-rect capture, pinned 60 FPS active / 1 FPS idle heartbeat, zero-client CPU sleep, adaptive Wi-Fi JPEG quality scaling on congested links, compact 3–5 byte binary WebSocket input, and live XFixes browser cursor sync.
+- **Frosted Glass Web Portal (`web-client`)** — Zero external JS dependencies; auto-hiding top-right control bar with monochrome icons, clipboard paste modal, FPS pointer-lock mode, and fullscreen keyboard capture.
 
 ---
 
@@ -25,54 +50,59 @@ curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/install.
 
 *(On minimal Alpine containers without `curl`/`bash`, run `apk add curl bash` first.)*
 
-The installer interactively asks you to pick:
-1. **Environment** — `GNOME` *(default)*, `XFCE4`, `KDE Plasma`, or `Terminal`
-2. **Resolution** — preset (`1920x1080`, `1280x720`, `1366x768`, `2560x1440`) or any custom `WIDTHxHEIGHT`
-
-Or pass flags directly for unattended installs:
+Unattended install with custom resolution, port, FPS, and JPEG quality:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/install.sh \
-  | bash -s -- --de gnome --res 1920x1080 --port 8080
+  | bash -s -- -y --res 1920x1080 --port 8080 --fps 60 --quality 78
 ```
 
-> **Private repo?** Export `GITHUB_TOKEN="<token>"` and add `-H "Authorization: token $GITHUB_TOKEN"` to `curl`.
+### Connect
 
----
-
-## Environments
-
-| Variant | Flag | Idle RAM | CPU | Description |
-|---|---|---:|---|---|
-| **GNOME** *(default)* | `gnome` | ~320 MB | Medium | Minimal GNOME Shell on `llvmpipe`, dark theme, animations off |
-| **XFCE4** | `xfce` | ~135 MB | Low | Classic desktop with compositing disabled |
-| **KDE Plasma** | `kde` | ~580 MB | Low–Medium | Minimal Plasma + KWin, compositing & Baloo disabled |
-| **Terminal** | `term` | ~40 MB | Minimal | Fullscreen dark terminal only, auto-respawns on exit |
-
----
-
-## Connect
-
-Open any browser and go to the URL printed at the end of installation:
+Open any browser and navigate to:
 
 ```text
 http://<CONTAINER_IP>:8080
 ```
 
 - **Default login:** `desk` / `desk` *(passwordless `sudo`)*
-- **Controls:** `F11` fullscreen, top-right collapsible bar for clipboard & pointer lock
 
 ---
 
+## Shortcuts & Window Controls
+
+| Action | Shortcut |
+|---|---|
+| Toggle App Launcher | `Super` (tap) or `Alt + Space` |
+| Snap Window Left / Right | `Super + Left` / `Super + Right` *(or drag to screen edge)* |
+| Maximize / Unmaximize | `Super + Up` / `Super + Down` *(or double-click titlebar)* |
+| Move / Resize Any Window | `Alt + Left-Click Drag` / `Alt + Right-Click Drag` |
+| Cycle Windows | `Alt + Tab` |
+| Close Active Window | `Alt + F4` |
+| Open Terminal | `Ctrl + Alt + T` |
+| Toggle Pointer Lock (FPS Mode) | `Ctrl + Alt + M` *(or browser top-right pill)* |
+
+---
+
+## Footprint (`1920x1080` on Debian 13 LXC)
+
+| Component | Binary Size | Live RSS | Notes |
+|---|---:|---:|---|
+| `bin/rustx-shell` *(DE + `rustx-wm`)* | ~1.9 MB | ~23–25 MB | Static `musl` PIE binary, 0 external WM packages |
+| `bin/rustx-web-daemon` *(Stream + Input)* | ~2.8 MB | ~11 MB | Static `musl` PIE + static `libturbojpeg` |
+| `Xvfb :0` + `dbus-daemon` | System | ~82 MB | Software X11 framebuffer (`-screen 0 1920x1080x24`) |
+
+---
+
+## Configuration & Management
+
 <details>
-<summary><strong>Configuration, Service &amp; Proxmox LXC</strong></summary>
+<summary><strong>Configuration, Service Commands &amp; Proxmox LXC Profile</strong></summary>
 
 ### Configuration (`/etc/rustx-web/config.conf`)
 
-Change resolution, port, desktop, FPS, or quality anytime, then restart:
-
 ```ini
-DESKTOP="gnome"
+DESKTOP="rustx-shell"
 RESOLUTION="1920x1080"
 DISPLAY_NUM=":0"
 HTTP_PORT=8080
@@ -80,7 +110,7 @@ FPS_TARGET=60
 JPEG_QUALITY=78
 ```
 
-### Systemd Service
+### Service Management
 
 ```bash
 systemctl status rustx-web
@@ -88,15 +118,17 @@ systemctl restart rustx-web
 journalctl -u rustx-web -f
 ```
 
+*(Alpine OpenRC uses `rc-service rustx-web status|restart` and `/var/log/rustx-web.log`.)*
+
 ### Proxmox VE LXC Profile
 
-Works on a factory-default unprivileged container—no device passthrough or cgroup edits required:
+Works on a factory-default unprivileged container with zero GPU/input device passthrough:
 
 ```ini
 arch: amd64
-cores: 4
+cores: 2
 features: nesting=1
-memory: 2048
+memory: 1024
 ostype: debian
 unprivileged: 1
 ```
@@ -110,10 +142,13 @@ unprivileged: 1
 ```text
 rustx-web/
 ├── bin/
-│   └── rustx-web-daemon   # Static x86_64 Rust XShm + SIMD TurboJPEG server
-├── daemon/                # Rust server source (Axum + WebSockets + XTest)
-├── web-client/            # Zero-dependency HTML/JS browser client
-├── install.sh             # Unified multi-distro interactive installer
+│   ├── rustx-shell          # Static x86_64 musl pure-Rust DE + rustx-wm + Settings
+│   └── rustx-web-daemon     # Static x86_64 musl XShm + XDamage + SIMD TurboJPEG server
+├── daemon/                  # Axum WebSocket server, XDamage capture & binary XTest input
+├── shell/                   # Desktop shell, canvas renderer, settings app & rustx-wm
+├── web-client/              # Zero-dependency HTML/CSS/JS browser portal
+├── docs/                    # Showcase screenshots
+├── install.sh               # Multi-distro installer (apt, pacman, dnf, zypper, apk)
 └── LICENSE
 ```
 

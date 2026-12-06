@@ -25,7 +25,7 @@ if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
 fi
 
 REPO="${RUSTX_REPO:-maksa-git/rustx-web}"
-BRANCH="${RUSTX_BRANCH:-rustx-shell}"
+BRANCH="${RUSTX_BRANCH:-master}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 
 DESKTOP="rustx-shell"
