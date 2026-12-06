@@ -1,25 +1,25 @@
 mod apps;
 mod canvas;
 mod settings;
+mod wm;
 
 use apps::{
     detect_browser_cmd, detect_files_cmd, detect_terminal_cmd, launch_command, read_ram_usage_mb,
     scan_applications, AppEntry, IconCache,
 };
 use canvas::{Canvas, FontCache};
+use chrono::Local;
 use settings::{
     draw_settings, hit_test, load_wallpaper_preset, save_wallpaper_preset, SettingsHit,
     SettingsTab, SystemInfo, WallpaperThumbs, SETTINGS_H, SETTINGS_W,
 };
-use chrono::Local;
 use signal_hook::consts::SIGUSR1;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use wm::{WindowManager, WmAction};
 use x11rb::connection::Connection;
-use x11rb::protocol::xfixes::ConnectionExt as XFixesExt;
 use x11rb::protocol::xproto::*;
-use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
 
@@ -41,14 +41,6 @@ const DOCK_MARGIN_B: u32 = 10;
 const LAUNCHER_W: u32 = 540;
 const LAUNCHER_H: u32 = 430;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SnapZone {
-    None,
-    Left,
-    Right,
-    Maximize,
-}
-
 #[derive(Clone, PartialEq, Eq)]
 enum DockAction {
     Command(String),
@@ -63,210 +55,7 @@ struct DockItem {
     action: DockAction,
 }
 
-struct Atoms {
-    wm_type: Atom,
-    wm_type_dock: Atom,
-    wm_state: Atom,
-    wm_state_sticky: Atom,
-    wm_state_above: Atom,
-    wm_state_skip_taskbar: Atom,
-    wm_state_skip_pager: Atom,
-    wm_state_max_h: Atom,
-    wm_state_max_v: Atom,
-    wm_strut: Atom,
-    wm_strut_partial: Atom,
-    active_window: Atom,
-    moveresize_window: Atom,
-    frame_extents: Atom,
-    xrootpmap_id: Atom,
-    wm_protocols: Atom,
-    wm_delete_window: Atom,
-}
-
-impl Atoms {
-    fn intern(conn: &RustConnection) -> Self {
-        let get = |name: &[u8]| -> Atom {
-            conn.intern_atom(false, name)
-                .ok()
-                .and_then(|c| c.reply().ok())
-                .map(|r| r.atom)
-                .unwrap_or(0)
-        };
-        Self {
-            wm_type: get(b"_NET_WM_WINDOW_TYPE"),
-            wm_type_dock: get(b"_NET_WM_WINDOW_TYPE_DOCK"),
-            wm_state: get(b"_NET_WM_STATE"),
-            wm_state_sticky: get(b"_NET_WM_STATE_STICKY"),
-            wm_state_above: get(b"_NET_WM_STATE_ABOVE"),
-            wm_state_skip_taskbar: get(b"_NET_WM_STATE_SKIP_TASKBAR"),
-            wm_state_skip_pager: get(b"_NET_WM_STATE_SKIP_PAGER"),
-            wm_state_max_h: get(b"_NET_WM_STATE_MAXIMIZED_HORZ"),
-            wm_state_max_v: get(b"_NET_WM_STATE_MAXIMIZED_VERT"),
-            wm_strut: get(b"_NET_WM_STRUT"),
-            wm_strut_partial: get(b"_NET_WM_STRUT_PARTIAL"),
-            active_window: get(b"_NET_ACTIVE_WINDOW"),
-            moveresize_window: get(b"_NET_MOVERESIZE_WINDOW"),
-            frame_extents: get(b"_NET_FRAME_EXTENTS"),
-            xrootpmap_id: get(b"_XROOTPMAP_ID"),
-            wm_protocols: get(b"WM_PROTOCOLS"),
-            wm_delete_window: get(b"WM_DELETE_WINDOW"),
-        }
-    }
-}
-
-fn set_dock_props(
-    conn: &RustConnection,
-    atoms: &Atoms,
-    win: Window,
-    x: u32,
-    w: u32,
-    top: u32,
-    bottom: u32,
-) {
-    let _ = conn.change_property32(
-        PropMode::REPLACE,
-        win,
-        atoms.wm_type,
-        AtomEnum::ATOM,
-        &[atoms.wm_type_dock],
-    );
-    let _ = conn.change_property32(
-        PropMode::REPLACE,
-        win,
-        atoms.wm_state,
-        AtomEnum::ATOM,
-        &[
-            atoms.wm_state_sticky,
-            atoms.wm_state_above,
-            atoms.wm_state_skip_taskbar,
-            atoms.wm_state_skip_pager,
-        ],
-    );
-    let _ = conn.change_property32(
-        PropMode::REPLACE,
-        win,
-        atoms.wm_strut,
-        AtomEnum::CARDINAL,
-        &[0, 0, top, bottom],
-    );
-    let top_start = if top > 0 { x } else { 0 };
-    let top_end = if top > 0 { x + w.saturating_sub(1) } else { 0 };
-    let bot_start = if bottom > 0 { x } else { 0 };
-    let bot_end = if bottom > 0 { x + w.saturating_sub(1) } else { 0 };
-    let _ = conn.change_property32(
-        PropMode::REPLACE,
-        win,
-        atoms.wm_strut_partial,
-        AtomEnum::CARDINAL,
-        &[0, 0, top, bottom, 0, 0, 0, 0, top_start, top_end, bot_start, bot_end],
-    );
-}
-
-fn set_fixed_geometry_hints(conn: &RustConnection, win: Window, x: i32, y: i32, w: u32, h: u32) {
-    let mut hints = [0u32; 18];
-    hints[0] = 1 | 2 | 4 | 8 | 16 | 32;
-    hints[1] = x as u32;
-    hints[2] = y as u32;
-    hints[3] = w;
-    hints[4] = h;
-    hints[5] = w;
-    hints[6] = h;
-    hints[7] = w;
-    hints[8] = h;
-    let _ = conn.change_property32(
-        PropMode::REPLACE,
-        win,
-        AtomEnum::WM_NORMAL_HINTS,
-        AtomEnum::WM_SIZE_HINTS,
-        &hints,
-    );
-}
-
-fn get_active_window(conn: &RustConnection, root: Window, atoms: &Atoms) -> Option<Window> {
-    let reply = conn
-        .get_property(false, root, atoms.active_window, AtomEnum::WINDOW, 0, 1)
-        .ok()?
-        .reply()
-        .ok()?;
-    let win = reply.value32()?.next()?;
-    if win == 0 { None } else { Some(win) }
-}
-
-fn get_window_root_pos(conn: &RustConnection, root: Window, win: Window) -> Option<(i32, i32)> {
-    let reply = conn.translate_coordinates(win, root, 0, 0).ok()?.reply().ok()?;
-    Some((reply.dst_x as i32, reply.dst_y as i32))
-}
-
-fn get_frame_extents(conn: &RustConnection, win: Window, atoms: &Atoms) -> (u32, u32, u32, u32) {
-    if let Ok(cookie) = conn.get_property(false, win, atoms.frame_extents, AtomEnum::CARDINAL, 0, 4) {
-        if let Ok(reply) = cookie.reply() {
-            if let Some(mut vals) = reply.value32() {
-                let l = vals.next().unwrap_or(2);
-                let r = vals.next().unwrap_or(2);
-                let t = vals.next().unwrap_or(28);
-                let b = vals.next().unwrap_or(6);
-                return (l, r, t, b);
-            }
-        }
-    }
-    (2, 2, 28, 6)
-}
-
-fn send_wm_state(conn: &RustConnection, root: Window, atoms: &Atoms, win: Window, action: u32) {
-    let ev = ClientMessageEvent::new(
-        32,
-        win,
-        atoms.wm_state,
-        [action, atoms.wm_state_max_h, atoms.wm_state_max_v, 1, 0],
-    );
-    let _ = conn.send_event(
-        false,
-        root,
-        EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
-        ev,
-    );
-    let _ = conn.flush();
-}
-
-fn apply_snap(conn: &RustConnection, root: Window, atoms: &Atoms, win: Window, zone: SnapZone, sw: u32, sh: u32) {
-    let usable_h = sh.saturating_sub(TOP_BAR_H + DOCK_H + DOCK_MARGIN_B);
-    match zone {
-        SnapZone::None => {}
-        SnapZone::Maximize => {
-            send_wm_state(conn, root, atoms, win, 1); // _NET_WM_STATE_ADD
-        }
-        SnapZone::Left | SnapZone::Right => {
-            // Unmaximize first so Openbox accepts exact half-screen geometry
-            send_wm_state(conn, root, atoms, win, 0); // _NET_WM_STATE_REMOVE
-            let (fl, fr, ft, fb) = get_frame_extents(conn, win, atoms);
-            let half_w = sw / 2;
-            let (x, target_w) = if zone == SnapZone::Left {
-                (0u32, half_w)
-            } else {
-                (half_w, sw - half_w)
-            };
-            let client_w = target_w.saturating_sub(fl + fr).max(100);
-            let client_h = usable_h.saturating_sub(ft + fb).max(100);
-            // Gravity = Static/NorthWest (1) | x(1<<8) | y(1<<9) | w(1<<10) | h(1<<11) | source=2 (1<<13)
-            let flags: u32 = 1 | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 11) | (2 << 12);
-            let ev = ClientMessageEvent::new(
-                32,
-                win,
-                atoms.moveresize_window,
-                [flags, x, TOP_BAR_H, client_w, client_h],
-            );
-            let _ = conn.send_event(
-                false,
-                root,
-                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
-                ev,
-            );
-            let _ = conn.flush();
-        }
-    }
-}
-
-fn set_root_wallpaper(conn: &RustConnection, screen: &Screen, atoms: &Atoms, preset: usize) {
+fn set_root_wallpaper(conn: &RustConnection, screen: &Screen, xrootpmap_atom: Atom, preset: usize) {
     let w = screen.width_in_pixels as u32;
     let h = screen.height_in_pixels as u32;
     let depth = screen.root_depth;
@@ -294,13 +83,15 @@ fn set_root_wallpaper(conn: &RustConnection, screen: &Screen, atoms: &Atoms, pre
         screen.root,
         &ChangeWindowAttributesAux::new().background_pixmap(pixmap),
     );
-    let _ = conn.change_property32(
-        PropMode::REPLACE,
-        screen.root,
-        atoms.xrootpmap_id,
-        AtomEnum::PIXMAP,
-        &[pixmap],
-    );
+    if xrootpmap_atom != 0 {
+        let _ = conn.change_property32(
+            PropMode::REPLACE,
+            screen.root,
+            xrootpmap_atom,
+            AtomEnum::PIXMAP,
+            &[pixmap],
+        );
+    }
     let _ = conn.clear_area(false, screen.root, 0, 0, w as u16, h as u16);
     let _ = conn.flush();
 }
@@ -343,6 +134,7 @@ fn build_dock_items() -> Vec<DockItem> {
     items
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_top_bar(
     canvas: &mut Canvas,
     fonts: &mut FontCache,
@@ -350,6 +142,8 @@ fn draw_top_bar(
     launcher_open: bool,
     clock_str: &str,
     ram_str: &str,
+    active_title: Option<&str>,
+    minimized_count: usize,
 ) {
     let w = canvas.width as i32;
     let h = canvas.height as i32;
@@ -367,12 +161,47 @@ fn draw_top_bar(
     if act_bg != TOP_BAR_BG {
         canvas.fill_rounded_rect(6, 4, 108, 24, 12, act_bg, 255);
     }
-    canvas.fill_circle(21, 16, 4.0, if launcher_open { TEXT_PRIMARY } else { ACCENT_BLUE }, 255);
+    canvas.fill_circle(
+        21,
+        16,
+        4.0,
+        if launcher_open { TEXT_PRIMARY } else { ACCENT_BLUE },
+        255,
+    );
     canvas.draw_text(fonts, "Activities", 32, 21, 13.0, TEXT_PRIMARY);
+
+    let mut left_x = 122;
+
+    // Optional restore chip for minimized windows
+    if minimized_count > 0 {
+        let label = format!("Restore ({})", minimized_count);
+        let bw = fonts.measure_text(&label, 12.0) + 18;
+        let bg = if hover_zone == 4 { PILL_HOVER } else { 0x222222 };
+        canvas.fill_rounded_rect(left_x, 5, bw, 22, 11, bg, 255);
+        canvas.draw_text(fonts, &label, left_x + 9, 20, 12.0, ACCENT_BLUE);
+        left_x += bw + 10;
+    }
 
     // Center: Date & Time
     let cw = fonts.measure_text(clock_str, 13.5);
-    canvas.draw_text(fonts, clock_str, (w - cw) / 2, 21, 13.5, TEXT_PRIMARY);
+    let clock_x = (w - cw) / 2;
+    canvas.draw_text(fonts, clock_str, clock_x, 21, 13.5, TEXT_PRIMARY);
+
+    // Subtle focused app title on left if room before clock
+    if let Some(title) = active_title {
+        let avail = clock_x - left_x - 20;
+        if avail > 60 {
+            let max_chars = (avail / 8) as usize;
+            let disp: String = if title.chars().count() > max_chars {
+                let mut s: String = title.chars().take(max_chars.saturating_sub(1)).collect();
+                s.push('…');
+                s
+            } else {
+                title.to_string()
+            };
+            canvas.draw_text(fonts, &disp, left_x + 4, 20, 12.0, TEXT_SECONDARY);
+        }
+    }
 
     // Right: RAM badge + Terminal pill + Apps pill
     let mut rx = w - 8;
@@ -435,7 +264,6 @@ fn draw_dock(
             if let Some(ico) = icons.get(&item.icon_name, 36) {
                 canvas.blit_rgba(x + 3, 11, ico.width, ico.height, &ico.data);
             } else {
-                // Crisp GNOME-style sliders icon fallback
                 canvas.fill_rounded_rect(x, 8, tile, tile, 11, item.color, 255);
                 canvas.fill_rect(x + 9, 8 + 14, 24, 2, 0xCCCCCC, 255);
                 canvas.fill_circle(x + 16, 8 + 15, 4.0, TEXT_PRIMARY, 255);
@@ -471,7 +299,6 @@ fn draw_launcher(
     canvas.fill_rounded_rect(0, 0, w, h, 16, SURFACE_BG, 255);
     canvas.stroke_rounded_rect(0, 0, w, h, 16, SURFACE_BORDER, 255);
 
-    // Search bar
     canvas.fill_rounded_rect(18, 18, w - 36, 40, 12, INPUT_BG, 255);
     canvas.stroke_rounded_rect(18, 18, w - 36, 40, 12, ACCENT_BLUE, 180);
     if query.is_empty() {
@@ -530,13 +357,6 @@ fn draw_launcher(
     );
 }
 
-fn create_font_cursor(conn: &RustConnection, font: Font, glyph: u16, name: &[u8]) -> Cursor {
-    let cid = conn.generate_id().unwrap();
-    let _ = conn.create_glyph_cursor(cid, font, font, glyph, glyph + 1, 65535, 65535, 65535, 0, 0, 0);
-    let _ = conn.xfixes_set_cursor_name(cid, name);
-    cid
-}
-
 fn set_win_cursor(conn: &RustConnection, win: Window, cursor: Cursor) {
     let _ = conn.change_window_attributes(win, &ChangeWindowAttributesAux::new().cursor(cursor));
     let _ = conn.flush();
@@ -573,10 +393,16 @@ fn main() {
     let sw = screen.width_in_pixels as u32;
     let sh = screen.height_in_pixels as u32;
     let depth = screen.root_depth;
-    let atoms = Atoms::intern(&conn);
+
+    let xrootpmap_atom = conn
+        .intern_atom(false, b"_XROOTPMAP_ID")
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .map(|r| r.atom)
+        .unwrap_or(0);
 
     let mut active_wp = load_wallpaper_preset();
-    set_root_wallpaper(&conn, &screen, &atoms, active_wp);
+    set_root_wallpaper(&conn, &screen, xrootpmap_atom, active_wp);
 
     let mut fonts = FontCache::new();
     let mut icons = IconCache::new();
@@ -588,7 +414,16 @@ fn main() {
     let dock_x = sw.saturating_sub(dock_w) / 2;
     let dock_y = sh.saturating_sub(DOCK_H + DOCK_MARGIN_B);
 
-    // Top Bar
+    // Initialize built-in pure Rust X11 Window Manager (rustx-wm)
+    let mut wm = match WindowManager::new(&conn, &screen, TOP_BAR_H as i32, (DOCK_H + DOCK_MARGIN_B) as i32) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("rustx-shell: WM init failed: {}", e);
+            std::process::exit(1);
+        }
+    };
+
+    // Top Bar (override_redirect keeps it pinned at (0, 0) above windows)
     let bar_win = conn.generate_id().unwrap();
     conn.create_window(
         depth,
@@ -603,6 +438,7 @@ fn main() {
         screen.root_visual,
         &CreateWindowAux::new()
             .background_pixel(TOP_BAR_BG)
+            .override_redirect(1)
             .event_mask(
                 EventMask::EXPOSURE
                     | EventMask::BUTTON_PRESS
@@ -611,12 +447,9 @@ fn main() {
             ),
     )
     .unwrap();
-    set_dock_props(&conn, &atoms, bar_win, 0, sw, TOP_BAR_H, 0);
-    set_fixed_geometry_hints(&conn, bar_win, 0, 0, sw, TOP_BAR_H);
     let _ = conn.map_window(bar_win);
-    let _ = conn.configure_window(bar_win, &ConfigureWindowAux::new().x(0).y(0));
 
-    // Bottom Dock
+    // Bottom Dock (override_redirect keeps it pinned bottom-center)
     let dock_win = conn.generate_id().unwrap();
     conn.create_window(
         depth,
@@ -631,6 +464,7 @@ fn main() {
         screen.root_visual,
         &CreateWindowAux::new()
             .background_pixel(SURFACE_BG)
+            .override_redirect(1)
             .event_mask(
                 EventMask::EXPOSURE
                     | EventMask::BUTTON_PRESS
@@ -639,13 +473,7 @@ fn main() {
             ),
     )
     .unwrap();
-    set_dock_props(&conn, &atoms, dock_win, dock_x, dock_w, 0, DOCK_H + DOCK_MARGIN_B);
-    set_fixed_geometry_hints(&conn, dock_win, dock_x as i32, dock_y as i32, dock_w, DOCK_H);
     let _ = conn.map_window(dock_win);
-    let _ = conn.configure_window(
-        dock_win,
-        &ConfigureWindowAux::new().x(dock_x as i32).y(dock_y as i32),
-    );
 
     // Activities / App Launcher overlay
     let launch_win = conn.generate_id().unwrap();
@@ -674,7 +502,7 @@ fn main() {
     )
     .unwrap();
 
-    // Built-in RustX Settings window (managed by Openbox so user can drag/close cleanly)
+    // Built-in RustX Settings window (managed & framed by rustx-wm!)
     let settings_win = conn.generate_id().unwrap();
     let sx = sw.saturating_sub(SETTINGS_W) / 2;
     let sy = sh.saturating_sub(SETTINGS_H) / 2;
@@ -707,26 +535,16 @@ fn main() {
         AtomEnum::STRING,
         b"RustX Settings",
     );
-    let _ = conn.change_property32(
-        PropMode::REPLACE,
-        settings_win,
-        atoms.wm_protocols,
-        AtomEnum::ATOM,
-        &[atoms.wm_delete_window],
-    );
-    set_fixed_geometry_hints(&conn, settings_win, sx as i32, sy as i32, SETTINGS_W, SETTINGS_H);
+
+    wm.set_shell_windows(&[bar_win, dock_win, launch_win]);
+    wm.adopt_existing_windows(&conn, &mut fonts);
 
     let gc = conn.generate_id().unwrap();
     let _ = conn.create_gc(gc, bar_win, &CreateGCAux::new());
 
-    // Standard X11 font cursors with explicit XFixes names for live browser sync
-    let _ = conn.xfixes_query_version(4, 0);
-    let cursor_font = conn.generate_id().unwrap();
-    let _ = conn.open_font(cursor_font, b"cursor");
-    let cur_default = create_font_cursor(&conn, cursor_font, 68, b"default");
-    let cur_pointer = create_font_cursor(&conn, cursor_font, 60, b"pointer");
-    let cur_text = create_font_cursor(&conn, cursor_font, 152, b"text");
-    set_win_cursor(&conn, screen.root, cur_default);
+    let cur_default = wm.cursors.default;
+    let cur_pointer = wm.cursors.pointer;
+    let cur_text = wm.cursors.text;
     set_win_cursor(&conn, bar_win, cur_default);
     set_win_cursor(&conn, dock_win, cur_default);
     set_win_cursor(&conn, launch_win, cur_default);
@@ -748,18 +566,13 @@ fn main() {
     let mut last_clock = String::new();
     let mut ram_str = read_ram_usage_mb();
     let mut last_ram_tick = Instant::now();
+    let mut last_active_title: Option<String> = None;
+    let mut last_min_count: usize = 0;
 
     let mut bar_dirty = true;
     let mut dock_dirty = true;
     let mut launch_dirty = false;
     let mut settings_dirty = false;
-
-    // Edge-snap drag tracker
-    let mut was_lmb_down = false;
-    let mut drag_win: Option<Window> = None;
-    let mut drag_start_pos: Option<(i32, i32)> = None;
-    let mut drag_moved = false;
-    let mut armed_snap = SnapZone::None;
 
     let open_launcher = |conn: &RustConnection,
                          launch_win: Window,
@@ -798,9 +611,13 @@ fn main() {
     let close_launcher = |conn: &RustConnection,
                           launch_win: Window,
                           launcher_open: &mut bool,
-                          bar_dirty: &mut bool| {
+                          bar_dirty: &mut bool,
+                          wm: &WindowManager| {
         *launcher_open = false;
         let _ = conn.unmap_window(launch_win);
+        if let Some(active) = wm.active {
+            let _ = conn.set_input_focus(InputFocus::POINTER_ROOT, active, x11rb::CURRENT_TIME);
+        }
         let _ = conn.flush();
         *bar_dirty = true;
     };
@@ -810,7 +627,7 @@ fn main() {
     loop {
         if toggle_signal.swap(false, Ordering::SeqCst) {
             if launcher_open {
-                close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
+                close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty, &wm);
             } else {
                 open_launcher(
                     &conn,
@@ -825,67 +642,39 @@ fn main() {
             }
         }
 
-        // Edge-snap detection (drag window to Left, Right, or Top edge)
-        if !launcher_open {
-            if let Ok(cookie) = conn.query_pointer(screen.root) {
-                if let Ok(ptr) = cookie.reply() {
-                    let lmb_down = u16::from(ptr.mask) & u16::from(KeyButMask::BUTTON1) != 0;
-                    if lmb_down && !was_lmb_down {
-                        drag_win = get_active_window(&conn, screen.root, &atoms)
-                            .filter(|&w| w != bar_win && w != dock_win && w != launch_win);
-                        drag_start_pos = drag_win.and_then(|w| get_window_root_pos(&conn, screen.root, w));
-                        drag_moved = false;
-                        armed_snap = SnapZone::None;
-                    } else if lmb_down && was_lmb_down {
-                        if let (Some(w), Some((sx, sy))) = (drag_win, drag_start_pos) {
-                            if !drag_moved {
-                                if let Some((cx, cy)) = get_window_root_pos(&conn, screen.root, w) {
-                                    if (cx - sx).abs() > 8 || (cy - sy).abs() > 8 {
-                                        drag_moved = true;
-                                    }
-                                }
-                            }
-                            if drag_moved {
-                                armed_snap = if ptr.root_y <= TOP_BAR_H as i16 + 4 {
-                                    SnapZone::Maximize
-                                } else if ptr.root_x <= 8 {
-                                    SnapZone::Left
-                                } else if ptr.root_x >= sw as i16 - 9 {
-                                    SnapZone::Right
-                                } else {
-                                    SnapZone::None
-                                };
-                            }
-                        }
-                    } else if !lmb_down && was_lmb_down {
-                        if drag_moved && armed_snap != SnapZone::None {
-                            if let Some(w) = drag_win {
-                                apply_snap(&conn, screen.root, &atoms, w, armed_snap, sw, sh);
-                            }
-                        }
-                        drag_win = None;
-                        drag_start_pos = None;
-                        drag_moved = false;
-                        armed_snap = SnapZone::None;
-                    }
-                    was_lmb_down = lmb_down;
-                }
-            }
-        }
-
         while let Ok(Some(event)) = conn.poll_for_event() {
-            match event {
-                Event::ClientMessage(e) => {
-                    if e.window == settings_win
-                        && e.type_ == atoms.wm_protocols
-                        && e.data.as_data32()[0] == atoms.wm_delete_window
-                    {
-                        settings_open = false;
-                        let _ = conn.unmap_window(settings_win);
-                        let _ = conn.flush();
+            let (consumed, action) = wm.handle_event(&conn, &mut fonts, &event);
+            match action {
+                WmAction::ToggleLauncher => {
+                    if launcher_open {
+                        close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty, &wm);
+                    } else {
+                        open_launcher(
+                            &conn,
+                            launch_win,
+                            &mut launcher_open,
+                            &mut all_apps,
+                            &mut query,
+                            &mut selected,
+                            &mut bar_dirty,
+                            &mut launch_dirty,
+                        );
                     }
                 }
-                Event::Expose(e) => {
+                WmAction::LaunchTerminal => {
+                    launch_command(&detect_terminal_cmd(), false);
+                }
+                WmAction::CloseInternalSettings => {
+                    settings_open = false;
+                }
+                WmAction::None => {}
+            }
+            if consumed {
+                continue;
+            }
+
+            match event {
+                x11rb::protocol::Event::Expose(e) => {
                     if e.window == bar_win {
                         bar_dirty = true;
                     } else if e.window == dock_win {
@@ -896,11 +685,13 @@ fn main() {
                         settings_dirty = true;
                     }
                 }
-                Event::MotionNotify(e) => {
+                x11rb::protocol::Event::MotionNotify(e) => {
                     if e.event == bar_win {
                         let x = e.event_x as i32;
                         let new_hover = if x < 120 {
                             1
+                        } else if wm.minimized_count() > 0 && (122..=230).contains(&x) {
+                            4
                         } else if x > sw as i32 - 64 {
                             3
                         } else if x > sw as i32 - 142 {
@@ -910,7 +701,11 @@ fn main() {
                         };
                         if new_hover != bar_hover {
                             bar_hover = new_hover;
-                            set_win_cursor(&conn, bar_win, if bar_hover != 0 { cur_pointer } else { cur_default });
+                            set_win_cursor(
+                                &conn,
+                                bar_win,
+                                if bar_hover != 0 { cur_pointer } else { cur_default },
+                            );
                             bar_dirty = true;
                         }
                     } else if e.event == dock_win {
@@ -923,7 +718,11 @@ fn main() {
                         };
                         if new_idx != dock_hover {
                             dock_hover = new_idx;
-                            set_win_cursor(&conn, dock_win, if dock_hover.is_some() { cur_pointer } else { cur_default });
+                            set_win_cursor(
+                                &conn,
+                                dock_win,
+                                if dock_hover.is_some() { cur_pointer } else { cur_default },
+                            );
                             dock_dirty = true;
                         }
                     } else if e.event == launch_win && launcher_open {
@@ -963,7 +762,7 @@ fn main() {
                         }
                     }
                 }
-                Event::LeaveNotify(e) => {
+                x11rb::protocol::Event::LeaveNotify(e) => {
                     if e.event == bar_win && bar_hover != 0 {
                         bar_hover = 0;
                         set_win_cursor(&conn, bar_win, cur_default);
@@ -978,12 +777,12 @@ fn main() {
                         settings_dirty = true;
                     }
                 }
-                Event::ButtonPress(e) if e.detail == 1 => {
+                x11rb::protocol::Event::ButtonPress(e) if e.detail == 1 => {
                     if e.event == bar_win {
                         let x = e.event_x as i32;
                         if x < 120 || x > sw as i32 - 64 {
                             if launcher_open {
-                                close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
+                                close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty, &wm);
                             } else {
                                 open_launcher(
                                     &conn,
@@ -996,6 +795,9 @@ fn main() {
                                     &mut launch_dirty,
                                 );
                             }
+                        } else if wm.minimized_count() > 0 && (122..=230).contains(&x) {
+                            wm.restore_last_minimized(&conn, &mut fonts);
+                            bar_dirty = true;
                         } else if x > sw as i32 - 142 {
                             launch_command(&detect_terminal_cmd(), false);
                         }
@@ -1008,31 +810,26 @@ fn main() {
                                     DockAction::Command(cmd) => {
                                         launch_command(cmd, false);
                                         if launcher_open {
-                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
+                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty, &wm);
                                         }
                                     }
                                     DockAction::OpenSettings => {
                                         if launcher_open {
-                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
+                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty, &wm);
                                         }
                                         if settings_open {
                                             settings_open = false;
-                                            let _ = conn.unmap_window(settings_win);
+                                            wm.hide_internal_window(&conn, &mut fonts, settings_win);
                                         } else {
                                             sys_info = SystemInfo::collect(sw, sh);
                                             settings_open = true;
                                             settings_dirty = true;
-                                            let _ = conn.map_window(settings_win);
-                                            let _ = conn.configure_window(
-                                                settings_win,
-                                                &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
-                                            );
+                                            wm.open_internal_window(&conn, &mut fonts, settings_win);
                                         }
-                                        let _ = conn.flush();
                                     }
                                     DockAction::ToggleLauncher => {
                                         if launcher_open {
-                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
+                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty, &wm);
                                         } else {
                                             open_launcher(
                                                 &conn,
@@ -1064,7 +861,7 @@ fn main() {
                                 if idx != active_wp {
                                     active_wp = idx;
                                     save_wallpaper_preset(active_wp);
-                                    set_root_wallpaper(&conn, &screen, &atoms, active_wp);
+                                    set_root_wallpaper(&conn, &screen, xrootpmap_atom, active_wp);
                                     settings_dirty = true;
                                 }
                             }
@@ -1086,22 +883,17 @@ fn main() {
                                         sys_info = SystemInfo::collect(sw, sh);
                                         settings_open = true;
                                         settings_dirty = true;
-                                        let _ = conn.map_window(settings_win);
-                                        let _ = conn.configure_window(
-                                            settings_win,
-                                            &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
-                                        );
-                                        let _ = conn.flush();
+                                        wm.open_internal_window(&conn, &mut fonts, settings_win);
                                     } else {
                                         launch_command(&app.exec, app.terminal);
                                     }
-                                    close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
+                                    close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty, &wm);
                                 }
                             }
                         }
                     }
                 }
-                Event::KeyPress(e) if e.event == settings_win && settings_open => {
+                x11rb::protocol::Event::KeyPress(e) if e.event == settings_win && settings_open => {
                     let sym = conn
                         .get_keyboard_mapping(e.detail, 1)
                         .ok()
@@ -1110,11 +902,10 @@ fn main() {
                         .unwrap_or(0);
                     if sym == 0xFF1B {
                         settings_open = false;
-                        let _ = conn.unmap_window(settings_win);
-                        let _ = conn.flush();
+                        wm.hide_internal_window(&conn, &mut fonts, settings_win);
                     }
                 }
-                Event::KeyPress(e) if launcher_open => {
+                x11rb::protocol::Event::KeyPress(e) if launcher_open => {
                     let sym = conn
                         .get_keyboard_mapping(e.detail, 1)
                         .ok()
@@ -1123,7 +914,7 @@ fn main() {
                         .unwrap_or(0);
                     match sym {
                         0xFF1B => {
-                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
+                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty, &wm);
                         }
                         0xFF0D => {
                             let q = query.to_lowercase();
@@ -1136,17 +927,12 @@ fn main() {
                                     sys_info = SystemInfo::collect(sw, sh);
                                     settings_open = true;
                                     settings_dirty = true;
-                                    let _ = conn.map_window(settings_win);
-                                    let _ = conn.configure_window(
-                                        settings_win,
-                                        &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
-                                    );
-                                    let _ = conn.flush();
+                                    wm.open_internal_window(&conn, &mut fonts, settings_win);
                                 } else {
                                     launch_command(&app.exec, app.terminal);
                                 }
                             }
-                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty);
+                            close_launcher(&conn, launch_win, &mut launcher_open, &mut bar_dirty, &wm);
                         }
                         0xFF08 => {
                             query.pop();
@@ -1182,6 +968,15 @@ fn main() {
             }
         }
 
+        // Sync top bar title / minimized count if WM state changed
+        let cur_title = wm.active_title().map(|s| s.to_string());
+        let cur_min = wm.minimized_count();
+        if cur_title != last_active_title || cur_min != last_min_count {
+            last_active_title = cur_title;
+            last_min_count = cur_min;
+            bar_dirty = true;
+        }
+
         let now_clock = Local::now().format("%a %b %-d  %H:%M").to_string();
         if now_clock != last_clock {
             last_clock = now_clock;
@@ -1199,7 +994,16 @@ fn main() {
         }
 
         if bar_dirty {
-            draw_top_bar(&mut bar_canvas, &mut fonts, bar_hover, launcher_open, &last_clock, &ram_str);
+            draw_top_bar(
+                &mut bar_canvas,
+                &mut fonts,
+                bar_hover,
+                launcher_open,
+                &last_clock,
+                &ram_str,
+                last_active_title.as_deref(),
+                last_min_count,
+            );
             bar_canvas.put_to_x11(&conn, bar_win, gc, depth);
             bar_dirty = false;
         }
@@ -1232,6 +1036,6 @@ fn main() {
             settings_dirty = false;
         }
 
-        std::thread::sleep(Duration::from_millis(30));
+        std::thread::sleep(Duration::from_millis(if wm.is_dragging() { 4 } else { 30 }));
     }
 }
