@@ -78,7 +78,7 @@ Open any browser and navigate to:
 http://<CONTAINER_IP>:8080
 ```
 
-- **Default login:** `desk` / `desk` *(passwordless `sudo`)*
+- **Default login:** `desk` / `rustx` for **Proxmox Host TUI installs** *(Proxmox requires >= 5-char passwords; customizable in the TUI)*, or `desk` / `desk` for standalone `install.sh` installs *(both with passwordless `sudo`)*.
 
 ---
 

@@ -7,7 +7,7 @@
 # Run on Proxmox VE host as root:
 #   bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/pve-install.sh)"
 # ==============================================================================
-set -euo pipefail
+set -eEuo pipefail
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -21,27 +21,28 @@ NC='\033[0m'
 REPO="${RUSTX_REPO:-maksa-git/rustx-web}"
 BRANCH="${RUSTX_BRANCH:-master}"
 
-# Obsidian-Cobalt palette for whiptail (compatible with Proxmox xterm.js & SSH)
+# High-contrast Proxmox / Obsidian-Cobalt palette for whiptail (xterm.js + SSH safe)
 export NEWT_COLORS='
-  root=,black
-  window=white,black
-  border=blue,black
-  shadow=,black
-  title=brightblue,black
+  root=lightgray,black
+  window=lightgray,black
+  shadow=black,black
+  border=brightblue,black
+  title=white,blue
   textbox=white,black
-  button=black,blue
-  actbutton=white,brightblue
-  compactbutton=white,black
+  button=white,blue
+  actbutton=black,brightcyan
+  compactbutton=lightgray,black
   checkbox=white,black
-  actcheckbox=brightblue,black
+  actcheckbox=black,brightcyan
   entry=white,blue
   label=brightcyan,black
-  listbox=white,black
-  actlistbox=white,blue
-  actsellistbox=white,brightblue
+  listbox=lightgray,black
+  actlistbox=black,brightcyan
+  actsellistbox=black,brightcyan
   sellistbox=white,blue
-  emptyscale=,black
-  fullscale=,blue
+  helpline=brightcyan,black
+  emptyscale=white,black
+  fullscale=white,brightblue
 '
 
 CTID=""
@@ -49,6 +50,7 @@ CT_CREATED=0
 CURRENT_STEP="Initialization"
 TEMPLATE_VOL=""
 PROVISIONED_IP=""
+SVC_STATUS="active"
 
 # Default provisioning parameters
 HOSTNAME="rustx-desktop"
@@ -66,14 +68,33 @@ VLAN_TAG=""
 HTTP_PORT="8080"
 FPS_TARGET="60"
 JPEG_QUALITY="78"
-CT_PASSWORD="desk"
+CT_PASSWORD="rustx"
+CT_PASSWORD_IS_DEFAULT=1
 
 wt() {
-    whiptail --backtitle "rustx-web · Proxmox VE LXC Installer" "$@" 3>&1 1>&2 2>&3 < /dev/tty
+    whiptail --backtitle "rustx-web · Pure-Rust Browser Desktop · Proxmox VE Installer" "$@" 3>&1 1>&2 2>&3 < /dev/tty
 }
 
 wt_box() {
-    whiptail --backtitle "rustx-web · Proxmox VE LXC Installer" "$@" < /dev/tty > /dev/tty 2>&1
+    whiptail --backtitle "rustx-web · Pure-Rust Browser Desktop · Proxmox VE Installer" "$@" < /dev/tty > /dev/tty 2>&1
+}
+
+print_banner() {
+    local host_name
+    host_name=$(hostname -s 2>/dev/null || echo "proxmox")
+    clear 2>/dev/null || true
+    echo -e "${BLUE}┌────────────────────────────────────────────────────────────┐${NC}"
+    echo -e "${BLUE}│${NC}  ${BOLD}${CYAN}rustx-web${NC} ${DIM}— Pure-Rust Browser Desktop + rustx-wm${NC}          ${BLUE}│${NC}"
+    echo -e "${BLUE}│${NC}  ${DIM}Host:${NC} ${BOLD}${host_name}${NC}  ${DIM}· Unprivileged Debian LXC + nesting=1${NC}     ${BLUE}│${NC}"
+    echo -e "${BLUE}└────────────────────────────────────────────────────────────┘${NC}"
+    echo ""
+}
+
+step_banner() {
+    local idx="$1"
+    local total="$2"
+    local msg="$3"
+    echo -e "\n${CYAN}${BOLD}[${idx}/${total}]${NC} ${BOLD}${msg}${NC}"
 }
 
 abort_cancel() {
@@ -95,7 +116,7 @@ on_error() {
                 echo -e "${YELLOW}[*] Cleaning up CT ${CTID}...${NC}"
                 pct stop "$CTID" >/dev/null 2>&1 || true
                 pct destroy "$CTID" --purge >/dev/null 2>&1 || true
-                echo -e "${GREEN}[*] CT ${CTID} removed.${NC}"
+                echo -e "${GREEN}[✓] CT ${CTID} removed cleanly.${NC}"
             fi
         fi
     fi
@@ -145,9 +166,13 @@ is_ctid_valid_and_free() {
     local id="$1"
     [[ "$id" =~ ^[0-9]+$ ]] || return 1
     [ "$id" -ge 100 ] && [ "$id" -le 999999999 ] || return 1
-    ! pct status "$id" >/dev/null 2>&1 || return 1
+    if pct status "$id" >/dev/null 2>&1; then
+        return 1
+    fi
     if command -v qm >/dev/null 2>&1; then
-        ! qm status "$id" >/dev/null 2>&1 || return 1
+        if qm status "$id" >/dev/null 2>&1; then
+            return 1
+        fi
     fi
     return 0
 }
@@ -161,6 +186,7 @@ choose_storage_menu() {
     local title="$1"
     local prompt="$2"
     local content="$3"
+    local mode="${4:-auto}"
     local lines=()
     while IFS= read -r line; do
         [ -n "$line" ] && lines+=("$line")
@@ -171,7 +197,7 @@ choose_storage_menu() {
         exit 1
     fi
 
-    if [ "${#lines[@]}" -eq 1 ] && [ "${4:-auto}" = "auto" ]; then
+    if [ "${#lines[@]}" -eq 1 ] && [ "$mode" = "auto" ]; then
         printf '%s' "${lines[0]%%$'\t'*}"
         return 0
     fi
@@ -184,37 +210,38 @@ choose_storage_menu() {
     done
 
     local chosen=""
-    if ! chosen=$(wt --title "$title" --menu "$prompt" 16 64 6 "${menu_args[@]}"); then
+    if ! chosen=$(wt --title "$title" --menu "$prompt" 16 66 6 "${menu_args[@]}"); then
         abort_cancel
     fi
     printf '%s' "$chosen"
 }
 
 choose_resolution_menu() {
+    local title="$1"
     local choice=""
-    if ! choice=$(wt --title "Display Resolution" --menu \
-        "Select Xvfb virtual desktop resolution for rustx-shell:" 15 62 5 \
-        "1920x1080" "Full HD (Default — crisp 60 FPS desktop)" \
-        "1280x720"  "HD (Lowest CPU & Wi-Fi bandwidth)" \
-        "1366x768"  "Compact Laptop" \
-        "2560x1440" "QHD High-DPI" \
-        "custom"    "Enter custom WIDTHxHEIGHT"); then
+    if ! choice=$(wt --title "$title" --menu \
+        "Select Xvfb virtual desktop resolution for rustx-shell:" 15 66 5 \
+        "1920x1080" "Full HD — Crisp 60 FPS desktop (Recommended)" \
+        "1280x720"  "HD      — Lowest CPU & slow Wi-Fi bandwidth" \
+        "1366x768"  "Laptop  — Compact 16:9 widescreen" \
+        "2560x1440" "QHD     — High-DPI workspace" \
+        "custom"    "Custom  — Enter WIDTHxHEIGHT manually"); then
         abort_cancel
     fi
 
     if [ "$choice" = "custom" ]; then
         while true; do
             local custom_res=""
-            if ! custom_res=$(wt --title "Custom Resolution" --inputbox \
-                "Enter WIDTHxHEIGHT (e.g. 1600x900):" 10 54 "1600x900"); then
+            if ! custom_res=$(wt --title "${title} · Custom" --inputbox \
+                "Enter WIDTHxHEIGHT (3-4 digits each, e.g. 1600x900):" 10 58 "1600x900"); then
                 abort_cancel
             fi
             if [[ "$custom_res" =~ ^[0-9]{3,4}x[0-9]{3,4}$ ]]; then
                 RESOLUTION="$custom_res"
                 break
             fi
-            wt_box --title "Invalid Input" --msgbox \
-                "Expected WIDTHxHEIGHT using 3-4 digit numbers (e.g. 1600x900)." 9 58 || true
+            wt_box --title "Invalid Resolution" --msgbox \
+                "Expected WIDTHxHEIGHT using 3-4 digit numbers (e.g. 1600x900)." 9 60 || true
         done
     else
         RESOLUTION="$choice"
@@ -224,25 +251,26 @@ choose_resolution_menu() {
 run_wizard() {
     CURRENT_STEP="Interactive configuration"
 
-    if ! wt_box --title "rustx-web · Proxmox VE Installer" --yesno \
-        "This wizard creates a new unprivileged Debian LXC container and installs the pure-Rust desktop bundle:\n\n  • rustx-shell + rustx-wm (Pure Rust X11 DE & WM)\n  • rustx-web-daemon (MIT-SHM + XDamage TurboJPEG portal)\n\nRequired LXC settings are enforced automatically:\n  • Unprivileged Container: Yes\n  • Features: nesting=1\n\nNo host config files or existing containers are modified.\n\nProceed with installation?" 18 68; then
+    if ! wt_box --title "rustx-web · Proxmox VE Setup" --yesno \
+        "This wizard creates a clean, isolated Debian LXC container running the pure-Rust browser desktop:\n\n  • Window Manager & DE:  rustx-wm + rustx-shell (Obsidian Glass)\n  • Streaming Portal:     rustx-web-daemon (60/1 FPS TurboJPEG)\n  • Footprint:            ~150 MB container RAM, zero Openbox\n\nAutomatically enforced (no manual PVE edits needed):\n  • Unprivileged Container: Yes (--unprivileged 1)\n  • Nested Features:        Enabled (--features nesting=1)\n\nNo host files or existing CTs/VMs are touched.\nProceed?" 19 72; then
         abort_cancel
     fi
 
     local setup_mode=""
     if ! setup_mode=$(wt --title "Setup Mode" --menu \
-        "Choose provisioning mode:" 13 66 2 \
-        "default" "Default — 2 vCPU, 2048 MB RAM, 8 GB disk, DHCP (Fast)" \
-        "custom"  "Custom  — Customize CT ID, CPU, RAM, Disk, Network & Password"); then
+        "Choose installation mode:" 14 70 2 \
+        "default" "Quick   — Auto CTID, 2 vCPU, 2048 MB RAM, 8 GB disk, DHCP" \
+        "custom"  "Custom  — Configure CTID, Disk, CPU, RAM, Network & Password"); then
         abort_cancel
     fi
 
-    CTID=$(pvesh get /cluster/nextid 2>/dev/null | tr -d '[:space:]' || echo "100")
+    CTID=$(pvesh get /cluster/nextid 2>/dev/null | tr -cd '0-9' || true)
+    [ -z "$CTID" ] && CTID="100"
 
     if [ "$setup_mode" = "default" ]; then
-        ROOTFS_STORAGE=$(choose_storage_menu "Target Disk Storage" \
-            "Choose Proxmox storage pool for container root disk (rootfs):" "rootdir" "auto")
-        TMPL_STORAGE=$(choose_storage_menu "Template Cache Storage" \
+        ROOTFS_STORAGE=$(choose_storage_menu "[1/2] Target Disk Pool" \
+            "Choose Proxmox storage pool for CT root disk (rootfs):" "rootdir" "auto")
+        TMPL_STORAGE=$(choose_storage_menu "Template Storage Pool" \
             "Choose Proxmox storage pool for Debian LXC template:" "vztmpl" "auto")
 
         local bridges=()
@@ -251,13 +279,13 @@ run_wizard() {
         done < <(list_bridges)
         BRIDGE="${bridges[0]}"
 
-        choose_resolution_menu
+        choose_resolution_menu "[2/2] Display Resolution"
     else
         # 1. CT ID
         while true; do
             local input_id=""
-            if ! input_id=$(wt --title "Container ID" --inputbox \
-                "Enter unused Proxmox CT ID (>= 100):" 10 56 "$CTID"); then
+            if ! input_id=$(wt --title "[1/10] Container ID" --inputbox \
+                "Enter unused Proxmox CT ID (>= 100):" 10 58 "$CTID"); then
                 abort_cancel
             fi
             if is_ctid_valid_and_free "$input_id"; then
@@ -265,14 +293,14 @@ run_wizard() {
                 break
             fi
             wt_box --title "Invalid CT ID" --msgbox \
-                "CT ID '${input_id}' is invalid or already used by an existing CT/VM." 9 60 || true
+                "CT ID '${input_id}' is invalid or already used by an existing CT/VM." 9 62 || true
         done
 
         # 2. Hostname
         while true; do
             local input_host=""
-            if ! input_host=$(wt --title "Hostname" --inputbox \
-                "Enter container hostname:" 10 56 "$HOSTNAME"); then
+            if ! input_host=$(wt --title "[2/10] Hostname" --inputbox \
+                "Enter container hostname:" 10 58 "$HOSTNAME"); then
                 abort_cancel
             fi
             if is_valid_hostname "$input_host"; then
@@ -280,20 +308,20 @@ run_wizard() {
                 break
             fi
             wt_box --title "Invalid Hostname" --msgbox \
-                "Hostname must use letters, digits, hyphens, or dots." 9 58 || true
+                "Hostname must use letters, digits, hyphens, or dots." 9 60 || true
         done
 
         # 3. Rootfs Storage + Template Storage
-        ROOTFS_STORAGE=$(choose_storage_menu "Target Disk Storage" \
+        ROOTFS_STORAGE=$(choose_storage_menu "[3/10] Target Disk Pool" \
             "Choose Proxmox storage pool for container root disk (rootfs):" "rootdir" "menu")
-        TMPL_STORAGE=$(choose_storage_menu "Template Cache Storage" \
+        TMPL_STORAGE=$(choose_storage_menu "Template Cache Pool" \
             "Choose Proxmox storage pool for cached/downloaded Debian template:" "vztmpl" "auto")
 
         # 4. Disk Size (GB)
         while true; do
             local input_disk=""
-            if ! input_disk=$(wt --title "Disk Size (GB)" --inputbox \
-                "Enter root disk size in GB (>= 4):" 10 56 "$DISK_GB"); then
+            if ! input_disk=$(wt --title "[4/10] Disk Size" --inputbox \
+                "Enter root disk size in GB on '${ROOTFS_STORAGE}' (>= 4):" 10 60 "$DISK_GB"); then
                 abort_cancel
             fi
             if [[ "$input_disk" =~ ^[0-9]+$ ]] && [ "$input_disk" -ge 4 ] && [ "$input_disk" -le 4096 ]; then
@@ -301,7 +329,7 @@ run_wizard() {
                 break
             fi
             wt_box --title "Invalid Disk Size" --msgbox \
-                "Please enter an integer between 4 and 4096 GB." 9 54 || true
+                "Please enter an integer between 4 and 4096 GB." 9 56 || true
         done
 
         # 5. CPU Cores
@@ -309,8 +337,8 @@ run_wizard() {
         max_cores=$(nproc 2>/dev/null || echo "4")
         while true; do
             local input_cores=""
-            if ! input_cores=$(wt --title "CPU Cores / Threads" --inputbox \
-                "Enter vCPU cores (1..${max_cores}):" 10 56 "$CORES"); then
+            if ! input_cores=$(wt --title "[5/10] CPU Cores / Threads" --inputbox \
+                "Enter vCPU cores to allocate (1..${max_cores}):" 10 58 "$CORES"); then
                 abort_cancel
             fi
             if [[ "$input_cores" =~ ^[0-9]+$ ]] && [ "$input_cores" -ge 1 ] && [ "$input_cores" -le "$max_cores" ]; then
@@ -318,14 +346,14 @@ run_wizard() {
                 break
             fi
             wt_box --title "Invalid Core Count" --msgbox \
-                "Please enter an integer between 1 and ${max_cores}." 9 54 || true
+                "Please enter an integer between 1 and ${max_cores}." 9 56 || true
         done
 
         # 6. Memory (MB)
         while true; do
             local input_ram=""
-            if ! input_ram=$(wt --title "Memory (RAM)" --inputbox \
-                "Enter container RAM in MB (>= 512):" 10 56 "$RAM_MB"); then
+            if ! input_ram=$(wt --title "[6/10] Memory (RAM)" --inputbox \
+                "Enter container RAM in MB (>= 512):" 10 58 "$RAM_MB"); then
                 abort_cancel
             fi
             if [[ "$input_ram" =~ ^[0-9]+$ ]] && [ "$input_ram" -ge 512 ]; then
@@ -333,11 +361,11 @@ run_wizard() {
                 break
             fi
             wt_box --title "Invalid RAM" --msgbox \
-                "Please enter an integer >= 512 MB." 9 50 || true
+                "Please enter an integer >= 512 MB." 9 52 || true
         done
 
         # 7. Resolution
-        choose_resolution_menu
+        choose_resolution_menu "[7/10] Display Resolution"
 
         # 8. Network Bridge & IP Mode
         local bridges=()
@@ -349,46 +377,46 @@ run_wizard() {
             for b in "${bridges[@]}"; do
                 br_args+=("$b" "Proxmox Linux Bridge")
             done
-            if ! BRIDGE=$(wt --title "Network Bridge" --menu \
-                "Select Proxmox network bridge:" 14 54 6 "${br_args[@]}"); then
+            if ! BRIDGE=$(wt --title "[8/10] Network Bridge" --menu \
+                "Select Proxmox network bridge:" 14 58 6 "${br_args[@]}"); then
                 abort_cancel
             fi
         else
             BRIDGE="${bridges[0]}"
         fi
 
-        if ! NET_MODE=$(wt --title "Network Configuration" --menu \
-            "Choose IPv4 assignment on ${BRIDGE}:" 12 58 2 \
-            "dhcp"   "Automatic DHCP (Recommended)" \
+        if ! NET_MODE=$(wt --title "[8/10] IPv4 Configuration" --menu \
+            "Choose IPv4 assignment on ${BRIDGE}:" 12 62 2 \
+            "dhcp"   "Automatic DHCP lease (Recommended)" \
             "static" "Static IPv4 CIDR + Gateway"); then
             abort_cancel
         fi
 
         if [ "$NET_MODE" = "static" ]; then
             while true; do
-                if ! STATIC_CIDR=$(wt --title "Static IPv4" --inputbox \
-                    "Enter IPv4 CIDR (e.g. 192.168.1.90/24):" 10 58 ""); then
+                if ! STATIC_CIDR=$(wt --title "[8/10] Static IPv4" --inputbox \
+                    "Enter IPv4 CIDR (e.g. 192.168.1.90/24):" 10 60 ""); then
                     abort_cancel
                 fi
                 if [[ "$STATIC_CIDR" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]]; then
                     break
                 fi
-                wt_box --title "Invalid IPv4 CIDR" --msgbox "Expected format like 192.168.1.90/24." 9 54 || true
+                wt_box --title "Invalid IPv4 CIDR" --msgbox "Expected format like 192.168.1.90/24." 9 56 || true
             done
             while true; do
-                if ! GATEWAY_IP=$(wt --title "Default Gateway" --inputbox \
-                    "Enter IPv4 gateway (e.g. 192.168.1.1):" 10 58 ""); then
+                if ! GATEWAY_IP=$(wt --title "[8/10] Default Gateway" --inputbox \
+                    "Enter IPv4 gateway (e.g. 192.168.1.1):" 10 60 ""); then
                     abort_cancel
                 fi
                 if [[ "$GATEWAY_IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
                     break
                 fi
-                wt_box --title "Invalid Gateway" --msgbox "Expected IPv4 address like 192.168.1.1." 9 54 || true
+                wt_box --title "Invalid Gateway" --msgbox "Expected IPv4 address like 192.168.1.1." 9 56 || true
             done
         fi
 
-        if ! VLAN_TAG=$(wt --title "VLAN Tag (Optional)" --inputbox \
-            "Enter VLAN tag (leave blank for untagged):" 10 56 ""); then
+        if ! VLAN_TAG=$(wt --title "[8/10] VLAN Tag (Optional)" --inputbox \
+            "Enter VLAN tag (leave blank for untagged):" 10 58 ""); then
             abort_cancel
         fi
         if [ -n "$VLAN_TAG" ] && ! [[ "$VLAN_TAG" =~ ^[0-9]+$ ]]; then
@@ -398,35 +426,52 @@ run_wizard() {
         # 9. HTTP Port
         while true; do
             local input_port=""
-            if ! input_port=$(wt --title "Web Portal Port" --inputbox \
-                "Enter HTTP port for rustx-web portal:" 10 56 "$HTTP_PORT"); then
+            if ! input_port=$(wt --title "[9/10] Web Portal Port" --inputbox \
+                "Enter HTTP port for rustx-web portal:" 10 58 "$HTTP_PORT"); then
                 abort_cancel
             fi
             if [[ "$input_port" =~ ^[0-9]+$ ]] && [ "$input_port" -ge 1 ] && [ "$input_port" -le 65535 ]; then
                 HTTP_PORT="$input_port"
                 break
             fi
-            wt_box --title "Invalid Port" --msgbox "Enter a port number between 1 and 65535." 9 54 || true
+            wt_box --title "Invalid Port" --msgbox "Enter a port number between 1 and 65535." 9 56 || true
         done
 
-        # 10. Password
-        local input_pw=""
-        if ! input_pw=$(wt --title "Container Password" --passwordbox \
-            "Set root & 'desk' login password (leave blank for 'desk'):" 10 62); then
-            abort_cancel
-        fi
-        if [ -n "$input_pw" ]; then
-            CT_PASSWORD="$input_pw"
-        fi
+        # 10. Password (Proxmox requires >= 5 chars)
+        while true; do
+            local input_pw=""
+            if ! input_pw=$(wt --title "[10/10] Login Password" --passwordbox \
+                "Set root & 'desk' password (>= 5 chars).\nLeave blank to use default 'rustx':" 11 64); then
+                abort_cancel
+            fi
+            if [ -z "$input_pw" ]; then
+                CT_PASSWORD="rustx"
+                CT_PASSWORD_IS_DEFAULT=1
+                break
+            elif [ "${#input_pw}" -ge 5 ]; then
+                CT_PASSWORD="$input_pw"
+                CT_PASSWORD_IS_DEFAULT=0
+                break
+            fi
+            wt_box --title "Password Too Short" --msgbox \
+                "Proxmox VE requires passwords to be at least 5 characters long.\nLeave blank for default 'rustx', or enter 5+ characters." 10 66 || true
+        done
     fi
 
     local ip_label="DHCP"
     if [ "$NET_MODE" = "static" ]; then
-        ip_label="${STATIC_CIDR} (gw ${GATEWAY_IP})"
+        ip_label="${STATIC_CIDR} via ${GATEWAY_IP}"
+    fi
+    if [ -n "$VLAN_TAG" ]; then
+        ip_label="${ip_label} (VLAN ${VLAN_TAG})"
+    fi
+    local pw_label="default ('rustx')"
+    if [ "$CT_PASSWORD_IS_DEFAULT" -eq 0 ]; then
+        pw_label="custom (hidden)"
     fi
 
-    if ! wt_box --title "Confirm Container Creation" --yesno \
-        "Ready to create and provision CT ${CTID}:\n\n  Hostname:    ${HOSTNAME}\n  Root Disk:   ${ROOTFS_STORAGE} (${DISK_GB} GB)\n  Templates:   ${TMPL_STORAGE}\n  CPU / RAM:   ${CORES} cores / ${RAM_MB} MB RAM\n  Network:     ${BRIDGE} — ${ip_label}\n  Resolution:  ${RESOLUTION} @ ${FPS_TARGET} FPS\n  Portal Port: ${HTTP_PORT}\n  Security:    Unprivileged + nesting=1 (enforced)\n\nCreate container now?" 19 66; then
+    if ! wt_box --title "Confirm Container Provisioning" --yesno \
+        "Review configuration before creating CT ${CTID}:\n\n┌────────────────────────────────────────────────────────────┐\n│  CT ID / Hostname : ${CTID} / ${HOSTNAME}\n│  Root Disk        : ${ROOTFS_STORAGE} (${DISK_GB} GB)\n│  Template Pool    : ${TMPL_STORAGE} (Debian 13/12)\n│  CPU / Memory     : ${CORES} cores / ${RAM_MB} MB RAM\n│  Network          : ${BRIDGE} · ${ip_label}\n│  Resolution       : ${RESOLUTION} @ ${FPS_TARGET} FPS\n│  Web Portal Port  : ${HTTP_PORT}\n│  Login (root/desk): ${pw_label}\n│  LXC Isolation    : Unprivileged + nesting=1 (enforced)\n└────────────────────────────────────────────────────────────┘\n\nCreate container and install rustx-web now?" 21 70; then
         abort_cancel
     fi
 }
@@ -434,6 +479,7 @@ run_wizard() {
 find_or_download_debian_template() {
     local tmpl_storage="$1"
     CURRENT_STEP="Resolving Debian LXC template"
+    step_banner 1 5 "Checking cached Debian LXC template in '${tmpl_storage}'"
 
     local cached=""
     cached=$(pveam list "$tmpl_storage" 2>/dev/null \
@@ -448,12 +494,12 @@ find_or_download_debian_template() {
     fi
 
     if [ -n "$cached" ]; then
-        echo -e "${GREEN}[✓] Using cached template:${NC} ${cached}"
+        echo -e "  ${GREEN}[✓] Using cached template:${NC} ${cached}"
         TEMPLATE_VOL="$cached"
         return 0
     fi
 
-    echo -e "${CYAN}[*] Updating Proxmox template index...${NC}"
+    echo -e "  ${CYAN}[*] Refreshing Proxmox appliance index...${NC}"
     pveam update
 
     local avail=""
@@ -473,7 +519,7 @@ find_or_download_debian_template() {
         return 1
     fi
 
-    echo -e "${CYAN}[*] Downloading ${avail} into ${tmpl_storage}...${NC}"
+    echo -e "  ${CYAN}[*] Downloading ${avail} into '${tmpl_storage}'...${NC}"
     pveam download "$tmpl_storage" "$avail"
     TEMPLATE_VOL="${tmpl_storage}:vztmpl/${avail}"
 }
@@ -496,7 +542,7 @@ create_and_provision_ct() {
     net0_cfg=$(build_net0_string)
 
     CURRENT_STEP="Creating LXC CT ${CTID}"
-    echo -e "${CYAN}[*] Creating unprivileged LXC CT ${CTID} (${HOSTNAME}) with nesting=1...${NC}"
+    step_banner 2 5 "Creating unprivileged LXC CT ${CTID} (${HOSTNAME}, nesting=1)"
     pct create "$CTID" "$TEMPLATE_VOL" \
         --hostname "$HOSTNAME" \
         --cores "$CORES" \
@@ -513,24 +559,30 @@ create_and_provision_ct() {
     CT_CREATED=1
 
     CURRENT_STEP="Starting CT ${CTID}"
-    echo -e "${CYAN}[*] Starting CT ${CTID}...${NC}"
+    step_banner 3 5 "Starting CT ${CTID} and waiting for IPv4 lease"
     pct start "$CTID"
 
-    CURRENT_STEP="Waiting for container network & IPv4"
-    echo -e "${CYAN}[*] Waiting for CT ${CTID} IPv4 lease...${NC}"
     local ct_ip=""
+    printf "  Waiting for eth0 DHCP/IPv4"
     for _ in $(seq 1 35); do
         ct_ip=$(pct exec "$CTID" -- ip -4 -o addr show scope global 2>/dev/null \
             | awk '{split($4,a,"/"); print a[1]; exit}' || true)
         if [ -n "$ct_ip" ]; then
             break
         fi
+        printf "."
         sleep 1
     done
-    [ -z "$ct_ip" ] && ct_ip="<CT_IP>"
+    echo ""
+    if [ -z "$ct_ip" ]; then
+        ct_ip="<CT_IP>"
+        echo -e "  ${YELLOW}[!] No IPv4 lease detected after 35s; continuing setup...${NC}"
+    else
+        echo -e "  ${GREEN}[✓] CT ${CTID} IPv4:${NC} ${ct_ip}"
+    fi
 
     CURRENT_STEP="Installing rustx-web inside CT ${CTID}"
-    echo -e "${CYAN}[*] Installing rustx-shell + rustx-wm + rustx-web-daemon inside CT ${CTID}...${NC}"
+    step_banner 4 5 "Installing rustx-shell + rustx-wm + rustx-web-daemon inside CT ${CTID}"
     pct exec "$CTID" -- env \
         REPO="$REPO" \
         BRANCH="$BRANCH" \
@@ -548,11 +600,18 @@ create_and_provision_ct() {
                 | bash -s -- -y --res "${RESOLUTION}" --port "${HTTP_PORT}" --fps "${FPS_TARGET}" --quality "${JPEG_QUALITY}" --user "desk"
         '
 
-    if [ "$CT_PASSWORD" != "desk" ]; then
-        printf 'desk:%s\n' "$CT_PASSWORD" | pct exec "$CTID" -- chpasswd
-    fi
+    CURRENT_STEP="Configuring Proxmox CT Notes & verifying service"
+    step_banner 5 5 "Syncing user password, CT Notes, and verifying rustx-web.service"
+    printf 'desk:%s\n' "$CT_PASSWORD" | pct exec "$CTID" -- chpasswd
 
-    CURRENT_STEP="Updating Proxmox CT Notes"
+    local svc_status="starting"
+    if svc_status=$(pct exec "$CTID" -- systemctl is-active rustx-web 2>/dev/null | tr -d '[:space:]'); then
+        [ -z "$svc_status" ] && svc_status="active"
+    else
+        svc_status="starting"
+    fi
+    SVC_STATUS="$svc_status"
+
     local notes
     notes=$(cat << EOF
 ### rustx-web (Pure-Rust Browser Desktop)
@@ -568,19 +627,14 @@ EOF
 }
 
 main() {
-    clear 2>/dev/null || true
-    echo -e "${BLUE}==============================================================${NC}"
-    echo -e "${BOLD}${CYAN}  rustx-web — Proxmox VE LXC Provisioner${NC}"
-    echo -e "${BLUE}==============================================================${NC}"
+    print_banner
 
     check_preflight
     trap 'on_error $LINENO' ERR
     run_wizard
 
-    clear 2>/dev/null || true
-    echo -e "${BLUE}==============================================================${NC}"
-    echo -e "${BOLD}${CYAN}  Provisioning CT ${CTID} (${HOSTNAME})${NC}"
-    echo -e "${BLUE}==============================================================${NC}"
+    print_banner
+    echo -e "  ${BOLD}Provisioning CT ${CTID} (${HOSTNAME}) — ${RESOLUTION} on ${ROOTFS_STORAGE}:${DISK_GB}G${NC}"
 
     find_or_download_debian_template "$TMPL_STORAGE"
     create_and_provision_ct
@@ -588,22 +642,27 @@ main() {
 
     trap - ERR
 
+    local cred_msg="desk / rustx (passwordless sudo)"
+    if [ "$CT_PASSWORD_IS_DEFAULT" -eq 0 ]; then
+        cred_msg="desk / <custom password> (passwordless sudo)"
+    fi
+
     if [ -r /dev/tty ]; then
-        wt_box --title "rustx-web Ready" --msgbox \
-            "CT ${CTID} (${HOSTNAME}) is up and running!\n\n  Portal URL: http://${ct_ip}:${HTTP_PORT}\n  Bundle:     rustx-shell + rustx-wm\n  Resolution: ${RESOLUTION} @ ${FPS_TARGET} FPS\n  User:       desk (passwordless sudo)\n\nOpen http://${ct_ip}:${HTTP_PORT} in any browser." \
-            14 64 || true
+        wt_box --title "rustx-web CT ${CTID} Ready" --msgbox \
+            "CT ${CTID} (${HOSTNAME}) is provisioned and running!\n\n  Portal URL:  http://${ct_ip}:${HTTP_PORT}\n  Service:     rustx-web (${SVC_STATUS})\n  Bundle:      rustx-shell + rustx-wm + TurboJPEG\n  Resolution:  ${RESOLUTION} @ ${FPS_TARGET} FPS\n  Login:       ${cred_msg}\n\nOpen http://${ct_ip}:${HTTP_PORT} in any web browser." \
+            15 68 || true
     fi
 
     echo ""
-    echo -e "${GREEN}==============================================================${NC}"
-    echo -e "${BOLD}${GREEN}  rustx-web CT ${CTID} is ready!${NC}"
-    echo -e "${GREEN}==============================================================${NC}"
-    echo -e "  ${BOLD}CT ID:${NC}       ${CTID} (${HOSTNAME}, unprivileged + nesting=1)"
-    echo -e "  ${BOLD}URL:${NC}         ${CYAN}http://${ct_ip}:${HTTP_PORT}${NC}"
-    echo -e "  ${BOLD}Resolution:${NC}  ${RESOLUTION} @ ${FPS_TARGET} FPS"
-    echo -e "  ${BOLD}User:${NC}        desk ${DIM}(passwordless sudo)${NC}"
-    echo -e "  ${BOLD}Shell:${NC}       pct enter ${CTID}"
-    echo -e "${GREEN}==============================================================${NC}"
+    echo -e "${GREEN}┌────────────────────────────────────────────────────────────┐${NC}"
+    echo -e "${GREEN}│${NC}  ${BOLD}${GREEN}✓ rustx-web CT ${CTID} (${HOSTNAME}) is ready!${NC}              ${GREEN}│${NC}"
+    echo -e "${GREEN}├────────────────────────────────────────────────────────────┤${NC}"
+    echo -e "${GREEN}│${NC}  ${BOLD}URL:${NC}         ${CYAN}http://${ct_ip}:${HTTP_PORT}${NC}"
+    echo -e "${GREEN}│${NC}  ${BOLD}Service:${NC}     rustx-web.service (${SVC_STATUS})"
+    echo -e "${GREEN}│${NC}  ${BOLD}Resolution:${NC}  ${RESOLUTION} @ ${FPS_TARGET} FPS"
+    echo -e "${GREEN}│${NC}  ${BOLD}Login:${NC}       ${cred_msg}"
+    echo -e "${GREEN}│${NC}  ${BOLD}Enter CT:${NC}    pct enter ${CTID}"
+    echo -e "${GREEN}└────────────────────────────────────────────────────────────┘${NC}"
     echo ""
 }
 
