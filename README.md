@@ -20,7 +20,7 @@ No GPU passthrough · No `/dev/uinput` · No client app · Single curl installer
 Run inside any **Debian**, **Ubuntu**, **Arch**, **Fedora**, **openSUSE**, or **Alpine** `x86_64` container as `root`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/install.sh | bash
 ```
 
 *(On minimal Alpine containers without `curl`/`bash`, run `apk add curl bash` first.)*
@@ -32,7 +32,7 @@ The installer interactively asks you to pick:
 Or pass flags directly for unattended installs:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/main/install.sh \
+curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/install.sh \
   | bash -s -- --de gnome --res 1920x1080 --port 8080
 ```
 
