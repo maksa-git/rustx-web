@@ -45,12 +45,11 @@ const ACCENT_BLUE: u32 = 0x3B82F6;
 const ACCENT_GREEN: u32 = 0x10B981;
 
 const TOP_BAR_H: u32 = 34;
-const DOCK_H: u32 = 64;
-const DOCK_MARGIN_B: u32 = 12;
-const DOCK_TILE: i32 = 44;
-const DOCK_PAD_X: i32 = 14;
-const DOCK_GAP: i32 = 10;
-const DOCK_DIV_GAP: i32 = 17;
+const DOCK_H: u32 = 54;
+const DOCK_TILE: i32 = 38;
+const DOCK_PAD_X: i32 = 12;
+const DOCK_GAP: i32 = 8;
+const DOCK_DIV_GAP: i32 = 15;
 const LAUNCHER_W: u32 = 580;
 const LAUNCHER_H: u32 = 464;
 const PIN_BTN_W: i32 = 72;
@@ -86,7 +85,6 @@ struct DockSlot {
 struct DockLayout {
     item_xs: Vec<Option<i32>>,
     dividers: Vec<i32>,
-    total_w: u32,
 }
 
 #[derive(Clone)]
@@ -402,10 +400,10 @@ fn compute_dock_layout(slots: &[DockSlot], sw: u32, scale: f32) -> DockLayout {
     let mut dividers = Vec::new();
     let app_count = slots.len().saturating_sub(1);
     let log_sw = ((sw as f32) / scale).floor() as i32;
-    let max_total_w = (log_sw - 32).max(DOCK_PAD_X * 2 + DOCK_TILE);
-    let launcher_reserve = DOCK_DIV_GAP + DOCK_TILE + DOCK_PAD_X;
+    let max_content_w = (log_sw - DOCK_PAD_X * 2).max(DOCK_TILE);
+    let launcher_reserve = DOCK_DIV_GAP + DOCK_TILE;
 
-    let mut x = DOCK_PAD_X;
+    let mut x = 0i32;
     let mut last_was_app = false;
     let mut last_pinned = false;
 
@@ -419,11 +417,11 @@ fn compute_dock_layout(slots: &[DockSlot], sw: u32, scale: f32) -> DockLayout {
             DOCK_GAP
         };
 
-        if x + adv + DOCK_TILE + launcher_reserve > max_total_w {
+        if x + adv + DOCK_TILE + launcher_reserve > max_content_w {
             break;
         }
         if needs_pin_div {
-            dividers.push(x + 8);
+            dividers.push(x + 7);
         }
         x += adv;
         item_xs[idx] = Some(x);
@@ -434,19 +432,22 @@ fn compute_dock_layout(slots: &[DockSlot], sw: u32, scale: f32) -> DockLayout {
 
     if let Some(last_idx) = slots.len().checked_sub(1) {
         if last_was_app {
-            dividers.push(x + 8);
+            dividers.push(x + 7);
             x += DOCK_DIV_GAP;
         }
         item_xs[last_idx] = Some(x);
         x += DOCK_TILE;
     }
 
-    let total_w = (x + DOCK_PAD_X) as u32;
-    DockLayout {
-        item_xs,
-        dividers,
-        total_w,
+    let offset = ((log_sw - x) / 2).max(DOCK_PAD_X);
+    for slot_x in item_xs.iter_mut().flatten() {
+        *slot_x += offset;
     }
+    for div_x in &mut dividers {
+        *div_x += offset;
+    }
+
+    DockLayout { item_xs, dividers }
 }
 
 fn hit_dock_slot(layout: &DockLayout, mx: i32) -> Option<usize> {
@@ -461,12 +462,12 @@ fn hit_dock_slot(layout: &DockLayout, mx: i32) -> Option<usize> {
 }
 
 fn draw_settings_tile(sc: &mut ScaledCanvas, x: i32, y: i32, size: i32, bg_top: u32) {
-    let rad = if size >= 40 { 12 } else { 9 };
+    let rad = if size >= 36 { 10 } else { 9 };
     sc.fill_vgradient_rounded_rect(x, y, size, size, rad, bg_top, 0x334155, 255);
     sc.draw_top_specular(x, y + 1, size, rad, 0xFFFFFF, 30);
     let pad = (size * 22) / 100;
     let track_w = size - pad * 2;
-    let r = if size >= 40 { 4.0 } else { 3.0 };
+    let r = if size >= 36 { 3.5 } else { 3.0 };
     let y1 = y + (size * 36) / 100;
     let y2 = y + (size * 66) / 100;
     sc.fill_rect(x + pad, y1 - 1, track_w, 2, 0xCBD5E1, 255);
@@ -476,16 +477,16 @@ fn draw_settings_tile(sc: &mut ScaledCanvas, x: i32, y: i32, size: i32, bg_top: 
 }
 
 fn draw_terminal_tile(sc: &mut ScaledCanvas, fonts: &mut FontCache, x: i32, y: i32, size: i32) {
-    let rad = if size >= 40 { 12 } else { 9 };
+    let rad = if size >= 36 { 10 } else { 9 };
     sc.fill_vgradient_rounded_rect(x, y, size, size, rad, 0x161D2E, 0x0C1018, 255);
     sc.stroke_rounded_rect(x, y, size, size, rad, 0x334155, 220);
     sc.draw_top_specular(x, y + 1, size, rad, 0xFFFFFF, 30);
     // Tiny top window bar dots
     let dy = y + (size / 5).max(6);
-    sc.fill_circle(x + 8, dy, 1.5, 0x475569, 255);
-    sc.fill_circle(x + 13, dy, 1.5, 0x475569, 255);
+    sc.fill_circle(x + 8, dy, 1.4, 0x475569, 255);
+    sc.fill_circle(x + 13, dy, 1.4, 0x475569, 255);
     // Prompt ">_"
-    let px = if size >= 40 { 14.0 } else { 11.5 };
+    let px = if size >= 36 { 13.5 } else { 11.5 };
     let by = y + (size * 68) / 100;
     sc.draw_text(fonts, ">", x + size / 5, by, px, ACCENT_BLUE);
     sc.fill_rect(x + size / 2, by - 1, (size / 4).max(6), 2, TEXT_PRIMARY, 255);
@@ -625,30 +626,22 @@ fn draw_dock(
     scale: f32,
     hover_idx: Option<usize>,
     launcher_open: bool,
-    active_wp: usize,
-    dock_x: i32,
-    dock_y: i32,
-    sw: u32,
-    sh: u32,
 ) {
     let w = canvas.width as i32;
     let h = canvas.height as i32;
-    let rad = scale_i32(20, scale);
-    let pad_y = scale_i32(2, scale).max(1);
-    canvas.fill_wallpaper_region(active_wp, dock_x, dock_y, sw, sh);
-    canvas.fill_vgradient_rounded_rect(0, pad_y, w, h - pad_y * 2, rad, SURFACE_TOP, SURFACE_BOT, 222);
-    canvas.stroke_rounded_rect(0, pad_y, w, h - pad_y * 2, rad, SURFACE_BORDER, 190);
-    canvas.draw_top_specular(0, pad_y + 1, w, rad, 0xFFFFFF, 34);
+    let border_h = scale_i32(1, scale).max(1);
+    canvas.fill_rect(0, 0, w, border_h, TOP_BAR_BORDER, 255);
+    canvas.fill_vgradient_rect(0, border_h, w, h - border_h, TOP_BAR_TOP, TOP_BAR_BOT, 255);
 
-    let ico_px = scale_u32(36, scale);
+    let ico_px = scale_u32(30, scale);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
     for &div_x in &layout.dividers {
-        sc.fill_rect(div_x, 15, 1, 32, 0x2E3850, 220);
+        sc.fill_rect(div_x, 13, 1, 28, PILL_BORDER, 220);
     }
 
     let tile = DOCK_TILE;
-    let ty = 7i32;
+    let ty = 6i32;
 
     for (idx, slot) in slots.iter().enumerate() {
         let Some(x) = layout.item_xs.get(idx).copied().flatten() else {
@@ -662,21 +655,21 @@ fn draw_dock(
             } else {
                 (0x24314B, ACCENT_BLUE)
             };
-            sc.fill_rounded_rect(x - 3, ty - 2, tile + 6, tile + 4, 13, bg, 215);
-            sc.stroke_rounded_rect(x - 3, ty - 2, tile + 6, tile + 4, 13, border, 155);
+            sc.fill_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 10, bg, 225);
+            sc.stroke_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 10, border, 165);
         } else if is_hover {
-            sc.fill_rounded_rect(x - 3, ty - 2, tile + 6, tile + 4, 13, 0x2D364D, 210);
-            sc.stroke_rounded_rect(x - 3, ty - 2, tile + 6, tile + 4, 13, 0x475569, 180);
+            sc.fill_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 10, 0x2D364D, 215);
+            sc.stroke_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 10, 0x475569, 180);
         } else if !slot.windows.is_empty() && !slot.all_minimized {
-            sc.fill_rounded_rect(x - 3, ty - 2, tile + 6, tile + 4, 13, 0x1E2536, 125);
+            sc.fill_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 10, 0x1E2536, 135);
         }
 
         if slot.kind == DockSlotKind::Launcher {
-            sc.fill_vgradient_rounded_rect(x, ty, tile, tile, 12, slot.color, 0x2563EB, 255);
-            sc.draw_top_specular(x, ty + 1, tile, 12, 0xFFFFFF, 40);
+            sc.fill_vgradient_rounded_rect(x, ty, tile, tile, 10, slot.color, 0x2563EB, 255);
+            sc.draw_top_specular(x, ty + 1, tile, 10, 0xFFFFFF, 40);
             for gy in 0..3 {
                 for gx in 0..3 {
-                    sc.fill_circle(x + 13 + gx * 9, ty + 13 + gy * 9, 2.2, TEXT_PRIMARY, 255);
+                    sc.fill_circle(x + 11 + gx * 8, ty + 11 + gy * 8, 2.0, TEXT_PRIMARY, 255);
                 }
             }
         } else if slot.id == "__rustx_settings__" {
@@ -690,22 +683,22 @@ fn draw_dock(
         } else if let Some(ico) = icons.get(&slot.icon_name, ico_px) {
             sc.blit_rgba_scaled(x + 4, ty + 4, ico.width, ico.height, &ico.data);
         } else {
-            sc.fill_vgradient_rounded_rect(x, ty, tile, tile, 12, slot.color, 0x1E293B, 255);
-            sc.stroke_rounded_rect(x, ty, tile, tile, 12, 0x475569, 140);
-            sc.draw_top_specular(x, ty + 1, tile, 12, 0xFFFFFF, 26);
-            let gw = sc.measure_text(fonts, &slot.glyph, 16.0);
+            sc.fill_vgradient_rounded_rect(x, ty, tile, tile, 10, slot.color, 0x1E293B, 255);
+            sc.stroke_rounded_rect(x, ty, tile, tile, 10, 0x475569, 140);
+            sc.draw_top_specular(x, ty + 1, tile, 10, 0xFFFFFF, 26);
+            let gw = sc.measure_text(fonts, &slot.glyph, 15.0);
             sc.draw_text(
                 fonts,
                 &slot.glyph,
                 x + (tile - gw) / 2,
-                ty + 28,
-                16.0,
+                ty + 25,
+                15.0,
                 TEXT_PRIMARY,
             );
         }
 
         // Running / focused / multi-window / minimized indicator pill below tile
-        let iy = DOCK_H as i32 - 8;
+        let iy = DOCK_H as i32 - 5;
         if !slot.windows.is_empty() {
             let cx = x + tile / 2;
             let count = slot.windows.len();
@@ -1125,8 +1118,7 @@ fn main() {
 
     let mut bar_h = scale_u32(TOP_BAR_H, ui_scale);
     let mut dock_h = scale_u32(DOCK_H, ui_scale);
-    let mut dock_margin_b = scale_u32(DOCK_MARGIN_B, ui_scale);
-    let mut dock_reserve_h = dock_h + dock_margin_b;
+    let mut dock_reserve_h = dock_h;
     let mut work_h = sh.saturating_sub(bar_h + dock_reserve_h).max(200);
     let mut launch_scale = effective_win_scale(LAUNCHER_W, LAUNCHER_H, sw, work_h, ui_scale);
     let mut phys_launch_w = scale_u32(LAUNCHER_W, launch_scale);
@@ -1260,24 +1252,22 @@ fn main() {
         b"RustX Settings",
     );
 
-    // Bottom Dock (override_redirect keeps it pinned bottom-center)
+    // Solid bottom taskbar panel (override_redirect keeps it flush at bottom)
     let dock_win = conn.generate_id().unwrap();
     wm.set_shell_windows(&[bar_win, dock_win, launch_win, ctx_win]);
     wm.adopt_existing_windows(&conn, &mut fonts);
 
     let mut dock_slots = build_dock_slots(&pinned_apps, &all_apps, &wm);
     let mut dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
-    let mut dock_w = scale_u32(dock_layout.total_w, ui_scale);
-    let mut dock_x = sw.saturating_sub(dock_w) / 2;
-    let mut dock_y = sh.saturating_sub(dock_h + dock_margin_b);
+    let mut dock_y = sh.saturating_sub(dock_h);
 
     conn.create_window(
         depth,
         dock_win,
         screen.root,
-        dock_x as i16,
+        0,
         dock_y as i16,
-        dock_w as u16,
+        sw as u16,
         dock_h as u16,
         0,
         WindowClass::INPUT_OUTPUT,
@@ -1308,7 +1298,7 @@ fn main() {
     set_win_cursor(&conn, settings_win, cur_default);
 
     let mut bar_canvas = Canvas::new(sw, bar_h);
-    let mut dock_canvas = Canvas::new(dock_w, dock_h);
+    let mut dock_canvas = Canvas::new(sw, dock_h);
     let mut launch_canvas: Option<Canvas> = None;
     let mut ctx_canvas: Option<Canvas> = None;
     let mut settings_canvas: Option<Canvas> = None;
@@ -1418,7 +1408,6 @@ fn main() {
                          ctx_dirty: &mut bool,
                          slot: &DockSlot,
                          slot_x: i32,
-                         dock_x: u32,
                          dock_y: u32,
                          bar_h: u32,
                          work_h: u32,
@@ -1506,10 +1495,10 @@ fn main() {
         let ctx_scale = effective_win_scale(CTX_W as u32, log_h, sw, work_h, ui_scale);
         let ctx_w = scale_u32(CTX_W as u32, ctx_scale);
         let ctx_h = scale_u32(log_h, ctx_scale);
-        let slot_center = dock_x as i32 + scale_i32(slot_x + DOCK_TILE / 2, ui_scale);
+        let slot_center = scale_i32(slot_x + DOCK_TILE / 2, ui_scale);
         let mx = (slot_center - (ctx_w as i32) / 2)
             .clamp(8, (sw as i32 - ctx_w as i32 - 8).max(8));
-        let my = (dock_y as i32 - ctx_h as i32 - scale_i32(8, ui_scale)).max(bar_h as i32 + 4);
+        let my = (dock_y as i32 - ctx_h as i32 - scale_i32(6, ui_scale)).max(bar_h as i32 + 4);
         let _ = conn.configure_window(
             ctx_win,
             &ConfigureWindowAux::new()
@@ -1836,10 +1825,8 @@ fn main() {
                         if e.detail == 3 {
                             let rx = e.root_x as i32;
                             let ry = e.root_y as i32;
-                            if (dock_x as i32..dock_x as i32 + dock_w as i32).contains(&rx)
-                                && (dock_y as i32..dock_y as i32 + dock_h as i32).contains(&ry)
-                            {
-                                let dmx = ((rx - dock_x as i32) as f32 / ui_scale).floor() as i32;
+                            if (0..sw as i32).contains(&rx) && (dock_y as i32..sh as i32).contains(&ry) {
+                                let dmx = (rx as f32 / ui_scale).floor() as i32;
                                 if let Some(idx) = hit_dock_slot(&dock_layout, dmx) {
                                     if let Some(slot) = dock_slots.get(idx) {
                                         if slot.kind == DockSlotKind::App {
@@ -1851,7 +1838,6 @@ fn main() {
                                                     &mut ctx_dirty,
                                                     slot,
                                                     slot_x,
-                                                    dock_x,
                                                     dock_y,
                                                     bar_h,
                                                     work_h,
@@ -1970,7 +1956,6 @@ fn main() {
                                         &mut ctx_dirty,
                                         slot,
                                         slot_x,
-                                        dock_x,
                                         dock_y,
                                         bar_h,
                                         work_h,
@@ -2153,7 +2138,6 @@ fn main() {
                                         scale: ui_scale,
                                     });
                                     set_root_wallpaper(&conn, &screen, xrootpmap_atom, active_wp);
-                                    dock_dirty = true;
                                     settings_dirty = true;
                                     if launcher_open {
                                         launch_dirty = true;
@@ -2175,8 +2159,7 @@ fn main() {
 
                                     bar_h = scale_u32(TOP_BAR_H, ui_scale);
                                     dock_h = scale_u32(DOCK_H, ui_scale);
-                                    dock_margin_b = scale_u32(DOCK_MARGIN_B, ui_scale);
-                                    dock_reserve_h = dock_h + dock_margin_b;
+                                    dock_reserve_h = dock_h;
                                     work_h = sh.saturating_sub(bar_h + dock_reserve_h).max(200);
 
                                     let _ = conn.configure_window(
@@ -2210,18 +2193,16 @@ fn main() {
                                     }
 
                                     dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
-                                    dock_w = scale_u32(dock_layout.total_w, ui_scale);
-                                    dock_x = sw.saturating_sub(dock_w) / 2;
-                                    dock_y = sh.saturating_sub(dock_h + dock_margin_b);
+                                    dock_y = sh.saturating_sub(dock_h);
                                     let _ = conn.configure_window(
                                         dock_win,
                                         &ConfigureWindowAux::new()
-                                            .x(dock_x as i32)
+                                            .x(0)
                                             .y(dock_y as i32)
-                                            .width(dock_w)
+                                            .width(sw)
                                             .height(dock_h),
                                     );
-                                    dock_canvas.resize(dock_w, dock_h);
+                                    dock_canvas.resize(sw, dock_h);
 
                                     settings_scale = effective_win_scale(
                                         SETTINGS_W,
@@ -2486,26 +2467,12 @@ fn main() {
             bar_dirty = true;
         }
 
-        // Live sync dynamic dock/taskbar with pinned apps + open WM clients
+        // Live sync dynamic taskbar with pinned apps + open WM clients
         let new_slots = build_dock_slots(&pinned_apps, &all_apps, &wm);
         if force_dock_sync || new_slots != dock_slots {
             force_dock_sync = false;
             dock_slots = new_slots;
             dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
-            let new_dock_w = scale_u32(dock_layout.total_w, ui_scale);
-            if new_dock_w != dock_w {
-                dock_w = new_dock_w;
-                dock_x = sw.saturating_sub(dock_w) / 2;
-                let _ = conn.configure_window(
-                    dock_win,
-                    &ConfigureWindowAux::new()
-                        .x(dock_x as i32)
-                        .y(dock_y as i32)
-                        .width(dock_w)
-                        .height(dock_h),
-                );
-                dock_canvas.resize(dock_w, dock_h);
-            }
             if dock_hover.is_some_and(|i| i >= dock_slots.len()) {
                 dock_hover = None;
             }
@@ -2556,11 +2523,6 @@ fn main() {
                 ui_scale,
                 dock_hover,
                 launcher_open,
-                active_wp,
-                dock_x as i32,
-                dock_y as i32,
-                sw,
-                sh,
             );
             dock_canvas.put_to_x11(&conn, dock_win, gc, depth);
             dock_dirty = false;
