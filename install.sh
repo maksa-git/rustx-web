@@ -143,7 +143,7 @@ elif [ "$INIT_SYS" = "openrc" ]; then
     rc-service rustx-web stop 2>/dev/null || true
 fi
 
-for proc in rustx-web-daemon rustx-shell openbox Xvfb; do
+for proc in rustx-web-daemon rustx-shell rustx-terminal Xvfb; do
     pkill -9 -x "$proc" 2>/dev/null || true
 done
 
@@ -154,26 +154,26 @@ case "$PKG_MGR" in
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -y
         apt-get install -y --no-install-recommends \
-            xvfb dbus-x11 x11-xserver-utils xdotool curl ca-certificates procps sudo fonts-dejavu-core xfce4-terminal
+            xvfb dbus-x11 x11-xserver-utils xdotool curl ca-certificates procps sudo fonts-dejavu-core
         apt-get clean 2>/dev/null || true
         rm -rf /var/lib/apt/lists/* 2>/dev/null || true
         ;;
 
     pacman)
         pacman -Sy --noconfirm --needed \
-            xorg-server-xvfb dbus xorg-xset xdotool curl ca-certificates procps-ng sudo ttf-dejavu xfce4-terminal
+            xorg-server-xvfb dbus xorg-xset xdotool curl ca-certificates procps-ng sudo ttf-dejavu
         ;;
 
     dnf)
         dnf install -y --setopt=install_weak_deps=False \
-            xorg-x11-server-Xvfb dbus-x11 xset xdotool curl ca-certificates procps-ng sudo dejavu-sans-mono-fonts dejavu-sans-fonts xfce4-terminal
+            xorg-x11-server-Xvfb dbus-x11 xset xdotool curl ca-certificates procps-ng sudo dejavu-sans-mono-fonts dejavu-sans-fonts
         dnf clean all 2>/dev/null || true
         ;;
 
     zypper)
         zypper --non-interactive refresh
         zypper --non-interactive install --no-recommends \
-            xorg-x11-server-extra dbus-1-x11 xset xdotool curl ca-certificates procps sudo dejavu-fonts xfce4-terminal
+            xorg-x11-server-extra dbus-1-x11 xset xdotool curl ca-certificates procps sudo dejavu-fonts
         zypper clean --all 2>/dev/null || true
         ;;
 
@@ -183,7 +183,7 @@ case "$PKG_MGR" in
         fi
         apk update
         apk add --no-cache \
-            bash shadow sudo curl ca-certificates procps xvfb dbus dbus-x11 xset xdotool font-dejavu xfce4-terminal
+            bash shadow sudo curl ca-certificates procps xvfb dbus dbus-x11 xset xdotool font-dejavu
         ;;
 esac
 
@@ -230,6 +230,27 @@ else
         -o /usr/local/bin/rustx-shell
     chmod 755 /usr/local/bin/rustx-shell
 fi
+
+if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/bin/rustx-terminal" ]; then
+    install -m 755 "${SCRIPT_DIR}/bin/rustx-terminal" /usr/local/bin/rustx-terminal
+else
+    curl -fsSL "${AUTH_HEADER[@]}" \
+        "https://raw.githubusercontent.com/${REPO}/${BRANCH}/bin/rustx-terminal" \
+        -o /usr/local/bin/rustx-terminal
+    chmod 755 /usr/local/bin/rustx-terminal
+fi
+
+mkdir -p /usr/share/applications
+cat << 'EOF' > /usr/share/applications/rustx-terminal.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Terminal
+Comment=Pure-Rust lightweight X11 terminal
+Exec=/usr/local/bin/rustx-terminal
+Icon=__rustx_terminal__
+Terminal=false
+Categories=System;TerminalEmulator;
+EOF
 
 mkdir -p /etc/rustx-web
 cat << EOF > /etc/rustx-web/config.conf
@@ -376,7 +397,7 @@ echo -e "${BOLD}${GREEN}  rustx-web is ready!${NC}"
 echo -e "${GREEN}==============================================================${NC}"
 echo -e "  ${BOLD}URL:${NC}         ${CYAN}http://${IP}:${HTTP_PORT}${NC}"
 echo -e "  ${BOLD}Port:${NC}        ${HTTP_PORT}"
-echo -e "  ${BOLD}Bundle:${NC}      rustx-shell + rustx-wm + rustx-web-daemon"
+echo -e "  ${BOLD}Bundle:${NC}      rustx-shell + rustx-wm + rustx-terminal + rustx-web-daemon"
 echo -e "  ${BOLD}Resolution:${NC}  ${RESOLUTION} @ ${FPS_TARGET} FPS (JPEG quality ${JPEG_QUALITY})"
 echo -e "  ${BOLD}Login:${NC}       ${DESK_USER} / ${DESK_USER} ${DIM}(passwordless sudo)${NC}"
 echo -e "  ${BOLD}Config:${NC}      /etc/rustx-web/config.conf"

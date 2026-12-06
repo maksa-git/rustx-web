@@ -1,0 +1,749 @@
+use std::collections::VecDeque;
+use vte::{Params, Perform};
+
+pub const DEFAULT_BG: u32 = 0x0D1119;
+pub const DEFAULT_FG: u32 = 0xE2E8F0;
+pub const CURSOR_BG: u32 = 0x3B82F6;
+pub const SELECTION_BG: u32 = 0x254880;
+
+pub const FLAG_BOLD: u8 = 1;
+pub const FLAG_DIM: u8 = 2;
+pub const FLAG_INVERSE: u8 = 4;
+pub const FLAG_UNDERLINE: u8 = 8;
+
+const MAX_SCROLLBACK: usize = 2000;
+
+const ANSI_16: [u32; 16] = [
+    0x1E2534, // 0 Black (Slate)
+    0xF43F5E, // 1 Red
+    0x10B981, // 2 Green
+    0xF59E0B, // 3 Yellow
+    0x3B82F6, // 4 Blue
+    0x8B5CF6, // 5 Magenta
+    0x06B6D4, // 6 Cyan
+    0xCBD5E1, // 7 White
+    0x475569, // 8 Bright Black
+    0xFB7185, // 9 Bright Red
+    0x34D399, // 10 Bright Green
+    0xFBBF24, // 11 Bright Yellow
+    0x60A5FA, // 12 Bright Blue
+    0xA78BFA, // 13 Bright Magenta
+    0x22D3EE, // 14 Bright Cyan
+    0xF8FAFC, // 15 Bright White
+];
+
+#[inline]
+pub fn color_256(idx: u16) -> u32 {
+    match idx {
+        0..=15 => ANSI_16[idx as usize],
+        16..=231 => {
+            let n = (idx - 16) as u32;
+            let b_i = n % 6;
+            let g_i = (n / 6) % 6;
+            let r_i = n / 36;
+            let comp = |c: u32| if c == 0 { 0 } else { 55 + c * 40 };
+            (comp(r_i) << 16) | (comp(g_i) << 8) | comp(b_i)
+        }
+        232..=255 => {
+            let v = 8 + (idx as u32 - 232) * 10;
+            (v << 16) | (v << 8) | v
+        }
+        _ => DEFAULT_FG,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Cell {
+    pub ch: char,
+    pub fg: u32,
+    pub bg: u32,
+    pub flags: u8,
+}
+
+impl Default for Cell {
+    fn default() -> Self {
+        Self {
+            ch: ' ',
+            fg: DEFAULT_FG,
+            bg: DEFAULT_BG,
+            flags: 0,
+        }
+    }
+}
+
+pub struct TermGrid {
+    pub cols: usize,
+    pub rows: usize,
+    cells: Vec<Vec<Cell>>,
+    alt_cells: Vec<Vec<Cell>>,
+    pub using_alt: bool,
+    pub scrollback: VecDeque<Vec<Cell>>,
+    pub scroll_offset: usize,
+    pub cur_col: usize,
+    pub cur_row: usize,
+    pub cursor_visible: bool,
+    pub app_cursor_keys: bool,
+    pub bracketed_paste: bool,
+    scroll_top: usize,
+    scroll_bottom: usize,
+    saved_cursor: (usize, usize, u32, u32, u8),
+    alt_saved_cursor: (usize, usize, u32, u32, u8),
+    cur_fg: u32,
+    cur_bg: u32,
+    cur_flags: u8,
+    pending_wrap: bool,
+    pub dirty_rows: Vec<bool>,
+    pub full_redraw: bool,
+    pub title: String,
+    pub title_changed: bool,
+    pub pending_reply: Vec<u8>,
+}
+
+impl TermGrid {
+    pub fn new(cols: usize, rows: usize) -> Self {
+        let cols = cols.max(2);
+        let rows = rows.max(2);
+        Self {
+            cols,
+            rows,
+            cells: vec![vec![Cell::default(); cols]; rows],
+            alt_cells: vec![vec![Cell::default(); cols]; rows],
+            using_alt: false,
+            scrollback: VecDeque::with_capacity(256),
+            scroll_offset: 0,
+            cur_col: 0,
+            cur_row: 0,
+            cursor_visible: true,
+            app_cursor_keys: false,
+            bracketed_paste: false,
+            scroll_top: 0,
+            scroll_bottom: rows - 1,
+            saved_cursor: (0, 0, DEFAULT_FG, DEFAULT_BG, 0),
+            alt_saved_cursor: (0, 0, DEFAULT_FG, DEFAULT_BG, 0),
+            cur_fg: DEFAULT_FG,
+            cur_bg: DEFAULT_BG,
+            cur_flags: 0,
+            pending_wrap: false,
+            dirty_rows: vec![true; rows],
+            full_redraw: true,
+            title: "RustX Terminal".to_string(),
+            title_changed: false,
+            pending_reply: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn active_cells(&mut self) -> &mut Vec<Vec<Cell>> {
+        if self.using_alt {
+            &mut self.alt_cells
+        } else {
+            &mut self.cells
+        }
+    }
+
+    #[inline]
+    fn blank_cell(&self) -> Cell {
+        Cell {
+            ch: ' ',
+            fg: self.cur_fg,
+            bg: self.cur_bg,
+            flags: 0,
+        }
+    }
+
+    pub fn mark_all_dirty(&mut self) {
+        self.dirty_rows.fill(true);
+        self.full_redraw = true;
+    }
+
+    pub fn visible_row(&self, vis_row: usize) -> Option<&[Cell]> {
+        if vis_row >= self.rows {
+            return None;
+        }
+        if self.using_alt || self.scroll_offset == 0 {
+            return self.cells_active_ref().get(vis_row).map(|r| r.as_slice());
+        }
+        let sb_len = self.scrollback.len();
+        let offset = self.scroll_offset.min(sb_len);
+        let start = sb_len - offset;
+        let idx = start + vis_row;
+        if idx < sb_len {
+            Some(self.scrollback[idx].as_slice())
+        } else {
+            self.cells.get(idx - sb_len).map(|r| r.as_slice())
+        }
+    }
+
+    #[inline]
+    fn cells_active_ref(&self) -> &Vec<Vec<Cell>> {
+        if self.using_alt {
+            &self.alt_cells
+        } else {
+            &self.cells
+        }
+    }
+
+    pub fn resize(&mut self, new_cols: usize, new_rows: usize) {
+        let new_cols = new_cols.max(2);
+        let new_rows = new_rows.max(2);
+        if new_cols == self.cols && new_rows == self.rows {
+            return;
+        }
+
+        for screen in [&mut self.cells, &mut self.alt_cells] {
+            for row in screen.iter_mut() {
+                row.resize(new_cols, Cell::default());
+            }
+            screen.resize_with(new_rows, || vec![Cell::default(); new_cols]);
+        }
+
+        self.cols = new_cols;
+        self.rows = new_rows;
+        self.scroll_top = 0;
+        self.scroll_bottom = new_rows - 1;
+        self.cur_col = self.cur_col.min(new_cols - 1);
+        self.cur_row = self.cur_row.min(new_rows - 1);
+        self.pending_wrap = false;
+        self.dirty_rows = vec![true; new_rows];
+        self.full_redraw = true;
+    }
+
+    pub fn scroll_up_in_region(&mut self, top: usize, bottom: usize, count: usize) {
+        let bottom = bottom.min(self.rows.saturating_sub(1));
+        if top > bottom || count == 0 {
+            return;
+        }
+        let count = count.min(bottom - top + 1);
+        let blank = self.blank_cell();
+        let cols = self.cols;
+        let save_sb = !self.using_alt && top == 0;
+
+        for _ in 0..count {
+            let removed = {
+                let grid = self.active_cells();
+                let line = grid.remove(top);
+                grid.insert(bottom, vec![blank; cols]);
+                line
+            };
+            if save_sb {
+                if self.scrollback.len() >= MAX_SCROLLBACK {
+                    self.scrollback.pop_front();
+                }
+                self.scrollback.push_back(removed);
+            }
+        }
+        for r in top..=bottom {
+            self.dirty_rows[r] = true;
+        }
+    }
+
+    pub fn scroll_down_in_region(&mut self, top: usize, bottom: usize, count: usize) {
+        let bottom = bottom.min(self.rows.saturating_sub(1));
+        if top > bottom || count == 0 {
+            return;
+        }
+        let count = count.min(bottom - top + 1);
+        let blank = self.blank_cell();
+        let cols = self.cols;
+        {
+            let grid = self.active_cells();
+            for _ in 0..count {
+                grid.remove(bottom);
+                grid.insert(top, vec![blank; cols]);
+            }
+        }
+        for r in top..=bottom {
+            self.dirty_rows[r] = true;
+        }
+    }
+
+    fn line_feed(&mut self) {
+        self.pending_wrap = false;
+        if self.cur_row == self.scroll_bottom {
+            let top = self.scroll_top;
+            let bot = self.scroll_bottom;
+            self.scroll_up_in_region(top, bot, 1);
+        } else if self.cur_row + 1 < self.rows {
+            self.dirty_rows[self.cur_row] = true;
+            self.cur_row += 1;
+            self.dirty_rows[self.cur_row] = true;
+        }
+    }
+
+    fn reverse_index(&mut self) {
+        self.pending_wrap = false;
+        if self.cur_row == self.scroll_top {
+            let top = self.scroll_top;
+            let bot = self.scroll_bottom;
+            self.scroll_down_in_region(top, bot, 1);
+        } else if self.cur_row > 0 {
+            self.dirty_rows[self.cur_row] = true;
+            self.cur_row -= 1;
+            self.dirty_rows[self.cur_row] = true;
+        }
+    }
+
+    fn clear_row_range(&mut self, row: usize, start_col: usize, end_col: usize) {
+        if row >= self.rows {
+            return;
+        }
+        let blank = self.blank_cell();
+        let cols = self.cols;
+        let grid = self.active_cells();
+        let end = end_col.min(cols);
+        for c in start_col.min(end)..end {
+            grid[row][c] = blank;
+        }
+        self.dirty_rows[row] = true;
+    }
+
+    fn set_sgr(&mut self, params: &Params) {
+        if params.is_empty() {
+            self.cur_fg = DEFAULT_FG;
+            self.cur_bg = DEFAULT_BG;
+            self.cur_flags = 0;
+            return;
+        }
+
+        let mut iter = params.iter();
+        while let Some(sub) = iter.next() {
+            let p = sub[0];
+            match p {
+                0 => {
+                    self.cur_fg = DEFAULT_FG;
+                    self.cur_bg = DEFAULT_BG;
+                    self.cur_flags = 0;
+                }
+                1 => self.cur_flags |= FLAG_BOLD,
+                2 => self.cur_flags |= FLAG_DIM,
+                4 => self.cur_flags |= FLAG_UNDERLINE,
+                7 => self.cur_flags |= FLAG_INVERSE,
+                22 => self.cur_flags &= !(FLAG_BOLD | FLAG_DIM),
+                24 => self.cur_flags &= !FLAG_UNDERLINE,
+                27 => self.cur_flags &= !FLAG_INVERSE,
+                30..=37 => self.cur_fg = ANSI_16[(p - 30) as usize],
+                39 => self.cur_fg = DEFAULT_FG,
+                40..=47 => self.cur_bg = ANSI_16[(p - 40) as usize],
+                49 => self.cur_bg = DEFAULT_BG,
+                90..=97 => self.cur_fg = ANSI_16[8 + (p - 90) as usize],
+                100..=107 => self.cur_bg = ANSI_16[8 + (p - 100) as usize],
+                38 | 48 => {
+                    let is_fg = p == 38;
+                    let resolved = if sub.len() >= 3 && sub[1] == 5 {
+                        Some(color_256(sub[2]))
+                    } else if sub.len() >= 5 && sub[1] == 2 {
+                        let (r, g, b) = if sub.len() >= 6 {
+                            (sub[3], sub[4], sub[5])
+                        } else {
+                            (sub[2], sub[3], sub[4])
+                        };
+                        Some(((r.min(255) as u32) << 16) | ((g.min(255) as u32) << 8) | (b.min(255) as u32))
+                    } else if let Some(kind) = iter.next() {
+                        if kind[0] == 5 {
+                            iter.next().map(|v| color_256(v[0]))
+                        } else if kind[0] == 2 {
+                            let r = iter.next().map(|v| v[0]).unwrap_or(0).min(255) as u32;
+                            let g = iter.next().map(|v| v[0]).unwrap_or(0).min(255) as u32;
+                            let b = iter.next().map(|v| v[0]).unwrap_or(0).min(255) as u32;
+                            Some((r << 16) | (g << 8) | b)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(col) = resolved {
+                        if is_fg {
+                            self.cur_fg = col;
+                        } else {
+                            self.cur_bg = col;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn extract_selection(&self, a: (usize, usize), b: (usize, usize)) -> String {
+        let ((r0, c0), (r1, c1)) = if a <= b { (a, b) } else { (b, a) };
+        let mut out = String::new();
+        for r in r0..=r1.min(self.rows.saturating_sub(1)) {
+            let Some(line) = self.visible_row(r) else {
+                continue;
+            };
+            let start = if r == r0 { c0 } else { 0 };
+            let end = if r == r1 { c1 + 1 } else { line.len() };
+            let mut row_str = String::new();
+            for c in start.min(line.len())..end.min(line.len()) {
+                row_str.push(line[c].ch);
+            }
+            out.push_str(row_str.trim_end());
+            if r < r1 {
+                out.push('\n');
+            }
+        }
+        out
+    }
+}
+
+impl Perform for TermGrid {
+    fn print(&mut self, c: char) {
+        self.scroll_offset = 0;
+        if self.pending_wrap {
+            self.pending_wrap = false;
+            self.cur_col = 0;
+            self.line_feed();
+        }
+        let col = self.cur_col;
+        let row = self.cur_row;
+        let cell = Cell {
+            ch: c,
+            fg: self.cur_fg,
+            bg: self.cur_bg,
+            flags: self.cur_flags,
+        };
+        self.active_cells()[row][col] = cell;
+        self.dirty_rows[row] = true;
+        if col + 1 < self.cols {
+            self.cur_col += 1;
+        } else {
+            self.pending_wrap = true;
+        }
+    }
+
+    fn execute(&mut self, byte: u8) {
+        match byte {
+            0x08 => {
+                self.pending_wrap = false;
+                if self.cur_col > 0 {
+                    self.cur_col -= 1;
+                    self.dirty_rows[self.cur_row] = true;
+                }
+            }
+            0x09 => {
+                self.pending_wrap = false;
+                let next = ((self.cur_col / 8) + 1) * 8;
+                self.cur_col = next.min(self.cols - 1);
+                self.dirty_rows[self.cur_row] = true;
+            }
+            0x0A..=0x0C => {
+                self.line_feed();
+            }
+            0x0D => {
+                self.pending_wrap = false;
+                self.cur_col = 0;
+                self.dirty_rows[self.cur_row] = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn hook(&mut self, _params: &Params, _intermediates: &[u8], _ignore: bool, _action: char) {}
+    fn put(&mut self, _byte: u8) {}
+    fn unhook(&mut self) {}
+
+    fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
+        if params.len() >= 2 && (params[0] == b"0" || params[0] == b"2") {
+            let t = String::from_utf8_lossy(params[1]).trim().to_string();
+            if !t.is_empty() && t != self.title {
+                self.title = t;
+                self.title_changed = true;
+            }
+        }
+    }
+
+    fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], _ignore: bool, action: char) {
+        let p = |i: usize, def: usize| -> usize {
+            params
+                .iter()
+                .nth(i)
+                .map(|s| if s[0] == 0 { def } else { s[0] as usize })
+                .unwrap_or(def)
+        };
+        let p_raw = |i: usize, def: usize| -> usize {
+            params.iter().nth(i).map(|s| s[0] as usize).unwrap_or(def)
+        };
+
+        if intermediates == b"?" {
+            if action == 'h' || action == 'l' {
+                let enable = action == 'h';
+                for sub in params.iter() {
+                    match sub[0] {
+                        1 => self.app_cursor_keys = enable,
+                        25 => {
+                            self.cursor_visible = enable;
+                            self.dirty_rows[self.cur_row] = true;
+                        }
+                        2004 => self.bracketed_paste = enable,
+                        47 | 1047 | 1049 => {
+                            if enable && !self.using_alt {
+                                if sub[0] == 1049 {
+                                    self.saved_cursor = (
+                                        self.cur_col,
+                                        self.cur_row,
+                                        self.cur_fg,
+                                        self.cur_bg,
+                                        self.cur_flags,
+                                    );
+                                }
+                                self.using_alt = true;
+                                for row in self.alt_cells.iter_mut() {
+                                    row.fill(Cell::default());
+                                }
+                                self.scroll_offset = 0;
+                                self.pending_wrap = false;
+                                self.mark_all_dirty();
+                            } else if !enable && self.using_alt {
+                                self.using_alt = false;
+                                if sub[0] == 1049 {
+                                    let (cc, cr, fg, bg, fl) = self.saved_cursor;
+                                    self.cur_col = cc.min(self.cols - 1);
+                                    self.cur_row = cr.min(self.rows - 1);
+                                    self.cur_fg = fg;
+                                    self.cur_bg = bg;
+                                    self.cur_flags = fl;
+                                }
+                                self.pending_wrap = false;
+                                self.mark_all_dirty();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            return;
+        }
+
+        match action {
+            'A' => {
+                self.pending_wrap = false;
+                self.dirty_rows[self.cur_row] = true;
+                self.cur_row = self.cur_row.saturating_sub(p(0, 1)).max(self.scroll_top);
+                self.dirty_rows[self.cur_row] = true;
+            }
+            'B' => {
+                self.pending_wrap = false;
+                self.dirty_rows[self.cur_row] = true;
+                self.cur_row = (self.cur_row + p(0, 1)).min(self.scroll_bottom);
+                self.dirty_rows[self.cur_row] = true;
+            }
+            'C' => {
+                self.pending_wrap = false;
+                self.cur_col = (self.cur_col + p(0, 1)).min(self.cols - 1);
+                self.dirty_rows[self.cur_row] = true;
+            }
+            'D' => {
+                self.pending_wrap = false;
+                self.cur_col = self.cur_col.saturating_sub(p(0, 1));
+                self.dirty_rows[self.cur_row] = true;
+            }
+            'E' => {
+                self.pending_wrap = false;
+                self.dirty_rows[self.cur_row] = true;
+                self.cur_row = (self.cur_row + p(0, 1)).min(self.scroll_bottom);
+                self.cur_col = 0;
+                self.dirty_rows[self.cur_row] = true;
+            }
+            'F' => {
+                self.pending_wrap = false;
+                self.dirty_rows[self.cur_row] = true;
+                self.cur_row = self.cur_row.saturating_sub(p(0, 1)).max(self.scroll_top);
+                self.cur_col = 0;
+                self.dirty_rows[self.cur_row] = true;
+            }
+            'G' | '`' => {
+                self.pending_wrap = false;
+                self.cur_col = (p(0, 1) - 1).min(self.cols - 1);
+                self.dirty_rows[self.cur_row] = true;
+            }
+            'd' => {
+                self.pending_wrap = false;
+                self.dirty_rows[self.cur_row] = true;
+                self.cur_row = (p(0, 1) - 1).min(self.rows - 1);
+                self.dirty_rows[self.cur_row] = true;
+            }
+            'H' | 'f' => {
+                self.pending_wrap = false;
+                self.dirty_rows[self.cur_row] = true;
+                self.cur_row = (p(0, 1) - 1).min(self.rows - 1);
+                self.cur_col = (p(1, 1) - 1).min(self.cols - 1);
+                self.dirty_rows[self.cur_row] = true;
+            }
+            'J' => {
+                let mode = p_raw(0, 0);
+                let cr = self.cur_row;
+                let cc = self.cur_col;
+                match mode {
+                    0 => {
+                        self.clear_row_range(cr, cc, self.cols);
+                        for r in (cr + 1)..self.rows {
+                            self.clear_row_range(r, 0, self.cols);
+                        }
+                    }
+                    1 => {
+                        for r in 0..cr {
+                            self.clear_row_range(r, 0, self.cols);
+                        }
+                        self.clear_row_range(cr, 0, cc + 1);
+                    }
+                    2 | 3 => {
+                        for r in 0..self.rows {
+                            self.clear_row_range(r, 0, self.cols);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            'K' => {
+                let mode = p_raw(0, 0);
+                let cr = self.cur_row;
+                let cc = self.cur_col;
+                match mode {
+                    0 => self.clear_row_range(cr, cc, self.cols),
+                    1 => self.clear_row_range(cr, 0, cc + 1),
+                    2 => self.clear_row_range(cr, 0, self.cols),
+                    _ => {}
+                }
+            }
+            'X' => {
+                let n = p(0, 1);
+                let cr = self.cur_row;
+                let cc = self.cur_col;
+                self.clear_row_range(cr, cc, cc + n);
+            }
+            'L' => {
+                let n = p(0, 1);
+                let cr = self.cur_row;
+                let bot = self.scroll_bottom;
+                if cr >= self.scroll_top && cr <= bot {
+                    self.scroll_down_in_region(cr, bot, n);
+                }
+            }
+            'M' => {
+                let n = p(0, 1);
+                let cr = self.cur_row;
+                let bot = self.scroll_bottom;
+                if cr >= self.scroll_top && cr <= bot {
+                    self.scroll_up_in_region(cr, bot, n);
+                }
+            }
+            '@' => {
+                let n = p(0, 1).min(self.cols - self.cur_col);
+                let row = self.cur_row;
+                let col = self.cur_col;
+                let blank = self.blank_cell();
+                let line = &mut self.active_cells()[row];
+                for _ in 0..n {
+                    line.pop();
+                    line.insert(col, blank);
+                }
+                self.dirty_rows[row] = true;
+            }
+            'P' => {
+                let n = p(0, 1).min(self.cols - self.cur_col);
+                let row = self.cur_row;
+                let col = self.cur_col;
+                let blank = self.blank_cell();
+                let line = &mut self.active_cells()[row];
+                for _ in 0..n {
+                    if col < line.len() {
+                        line.remove(col);
+                        line.push(blank);
+                    }
+                }
+                self.dirty_rows[row] = true;
+            }
+            'S' => {
+                let n = p(0, 1);
+                let (top, bot) = (self.scroll_top, self.scroll_bottom);
+                self.scroll_up_in_region(top, bot, n);
+            }
+            'T' => {
+                let n = p(0, 1);
+                let (top, bot) = (self.scroll_top, self.scroll_bottom);
+                self.scroll_down_in_region(top, bot, n);
+            }
+            'r' => {
+                let top = (p(0, 1) - 1).min(self.rows - 1);
+                let bot = (p(1, self.rows) - 1).min(self.rows - 1);
+                if top < bot {
+                    self.scroll_top = top;
+                    self.scroll_bottom = bot;
+                } else {
+                    self.scroll_top = 0;
+                    self.scroll_bottom = self.rows - 1;
+                }
+                self.cur_row = 0;
+                self.cur_col = 0;
+                self.pending_wrap = false;
+            }
+            'm' => self.set_sgr(params),
+            's' => {
+                self.saved_cursor = (self.cur_col, self.cur_row, self.cur_fg, self.cur_bg, self.cur_flags);
+            }
+            'u' => {
+                let (cc, cr, fg, bg, fl) = self.saved_cursor;
+                self.dirty_rows[self.cur_row] = true;
+                self.cur_col = cc.min(self.cols - 1);
+                self.cur_row = cr.min(self.rows - 1);
+                self.cur_fg = fg;
+                self.cur_bg = bg;
+                self.cur_flags = fl;
+                self.dirty_rows[self.cur_row] = true;
+            }
+            'n' => {
+                if p_raw(0, 0) == 6 {
+                    let reply = format!("\x1b[{};{}R", self.cur_row + 1, self.cur_col + 1);
+                    self.pending_reply.extend_from_slice(reply.as_bytes());
+                } else if p_raw(0, 0) == 5 {
+                    self.pending_reply.extend_from_slice(b"\x1b[0n");
+                }
+            }
+            'c' => {
+                if intermediates.is_empty() {
+                    self.pending_reply.extend_from_slice(b"\x1b[?62;c");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn esc_dispatch(&mut self, _intermediates: &[u8], _ignore: bool, byte: u8) {
+        match byte {
+            b'7' => {
+                let state = (self.cur_col, self.cur_row, self.cur_fg, self.cur_bg, self.cur_flags);
+                if self.using_alt {
+                    self.alt_saved_cursor = state;
+                } else {
+                    self.saved_cursor = state;
+                }
+            }
+            b'8' => {
+                let (cc, cr, fg, bg, fl) = if self.using_alt {
+                    self.alt_saved_cursor
+                } else {
+                    self.saved_cursor
+                };
+                self.dirty_rows[self.cur_row] = true;
+                self.cur_col = cc.min(self.cols - 1);
+                self.cur_row = cr.min(self.rows - 1);
+                self.cur_fg = fg;
+                self.cur_bg = bg;
+                self.cur_flags = fl;
+                self.dirty_rows[self.cur_row] = true;
+            }
+            b'D' => self.line_feed(),
+            b'M' => self.reverse_index(),
+            b'E' => {
+                self.cur_col = 0;
+                self.line_feed();
+            }
+            b'c' => {
+                let (cols, rows) = (self.cols, self.rows);
+                *self = Self::new(cols, rows);
+            }
+            _ => {}
+        }
+    }
+}
