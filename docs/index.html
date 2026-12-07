@@ -4,105 +4,107 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>rustx-web — Pure-Rust Browser Desktop, WM, Terminal &amp; 95-App Store</title>
-  <meta name="description" content="Pure-Rust headless Linux desktop, 4-workspace X11 WM, 95-app Store, PulseAudio ADPCM audio, file transfers, and 60 FPS TurboJPEG web portal in 13.1 MB static musl binaries." />
+  <meta name="description" content="Pure-Rust headless Linux desktop, Inter dual-weight Obsidian Graphite UI, 4-workspace X11 WM, 95-app Store, PulseAudio ADPCM audio, file transfers, and 60 FPS TurboJPEG web portal in 13.2 MB static musl binaries (~132 MB RAM)." />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="rustx-web — Pure-Rust Linux Desktop in Your Browser" />
+  <meta property="og:description" content="Zero GTK, XFCE, or VNC bloat. 4 static musl binaries (13.2 MB total), ~132 MB idle Debian 13 LXC RAM, Inter dual-weight UI, live 5-accent theme, and 95-app Store." />
+  <meta property="og:url" content="https://maksa-git.github.io/rustx-web/" />
+  <meta property="og:image" content="https://maksa-git.github.io/rustx-web/og-card.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="rustx-web — Pure-Rust Linux Desktop in Your Browser" />
+  <meta name="twitter:description" content="4 static musl binaries (13.2 MB total), ~132 MB idle LXC RAM, 95-app Store, XRandR live resize, and 60 FPS TurboJPEG portal." />
+  <meta name="twitter:image" content="https://maksa-git.github.io/rustx-web/og-card.png" />
   <style>
     :root {
-      --bg: #070a11;
-      --surface: #0d121d;
-      --card: #121826;
-      --card-hi: #182135;
-      --line: rgba(148, 163, 184, 0.14);
-      --line-hi: rgba(96, 165, 250, 0.45);
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --dim: #64748b;
+      --bg: #090b0e;
+      --surface: #0e1014;
+      --sidebar: #111419;
+      --header: #14171e;
+      --card: #171b22;
+      --card-hi: #1c2029;
+      --line: rgba(255, 255, 255, 0.08);
+      --line-strong: rgba(255, 255, 255, 0.14);
+      --line-hi: rgba(96, 165, 250, 0.48);
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --dim: #6b7280;
       --blue: #3b82f6;
       --blue-hi: #60a5fa;
-      --emerald: #10b981;
-      --violet: #8b5cf6;
-      --radius: 16px;
+      --green: #10b981;
+      --radius: 14px;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
     [hidden] { display: none !important; }
     html { scroll-behavior: smooth; }
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
       background:
-        radial-gradient(960px 540px at 14% -6%, rgba(59, 130, 246, 0.2), transparent 62%),
-        radial-gradient(840px 480px at 88% 2%, rgba(16, 185, 129, 0.12), transparent 60%),
+        radial-gradient(920px 520px at 14% -4%, rgba(59, 130, 246, 0.14), transparent 62%),
+        radial-gradient(760px 440px at 88% 8%, rgba(16, 185, 129, 0.09), transparent 60%),
         var(--bg);
       color: var(--text);
-      line-height: 1.58;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.55;
       -webkit-font-smoothing: antialiased;
     }
-
-    a { color: var(--blue-hi); text-decoration: none; }
+    a { color: #93c5fd; text-decoration: none; }
     a:hover { text-decoration: underline; }
-    code {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 0.9em;
-      color: #cbd5e1;
-    }
-    .wrap { max-width: 1160px; margin: 0 auto; padding: 0 22px; }
+    code, pre { font-family: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, monospace; }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 22px; }
 
-    /* Header */
+    /* Sticky Obsidian Glass Nav */
     header {
       position: sticky;
       top: 0;
-      z-index: 40;
+      z-index: 60;
+      background: rgba(9, 11, 14, 0.86);
       backdrop-filter: blur(18px);
       -webkit-backdrop-filter: blur(18px);
-      background: rgba(7, 10, 17, 0.8);
       border-bottom: 1px solid var(--line);
     }
     .nav {
-      min-height: 60px;
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 12px 20px;
+      gap: 14px;
       padding-top: 10px;
       padding-bottom: 10px;
+      flex-wrap: wrap;
     }
     .brand {
       display: inline-flex;
       align-items: center;
       gap: 10px;
-      font-weight: 750;
+      font-weight: 700;
       font-size: 16px;
       color: var(--text);
-      text-decoration: none;
+      letter-spacing: -0.02em;
     }
-    .brand-dot {
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background: linear-gradient(135deg, var(--blue), var(--emerald));
-      box-shadow: 0 0 14px rgba(59, 130, 246, 0.75);
-    }
+    .brand img { width: 24px; height: 24px; display: block; }
     .nav-links {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       gap: 6px 18px;
       font-size: 13.5px;
+      font-weight: 500;
+      color: var(--muted);
     }
-    .nav-links a { color: var(--muted); font-weight: 500; text-decoration: none; }
-    .nav-links a:hover { color: var(--text); }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
     .nav-cta {
       padding: 6px 13px;
       border-radius: 999px;
-      background: rgba(59, 130, 246, 0.16);
-      border: 1px solid rgba(96, 165, 250, 0.4);
+      background: rgba(59, 130, 246, 0.14);
+      border: 1px solid var(--line-hi);
       color: #dbeafe !important;
-      font-weight: 600 !important;
+      font-weight: 600;
     }
-    .nav-cta:hover { background: rgba(59, 130, 246, 0.28); }
+    .nav-cta:hover { background: rgba(59, 130, 246, 0.24); }
 
     /* Hero */
-    .hero { padding: 68px 0 42px; text-align: center; }
+    .hero { padding: 62px 0 42px; text-align: center; }
     .kicker {
       display: inline-flex;
       align-items: center;
@@ -110,61 +112,55 @@
       padding: 6px 14px;
       border-radius: 999px;
       background: rgba(16, 185, 129, 0.1);
-      border: 1px solid rgba(16, 185, 129, 0.28);
+      border: 1px solid rgba(52, 211, 153, 0.34);
       color: #6ee7b7;
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 600;
-      margin-bottom: 18px;
+      margin-bottom: 20px;
     }
-    .hero h1 {
-      font-size: clamp(2.1rem, 4.5vw, 3.4rem);
-      line-height: 1.1;
-      letter-spacing: -0.03em;
+    .kdot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: #34d399;
+      box-shadow: 0 0 8px rgba(52, 211, 153, 0.85);
+    }
+    h1 {
+      font-size: clamp(32px, 5vw, 54px);
       font-weight: 800;
-      margin-bottom: 16px;
-      background: linear-gradient(180deg, #ffffff 15%, #94a3b8 100%);
-      -webkit-background-clip: text;
-      background-clip: text;
-      color: transparent;
+      letter-spacing: -0.03em;
+      line-height: 1.07;
+      max-width: 840px;
+      margin: 0 auto 16px;
     }
     .hero p {
-      max-width: 710px;
-      margin: 0 auto 26px;
-      font-size: 16.5px;
       color: var(--muted);
+      font-size: 17px;
+      max-width: 700px;
+      margin: 0 auto 26px;
     }
-    .hero-actions {
-      display: flex;
-      justify-content: center;
-      flex-wrap: wrap;
-      gap: 12px;
-      margin-bottom: 38px;
-    }
+    .hero-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 34px; }
     .btn {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
-      padding: 11px 20px;
-      border-radius: 12px;
-      font-weight: 600;
+      justify-content: center;
+      padding: 11px 21px;
+      border-radius: 11px;
       font-size: 14px;
-      cursor: pointer;
-      transition: background 0.15s ease, border-color 0.15s ease, filter 0.15s ease;
-      text-decoration: none !important;
+      font-weight: 600;
+      border: 1px solid var(--line-strong);
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
     }
+    .btn:hover { text-decoration: none; transform: translateY(-1px); }
     .btn-primary {
-      background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
-      border: 1px solid #60a5fa;
+      background: linear-gradient(180deg, #3b82f6, #2563eb);
+      border-color: var(--blue-hi);
       color: #fff;
-      box-shadow: 0 10px 26px rgba(37, 99, 235, 0.32);
+      box-shadow: 0 8px 26px rgba(37, 99, 235, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.22);
     }
-    .btn-primary:hover { filter: brightness(1.08); }
-    .btn-ghost {
-      background: var(--card);
-      border: 1px solid var(--line);
-      color: var(--text);
-    }
-    .btn-ghost:hover { background: var(--card-hi); border-color: rgba(148, 163, 184, 0.32); }
+    .btn-ghost { background: var(--card); color: var(--text); }
+    .btn-ghost:hover { background: var(--card-hi); border-color: rgba(255, 255, 255, 0.22); }
 
     .metrics {
       display: grid;
@@ -172,107 +168,150 @@
       gap: 12px;
     }
     .metric {
-      background: linear-gradient(180deg, rgba(18, 24, 38, 0.92), rgba(13, 18, 29, 0.92));
+      background: linear-gradient(180deg, var(--card) 0%, var(--sidebar) 100%);
       border: 1px solid var(--line);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-      border-radius: 14px;
-      padding: 16px 14px;
+      border-radius: var(--radius);
+      padding: 17px 14px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
     }
-    .metric-val { font-size: 23px; font-weight: 800; color: #fff; }
-    .metric-lbl { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+    .metric-val { font-size: 26px; font-weight: 800; letter-spacing: -0.02em; }
+    .metric-lbl { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
 
     /* Sections */
-    section { padding: 52px 0; }
-    .sec-head { margin-bottom: 22px; }
-    .sec-head h2 { font-size: 26px; font-weight: 760; letter-spacing: -0.02em; margin-bottom: 6px; }
-    .sec-head p { color: var(--muted); font-size: 15px; }
+    section { padding: 40px 0; }
+    .sec-head { margin-bottom: 18px; }
+    .sec-head h2 { font-size: clamp(22px, 3vw, 28px); font-weight: 750; letter-spacing: -0.02em; }
+    .sec-head p { color: var(--muted); font-size: 14.5px; margin-top: 4px; }
 
     /* Tabs */
-    .tabs {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-bottom: 14px;
-    }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
     .tab {
+      background: var(--card);
+      border: 1px solid var(--line);
+      color: var(--muted);
       padding: 8px 14px;
       border-radius: 10px;
-      border: 1px solid var(--line);
-      background: var(--card);
-      color: var(--muted);
       font-size: 13px;
       font-weight: 600;
       cursor: pointer;
-      transition: 0.15s ease;
     }
-    .tab:hover { background: var(--card-hi); color: var(--text); }
+    .tab:hover { color: var(--text); border-color: var(--line-strong); }
     .tab.active {
       background: linear-gradient(180deg, #3b82f6, #2563eb);
-      border-color: #60a5fa;
+      border-color: var(--blue-hi);
       color: #fff;
     }
 
-    /* Showcase */
-    .showcase-card {
-      background: var(--card);
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
+    /* Device-Framed Showcase */
+    .bezel-card {
+      background: var(--sidebar);
+      border: 1px solid var(--line-strong);
+      border-radius: 18px;
       overflow: hidden;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.52);
+      box-shadow: 0 24px 68px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.07);
     }
-    .showcase-card img {
+    .bezel-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px;
+      background: var(--header);
+      border-bottom: 1px solid var(--line);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .bezel-dots { display: inline-flex; gap: 6px; }
+    .bezel-dots span { width: 9px; height: 9px; border-radius: 50%; background: #2a303d; }
+    .bezel-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-variant-numeric: tabular-nums;
+      color: #d1d5db;
+    }
+    .bezel-status i {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      display: inline-block;
+    }
+    #showcase-img {
       width: 100%;
-      aspect-ratio: 16 / 9;
-      object-fit: cover;
       display: block;
       cursor: zoom-in;
-      background: var(--bg);
+      background: #080a0d;
     }
     .showcase-bar {
       display: flex;
-      flex-wrap: wrap;
-      align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      padding: 13px 18px;
+      gap: 12px;
+      padding: 12px 16px;
       border-top: 1px solid var(--line);
-      background: rgba(13, 18, 29, 0.96);
-      font-size: 13.5px;
+      font-size: 13px;
       color: var(--muted);
+      background: var(--sidebar);
     }
-    .zoom-hint { font-size: 12px; color: var(--dim); white-space: nowrap; }
+    .zoom-hint { color: var(--dim); white-space: nowrap; }
 
-    /* Bento capabilities */
-    .bento {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 14px;
-    }
+    /* Bento Grid */
+    .bento { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
     .bento-card {
-      background: var(--card);
+      background: linear-gradient(180deg, var(--card) 0%, var(--sidebar) 100%);
       border: 1px solid var(--line);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
       border-radius: var(--radius);
-      padding: 20px;
+      padding: 18px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
     }
+    .bento-card:hover { border-color: var(--line-hi); background: var(--card-hi); }
     .bento-tag {
       display: inline-block;
       font-size: 11px;
-      font-weight: 700;
+      font-weight: 650;
       text-transform: uppercase;
       letter-spacing: 0.05em;
       color: var(--blue-hi);
-      margin-bottom: 8px;
+      margin-bottom: 6px;
     }
-    .bento-card h3 { font-size: 16.5px; font-weight: 700; margin-bottom: 6px; }
-    .bento-card p { font-size: 13.5px; color: var(--muted); }
+    .bento-card h3 { font-size: 15.5px; font-weight: 700; margin-bottom: 6px; }
+    .bento-card p { font-size: 13px; color: var(--muted); }
+
+    /* Footprint Comparison */
+    .compare-box {
+      background: linear-gradient(180deg, var(--card) 0%, var(--sidebar) 100%);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    }
+    .cmp-row { display: grid; grid-template-columns: 240px 1fr 140px; gap: 14px; align-items: center; }
+    .cmp-name { font-size: 13.5px; font-weight: 650; }
+    .cmp-sub { font-size: 11.5px; color: var(--dim); }
+    .cmp-track {
+      height: 11px;
+      border-radius: 999px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      overflow: hidden;
+    }
+    .cmp-fill { height: 100%; border-radius: 999px; }
+    .cmp-fill.rustx { background: linear-gradient(90deg, #10b981, #3b82f6); }
+    .cmp-fill.xfce { background: #4b5563; }
+    .cmp-fill.kasm { background: #374151; }
+    .cmp-val { text-align: right; font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; }
+    .cmp-val.good { color: #34d399; }
+    .cmp-val.dim { color: var(--muted); }
 
     /* Interactive Store Explorer */
     .explorer {
       background: var(--surface);
       border: 1px solid var(--line);
-      border-radius: 18px;
-      padding: 20px;
+      border-radius: var(--radius);
+      padding: 18px;
     }
     .explorer-top {
       display: flex;
@@ -280,15 +319,14 @@
       gap: 12px;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 14px;
+      margin-bottom: 12px;
     }
     .search-box {
       flex: 1 1 280px;
-      max-width: 440px;
-      padding: 10px 14px;
-      border-radius: 10px;
-      border: 1px solid var(--line);
       background: var(--bg);
+      border: 1px solid var(--line-strong);
+      border-radius: 10px;
+      padding: 10px 14px;
       color: var(--text);
       font-size: 14px;
       outline: none;
@@ -296,37 +334,25 @@
     .search-box:focus { border-color: var(--blue); }
     .catalog-count { font-size: 13px; color: var(--muted); font-weight: 600; }
 
-    .pill-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 7px;
-      margin-bottom: 12px;
-    }
-    .bundle-pill {
-      padding: 6px 12px;
-      border-radius: 999px;
-      border: 1px solid var(--line);
-      background: var(--card);
-      color: var(--text);
-      font-size: 12.5px;
-      font-weight: 600;
-      cursor: pointer;
+    .pill-row { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 10px; }
+    .bundle-pill, .cat-pill {
       display: inline-flex;
       align-items: center;
       gap: 7px;
-    }
-    .bundle-pill .b-dot { width: 8px; height: 8px; border-radius: 50%; }
-    .bundle-pill.active { background: rgba(59, 130, 246, 0.24); border-color: var(--blue-hi); }
-
-    .cat-pill {
-      padding: 5px 11px;
-      border-radius: 8px;
+      background: var(--card);
       border: 1px solid var(--line);
-      background: #0f1523;
       color: var(--muted);
+      padding: 6px 11px;
+      border-radius: 9px;
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
+    }
+    .b-dot { width: 8px; height: 8px; border-radius: 50%; }
+    .bundle-pill.active {
+      background: rgba(59, 130, 246, 0.2);
+      border-color: var(--blue-hi);
+      color: var(--text);
     }
     .cat-pill.active { background: var(--blue); border-color: var(--blue-hi); color: #fff; }
 
@@ -347,7 +373,7 @@
       flex-direction: column;
       gap: 6px;
     }
-    .app-card:hover { background: var(--card-hi); border-color: rgba(148, 163, 184, 0.28); }
+    .app-card:hover { background: var(--card-hi); border-color: var(--line-strong); }
     .app-head { display: flex; align-items: center; gap: 10px; }
     .app-icon { width: 32px; height: 32px; object-fit: contain; flex-shrink: 0; }
     .app-name {
@@ -366,8 +392,8 @@
       border-radius: 999px;
       text-transform: uppercase;
     }
-    .src-apt { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; }
-    .src-upstream { background: rgba(139, 92, 246, 0.22); color: #ddd6fe; }
+    .src-apt { background: var(--card-hi); border: 1px solid var(--line); color: var(--muted); }
+    .src-upstream { background: #211b33; border: 1px solid #372b54; color: #c4b5fd; }
     .app-desc { font-size: 12px; color: var(--muted); }
     .empty-state {
       text-align: center;
@@ -398,12 +424,12 @@
       margin: 10px 0;
       overflow-x: auto;
     }
-    .cmd-row code { font-size: 13px; color: #e2e8f0; white-space: nowrap; }
+    .cmd-row code { font-size: 13px; color: #e5e7eb; white-space: nowrap; }
     .copy-btn {
       flex-shrink: 0;
       padding: 6px 12px;
       border-radius: 8px;
-      border: 1px solid rgba(96, 165, 250, 0.4);
+      border: 1px solid var(--line-hi);
       background: rgba(59, 130, 246, 0.16);
       color: #dbeafe;
       font-size: 12px;
@@ -412,7 +438,7 @@
     }
     .copy-btn:hover { background: rgba(59, 130, 246, 0.3); }
 
-    /* Unified Stack Table */
+    /* Stack Table */
     .table-wrap {
       border: 1px solid var(--line);
       border-radius: var(--radius);
@@ -422,7 +448,7 @@
     table { width: 100%; border-collapse: collapse; font-size: 13.5px; min-width: 640px; }
     th, td { padding: 12px 15px; border-bottom: 1px solid var(--line); text-align: left; }
     th {
-      background: rgba(13, 18, 29, 0.92);
+      background: var(--header);
       font-size: 11.5px;
       text-transform: uppercase;
       color: var(--muted);
@@ -447,7 +473,7 @@
     #lightbox {
       position: fixed;
       inset: 0;
-      background: rgba(5, 7, 12, 0.92);
+      background: rgba(5, 7, 10, 0.92);
       backdrop-filter: blur(8px);
       display: flex;
       align-items: center;
@@ -460,12 +486,13 @@
       max-width: 95vw;
       max-height: 90vh;
       border-radius: 12px;
-      border: 1px solid var(--line);
-      box-shadow: 0 24px 72px rgba(0, 0, 0, 0.7);
+      border: 1px solid var(--line-strong);
+      box-shadow: 0 24px 72px rgba(0, 0, 0, 0.75);
     }
 
     @media (max-width: 900px) {
       .bento { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .cmp-row { grid-template-columns: 180px 1fr 120px; }
     }
     @media (max-width: 640px) {
       .nav-links { font-size: 12.5px; gap: 6px 12px; }
@@ -473,6 +500,8 @@
       .hero { padding: 42px 0 28px; }
       .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .bento { grid-template-columns: 1fr; }
+      .cmp-row { grid-template-columns: 1fr; gap: 6px; }
+      .cmp-val { text-align: left; }
     }
   </style>
 </head>
@@ -481,12 +510,13 @@
 <header>
   <div class="wrap nav">
     <a class="brand" href="#">
-      <span class="brand-dot"></span>
+      <img src="logo.svg" alt="" />
       <span>rustx-web</span>
     </a>
     <nav class="nav-links" aria-label="Primary">
       <a href="#showcase">Showcase</a>
       <a href="#features">Capabilities</a>
+      <a href="#benchmarks">Footprint</a>
       <a href="#store">Store</a>
       <a href="#quickstart">Quick Start</a>
       <a href="#stack">Stack</a>
@@ -497,11 +527,11 @@
 
 <main class="wrap">
   <section class="hero">
-    <div class="kicker">Pure Rust · 4 Static Musl Binaries · Zero Key Combos · x86_64 &amp; ARM64</div>
-    <h1>A full Linux container desktop in 13.1 MB — streamed to your browser.</h1>
+    <div class="kicker"><span class="kdot"></span>Pure Rust · Obsidian Graphite + Inter UI · Zero Key Combos · x86_64 &amp; ARM64</div>
+    <h1>A full Linux container desktop in 13.2 MB — streamed to your browser.</h1>
     <p>
-      Zero GTK, XFCE, Openbox, or VNC bloat. Runs a 4-workspace X11 window manager, bulk 95-app Store,
-      TUI terminal, stereo IMA-ADPCM PulseAudio stream, file manager, and built-in TLS portal in ~130 MB RAM.
+      Zero GTK, XFCE, Openbox, or VNC bloat. Runs a 4-workspace X11 window manager, live 5-accent theme system,
+      95-app Store, TUI terminal, stereo IMA-ADPCM audio, file manager, and built-in TLS portal in 132 MB idle RAM.
     </p>
     <div class="hero-actions">
       <a class="btn btn-primary" href="#quickstart">Deploy in 1 Command</a>
@@ -509,8 +539,8 @@
     </div>
 
     <div class="metrics">
-      <div class="metric"><div class="metric-val" id="stat-total-mb">13.1 MB</div><div class="metric-lbl">4 static musl binaries total</div></div>
-      <div class="metric"><div class="metric-val">~130 MB</div><div class="metric-lbl">Idle Debian 13 LXC container RAM</div></div>
+      <div class="metric"><div class="metric-val" id="stat-total-mb">13.2 MB</div><div class="metric-lbl">4 static musl binaries total</div></div>
+      <div class="metric"><div class="metric-val">132 MB</div><div class="metric-lbl">Measured Debian 13 LXC idle RAM</div></div>
       <div class="metric"><div class="metric-val">95 Apps</div><div class="metric-lbl">Curated Store + Updates + 4 bundles</div></div>
       <div class="metric"><div class="metric-val">60 FPS</div><div class="metric-lbl">Live XRandR + ADPCM + TurboJPEG</div></div>
     </div>
@@ -523,17 +553,21 @@
     </div>
 
     <div class="tabs" id="showcase-tabs">
-      <button class="tab active" data-img="desktop-overview.jpg" data-cap="Desktop Overview — Obsidian Aurora shell, 4 workspaces, Activities switcher, solid taskbar, and rustx-terminal running fastfetch.">Overview</button>
-      <button class="tab" data-img="rustx-store.jpg" data-cap="RustX Store — 95 curated apps across 9 categories, Installed version/MB metadata, System Updates tab, and 4 one-click bundles.">RustX Store</button>
+      <button class="tab active" data-img="desktop-overview.jpg" data-cap="Desktop Overview — Obsidian Graphite shell with Inter SemiBold typography, segmented workspaces (1–4), icon top bar, and rustx-terminal running fastfetch.">Overview</button>
+      <button class="tab" data-img="rustx-store.jpg" data-cap="RustX Store — 95 curated apps across 9 categories, bordered Installed version/MB dot-pills, System Updates tab, and 4 one-click bundles.">RustX Store</button>
       <button class="tab" data-img="terminal-btop.jpg" data-cap="rustx-terminal — procedural Braille graphs, rounded Box Drawing, drag-to-copy, middle-click paste, and right-click context menu.">Terminal (btop++)</button>
-      <button class="tab" data-img="settings-display.jpg" data-cap="Settings (Display) — Live 100%-200% DPI scaling + live XRandR resolution switching from 720p to 4K without restarting apps.">Display &amp; XRandR</button>
-      <button class="tab" data-img="settings-appearance.jpg" data-cap="Settings (Appearance) — 6 procedural radial-mesh backdrops plus custom PNG/JPG wallpaper picker, Keyboard layouts &amp; About updater.">Wallpapers</button>
+      <button class="tab" data-img="settings-appearance.jpg" data-cap="Settings (Appearance) — Live 5-preset Accent Color picker (Cobalt, Emerald, Indigo, Amber, Graphite) + 6 procedural backdrops & custom wallpapers.">Appearance &amp; Accents</button>
+      <button class="tab" data-img="settings-display.jpg" data-cap="Settings (Display) — Live 100%–200% DPI scaling + live XRandR resolution switching from 720p to 4K without restarting apps.">Display &amp; XRandR</button>
     </div>
 
-    <div class="showcase-card">
+    <div class="bezel-card">
+      <div class="bezel-top">
+        <div class="bezel-dots"><span></span><span></span><span></span></div>
+        <div class="bezel-status"><i></i><span>2560x1440 @ 125% · 60 FPS · X11 XShm · TurboJPEG TJSAMP_444</span></div>
+      </div>
       <img id="showcase-img" src="desktop-overview.jpg" alt="rustx-web desktop overview" />
       <div class="showcase-bar">
-        <span id="showcase-cap">Desktop Overview — Obsidian Aurora shell, 4 workspaces, Activities switcher, solid taskbar, and rustx-terminal running fastfetch.</span>
+        <span id="showcase-cap">Desktop Overview — Obsidian Graphite shell with Inter SemiBold typography, segmented workspaces (1–4), icon top bar, and rustx-terminal running fastfetch.</span>
         <span class="zoom-hint">Click image to zoom</span>
       </div>
     </div>
@@ -547,9 +581,14 @@
 
     <div class="bento">
       <article class="bento-card">
+        <span class="bento-tag">Design &amp; Themes</span>
+        <h3>Inter UI &amp; Live 5 Accents</h3>
+        <p>Dual-weight Inter Regular + SemiBold typography paired with 5 instant accent presets (Cobalt, Emerald, Indigo, Amber, Graphite) across WM, panel, Store, and Settings.</p>
+      </article>
+      <article class="bento-card">
         <span class="bento-tag">Window Manager</span>
         <h3>4 Workspaces &amp; 7-Zone Snap</h3>
-        <p>Top-bar workspace pills (1–4), Activities visual switcher, Clock Calendar popup, right-click titlebar menu, and corner/edge quarter-half-max drag snapping.</p>
+        <p>Segmented top-bar workspace capsule, Activities visual switcher, Clock Calendar popup, right-click titlebar menu, and corner/edge quarter-half-max drag snapping.</p>
       </article>
       <article class="bento-card">
         <span class="bento-tag">Display</span>
@@ -564,18 +603,47 @@
       <article class="bento-card">
         <span class="bento-tag">Workspace Sync</span>
         <h3>Files &amp; Two-Way Clipboard</h3>
-        <p>Drag files onto the canvas or browse <code>/api/files*</code> (up to 512 MB), plus XFixes two-way <code>CLIPBOARD</code> sync between browser and container.</p>
+        <p>Drag files onto the canvas with live XHR progress or browse <code>/api/files*</code> (up to 512 MB), plus XFixes two-way <code>CLIPBOARD</code> sync.</p>
       </article>
       <article class="bento-card">
-        <span class="bento-tag">Security</span>
-        <h3>Auth Cookies &amp; Built-In TLS</h3>
-        <p>Protect portals with SHA-256 session tokens (<code>--password</code>) and embedded <code>rustls</code> HTTPS/WSS (<code>--tls</code>) — zero external reverse proxy required.</p>
+        <span class="bento-tag">Security &amp; Maintenance</span>
+        <h3>Auth, Built-In TLS &amp; Updater</h3>
+        <p>SHA-256 session cookies (<code>--password</code>), embedded <code>rustls</code> HTTPS/WSS (<code>--tls</code>), native D-Bus toasts, and 1-command <code>rustx-update</code>.</p>
       </article>
-      <article class="bento-card">
-        <span class="bento-tag">Maintenance</span>
-        <h3>D-Bus Toasts &amp; Self-Updater</h3>
-        <p>Native <code>org.freedesktop.Notifications</code> toast stack, Store System Updates tab, and 1-command in-place updates via <code>rustx-update</code>.</p>
-      </article>
+    </div>
+  </section>
+
+  <section id="benchmarks">
+    <div class="sec-head">
+      <h2>Measured LXC Footprint Comparison</h2>
+      <p>Idle booted container memory comparison inside unprivileged Linux containers (<code>2560x1440</code> <code>rustx-web</code> measured via <code>free -m</code>).</p>
+    </div>
+
+    <div class="compare-box">
+      <div class="cmp-row">
+        <div>
+          <div class="cmp-name">rustx-web (Pure Rust)</div>
+          <div class="cmp-sub">Measured on Debian 13 LXC · 13.2 MB bins</div>
+        </div>
+        <div class="cmp-track"><div class="cmp-fill rustx" style="width: 14%"></div></div>
+        <div class="cmp-val good">132 MB RAM</div>
+      </div>
+      <div class="cmp-row">
+        <div>
+          <div class="cmp-name">XFCE4 + x11vnc + noVNC</div>
+          <div class="cmp-sub">Typical reference container stack</div>
+        </div>
+        <div class="cmp-track"><div class="cmp-fill xfce" style="width: 58%"></div></div>
+        <div class="cmp-val dim">~480–650 MB</div>
+      </div>
+      <div class="cmp-row">
+        <div>
+          <div class="cmp-name">Kasm / Full Desktop Container</div>
+          <div class="cmp-sub">Typical reference container stack</div>
+        </div>
+        <div class="cmp-track"><div class="cmp-fill kasm" style="width: 88%"></div></div>
+        <div class="cmp-val dim">~700–950 MB</div>
+      </div>
     </div>
   </section>
 
@@ -659,12 +727,12 @@
             <td><span class="comp-cell"><img class="comp-ico" src="icons/preferences-system.svg" alt="" />rustx-shell</span></td>
             <td id="sz-shell">3.2 MB musl</td>
             <td>~25 MB</td>
-            <td>EWMH X11 WM, 4 workspaces, quarter-snap, panel/dock popups, D-Bus toasts, XRandR Settings</td>
+            <td>EWMH X11 WM, 4 workspaces, quarter-snap, Inter UI, 5 accent themes, D-Bus toasts, XRandR Settings</td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-store.svg" alt="" />rustx-store</span></td>
-            <td id="sz-store">3.3 MB musl</td>
-            <td>0 MB closed</td>
+            <td id="sz-store">3.4 MB musl</td>
+            <td>0 MB closed / ~28 MB open</td>
             <td>Zero-daemon 95-app Store, 115 embedded icons, Installed metadata, Updates tab &amp; APT Search</td>
           </tr>
           <tr>
@@ -681,9 +749,9 @@
           </tr>
           <tr>
             <td><strong>Total Booted Debian 13 LXC</strong></td>
-            <td><strong id="sz-total">13.1 MB total</strong></td>
-            <td><strong>~130 MB</strong></td>
-            <td>Full <code>2560x1440</code> Xorg dummy + PulseAudio desktop streamed over HTTP/HTTPS</td>
+            <td><strong id="sz-total">13.2 MB total</strong></td>
+            <td><strong>132 MB RAM</strong></td>
+            <td>Full <code>2560x1440</code> Xorg dummy (<code>~114 MB</code>) + PulseAudio (<code>~7 MB</code>) streamed over HTTP/HTTPS</td>
           </tr>
         </tbody>
       </table>

@@ -43,13 +43,13 @@ pub fn wallpaper_rgb(preset: usize, tx: f32, ty: f32, px: u32, py: u32) -> (u8, 
             )
         }
         4 => {
-            let o1 = orb_falloff(tx, ty, 0.50, 0.25, 4.2);
-            let o2 = orb_falloff(tx, ty, 0.25, 0.78, 5.5);
+            let o1 = orb_falloff(tx, ty, 0.50, 0.24, 4.4);
+            let o2 = orb_falloff(tx, ty, 0.24, 0.78, 5.2);
             let beam = (((tx * 1.6 + ty * 1.1) * 3.14159).sin() * 0.5 + 0.5).powi(3);
             (
-                11.0 + 22.0 * o1 + 14.0 * o2 + 10.0 * beam,
-                13.0 + 26.0 * o1 + 17.0 * o2 + 12.0 * beam,
-                19.0 + 36.0 * o1 + 26.0 * o2 + 16.0 * beam,
+                10.0 + 18.0 * o1 + 10.0 * o2 + 9.0 * beam,
+                11.0 + 19.0 * o1 + 11.0 * o2 + 10.0 * beam,
+                14.0 + 23.0 * o1 + 14.0 * o2 + 12.0 * beam,
             )
         }
         5 => {
@@ -76,9 +76,15 @@ pub fn wallpaper_rgb(preset: usize, tx: f32, ty: f32, px: u32, py: u32) -> (u8, 
 
     let wave = ((tx * 3.4 - ty * 2.1 + 0.35).sin() * 0.5 + 0.5).powi(2);
     let band = wave * (1.0 - (ty - 0.48).abs() * 1.4).max(0.0);
-    r += 10.0 * band;
-    g += 14.0 * band;
-    b += 22.0 * band;
+    if preset == 4 {
+        r += 11.0 * band;
+        g += 12.0 * band;
+        b += 14.0 * band;
+    } else {
+        r += 10.0 * band;
+        g += 14.0 * band;
+        b += 22.0 * band;
+    }
 
     let vx = tx - 0.5;
     let vy = ty - 0.5;

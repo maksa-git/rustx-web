@@ -25,6 +25,7 @@ use popups::{
     WINMENU_ROW_H,
 };
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache};
+use rustx_common::theme as th;
 use settings::{
     apply_display_resolution, apply_keyboard_layout, discover_custom_wallpapers, draw_settings,
     has_live_xrandr, hit_test, load_shell_settings, save_shell_settings, KEYBOARD_LAYOUTS,
@@ -245,12 +246,13 @@ fn keycode_to_char(conn: &RustConnection, keycode: u8, shift: bool) -> Option<ch
     }
 }
 
-fn save_current_settings(wp: usize, custom: &Option<String>, scale: f32, kbd: &str) {
+fn save_current_settings(wp: usize, custom: &Option<String>, scale: f32, kbd: &str, accent: usize) {
     save_shell_settings(&ShellSettings {
         wallpaper: wp,
         custom_wallpaper: custom.clone(),
         scale,
         keyboard_layout: kbd.to_string(),
+        accent,
     });
 }
 
@@ -275,6 +277,7 @@ fn layout_toasts(conn: &RustConnection, toasts: &[LiveToast], sw: u32, bar_h: u3
     let _ = conn.flush();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_toast(
     conn: &RustConnection,
     screen: &Screen,
@@ -285,6 +288,7 @@ fn push_toast(
     sw: u32,
     bar_h: u32,
     scale: f32,
+    accent: th::AccentPalette,
 ) {
     if ev.close_only {
         if let Some(pos) = toasts.iter().position(|t| t.id == ev.id) {
@@ -301,7 +305,7 @@ fn push_toast(
     }
 
     let tw = scale_u32(TOAST_W as u32, scale);
-    let th = scale_u32(TOAST_H as u32, scale);
+    let th_px = scale_u32(TOAST_H as u32, scale);
     let Ok(win) = conn.generate_id() else { return };
     if conn
         .create_window(
@@ -311,12 +315,12 @@ fn push_toast(
             0,
             0,
             tw as u16,
-            th as u16,
+            th_px as u16,
             0,
             WindowClass::INPUT_OUTPUT,
             screen.root_visual,
             &CreateWindowAux::new()
-                .background_pixel(0x131823)
+                .background_pixel(th::BG_SIDEBAR)
                 .override_redirect(1)
                 .event_mask(EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION),
         )
@@ -333,9 +337,9 @@ fn push_toast(
         body: ev.body,
         expires_at: Instant::now() + Duration::from_millis(ev.timeout_ms),
         close_hover: false,
-        canvas: Canvas::new(tw, th),
+        canvas: Canvas::new(tw, th_px),
     };
-    draw_toast(&mut toast, fonts, icons, scale);
+    draw_toast(&mut toast, fonts, icons, scale, accent);
     toasts.push(toast);
     layout_toasts(conn, toasts, sw, bar_h, scale);
     let _ = conn.map_window(win);
@@ -451,6 +455,7 @@ fn main() {
     let mut custom_wp = shell_cfg.custom_wallpaper;
     let mut ui_scale = shell_cfg.scale;
     let mut active_kbd = shell_cfg.keyboard_layout;
+    let mut active_accent = shell_cfg.accent;
     let mut custom_wps = discover_custom_wallpapers();
     let mut live_randr = has_live_xrandr();
 
@@ -495,6 +500,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    wm.set_accent(&conn, &mut fonts, th::accent_by_idx(active_accent));
 
     let ctx_win = conn.generate_id().unwrap();
     let popup_win = conn.generate_id().unwrap();
@@ -613,7 +619,7 @@ fn main() {
         WindowClass::INPUT_OUTPUT,
         screen.root_visual,
         &CreateWindowAux::new()
-            .background_pixel(0x161B25)
+            .background_pixel(th::BG_BASE)
             .event_mask(
                 EventMask::EXPOSURE
                     | EventMask::BUTTON_PRESS
@@ -1243,7 +1249,7 @@ fn main() {
                     } else if e.window == settings_win && settings_open {
                         settings_dirty = true;
                     } else if let Some(t) = live_toasts.iter_mut().find(|t| t.win == e.window) {
-                        draw_toast(t, &mut fonts, &mut icons, ui_scale);
+                        draw_toast(t, &mut fonts, &mut icons, ui_scale, th::accent_by_idx(active_accent));
                         t.canvas.put_to_x11(&conn, t.win, gc, depth);
                     }
                 }
@@ -1457,7 +1463,7 @@ fn main() {
                         let nh = tx >= TOAST_W - 34 && ty <= 34;
                         if nh != t.close_hover {
                             t.close_hover = nh;
-                            draw_toast(t, &mut fonts, &mut icons, ui_scale);
+                            draw_toast(t, &mut fonts, &mut icons, ui_scale, th::accent_by_idx(active_accent));
                             t.canvas.put_to_x11(&conn, t.win, gc, depth);
                             let _ = conn.flush();
                         }
@@ -2036,11 +2042,32 @@ fn main() {
                                 res_error = None;
                                 settings_dirty = true;
                             }
+                            SettingsHit::Accent(idx) => {
+                                if idx < th::ACCENTS.len() && idx != active_accent {
+                                    active_accent = idx;
+                                    save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd, active_accent);
+                                    let accent = th::accent_by_idx(active_accent);
+                                    wm.set_accent(&conn, &mut fonts, accent);
+                                    for t in &mut live_toasts {
+                                        draw_toast(t, &mut fonts, &mut icons, ui_scale, accent);
+                                        t.canvas.put_to_x11(&conn, t.win, gc, depth);
+                                    }
+                                    bar_dirty = true;
+                                    dock_dirty = true;
+                                    settings_dirty = true;
+                                    if launcher_open {
+                                        launch_dirty = true;
+                                    }
+                                    if !matches!(active_popup, TopPopup::None) {
+                                        popup_dirty = true;
+                                    }
+                                }
+                            }
                             SettingsHit::Wallpaper(idx) => {
                                 if custom_wp.is_some() || idx != active_wp {
                                     custom_wp = None;
                                     active_wp = idx;
-                                    save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd);
+                                    save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd, active_accent);
                                     set_root_wallpaper(
                                         &conn,
                                         screen.root,
@@ -2057,7 +2084,7 @@ fn main() {
                             }
                             SettingsHit::UseAurora => {
                                 if custom_wp.take().is_some() {
-                                    save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd);
+                                    save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd, active_accent);
                                     set_root_wallpaper(
                                         &conn,
                                         screen.root,
@@ -2075,7 +2102,7 @@ fn main() {
                             SettingsHit::CustomWallpaper(idx) => {
                                 if let Some((_, path)) = custom_wps.get(idx) {
                                     custom_wp = Some(path.clone());
-                                    save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd);
+                                    save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd, active_accent);
                                     set_root_wallpaper(
                                         &conn,
                                         screen.root,
@@ -2094,7 +2121,7 @@ fn main() {
                                 if let Some(&(code, _)) = KEYBOARD_LAYOUTS.get(idx) {
                                     active_kbd = code.to_string();
                                     apply_keyboard_layout(&active_kbd);
-                                    save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd);
+                                    save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd, active_accent);
                                     settings_dirty = true;
                                 }
                             }
@@ -2111,7 +2138,7 @@ fn main() {
                                 let new_scale = SCALE_PRESETS[idx];
                                 if (new_scale - ui_scale).abs() > 0.001 {
                                     ui_scale = new_scale;
-                                    save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd);
+                                    save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd, active_accent);
                                     apply_xft_dpi(&conn, screen.root, ui_scale);
 
                                     bar_h = scale_u32(TOP_BAR_H, ui_scale);
@@ -2338,6 +2365,7 @@ fn main() {
                 sw,
                 bar_h,
                 ui_scale,
+                th::accent_by_idx(active_accent),
             );
         }
 
@@ -2407,6 +2435,7 @@ fn main() {
             last_ram_tick = Instant::now();
         }
 
+        let accent = th::accent_by_idx(active_accent);
         if bar_dirty {
             draw_top_bar(
                 &mut bar_canvas,
@@ -2425,6 +2454,7 @@ fn main() {
                 last_active_title.as_deref(),
                 last_active_icon.as_deref(),
                 last_min_count,
+                accent,
             );
             bar_canvas.put_to_x11(&conn, bar_win, gc, depth);
             bar_dirty = false;
@@ -2439,6 +2469,7 @@ fn main() {
                 ui_scale,
                 dock_hover,
                 launcher_open,
+                accent,
             );
             dock_canvas.put_to_x11(&conn, dock_win, gc, depth);
             dock_dirty = false;
@@ -2465,6 +2496,7 @@ fn main() {
                 selected,
                 &pinned_apps,
                 launcher_pin_hover,
+                accent,
             );
             lc.put_to_x11(&conn, launch_win, gc, depth);
             launch_dirty = false;
@@ -2473,7 +2505,7 @@ fn main() {
             if let Some(menu) = &ctx_menu {
                 let cc = ctx_canvas.get_or_insert_with(|| Canvas::new(menu.w, menu.h));
                 cc.resize(menu.w, menu.h);
-                draw_ctx_menu(cc, &mut fonts, menu);
+                draw_ctx_menu(cc, &mut fonts, menu, accent);
                 cc.put_to_x11(&conn, ctx_win, gc, depth);
             }
             ctx_dirty = false;
@@ -2481,7 +2513,7 @@ fn main() {
         if popup_dirty && !matches!(active_popup, TopPopup::None) {
             let pc = popup_canvas.get_or_insert_with(|| Canvas::new(popup_w, popup_h));
             pc.resize(popup_w, popup_h);
-            draw_popup(pc, &mut fonts, &mut icons, &active_popup, popup_scale);
+            draw_popup(pc, &mut fonts, &mut icons, &active_popup, popup_scale, accent);
             pc.put_to_x11(&conn, popup_win, gc, depth);
             popup_dirty = false;
         }
@@ -2496,6 +2528,7 @@ fn main() {
                 wt,
                 settings_tab,
                 active_wp,
+                active_accent,
                 custom_wp.as_deref(),
                 &custom_wps,
                 settings_scale,

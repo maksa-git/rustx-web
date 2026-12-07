@@ -39,6 +39,25 @@ pub fn has_live_xrandr(display: Option<&str>) -> bool {
     has_virtual_3840 && non_xvfb_output
 }
 
+/// Computes CVT-RB timing parameters `(h_sync_start, h_sync_end, h_total, v_sync_start, v_sync_end, v_total, pclk_mhz)`
+/// capped at 290 MHz so Xorg `dummy_drv` accepts high-res modes cleanly.
+pub fn cvt_rb_timings(w: u32, h: u32) -> (u32, u32, u32, u32, u32, u32, f64) {
+    let h_total = w + 160;
+    let h_sync_start = w + 48;
+    let h_sync_end = h_sync_start + 32;
+    let v_blank = ((h as f64) * 0.032).round().max(18.0) as u32;
+    let v_total = h + v_blank;
+    let v_sync_start = h + 3;
+    let v_sync_end = v_sync_start + 6;
+    let pclk_60 = (h_total as f64) * (v_total as f64) * 60.0 / 1_000_000.0;
+    let pclk_mhz = if pclk_60 > 290.0 {
+        (h_total as f64) * (v_total as f64) * 30.0 / 1_000_000.0
+    } else {
+        pclk_60
+    };
+    (h_sync_start, h_sync_end, h_total, v_sync_start, v_sync_end, v_total, pclk_mhz)
+}
+
 /// Switches XRandR mode live, creating a CVT-RB modeline when no matching preset exists.
 pub fn apply_mode(display: Option<&str>, req_w: u32, req_h: u32) -> Result<(), String> {
     let w = req_w.clamp(800, 3840) & !1;
@@ -75,20 +94,8 @@ pub fn apply_mode(display: Option<&str>, req_w: u32, req_h: u32) -> Result<(), S
     let mode_to_set = if let Some(m) = exact_mode {
         m
     } else {
-        let h_total = w + 160;
-        let h_sync_start = w + 48;
-        let h_sync_end = h_sync_start + 32;
-        let v_blank = ((h as f64) * 0.032).round().max(18.0) as u32;
-        let v_total = h + v_blank;
-        let v_sync_start = h + 3;
-        let v_sync_end = v_sync_start + 6;
-        let pclk_60 = (h_total as f64) * (v_total as f64) * 60.0 / 1_000_000.0;
-        // Keep pixel clock <= 290 MHz so dummy_drv's 300 MHz limit accepts 4K modes.
-        let pclk_mhz = if pclk_60 > 290.0 {
-            (h_total as f64) * (v_total as f64) * 30.0 / 1_000_000.0
-        } else {
-            pclk_60
-        };
+        let (h_sync_start, h_sync_end, h_total, v_sync_start, v_sync_end, v_total, pclk_mhz) =
+            cvt_rb_timings(w, h);
 
         let newmode = xrandr_cmd(display)
             .args([
@@ -134,4 +141,25 @@ pub fn apply_mode(display: Option<&str>, req_w: u32, req_h: u32) -> Result<(), S
         return Err(format!("xrandr --output {} --mode {} failed: {}", out, mode_to_set, err.trim()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cvt_rb_modelines_valid_and_within_dummy_cap() {
+        let (hss, hse, ht, vss, vse, vt, clk) = cvt_rb_timings(1920, 1080);
+        assert!(hss > 1920 && hse > hss && ht > hse);
+        assert!(vss > 1080 && vse > vss && vt > vse);
+        assert!(clk > 120.0 && clk < 160.0);
+
+        let (qhss, _, qht, _, _, qvt, qclk) = cvt_rb_timings(2560, 1440);
+        assert_eq!(qhss, 2608);
+        assert_eq!(qht, 2720);
+        assert!(qvt > 1440 && qclk <= 290.0);
+
+        let (_, _, _, _, _, _, clk_4k) = cvt_rb_timings(3840, 2160);
+        assert!(clk_4k <= 290.0);
+    }
 }

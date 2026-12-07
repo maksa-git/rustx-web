@@ -1,0 +1,44 @@
+name: CI Check & Workspace Tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends libturbojpeg0-dev python3
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Check workspace with warnings denied
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo check --workspace --bins
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace
+
+      - name: Validate shell scripts syntax
+        run: bash -n install.sh pve-install.sh rustx-update
+
+      - name: Validate store catalog integrity & docs sync
+        run: |
+          python3 -m json.tool catalog.json >/dev/null
+          cmp -s catalog.json docs/catalog.json
+
+      - name: Enforce zero key combos & zero touch mode
+        run: |
+          if grep -rnE "grab_key|KeyAction|keyboard\.lock|Ctrl\+Alt|Alt\+Tab|Alt\+F4|Super\+|touchstart" common/ daemon/ shell/ store/ terminal/ web-client/ README.md docs/index.html; then
+            echo "Forbidden key combo or touch handler detected!"
+            exit 1
+          fi

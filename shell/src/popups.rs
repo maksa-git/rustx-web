@@ -2,6 +2,7 @@ use crate::apps::IconCache;
 use crate::wm::{SnapZone, SwitcherEntry};
 use chrono::{Datelike, Local, NaiveDate};
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
+use rustx_common::theme::{self as th, AccentPalette};
 use x11rb::protocol::xproto::Window;
 
 pub const CAL_W: i32 = 276;
@@ -118,15 +119,15 @@ fn days_in_month(year: i32, month: u32) -> u32 {
         .unwrap_or(30)
 }
 
-fn truncate_width(fonts: &mut FontCache, text: &str, px: f32, max_px: i32) -> String {
-    if fonts.measure_text(text, px) <= max_px {
+fn truncate_width(fonts: &mut FontCache, text: &str, px: f32, max_px: i32, bold: bool) -> String {
+    if fonts.measure_text_w(text, px, bold) <= max_px {
         return text.to_string();
     }
     let mut out = String::new();
     for ch in text.chars() {
         out.push(ch);
         let test = format!("{}…", out);
-        if fonts.measure_text(&test, px) > max_px {
+        if fonts.measure_text_w(&test, px, bold) > max_px {
             out.pop();
             out.push('…');
             return out;
@@ -141,16 +142,17 @@ pub fn draw_popup(
     icons: &mut IconCache,
     popup: &TopPopup,
     scale: f32,
+    accent: AccentPalette,
 ) {
     let phys_w = canvas.width as i32;
     let phys_h = canvas.height as i32;
     let b = scale_i32(1, scale).max(1);
-    canvas.fill_vgradient_rect(0, 0, phys_w, phys_h, 0x1B202E, 0x121620, 255);
-    canvas.fill_rect(0, 0, phys_w, b, 0x35405A, 255);
-    canvas.fill_rect(0, phys_h - b, phys_w, b, 0x35405A, 255);
-    canvas.fill_rect(0, 0, b, phys_h, 0x35405A, 255);
-    canvas.fill_rect(phys_w - b, 0, b, phys_h, 0x35405A, 255);
-    canvas.fill_rect(b, b, (phys_w - b * 2).max(0), 1, 0xFFFFFF, 26);
+    canvas.fill_vgradient_rect(0, 0, phys_w, phys_h, th::SURFACE_ELEVATED, th::BG_SIDEBAR, 255);
+    canvas.fill_rect(0, 0, phys_w, b, th::BORDER_STRONG, 255);
+    canvas.fill_rect(0, phys_h - b, phys_w, b, th::BORDER_STRONG, 255);
+    canvas.fill_rect(0, 0, b, phys_h, th::BORDER_STRONG, 255);
+    canvas.fill_rect(phys_w - b, 0, b, phys_h, th::BORDER_STRONG, 255);
+    canvas.fill_rect(b, b, (phys_w - b * 2).max(0), 1, 0xFFFFFF, 22);
 
     let (lw, lh) = popup_logical_size(popup);
     let ico_px = scale_u32(20, scale);
@@ -167,26 +169,26 @@ pub fn draw_popup(
         } => {
             let now = Local::now().date_naive();
             let title = format!("{} {}", month_name(*month), year);
-            let tw = sc.measure_text(fonts, &title, 14.0);
-            sc.draw_text(fonts, &title, (lw - tw) / 2, 29, 14.0, 0xF8FAFC);
+            let tw = sc.measure_text_bold(fonts, &title, 14.0);
+            sc.draw_text_bold(fonts, &title, (lw - tw) / 2, 29, 14.0, th::TEXT_PRIMARY);
 
             // Prev / Next buttons
-            sc.fill_rounded_rect(14, 10, 28, 24, 8, if *hover_prev { 0x2A3650 } else { 0x1A202E }, 255);
-            sc.stroke_rounded_rect(14, 10, 28, 24, 8, 0x35405A, 200);
-            sc.draw_text(fonts, "<", 24, 27, 13.0, 0xF1F5F9);
+            sc.fill_rounded_rect(14, 10, 28, 24, 8, if *hover_prev { th::SURFACE_ACTIVE } else { th::SURFACE }, 255);
+            sc.stroke_rounded_rect(14, 10, 28, 24, 8, th::BORDER_SUBTLE, 200);
+            sc.draw_text(fonts, "<", 24, 27, 13.0, th::TEXT_PRIMARY);
 
-            sc.fill_rounded_rect(lw - 42, 10, 28, 24, 8, if *hover_next { 0x2A3650 } else { 0x1A202E }, 255);
-            sc.stroke_rounded_rect(lw - 42, 10, 28, 24, 8, 0x35405A, 200);
-            sc.draw_text(fonts, ">", lw - 32, 27, 13.0, 0xF1F5F9);
+            sc.fill_rounded_rect(lw - 42, 10, 28, 24, 8, if *hover_next { th::SURFACE_ACTIVE } else { th::SURFACE }, 255);
+            sc.stroke_rounded_rect(lw - 42, 10, 28, 24, 8, th::BORDER_SUBTLE, 200);
+            sc.draw_text(fonts, ">", lw - 32, 27, 13.0, th::TEXT_PRIMARY);
 
-            sc.fill_rect(14, 42, lw - 28, 1, 0x263046, 255);
+            sc.fill_rect(14, 42, lw - 28, 1, th::BORDER_HAIRLINE, 255);
 
             let dows = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
             let cell_w = (lw - 24) / 7;
             for (i, d) in dows.iter().enumerate() {
                 let cx = 12 + (i as i32) * cell_w;
                 let dw = sc.measure_text(fonts, d, 11.0);
-                sc.draw_text(fonts, d, cx + (cell_w - dw) / 2, 62, 11.0, 0x64748B);
+                sc.draw_text(fonts, d, cx + (cell_w - dw) / 2, 62, 11.0, th::TEXT_MUTED);
             }
 
             let first_offset = NaiveDate::from_ymd_opt(*year, *month, 1)
@@ -204,26 +206,27 @@ pub fn draw_popup(
                 let cy = grid_y0 + row * row_h;
                 let is_today = *year == now.year() && *month == now.month() && day as u32 == now.day();
                 if is_today {
-                    sc.fill_vgradient_rounded_rect(cx + 3, cy + 1, cell_w - 6, row_h - 4, 8, 0x3B82F6, 0x2563EB, 255);
+                    sc.fill_vgradient_rounded_rect(cx + 3, cy + 1, cell_w - 6, row_h - 4, 8, accent.primary, accent.dark, 255);
                 }
                 let s = day.to_string();
-                let sw = sc.measure_text(fonts, &s, 12.0);
-                sc.draw_text(
+                let sw = sc.measure_text_w(fonts, &s, 12.0, is_today);
+                sc.draw_text_w(
                     fonts,
                     &s,
                     cx + (cell_w - sw) / 2,
                     cy + 19,
                     12.0,
-                    if is_today { 0xFFFFFF } else { 0xCBD5E1 },
+                    if is_today { 0xFFFFFF } else { th::TEXT_PRIMARY },
+                    is_today,
                 );
             }
 
-            sc.fill_rect(14, lh - 38, lw - 28, 1, 0x263046, 255);
+            sc.fill_rect(14, lh - 38, lw - 28, 1, th::BORDER_HAIRLINE, 255);
             let tlabel = now.format("Today: %a %b %-d, %Y").to_string();
             let tlw = sc.measure_text(fonts, &tlabel, 11.5);
             let bx = 14;
-            sc.fill_rounded_rect(bx, lh - 31, lw - 28, 24, 8, if *hover_today { 0x27324B } else { 0x182030 }, 255);
-            sc.draw_text(fonts, &tlabel, bx + (lw - 28 - tlw) / 2, lh - 15, 11.5, 0x93C5FD);
+            sc.fill_rounded_rect(bx, lh - 31, lw - 28, 24, 8, if *hover_today { th::SURFACE_ACTIVE } else { th::SURFACE }, 255);
+            sc.draw_text(fonts, &tlabel, bx + (lw - 28 - tlw) / 2, lh - 15, 11.5, accent.soft_fg);
         }
         TopPopup::Switcher {
             entries,
@@ -231,23 +234,23 @@ pub fn draw_popup(
             hover_close,
             hover_launcher,
         } => {
-            sc.draw_text(fonts, "Open Windows", 14, 24, 13.0, 0x94A3B8);
+            sc.draw_text_bold(fonts, "Open Windows", 14, 24, 13.0, th::TEXT_PRIMARY);
             let cnt = format!("{}", entries.len());
-            let cw = sc.measure_text(fonts, &cnt, 11.0);
-            sc.fill_rounded_rect(lw - 36, 10, 22, 18, 9, 0x162238, 255);
-            sc.draw_text(fonts, &cnt, lw - 36 + (22 - cw) / 2, 23, 11.0, 0x60A5FA);
-            sc.fill_rect(10, SW_HEAD_H - 1, lw - 20, 1, 0x263046, 255);
+            let cw = sc.measure_text_bold(fonts, &cnt, 11.0);
+            sc.fill_rounded_rect(lw - 36, 10, 22, 18, 9, accent.soft_bg, 255);
+            sc.draw_text_bold(fonts, &cnt, lw - 36 + (22 - cw) / 2, 23, 11.0, accent.soft_fg);
+            sc.fill_rect(10, SW_HEAD_H - 1, lw - 20, 1, th::BORDER_HAIRLINE, 255);
 
             if entries.is_empty() {
-                sc.draw_text(fonts, "No open windows across workspaces", 18, SW_HEAD_H + 26, 12.0, 0x64748B);
+                sc.draw_text(fonts, "No open windows across workspaces", 18, SW_HEAD_H + 26, 12.0, th::TEXT_MUTED);
             } else {
                 for (i, ent) in entries.iter().take(8).enumerate() {
                     let ry = SW_HEAD_H + 4 + (i as i32) * SW_ROW_H;
                     let is_hov = *hover_row == Some(i);
                     if ent.active || is_hov {
-                        let bg = if is_hov { 0x2A3650 } else { 0x1D2842 };
+                        let bg = if is_hov { th::SURFACE_ACTIVE } else { accent.soft_bg };
                         sc.fill_rounded_rect(8, ry + 2, lw - 16, SW_ROW_H - 4, 9, bg, 240);
-                        sc.stroke_rounded_rect(8, ry + 2, lw - 16, SW_ROW_H - 4, 9, if ent.active { 0x3B82F6 } else { 0x475569 }, 190);
+                        sc.stroke_rounded_rect(8, ry + 2, lw - 16, SW_ROW_H - 4, 9, if ent.active { accent.primary } else { th::BORDER_STRONG }, 190);
                     }
 
                     let ikey = if ent.icon_name.is_empty() {
@@ -258,19 +261,19 @@ pub fn draw_popup(
                     if let Some(ico) = icons.get(ikey, ico_px) {
                         sc.blit_rgba_scaled(16, ry + 11, ico.width, ico.height, &ico.data);
                     }
-                    let title = truncate_width(fonts, &ent.title, 12.5 * scale, scale_i32(lw - 134, scale));
-                    sc.draw_text(fonts, &title, 44, ry + 25, 12.5, if ent.minimized { 0x94A3B8 } else { 0xF1F5F9 });
+                    let title = truncate_width(fonts, &ent.title, 12.5 * scale, scale_i32(lw - 134, scale), false);
+                    sc.draw_text(fonts, &title, 44, ry + 25, 12.5, if ent.minimized { th::TEXT_MUTED } else { th::TEXT_PRIMARY });
 
                     // Workspace badge
                     let ws_lbl = format!("W{}", ent.workspace + 1);
-                    sc.fill_rounded_rect(lw - 74, ry + 11, 28, 20, 6, 0x162238, 255);
-                    sc.draw_text(fonts, &ws_lbl, lw - 69, ry + 25, 10.5, 0x93C5FD);
+                    sc.fill_rounded_rect(lw - 74, ry + 11, 28, 20, 6, accent.soft_bg, 255);
+                    sc.draw_text(fonts, &ws_lbl, lw - 69, ry + 25, 10.5, accent.soft_fg);
 
                     // Close X button
                     let c_hov = *hover_close == Some(i);
-                    sc.fill_rounded_rect(lw - 40, ry + 10, 22, 22, 7, if c_hov { 0xE11D48 } else { 0x232B3E }, 255);
+                    sc.fill_rounded_rect(lw - 40, ry + 10, 22, 22, 7, if c_hov { th::DANGER } else { th::SURFACE }, 255);
                     for d in -3i32..=3 {
-                        let col = if c_hov { 0xFFFFFF } else { 0x94A3B8 };
+                        let col = if c_hov { 0xFFFFFF } else { th::TEXT_SECONDARY };
                         sc.draw_stroke_dot(lw - 29 + d, ry + 21 + d, col, 255);
                         sc.draw_stroke_dot(lw - 29 + d, ry + 21 - d, col, 255);
                     }
@@ -278,40 +281,52 @@ pub fn draw_popup(
             }
 
             let fy = lh - SW_FOOT_H + 4;
-            sc.fill_rect(10, fy - 4, lw - 20, 1, 0x263046, 255);
-            let (bt, bb) = if *hover_launcher { (0x3B82F6, 0x2563EB) } else { (0x1E293B, 0x172030) };
+            sc.fill_rect(10, fy - 4, lw - 20, 1, th::BORDER_HAIRLINE, 255);
+            let (bt, bb) = if *hover_launcher {
+                (accent.primary, accent.dark)
+            } else {
+                (th::SURFACE, th::BG_HEADER)
+            };
             sc.fill_vgradient_rounded_rect(10, fy + 2, lw - 20, 32, 9, bt, bb, 255);
-            sc.stroke_rounded_rect(10, fy + 2, lw - 20, 32, 9, 0x3B82F6, 170);
+            sc.stroke_rounded_rect(10, fy + 2, lw - 20, 32, 9, if *hover_launcher { accent.border } else { th::BORDER_STRONG }, 190);
             let lbl = "Open App Launcher";
-            let lbw = sc.measure_text(fonts, lbl, 12.5);
-            sc.draw_text(fonts, lbl, (lw - lbw) / 2, fy + 22, 12.5, 0xF8FAFC);
+            let lbw = sc.measure_text_bold(fonts, lbl, 12.5);
+            sc.draw_text_bold(fonts, lbl, (lw - lbw) / 2, fy + 22, 12.5, 0xFFFFFF);
         }
         TopPopup::Power { hover } => {
             for (i, &(label, danger)) in POWER_ITEMS.iter().enumerate() {
                 let ry = 7 + (i as i32) * POW_ROW_H;
                 let is_hov = *hover == Some(i);
                 if is_hov {
-                    let (bg, bd) = if danger { (0xE11D48, 0xFB7185) } else { (0x2A3650, 0x475569) };
+                    let (bg, bd) = if danger {
+                        (th::DANGER, th::DANGER_SOFT)
+                    } else {
+                        (th::SURFACE_ACTIVE, th::BORDER_STRONG)
+                    };
                     sc.fill_rounded_rect(7, ry + 1, lw - 14, POW_ROW_H - 4, 8, bg, 235);
                     sc.stroke_rounded_rect(7, ry + 1, lw - 14, POW_ROW_H - 4, 8, bd, 175);
                 }
-                let col = if danger && !is_hov { 0xFDA4AF } else { 0xF1F5F9 };
+                let col = if danger && !is_hov { th::DANGER_TEXT } else { th::TEXT_PRIMARY };
                 sc.draw_text(fonts, label, 18, ry + 21, 12.5, col);
             }
         }
         TopPopup::WinMenu { title, hover, .. } => {
-            let short = truncate_width(fonts, title, 11.5 * scale, scale_i32(lw - 24, scale));
-            sc.draw_text(fonts, &short, 14, 21, 11.5, 0x94A3B8);
-            sc.fill_rect(10, WINMENU_HEAD_H - 1, lw - 20, 1, 0x263046, 255);
+            let short = truncate_width(fonts, title, 11.5 * scale, scale_i32(lw - 24, scale), true);
+            sc.draw_text_bold(fonts, &short, 14, 21, 11.5, th::TEXT_SECONDARY);
+            sc.fill_rect(10, WINMENU_HEAD_H - 1, lw - 20, 1, th::BORDER_HAIRLINE, 255);
             for (i, &(label, danger)) in WINMENU_ITEMS.iter().enumerate() {
                 let ry = WINMENU_HEAD_H + 4 + (i as i32) * WINMENU_ROW_H;
                 let is_hov = *hover == Some(i);
                 if is_hov {
-                    let (bg, bd) = if danger { (0xE11D48, 0xFB7185) } else { (0x2A3650, 0x475569) };
+                    let (bg, bd) = if danger {
+                        (th::DANGER, th::DANGER_SOFT)
+                    } else {
+                        (th::SURFACE_ACTIVE, th::BORDER_STRONG)
+                    };
                     sc.fill_rounded_rect(6, ry + 1, lw - 12, WINMENU_ROW_H - 2, 7, bg, 235);
                     sc.stroke_rounded_rect(6, ry + 1, lw - 12, WINMENU_ROW_H - 2, 7, bd, 175);
                 }
-                let col = if danger && !is_hov { 0xFDA4AF } else { 0xF1F5F9 };
+                let col = if danger && !is_hov { th::DANGER_TEXT } else { th::TEXT_PRIMARY };
                 sc.draw_text(fonts, label, 16, ry + 19, 12.0, col);
             }
         }

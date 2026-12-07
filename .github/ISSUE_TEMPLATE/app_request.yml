@@ -1,0 +1,48 @@
+name: Request a Store App
+description: Suggest a new desktop, dev, sysadmin, or creative application for the curated RustX Store catalog.
+title: "[App Request]: "
+labels: ["app-request", "enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: Help grow the curated RustX Store catalog (`catalog.json`)! Remember rustx-web intentionally excludes gaming/emulation packages.
+  - type: input
+    id: app_name
+    attributes:
+      label: App Name
+      placeholder: e.g., Ghostty, Helix, GIMP
+    validations:
+      required: true
+  - type: input
+    id: package_source
+    attributes:
+      label: Upstream URL or APT / Native Package Name
+      placeholder: e.g., `apt:btop` or `https://example.org/releases`
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Store Category
+      options:
+        - Browsers
+        - Dev & IDEs
+        - Files & Utils
+        - System & TUI
+        - Media
+        - Graphics & 3D
+        - Office & Docs
+        - Comms & Net
+        - Security & VPN
+    validations:
+      required: true
+  - type: input
+    id: distros
+    attributes:
+      label: Supported Distros
+      placeholder: e.g., Debian, Ubuntu, Arch, Fedora, Alpine
+  - type: textarea
+    id: sandbox_notes
+    attributes:
+      label: Container / Sandbox Notes
+      description: Does this Chromium/Electron/GUI app require `--no-sandbox` wrapper patching inside unprivileged LXC/Docker containers, or does it run inside `rustx-terminal`?

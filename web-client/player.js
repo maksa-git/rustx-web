@@ -33,6 +33,8 @@
     const filesDrawer = $('files-drawer');
     const filesPathEl = $('files-path');
     const filesListEl = $('files-list');
+    const filesProgress = $('files-progress');
+    const filesProgressFill = $('files-progress-fill');
     const fileUploadInput = $('file-upload-input');
     const dropOverlay = $('drop-overlay');
     const dropLabel = $('drop-label');
@@ -555,6 +557,12 @@
                 row.className = 'file-row';
                 const relPath = currentFilesDir ? `${currentFilesDir}/${entry.name}` : entry.name;
 
+                const ico = document.createElement('span');
+                ico.className = entry.is_dir ? 'file-icon dir' : 'file-icon';
+                ico.innerHTML = entry.is_dir
+                    ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>'
+                    : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+
                 const meta = document.createElement('div');
                 meta.className = 'file-meta';
                 const nameEl = document.createElement('div');
@@ -598,29 +606,51 @@
                     });
                     acts.append(dlBtn, delBtn);
                 }
-                row.append(meta, acts);
+                row.append(ico, meta, acts);
                 filesListEl.appendChild(row);
             }
         } catch {}
     }
 
+    function uploadSingleFile(file, targetDir) {
+        return new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', `/api/files/upload?dir=${encodeURIComponent(targetDir)}`);
+            xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
+            xhr.upload.onprogress = (ev) => {
+                if (ev.lengthComputable && filesProgressFill) {
+                    const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
+                    filesProgressFill.style.width = `${pct}%`;
+                }
+            };
+            xhr.onload = () => {
+                try {
+                    resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, json: JSON.parse(xhr.responseText || '{}') });
+                } catch {
+                    resolve({ ok: false, status: xhr.status, json: {} });
+                }
+            };
+            xhr.onerror = () => reject(new Error('Network error'));
+            xhr.send(file);
+        });
+    }
+
     async function uploadFileList(fileList, targetDir = 'Downloads') {
+        filesProgress?.classList.remove('hidden');
         for (const file of fileList) {
+            if (filesProgressFill) filesProgressFill.style.width = '4%';
             showToast(`Uploading ${file.name} (${fmtBytes(file.size)})...`, 60000);
             try {
-                const res = await fetch(`/api/files/upload?dir=${encodeURIComponent(targetDir)}`, {
-                    method: 'POST',
-                    headers: { 'X-Filename': encodeURIComponent(file.name) },
-                    body: file,
-                });
-                const json = await res.json();
+                const { ok, status, json } = await uploadSingleFile(file, targetDir);
                 showToast(
-                    res.ok && json.ok ? `Uploaded ${json.name} -> ~/${json.dir || ''}` : `Upload failed: ${json.error || res.status}`,
+                    ok && json.ok ? `Uploaded ${json.name} -> ~/${json.dir || ''}` : `Upload failed: ${json.error || status}`,
                 );
             } catch (err) {
-                showToast(`Upload error: ${err}`);
+                showToast(`Upload error: ${err.message || err}`);
             }
         }
+        filesProgress?.classList.add('hidden');
+        if (filesProgressFill) filesProgressFill.style.width = '0%';
         if (!isHidden(filesDrawer)) loadFiles(currentFilesDir);
     }
 

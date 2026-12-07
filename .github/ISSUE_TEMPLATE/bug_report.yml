@@ -1,0 +1,48 @@
+name: Bug Report
+description: Report a bug in rustx-web, rustx-shell, rustx-store, rustx-terminal, or installer scripts.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you for reporting an issue! Please include environment details so we can reproduce it cleanly.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - rustx-shell / rustx-wm
+        - rustx-store
+        - rustx-terminal
+        - rustx-web-daemon / web-client
+        - Installer (install.sh / pve-install.sh)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: distro
+    attributes:
+      label: Container Distro & Release
+      placeholder: e.g., Debian 13 (trixie) Proxmox LXC (unprivileged), Docker Ubuntu 24.04
+    validations:
+      required: true
+  - type: input
+    id: arch
+    attributes:
+      label: Architecture
+      placeholder: x86_64 or aarch64
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue clearly along with expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs / Status Output
+      description: Output from `systemctl status rustx-web`, `/api/status`, or Store log drawer.
+      render: shell

@@ -1,10 +1,10 @@
 use std::collections::VecDeque;
 use vte::{Params, Perform};
 
-pub const DEFAULT_BG: u32 = 0x0D1119;
-pub const DEFAULT_FG: u32 = 0xE2E8F0;
+pub const DEFAULT_BG: u32 = 0x0B0D11;
+pub const DEFAULT_FG: u32 = 0xECEFF4;
 pub const CURSOR_BG: u32 = 0x3B82F6;
-pub const SELECTION_BG: u32 = 0x254880;
+pub const SELECTION_BG: u32 = 0x243B64;
 
 pub const FLAG_BOLD: u8 = 1;
 pub const FLAG_DIM: u8 = 2;
@@ -14,7 +14,7 @@ pub const FLAG_UNDERLINE: u8 = 8;
 const MAX_SCROLLBACK: usize = 2000;
 
 const ANSI_16: [u32; 16] = [
-    0x1E2534, // 0 Black (Slate)
+    0x1E222B, // 0 Black (Obsidian)
     0xF43F5E, // 1 Red
     0x10B981, // 2 Green
     0xF59E0B, // 3 Yellow
