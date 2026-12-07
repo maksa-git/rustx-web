@@ -1,7 +1,7 @@
 use crate::apps::IconCache;
-use crate::canvas::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 use crate::wm::{SnapZone, SwitcherEntry};
 use chrono::{Datelike, Local, NaiveDate};
+use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 use x11rb::protocol::xproto::Window;
 
 pub const CAL_W: i32 = 276;

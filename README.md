@@ -4,7 +4,7 @@
 
 **Pure-Rust Linux desktop, custom X11 window manager (`rustx-wm`), bulk 95-app Store (`rustx-store`), lightweight terminal (`rustx-terminal`), and TurboJPEG web portal streamed straight to your browser.**
 
-Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Electron · 4 Static `musl` Binaries (`13.0 MB` Total, `x86_64` + `aarch64`) · Proxmox LXC & Docker
+Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Electron · 4 Static `musl` Binaries (`13.1 MB` Total, `x86_64` + `aarch64`) · Proxmox LXC & Docker
 
 [![Website](https://img.shields.io/badge/Website-GitHub%20Pages-3B82F6?style=flat-square)](https://maksa-git.github.io/rustx-web/)
 [![Distros](https://img.shields.io/badge/Debian%20%7C%20Ubuntu%20%7C%20Arch%20%7C%20Fedora%20%7C%20openSUSE%20%7C%20Alpine-Supported-0F172A?style=flat-square)](#quick-start)
@@ -50,7 +50,7 @@ Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Electron · 4 Static `musl` Bina
 - **RustX Store (`rustx-store`, 3.3 MB, 0 MB idle RAM)** — Standalone pure-Rust X11 bulk App Store backed by [`catalog.json`](catalog.json) with 115 embedded SVG/PNG app icons rendered via pure-Rust `resvg` + `png`:
   - **95 curated apps across 9 app categories** + **Installed** (displaying exact installed version & MB footprint), **APT Search**, and **System Updates** (`apt list --upgradable`, **Check Updates**, **Queue All Updates**).
   - **4 one-click starter bundles** (`Daily Essentials`, `Dev Workstation`, `Sysadmin Pack`, `Creative Studio`), multi-select batched installs, automatic `--no-sandbox` LXC wrapper patching, live log drawer, **Launch** / **Remove** buttons, and native desktop toast notifications on install/upgrade/removal.
-- **Built-in `rustx-wm`, Shell, Notifications & Settings (`rustx-shell`, 3.1 MB)** — Pure-Rust X11 window manager and desktop environment:
+- **Built-in `rustx-wm`, Shell, Notifications & Settings (`rustx-shell`, 3.2 MB)** — Pure-Rust X11 window manager and desktop environment:
   - **Top Panel** (`Activities` visual window switcher, **4 virtual workspaces** `1`–`4` with live occupied dots, centered Clock Calendar popup, RAM telemetry badge, quick `>_ Term` / `Apps` buttons, right-side **Power & Session Menu**).
   - **Solid Bottom Taskbar** with dynamic running/pinned grouping, persistent pinning (`~/.config/rustx-shell/pinned.conf`), and dock right-click context menus.
   - **7-Zone Quarter / Half / Max Drag Snapping** (48 px corner quarter snaps + left/right half + top maximize), titlebar right-click actions menu (`Move to Workspace 1–4`, `Maximize`, `Minimize`, `Always on Top`, `Close`), work-area clamping, and 8-edge window resize.
@@ -131,7 +131,7 @@ http://<CONTAINER_IP>:8080
 
 | Component | Binary Size | Idle / Live RSS | Notes |
 |---|---:|---:|---|
-| `bin/rustx-shell` *(DE + `rustx-wm`)* | 3.1 MB | ~25 MB | Static `musl` PIE binary (`resvg` icons, D-Bus toasts, XRandR Settings) |
+| `bin/rustx-shell` *(DE + `rustx-wm`)* | 3.2 MB | ~25 MB | Static `musl` PIE binary (`resvg` icons, D-Bus toasts, XRandR Settings) |
 | `bin/rustx-store` *(95-App Store)* | 3.3 MB | 0 MB closed | Event-driven X11 + self-pipe worker + 115 icons + `Updates` tab |
 | `bin/rustx-terminal` *(PTY + VTE)* | 1.4 MB | ~22 MB | Static `musl` PIE binary, 0 GTK/VTE deps, right-click menu |
 | `bin/rustx-web-daemon` *(Stream + Portal)* | 5.2 MB | ~19 MB | Static `musl` PIE + `libturbojpeg`, `rustls` TLS, ADPCM audio, `/api/files*`, X11 clipboard |
@@ -195,16 +195,18 @@ unprivileged: 1
 
 ```text
 rustx-web/
+├── Cargo.toml               # Unified Rust workspace & release LTO profile
 ├── bin/
 │   ├── rustx-shell          # Static x86_64 musl pure-Rust DE + rustx-wm + Settings
 │   ├── rustx-store          # Static x86_64 musl bulk 95-app Store & APT Search UI
 │   ├── rustx-terminal       # Static x86_64 musl X11/PTY/VTE terminal w/ procedural glyphs
 │   └── rustx-web-daemon     # Static musl TurboJPEG + ADPCM audio + Files + TLS + Clipboard server
 ├── catalog.json             # 95-app + 4-bundle curated registry synced by rustx-store
+├── common/                  # Shared rustx-common crate (BGRA Canvas, icons, XRandR, notify socket)
 ├── icons/                   # 115 curated SVG/PNG app & system icons (see icons/ATTRIBUTION.md)
 ├── icons.tar.gz             # Compressed icon pack deployed to /usr/local/share/rustx-icons/
 ├── daemon/                  # Axum HTTP/HTTPS+WS portal, XRandR capture, audio, files & X11 clipboard
-├── shell/                   # Desktop shell, popups, D-Bus/sock toasts, Settings & rustx-wm
+├── shell/                   # Desktop shell (panel, launcher, popups, wallpaper, toasts, Settings, WM)
 ├── store/                   # Pure-Rust RustX Store, APT Search & Updates UI
 ├── terminal/                # Pure-Rust X11 terminal emulator (/dev/ptmx + vte + right-click menu)
 ├── web-client/              # Zero-dependency HTML/CSS/JS portal (Audio, Files, Clipboard, Auto-Fit)

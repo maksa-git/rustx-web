@@ -1,5 +1,5 @@
 use crate::apps::IconCache;
-use crate::canvas::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
+use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -277,121 +277,7 @@ pub fn discover_custom_wallpapers() -> Vec<(String, String)> {
 }
 
 pub fn has_live_xrandr() -> bool {
-    let Ok(out) = Command::new("xrandr").arg("-q").output() else {
-        return false;
-    };
-    if !out.status.success() {
-        return false;
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let mut has_virtual_3840 = false;
-    let mut non_xvfb_output = false;
-    for line in stdout.lines() {
-        if line.contains("maximum ") {
-            if let Some((_, rest)) = line.split_once("maximum ") {
-                let nums: Vec<u32> = rest
-                    .split(|c: char| !c.is_ascii_digit())
-                    .filter(|s| !s.is_empty())
-                    .filter_map(|s| s.parse().ok())
-                    .collect();
-                if nums.len() >= 2 && nums[0] >= 3840 && nums[1] >= 2160 {
-                    has_virtual_3840 = true;
-                }
-            }
-        } else if let Some((out_name, _)) = line.split_once(" connected") {
-            let trimmed = out_name.trim();
-            if trimmed != "screen" {
-                non_xvfb_output = true;
-            }
-        }
-    }
-    has_virtual_3840 && non_xvfb_output
-}
-
-fn try_xrandr_switch(w: u32, h: u32) -> Result<(), String> {
-    let query = Command::new("xrandr")
-        .arg("-q")
-        .output()
-        .map_err(|e| format!("xrandr failed: {}", e))?;
-    if !query.status.success() {
-        return Err("xrandr query failed".to_string());
-    }
-    let stdout = String::from_utf8_lossy(&query.stdout);
-    let mut output_name: Option<String> = None;
-    let mut exact_mode: Option<String> = None;
-    let wanted_std = format!("{}x{}", w, h);
-    let wanted_custom = format!("rustx_{}x{}", w, h);
-
-    for line in stdout.lines() {
-        if let Some((name, rest)) = line.split_once(" connected") {
-            let trimmed = name.trim();
-            if output_name.is_none() || rest.contains("primary") {
-                output_name = Some(trimmed.to_string());
-            }
-        } else if line.starts_with("   ") {
-            let mode = line.split_whitespace().next().unwrap_or("");
-            if mode == wanted_std || mode == wanted_custom {
-                exact_mode = Some(mode.to_string());
-            }
-        }
-    }
-
-    let out = output_name.unwrap_or_else(|| "default".to_string());
-    let mode_to_set = if let Some(m) = exact_mode {
-        m
-    } else {
-        let h_blank = 160u32;
-        let h_total = w + h_blank;
-        let h_sync_start = w + 48;
-        let h_sync_end = h_sync_start + 32;
-        let v_blank = ((h as f64) * 0.032).round().max(18.0) as u32;
-        let v_total = h + v_blank;
-        let v_sync_start = h + 3;
-        let v_sync_end = v_sync_start + 6;
-        let pclk_mhz = (h_total as f64) * (v_total as f64) * 60.0 / 1_000_000.0;
-
-        let newmode = Command::new("xrandr")
-            .args([
-                "--newmode",
-                &wanted_custom,
-                &format!("{:.2}", pclk_mhz),
-                &w.to_string(),
-                &h_sync_start.to_string(),
-                &h_sync_end.to_string(),
-                &h_total.to_string(),
-                &h.to_string(),
-                &v_sync_start.to_string(),
-                &v_sync_end.to_string(),
-                &v_total.to_string(),
-                "+hsync",
-                "-vsync",
-            ])
-            .output()
-            .map_err(|e| format!("xrandr newmode failed: {}", e))?;
-        if !newmode.status.success() {
-            let err = String::from_utf8_lossy(&newmode.stderr);
-            if !err.contains("already exists") {
-                return Err(err.trim().to_string());
-            }
-        }
-        let addmode = Command::new("xrandr")
-            .args(["--addmode", &out, &wanted_custom])
-            .output()
-            .map_err(|e| format!("xrandr addmode failed: {}", e))?;
-        if !addmode.status.success() {
-            return Err(String::from_utf8_lossy(&addmode.stderr).trim().to_string());
-        }
-        wanted_custom
-    };
-
-    let set = Command::new("xrandr")
-        .args(["--output", &out, "--mode", &mode_to_set])
-        .output()
-        .map_err(|e| format!("xrandr set failed: {}", e))?;
-    if !set.status.success() {
-        return Err(String::from_utf8_lossy(&set.stderr).trim().to_string());
-    }
-    Ok(())
+    rustx_common::xrandr::has_live_xrandr(None)
 }
 
 /// Saves RESOLUTION and applies live via XRandR (`Ok(true)`) or schedules session restart (`Ok(false)`).
@@ -439,7 +325,7 @@ pub fn apply_display_resolution(w: u32, h: u32) -> Result<bool, String> {
         }
     }
 
-    if has_live_xrandr() && try_xrandr_switch(w, h).is_ok() {
+    if has_live_xrandr() && rustx_common::xrandr::apply_mode(None, w, h).is_ok() {
         return Ok(true);
     }
 
@@ -467,7 +353,7 @@ impl WallpaperThumbs {
         let mut thumbs = Vec::with_capacity(WALLPAPER_NAMES.len());
         for i in 0..WALLPAPER_NAMES.len() {
             let mut c = Canvas::new(tw, th);
-            c.draw_wallpaper_preset(i);
+            crate::wallpaper::draw_preset(&mut c, i);
             thumbs.push(c);
         }
         Self { thumbs }

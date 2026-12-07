@@ -1,12 +1,10 @@
 use crate::catalog::{installed_dpkg_set, Catalog, StoreApp};
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::thread;
-use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PkgMgr {
@@ -61,21 +59,8 @@ pub enum WorkerMsg {
     CatalogRefreshed(Result<Catalog, String>),
 }
 
-fn json_esc(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ")
-}
-
 fn send_desktop_toast(summary: &str, body: &str) {
-    let Ok(mut stream) = UnixStream::connect("/tmp/rustx-notify.sock") else {
-        return;
-    };
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
-    let _ = writeln!(
-        stream,
-        "{{\"app\":\"RustX Store\",\"icon\":\"rustx-store\",\"summary\":\"{}\",\"body\":\"{}\",\"timeout_ms\":5000}}",
-        json_esc(summary),
-        json_esc(body)
-    );
+    rustx_common::notify::send_toast("RustX Store", "rustx-store", summary, body, 5000);
 }
 
 #[derive(Clone)]

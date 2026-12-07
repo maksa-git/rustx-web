@@ -1,0 +1,15 @@
+[package]
+name = "rustx-common"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = []
+gfx = ["dep:fontdue", "dep:x11rb"]
+icons = ["dep:resvg", "dep:png"]
+
+[dependencies]
+fontdue = { workspace = true, optional = true }
+x11rb = { workspace = true, optional = true }
+resvg = { workspace = true, optional = true }
+png = { workspace = true, optional = true }

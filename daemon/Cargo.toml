@@ -1,16 +1,10 @@
 [package]
 name = "rustx-web-daemon"
-version = "0.1.0"
-edition = "2021"
-
-[profile.release]
-opt-level = 3
-lto = true
-codegen-units = 1
-panic = "abort"
-strip = true
+version.workspace = true
+edition.workspace = true
 
 [dependencies]
+rustx-common = { path = "../common" }
 tokio = { version = "1.40", features = ["full"] }
 axum = { version = "0.8", features = ["ws"] }
 tower = "0.5"
@@ -19,12 +13,12 @@ hyper = "1"
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "http1"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "ring"] }
 rustls-pemfile = "2.2"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-x11rb = { version = "0.13", default-features = false, features = ["xtest", "shm", "xfixes", "damage", "randr"] }
+serde.workspace = true
+serde_json.workspace = true
+x11rb = { workspace = true, features = ["xtest", "shm", "xfixes", "damage", "randr"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1.0"
-libc = "0.2"
+libc.workspace = true
 bytes = "1.0"
 futures-util = "0.3"

@@ -2,7 +2,7 @@ mod grid;
 mod pty;
 
 use fontdue::{Font, FontSettings};
-use grid::{Cell, TermGrid, CURSOR_BG, DEFAULT_BG, FLAG_BOLD, FLAG_DIM, FLAG_INVERSE, FLAG_UNDERLINE, SELECTION_BG};
+use grid::{TermGrid, CURSOR_BG, DEFAULT_BG, FLAG_BOLD, FLAG_DIM, FLAG_INVERSE, FLAG_UNDERLINE, SELECTION_BG};
 use pty::Pty;
 use std::collections::HashMap;
 use std::os::unix::io::AsRawFd;
@@ -858,9 +858,6 @@ fn dim_color(col: u32) -> u32 {
     let b = ((col & 0xFF) * 65 / 100) as u32;
     (r << 16) | (g << 8) | b
 }
-
-#[allow(dead_code)]
-fn _unused_cell(_: Cell) {}
 
 fn calc_dims(win_w: i32, win_h: i32, atlas: &FontAtlas) -> (usize, usize) {
     let cols = ((win_w - PAD_X * 2 - 8).max(atlas.cell_w * 2) / atlas.cell_w) as usize;

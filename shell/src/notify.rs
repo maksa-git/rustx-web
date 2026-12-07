@@ -1,5 +1,6 @@
 use crate::apps::IconCache;
-use crate::canvas::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
+use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
+pub use rustx_common::notify::NOTIFY_SOCK_PATH;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::io::AsRawFd;
@@ -8,7 +9,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-pub const NOTIFY_SOCK_PATH: &str = "/tmp/rustx-notify.sock";
 pub const TOAST_W: i32 = 340;
 pub const TOAST_H: i32 = 76;
 

@@ -2,7 +2,6 @@ use crate::turbo::TurboJpegCompressor;
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use std::os::raw::c_int;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tracing::{info, warn};
@@ -324,94 +323,6 @@ fn map_x11_cursor_to_css(name: &str) -> &'static str {
 
 /// Switches X11 display mode live via XRandR using CVT reduced-blanking 60 Hz modelines.
 pub fn apply_xrandr_resize(display: &str, req_w: u16, req_h: u16) -> Result<()> {
-    let w = (req_w.clamp(800, 3840) & !1) as u32;
-    let h = (req_h.clamp(600, 2160) & !1) as u32;
-
-    let query = Command::new("xrandr")
-        .env("DISPLAY", display)
-        .arg("-q")
-        .output()?;
-    if !query.status.success() {
-        return Err(anyhow!("xrandr -q failed"));
-    }
-
-    let stdout = String::from_utf8_lossy(&query.stdout);
-    let mut output_name: Option<String> = None;
-    let mut exact_mode: Option<String> = None;
-    let wanted_std = format!("{}x{}", w, h);
-    let wanted_custom = format!("rustx_{}x{}", w, h);
-
-    for line in stdout.lines() {
-        if let Some((name, rest)) = line.split_once(" connected") {
-            let trimmed = name.trim();
-            if output_name.is_none() || rest.contains("primary") {
-                output_name = Some(trimmed.to_string());
-            }
-        } else if line.starts_with("   ") {
-            let mode = line.split_whitespace().next().unwrap_or("");
-            if mode == wanted_std || mode == wanted_custom {
-                exact_mode = Some(mode.to_string());
-            }
-        }
-    }
-
-    let out = output_name.unwrap_or_else(|| "default".to_string());
-    let mode_to_set = if let Some(m) = exact_mode {
-        m
-    } else {
-        // Compute clean CVT-RB 60 Hz modeline
-        let h_blank = 160u32;
-        let h_total = w + h_blank;
-        let h_sync_start = w + 48;
-        let h_sync_end = h_sync_start + 32;
-        let v_blank = ((h as f64) * 0.032).round().max(18.0) as u32;
-        let v_total = h + v_blank;
-        let v_sync_start = h + 3;
-        let v_sync_end = v_sync_start + 6;
-        let pclk_mhz = (h_total as f64) * (v_total as f64) * 60.0 / 1_000_000.0;
-
-        let newmode = Command::new("xrandr")
-            .env("DISPLAY", display)
-            .args([
-                "--newmode",
-                &wanted_custom,
-                &format!("{:.2}", pclk_mhz),
-                &w.to_string(),
-                &h_sync_start.to_string(),
-                &h_sync_end.to_string(),
-                &h_total.to_string(),
-                &h.to_string(),
-                &v_sync_start.to_string(),
-                &v_sync_end.to_string(),
-                &v_total.to_string(),
-                "+hsync",
-                "-vsync",
-            ])
-            .output()?;
-        if !newmode.status.success() {
-            let err = String::from_utf8_lossy(&newmode.stderr);
-            if !err.contains("already exists") {
-                return Err(anyhow!("xrandr --newmode failed: {}", err.trim()));
-            }
-        }
-        let addmode = Command::new("xrandr")
-            .env("DISPLAY", display)
-            .args(["--addmode", &out, &wanted_custom])
-            .output()?;
-        if !addmode.status.success() {
-            let err = String::from_utf8_lossy(&addmode.stderr);
-            return Err(anyhow!("xrandr --addmode failed: {}", err.trim()));
-        }
-        wanted_custom
-    };
-
-    let set = Command::new("xrandr")
-        .env("DISPLAY", display)
-        .args(["--output", &out, "--mode", &mode_to_set])
-        .output()?;
-    if !set.status.success() {
-        let err = String::from_utf8_lossy(&set.stderr);
-        return Err(anyhow!("xrandr --output {} --mode {} failed: {}", out, mode_to_set, err.trim()));
-    }
-    Ok(())
+    rustx_common::xrandr::apply_mode(Some(display), req_w as u32, req_h as u32)
+        .map_err(|e| anyhow!(e))
 }
