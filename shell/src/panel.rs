@@ -2,21 +2,14 @@ use crate::apps::{
     color_for_name, command_exists, exec_binary_name, glyph_for_name, ids_match, AppEntry,
     IconCache, PinnedApp,
 };
+use crate::glass::BackdropBlur;
 use crate::wm::WindowManager;
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 use rustx_common::theme::{self as th, AccentPalette};
 use x11rb::protocol::xproto::Window;
 
-pub const TOP_BAR_TOP: u32 = th::BG_HEADER;
 pub const TOP_BAR_BOT: u32 = th::BG_DEEP;
-pub const TOP_BAR_BORDER: u32 = th::BORDER_HAIRLINE;
-pub const PILL_BG: u32 = th::SURFACE;
-pub const PILL_HOVER: u32 = th::SURFACE_ACTIVE;
-pub const PILL_BORDER: u32 = th::BORDER_SUBTLE;
-pub const SURFACE_TOP: u32 = th::SURFACE_ELEVATED;
 pub const SURFACE_BOT: u32 = th::BG_SIDEBAR;
-pub const SURFACE_BORDER: u32 = th::BORDER_STRONG;
-pub const INPUT_BG: u32 = th::INPUT_BG;
 pub const TEXT_PRIMARY: u32 = th::TEXT_PRIMARY;
 pub const TEXT_SECONDARY: u32 = th::TEXT_SECONDARY;
 pub const ACCENT_GREEN: u32 = th::SUCCESS;
@@ -24,16 +17,24 @@ pub const DANGER_RED: u32 = th::DANGER;
 
 pub const TOP_BAR_H: u32 = 34;
 pub const TOP_POW_W: i32 = 30;
-pub const TOP_APPS_W: i32 = 34;
-pub const TOP_TERM_W: i32 = 34;
-pub const DOCK_H: u32 = 56;
-pub const DOCK_TILE: i32 = 38;
-pub const DOCK_PAD_X: i32 = 12;
+pub const TOP_APPS_W: i32 = 32;
+pub const TOP_TERM_W: i32 = 32;
+
+pub const DOCK_H: u32 = 62;
+pub const DOCK_MARGIN_B: i32 = 10;
+pub const DOCK_RADIUS: i32 = 18;
+pub const DOCK_TILE: i32 = 42;
+pub const DOCK_PAD_X: i32 = 14;
 pub const DOCK_GAP: i32 = 8;
-pub const DOCK_DIV_GAP: i32 = 15;
-pub const CTX_W: i32 = 204;
-pub const CTX_HEADER_H: i32 = 33;
+pub const DOCK_DIV_GAP: i32 = 16;
+
+pub const TOOLTIP_H: i32 = 28;
+pub const TOOLTIP_RADIUS: i32 = 9;
+
+pub const CTX_W: i32 = 212;
+pub const CTX_HEADER_H: i32 = 34;
 pub const CTX_ROW_H: i32 = 34;
+pub const CTX_RADIUS: i32 = 12;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BarHit {
@@ -72,6 +73,7 @@ pub struct DockSlot {
 pub struct DockLayout {
     pub item_xs: Vec<Option<i32>>,
     pub dividers: Vec<i32>,
+    pub pill_w: i32,
 }
 
 #[derive(Clone)]
@@ -284,15 +286,17 @@ pub fn build_dock_slots(pinned: &[PinnedApp], all_apps: &[AppEntry], wm: &Window
     slots
 }
 
+/// Computes dock-local logical tile X offsets and the total floating pill width.
 pub fn compute_dock_layout(slots: &[DockSlot], sw: u32, scale: f32) -> DockLayout {
     let mut item_xs = vec![None; slots.len()];
     let mut dividers = Vec::new();
     let app_count = slots.len().saturating_sub(1);
     let log_sw = ((sw as f32) / scale).floor() as i32;
-    let max_content_w = (log_sw - DOCK_PAD_X * 2).max(DOCK_TILE);
+    let max_pill_w = (log_sw - 24).max(DOCK_TILE + DOCK_PAD_X * 2);
+    let max_content_w = (max_pill_w - DOCK_PAD_X * 2).max(DOCK_TILE);
     let launcher_reserve = DOCK_DIV_GAP + DOCK_TILE;
 
-    let mut x = 0i32;
+    let mut cx = 0i32;
     let mut last_was_app = false;
     let mut last_pinned = false;
 
@@ -305,45 +309,43 @@ pub fn compute_dock_layout(slots: &[DockSlot], sw: u32, scale: f32) -> DockLayou
         } else {
             DOCK_GAP
         };
-        if x + adv + DOCK_TILE + launcher_reserve > max_content_w {
+        if cx + adv + DOCK_TILE + launcher_reserve > max_content_w {
             break;
         }
         if needs_pin_div {
-            dividers.push(x + 7);
+            dividers.push(DOCK_PAD_X + cx + DOCK_DIV_GAP / 2);
         }
-        x += adv;
-        item_xs[idx] = Some(x);
-        x += DOCK_TILE;
+        cx += adv;
+        item_xs[idx] = Some(DOCK_PAD_X + cx);
+        cx += DOCK_TILE;
         last_was_app = true;
         last_pinned = slots[idx].pinned;
     }
 
     if let Some(last_idx) = slots.len().checked_sub(1) {
         if last_was_app {
-            dividers.push(x + 7);
-            x += DOCK_DIV_GAP;
+            dividers.push(DOCK_PAD_X + cx + DOCK_DIV_GAP / 2);
+            cx += DOCK_DIV_GAP;
         }
-        item_xs[last_idx] = Some(x);
-        x += DOCK_TILE;
+        item_xs[last_idx] = Some(DOCK_PAD_X + cx);
+        cx += DOCK_TILE;
     }
 
-    let offset = ((log_sw - x) / 2).max(DOCK_PAD_X);
-    for slot_x in item_xs.iter_mut().flatten() {
-        *slot_x += offset;
+    let pill_w = (DOCK_PAD_X * 2 + cx).clamp(DOCK_TILE + DOCK_PAD_X * 2, max_pill_w);
+    DockLayout {
+        item_xs,
+        dividers,
+        pill_w,
     }
-    for div_x in &mut dividers {
-        *div_x += offset;
-    }
-
-    DockLayout { item_xs, dividers }
 }
 
+/// Hit-tests dock-local logical X against dock tiles without gaps or overlaps.
 pub fn hit_dock_slot(layout: &DockLayout, mx: i32) -> Option<usize> {
     layout
         .item_xs
         .iter()
         .enumerate()
-        .find_map(|(idx, ox)| ox.filter(|&x| (x - 4..=x + DOCK_TILE + 4).contains(&mx)).map(|_| idx))
+        .find_map(|(idx, ox)| ox.filter(|&x| (x - 4..x + DOCK_TILE + 4).contains(&mx)).map(|_| idx))
 }
 
 fn top_bar_act_w(fonts: &mut FontCache, scale: f32) -> i32 {
@@ -406,6 +408,7 @@ pub fn draw_top_bar(
     canvas: &mut Canvas,
     fonts: &mut FontCache,
     icons: &mut IconCache,
+    backdrop: &BackdropBlur,
     scale: f32,
     hover: BarHit,
     launcher_open: bool,
@@ -424,39 +427,43 @@ pub fn draw_top_bar(
     let phys_w = canvas.width as i32;
     let phys_h = canvas.height as i32;
     let border_h = scale_i32(1, scale).max(1);
-    canvas.fill_vgradient_rect(0, 0, phys_w, phys_h - border_h, TOP_BAR_TOP, TOP_BAR_BOT, 255);
-    canvas.fill_rect(0, phys_h - border_h, phys_w, border_h, TOP_BAR_BORDER, 255);
+
+    backdrop.fill_frosted_bar(canvas, 0, 0, 0x0E121B, 0x090C12, 206);
+    canvas.fill_rect(0, 0, phys_w, border_h, 0xFFFFFF, 14);
+    canvas.fill_rect(0, phys_h - border_h, phys_w, border_h, 0xFFFFFF, 26);
 
     let act_w = top_bar_act_w(fonts, scale);
     let w = ((canvas.width as f32) / scale).round() as i32;
     let mut sc = ScaledCanvas::new(canvas, scale);
 
-    let (act_top, act_bot, act_border) = if switcher_open {
-        (accent.primary, accent.dark, accent.border)
+    // Activities (borderless whisper pill at rest, crisp accent gradient when open)
+    if switcher_open {
+        sc.fill_vgradient_rounded_rect(8, 5, act_w, 24, 12, accent.primary, accent.dark, 248);
+        sc.draw_top_specular(8, 6, act_w, 12, 0xFFFFFF, 40);
+        sc.stroke_rounded_rect(8, 5, act_w, 24, 12, accent.border, 185);
     } else if hover == BarHit::Activities {
-        (PILL_HOVER, th::SURFACE_ELEVATED, th::BORDER_STRONG)
+        sc.fill_rounded_rect(8, 5, act_w, 24, 12, 0xFFFFFF, 30);
+        sc.stroke_rounded_rect(8, 5, act_w, 24, 12, 0xFFFFFF, 46);
     } else {
-        (PILL_BG, th::BG_HEADER, PILL_BORDER)
-    };
-    sc.fill_vgradient_rounded_rect(8, 5, act_w, 24, 12, act_top, act_bot, 255);
-    sc.stroke_rounded_rect(8, 5, act_w, 24, 12, act_border, 200);
+        sc.fill_rounded_rect(8, 5, act_w, 24, 12, 0xFFFFFF, 12);
+    }
     sc.fill_circle(21, 17, 3.4, if switcher_open { 0xFFFFFF } else { accent.primary }, 255);
     sc.draw_text_bold(fonts, "Activities", 31, 21, 12.5, if switcher_open { 0xFFFFFF } else { TEXT_PRIMARY });
 
     // Segmented Workspace Capsule (Workspaces 1-4)
     let ws_x0 = 8 + act_w + 8;
     let ws_group_w = 102;
-    sc.fill_rounded_rect(ws_x0, 5, ws_group_w, 24, 12, INPUT_BG, 255);
-    sc.stroke_rounded_rect(ws_x0, 5, ws_group_w, 24, 12, TOP_BAR_BORDER, 220);
+    sc.fill_rounded_rect(ws_x0, 5, ws_group_w, 24, 12, 0x06080E, 145);
+    sc.stroke_rounded_rect(ws_x0, 5, ws_group_w, 24, 12, 0xFFFFFF, 24);
     for ws in 0..4u8 {
         let wx = ws_x0 + 3 + (ws as i32) * 24;
         let is_cur = ws == cur_ws;
         if is_cur {
-            sc.fill_vgradient_rounded_rect(wx + 1, 7, 22, 20, 9, accent.primary, accent.dark, 255);
-            sc.draw_top_specular(wx + 1, 8, 22, 9, 0xFFFFFF, 34);
+            sc.fill_vgradient_rounded_rect(wx + 1, 7, 22, 20, 9, accent.primary, accent.dark, 250);
+            sc.draw_top_specular(wx + 1, 8, 22, 9, 0xFFFFFF, 40);
         } else {
             if hover == BarHit::Workspace(ws) {
-                sc.fill_rounded_rect(wx + 1, 7, 22, 20, 9, PILL_HOVER, 255);
+                sc.fill_rounded_rect(wx + 1, 7, 22, 20, 9, 0xFFFFFF, 28);
             }
             if ws_occ[ws as usize] {
                 sc.fill_circle(wx + 19, 10, 2.0, ACCENT_GREEN, 255);
@@ -479,28 +486,33 @@ pub fn draw_top_bar(
     if minimized_count > 0 {
         let label = format!("Restore ({})", minimized_count);
         let bw = sc.measure_text(fonts, &label, 12.0) + 18;
-        let bg = if hover == BarHit::Restore { PILL_HOVER } else { PILL_BG };
-        sc.fill_rounded_rect(left_x, 5, bw, 24, 12, bg, 255);
-        sc.stroke_rounded_rect(left_x, 5, bw, 24, 12, PILL_BORDER, 200);
+        let bg_a = if hover == BarHit::Restore { 34 } else { 16 };
+        sc.fill_rounded_rect(left_x, 5, bw, 24, 12, accent.primary, bg_a + 18);
+        sc.stroke_rounded_rect(left_x, 5, bw, 24, 12, accent.primary, 96);
         sc.draw_text(fonts, &label, left_x + 9, 21, 12.0, accent.soft_fg);
         left_x += bw + 8;
     }
 
+    // Center Clock (clean floating typography, highlighted only on hover or open)
     let cw = sc.measure_text_bold(fonts, clock_str, 13.0);
     let clock_pill_w = cw + 26;
     let clock_pill_x = (w - clock_pill_w) / 2;
-    let clk_bg = if cal_open { accent.soft_bg } else if hover == BarHit::Clock { PILL_HOVER } else { th::BG_HEADER };
-    sc.fill_rounded_rect(clock_pill_x, 5, clock_pill_w, 24, 12, clk_bg, 255);
-    sc.stroke_rounded_rect(clock_pill_x, 5, clock_pill_w, 24, 12, if cal_open { accent.primary } else { TOP_BAR_BORDER }, 210);
+    if cal_open {
+        sc.fill_rounded_rect(clock_pill_x, 5, clock_pill_w, 24, 12, accent.primary, 52);
+        sc.stroke_rounded_rect(clock_pill_x, 5, clock_pill_w, 24, 12, accent.border, 165);
+    } else if hover == BarHit::Clock {
+        sc.fill_rounded_rect(clock_pill_x, 5, clock_pill_w, 24, 12, 0xFFFFFF, 28);
+        sc.stroke_rounded_rect(clock_pill_x, 5, clock_pill_w, 24, 12, 0xFFFFFF, 42);
+    }
     sc.draw_text_bold(fonts, clock_str, clock_pill_x + 13, 21, 13.0, TEXT_PRIMARY);
 
+    // Active Application Breadcrumb (whisper-soft borderless pill + icon)
     if let Some(title) = active_title {
         let avail = clock_pill_x - left_x - 16;
         if avail > 72 {
             let disp = sc.truncate_text(fonts, title, 12.0, avail - 34);
             let tw = (sc.measure_text(fonts, &disp, 12.0) + 34).min(avail);
-            sc.fill_rounded_rect(left_x, 5, tw, 24, 12, th::SURFACE, 255);
-            sc.stroke_rounded_rect(left_x, 5, tw, 24, 12, TOP_BAR_BORDER, 190);
+            sc.fill_rounded_rect(left_x, 5, tw, 24, 12, 0xFFFFFF, 10);
             let top_ico_px = scale_u32(15, scale);
             let ikey = active_icon.filter(|s| !s.is_empty()).unwrap_or("application-x-executable");
             if let Some(ico) = icons.get(ikey, top_ico_px) {
@@ -512,23 +524,29 @@ pub fn draw_top_bar(
         }
     }
 
-    // Power Icon Pill
+    // Power Icon (borderless at rest)
     let mut rx = w - 8 - TOP_POW_W;
-    let pow_bg = if power_open { accent.primary } else if hover == BarHit::Power { PILL_HOVER } else { PILL_BG };
-    sc.fill_rounded_rect(rx, 5, TOP_POW_W, 24, 12, pow_bg, 255);
-    sc.stroke_rounded_rect(rx, 5, TOP_POW_W, 24, 12, if power_open { accent.border } else { PILL_BORDER }, 200);
+    if power_open {
+        sc.fill_vgradient_rounded_rect(rx, 5, TOP_POW_W, 24, 12, accent.primary, accent.dark, 245);
+        sc.stroke_rounded_rect(rx, 5, TOP_POW_W, 24, 12, accent.border, 175);
+    } else if hover == BarHit::Power {
+        sc.fill_rounded_rect(rx, 5, TOP_POW_W, 24, 12, 0xFFFFFF, 30);
+        sc.stroke_rounded_rect(rx, 5, TOP_POW_W, 24, 12, 0xFFFFFF, 44);
+    }
     let (pcx, pcy) = (rx + TOP_POW_W / 2, 17);
     let p_fg = if power_open { 0xFFFFFF } else { TEXT_PRIMARY };
-    sc.fill_circle(pcx, pcy, 5.2, p_fg, 255);
-    sc.fill_circle(pcx, pcy, 3.2, pow_bg, 255);
-    sc.fill_rect(pcx - 2, pcy - 6, 4, 4, pow_bg, 255);
-    sc.fill_rect(pcx - 1, pcy - 6, 2, 6, p_fg, 255);
+    sc.stroke_ring_arc(pcx, pcy, 3.2, 5.2, true, false, p_fg, 255);
+    sc.fill_rect(pcx - 1, pcy - 6, 2, 5, p_fg, 255);
 
-    // App Launcher Grid Icon Pill (3x3 dots)
+    // App Launcher Grid Icon (3x3 dots, borderless at rest)
     rx -= 6 + TOP_APPS_W;
-    let apps_bg = if launcher_open { accent.primary } else if hover == BarHit::Apps { PILL_HOVER } else { PILL_BG };
-    sc.fill_rounded_rect(rx, 5, TOP_APPS_W, 24, 12, apps_bg, 255);
-    sc.stroke_rounded_rect(rx, 5, TOP_APPS_W, 24, 12, if launcher_open { accent.border } else { PILL_BORDER }, 200);
+    if launcher_open {
+        sc.fill_vgradient_rounded_rect(rx, 5, TOP_APPS_W, 24, 12, accent.primary, accent.dark, 245);
+        sc.stroke_rounded_rect(rx, 5, TOP_APPS_W, 24, 12, accent.border, 175);
+    } else if hover == BarHit::Apps {
+        sc.fill_rounded_rect(rx, 5, TOP_APPS_W, 24, 12, 0xFFFFFF, 30);
+        sc.stroke_rounded_rect(rx, 5, TOP_APPS_W, 24, 12, 0xFFFFFF, 44);
+    }
     let a_fg = if launcher_open { 0xFFFFFF } else { TEXT_PRIMARY };
     let acx = rx + TOP_APPS_W / 2;
     for gy in -1i32..=1 {
@@ -537,24 +555,24 @@ pub fn draw_top_bar(
         }
     }
 
-    // Terminal Icon Pill (`>_` vector emblem)
+    // Terminal Icon (`>_` vector emblem, borderless at rest)
     rx -= 6 + TOP_TERM_W;
-    let term_bg = if hover == BarHit::Term { PILL_HOVER } else { PILL_BG };
-    sc.fill_rounded_rect(rx, 5, TOP_TERM_W, 24, 12, term_bg, 255);
-    sc.stroke_rounded_rect(rx, 5, TOP_TERM_W, 24, 12, if hover == BarHit::Term { th::BORDER_STRONG } else { PILL_BORDER }, 200);
-    let tcx = rx + 11;
+    if hover == BarHit::Term {
+        sc.fill_rounded_rect(rx, 5, TOP_TERM_W, 24, 12, 0xFFFFFF, 30);
+        sc.stroke_rounded_rect(rx, 5, TOP_TERM_W, 24, 12, 0xFFFFFF, 44);
+    }
+    let tcx = rx + 10;
     for d in 0i32..=3 {
         sc.draw_stroke_dot(tcx + d, 14 + d, TEXT_PRIMARY, 255);
         sc.draw_stroke_dot(tcx + d, 20 - d, TEXT_PRIMARY, 255);
     }
     sc.fill_rect(tcx + 6, 19, 6, 2, accent.soft_fg, 255);
 
-    // RAM Telemetry Pill
+    // RAM Telemetry Indicator (subtle whisper glass pill, no harsh border)
     if !ram_str.is_empty() {
         let rw = sc.measure_text(fonts, ram_str, 12.0) + 26;
         rx -= 8 + rw;
-        sc.fill_rounded_rect(rx, 5, rw, 24, 12, th::SURFACE, 255);
-        sc.stroke_rounded_rect(rx, 5, rw, 24, 12, TOP_BAR_BORDER, 190);
+        sc.fill_rounded_rect(rx, 5, rw, 24, 12, 0xFFFFFF, 10);
         sc.fill_circle(rx + 11, 17, 2.8, ACCENT_GREEN, 255);
         sc.draw_text(fonts, ram_str, rx + 19, 21, 12.0, TEXT_SECONDARY);
     }
@@ -565,6 +583,9 @@ pub fn draw_dock(
     canvas: &mut Canvas,
     fonts: &mut FontCache,
     icons: &mut IconCache,
+    backdrop: &BackdropBlur,
+    win_x: i32,
+    win_y: i32,
     slots: &[DockSlot],
     layout: &DockLayout,
     scale: f32,
@@ -572,23 +593,29 @@ pub fn draw_dock(
     launcher_open: bool,
     accent: AccentPalette,
 ) {
-    let w = canvas.width as i32;
-    let h = canvas.height as i32;
-    let border_h = scale_i32(1, scale).max(1);
-    canvas.fill_rect(0, 0, w, border_h, TOP_BAR_BORDER, 255);
-    canvas.fill_vgradient_rect(0, border_h, w, h - border_h, TOP_BAR_TOP, TOP_BAR_BOT, 255);
-    canvas.fill_rect(0, border_h, w, border_h, 0xFFFFFF, 14);
+    backdrop.fill_frosted_panel(
+        canvas,
+        win_x,
+        win_y,
+        scale_i32(DOCK_RADIUS, scale),
+        0x131824,
+        0x0B0E15,
+        208,
+        0xFFFFFF,
+        38,
+        36,
+    );
 
-    let ico_px = scale_u32(34, scale);
-    let launch_ico_px = scale_u32(30, scale);
+    let ico_px = scale_u32(36, scale);
+    let launch_ico_px = scale_u32(32, scale);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
     for &div_x in &layout.dividers {
-        sc.fill_rect(div_x, 14, 1, 28, PILL_BORDER, 210);
+        sc.fill_rect(div_x, 16, 1, 28, 0xFFFFFF, 34);
     }
 
     let tile = DOCK_TILE;
-    let ty = 7i32;
+    let ty = 9i32;
 
     for (idx, slot) in slots.iter().enumerate() {
         let Some(x) = layout.item_xs.get(idx).copied().flatten() else {
@@ -597,41 +624,37 @@ pub fn draw_dock(
         let is_hover = hover_idx == Some(idx);
 
         if slot.has_focused || (slot.kind == DockSlotKind::Launcher && launcher_open) {
-            let (bg, border) = if is_hover {
-                (th::SURFACE_ACTIVE, accent.border)
-            } else {
-                (accent.soft_bg, accent.primary)
-            };
-            sc.fill_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 11, bg, 228);
-            sc.stroke_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 11, border, 175);
+            let alpha = if is_hover { 64 } else { 44 };
+            sc.fill_rounded_rect(x - 4, ty - 3, tile + 8, tile + 6, 13, accent.primary, alpha);
+            sc.stroke_rounded_rect(x - 4, ty - 3, tile + 8, tile + 6, 13, accent.border, 165);
         } else if is_hover {
-            sc.fill_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 11, th::SURFACE_ACTIVE, 215);
-            sc.stroke_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 11, th::BORDER_STRONG, 180);
+            sc.fill_rounded_rect(x - 4, ty - 3, tile + 8, tile + 6, 13, 0xFFFFFF, 34);
+            sc.stroke_rounded_rect(x - 4, ty - 3, tile + 8, tile + 6, 13, 0xFFFFFF, 54);
         } else if !slot.windows.is_empty() && !slot.all_minimized {
-            sc.fill_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 11, th::SURFACE, 150);
+            sc.fill_rounded_rect(x - 4, ty - 3, tile + 8, tile + 6, 13, 0xFFFFFF, 16);
         }
 
         if slot.kind == DockSlotKind::Launcher {
-            sc.fill_vgradient_rounded_rect(x, ty, tile, tile, 11, th::SURFACE_ELEVATED, th::BG_SIDEBAR, 255);
-            sc.stroke_rounded_rect(x, ty, tile, tile, 11, th::BORDER_STRONG, 210);
-            sc.draw_top_specular(x, ty + 1, tile, 11, 0xFFFFFF, 26);
+            sc.fill_vgradient_rounded_rect(x, ty, tile, tile, 12, th::SURFACE_ELEVATED, th::BG_SIDEBAR, 255);
+            sc.stroke_rounded_rect(x, ty, tile, tile, 12, th::BORDER_STRONG, 210);
+            sc.draw_top_specular(x, ty + 1, tile, 12, 0xFFFFFF, 28);
             if let Some(ico) = icons.get("rustx-launcher", launch_ico_px) {
-                sc.blit_rgba_scaled(x + 4, ty + 4, ico.width, ico.height, &ico.data);
+                sc.blit_rgba_scaled(x + (tile - 32) / 2, ty + (tile - 32) / 2, ico.width, ico.height, &ico.data);
             } else {
                 for gy in 0..3 {
                     for gx in 0..3 {
-                        sc.fill_circle(x + 11 + gx * 8, ty + 11 + gy * 8, 2.0, TEXT_PRIMARY, 255);
+                        sc.fill_circle(x + 12 + gx * 9, ty + 12 + gy * 9, 2.1, TEXT_PRIMARY, 255);
                     }
                 }
             }
         } else if let Some(ico) = icons.get_first(&[&slot.icon_name, &slot.id, "application-x-executable"], ico_px) {
-            sc.blit_rgba_scaled(x + 2, ty + 2, ico.width, ico.height, &ico.data);
+            sc.blit_rgba_scaled(x + (tile - 36) / 2, ty + (tile - 36) / 2, ico.width, ico.height, &ico.data);
         } else {
-            sc.fill_vgradient_rounded_rect(x, ty, tile, tile, 11, slot.color, th::BG_HEADER, 255);
-            sc.stroke_rounded_rect(x, ty, tile, tile, 11, th::BORDER_STRONG, 150);
-            sc.draw_top_specular(x, ty + 1, tile, 11, 0xFFFFFF, 24);
-            let gw = sc.measure_text_bold(fonts, &slot.glyph, 15.0);
-            sc.draw_text_bold(fonts, &slot.glyph, x + (tile - gw) / 2, ty + 25, 15.0, TEXT_PRIMARY);
+            sc.fill_vgradient_rounded_rect(x, ty, tile, tile, 12, slot.color, th::BG_HEADER, 255);
+            sc.stroke_rounded_rect(x, ty, tile, tile, 12, th::BORDER_STRONG, 150);
+            sc.draw_top_specular(x, ty + 1, tile, 12, 0xFFFFFF, 26);
+            let gw = sc.measure_text_bold(fonts, &slot.glyph, 16.0);
+            sc.draw_text_bold(fonts, &slot.glyph, x + (tile - gw) / 2, ty + 27, 16.0, TEXT_PRIMARY);
         }
 
         let iy = DOCK_H as i32 - 5;
@@ -647,10 +670,10 @@ pub fn draw_dock(
                 }
             } else if !slot.all_minimized {
                 if count >= 2 {
-                    sc.fill_rounded_rect(cx - 6, iy, 5, 3, 1, 0xD1D5DB, 240);
-                    sc.fill_rounded_rect(cx + 2, iy, 5, 3, 1, 0xD1D5DB, 240);
+                    sc.fill_rounded_rect(cx - 6, iy, 5, 3, 1, 0xE5E7EB, 240);
+                    sc.fill_rounded_rect(cx + 2, iy, 5, 3, 1, 0xE5E7EB, 240);
                 } else {
-                    sc.fill_rounded_rect(cx - 5, iy, 10, 3, 1, 0xD1D5DB, 235);
+                    sc.fill_rounded_rect(cx - 5, iy, 10, 3, 1, 0xE5E7EB, 235);
                 }
             } else {
                 sc.fill_rounded_rect(cx - 3, iy, 6, 3, 1, th::TEXT_MUTED, 220);
@@ -659,36 +682,80 @@ pub fn draw_dock(
     }
 }
 
-pub fn draw_ctx_menu(canvas: &mut Canvas, fonts: &mut FontCache, state: &CtxMenuState, accent: AccentPalette) {
+pub fn dock_tooltip_width(fonts: &mut FontCache, label: &str, scale: f32) -> i32 {
+    let tw = ((fonts.measure_text_bold(label, 12.0 * scale) as f32) / scale).round() as i32;
+    (tw + 22).clamp(64, 240)
+}
+
+pub fn draw_dock_tooltip(
+    canvas: &mut Canvas,
+    fonts: &mut FontCache,
+    backdrop: &BackdropBlur,
+    win_x: i32,
+    win_y: i32,
+    label: &str,
+    scale: f32,
+) {
+    backdrop.fill_frosted_panel(
+        canvas,
+        win_x,
+        win_y,
+        scale_i32(TOOLTIP_RADIUS, scale),
+        0x161C2A,
+        0x0E121B,
+        224,
+        0xFFFFFF,
+        44,
+        30,
+    );
+    let log_w = ((canvas.width as f32) / scale).round() as i32;
+    let mut sc = ScaledCanvas::new(canvas, scale);
+    let disp = sc.truncate_text_bold(fonts, label, 12.0, log_w - 16);
+    let tw = sc.measure_text_bold(fonts, &disp, 12.0);
+    sc.draw_text_bold(fonts, &disp, (log_w - tw) / 2, 18, 12.0, TEXT_PRIMARY);
+}
+
+pub fn draw_ctx_menu(
+    canvas: &mut Canvas,
+    fonts: &mut FontCache,
+    backdrop: &BackdropBlur,
+    win_x: i32,
+    win_y: i32,
+    state: &CtxMenuState,
+    accent: AccentPalette,
+) {
     let scale = state.scale;
-    let phys_w = canvas.width as i32;
-    let phys_h = canvas.height as i32;
-    let b = scale_i32(1, scale).max(1);
-    canvas.fill_vgradient_rect(0, 0, phys_w, phys_h, SURFACE_TOP, SURFACE_BOT, 255);
-    canvas.fill_rect(0, 0, phys_w, b, SURFACE_BORDER, 255);
-    canvas.fill_rect(0, phys_h - b, phys_w, b, SURFACE_BORDER, 255);
-    canvas.fill_rect(0, 0, b, phys_h, SURFACE_BORDER, 255);
-    canvas.fill_rect(phys_w - b, 0, b, phys_h, SURFACE_BORDER, 255);
-    canvas.fill_rect(b, b, (phys_w - b * 2).max(0), 1, 0xFFFFFF, 22);
+    backdrop.fill_frosted_panel(
+        canvas,
+        win_x,
+        win_y,
+        scale_i32(CTX_RADIUS, scale),
+        0x161C2A,
+        0x0E121B,
+        224,
+        0xFFFFFF,
+        42,
+        34,
+    );
 
     let mut sc = ScaledCanvas::new(canvas, scale);
     let w = CTX_W;
 
     let title = sc.truncate_text_bold(fonts, &state.slot.name, 11.5, w - 28);
-    sc.draw_text_bold(fonts, &title, 14, 21, 11.5, TEXT_SECONDARY);
-    sc.fill_rect(10, CTX_HEADER_H - 1, w - 20, 1, th::BORDER_HAIRLINE, 255);
+    sc.draw_text_bold(fonts, &title, 14, 22, 11.5, TEXT_SECONDARY);
+    sc.fill_rect(10, CTX_HEADER_H - 1, w - 20, 1, 0xFFFFFF, 24);
 
     for (idx, item) in state.items.iter().enumerate() {
         let ry = CTX_HEADER_H + 4 + (idx as i32) * CTX_ROW_H;
         let is_hover = state.hover == Some(idx);
         if is_hover {
-            let (bg, border) = if item.danger {
-                (DANGER_RED, th::DANGER_SOFT)
+            if item.danger {
+                sc.fill_rounded_rect(6, ry + 1, w - 12, 30, 8, DANGER_RED, 220);
+                sc.stroke_rounded_rect(6, ry + 1, w - 12, 30, 8, th::DANGER_SOFT, 180);
             } else {
-                (th::SURFACE_ACTIVE, th::BORDER_STRONG)
-            };
-            sc.fill_rounded_rect(6, ry + 1, w - 12, 30, 8, bg, 232);
-            sc.stroke_rounded_rect(6, ry + 1, w - 12, 30, 8, border, 175);
+                sc.fill_rounded_rect(6, ry + 1, w - 12, 30, 8, 0xFFFFFF, 32);
+                sc.stroke_rounded_rect(6, ry + 1, w - 12, 30, 8, 0xFFFFFF, 48);
+            }
         }
 
         let icon_col = if item.danger {
@@ -706,14 +773,12 @@ pub fn draw_ctx_menu(canvas: &mut Canvas, fonts: &mut FontCache, state: &CtxMenu
                     sc.fill_circle(icx, icy, 4.0, accent.primary, 255);
                     sc.fill_circle(icx, icy, 2.0, accent.soft_fg, 255);
                 } else {
-                    sc.fill_circle(icx, icy, 4.0, icon_col, 255);
-                    sc.fill_circle(icx, icy, 2.0, SURFACE_BOT, 255);
+                    sc.stroke_ring_arc(icx, icy, 2.2, 4.2, false, false, icon_col, 240);
                 }
             }
             CtxAction::Minimize(_) => sc.fill_rect(icx - 4, icy + 1, 9, 2, icon_col, 255),
             CtxAction::FocusOrRestore(_) => {
-                sc.fill_rect(icx - 4, icy - 4, 8, 8, icon_col, 255);
-                sc.fill_rect(icx - 2, icy - 2, 4, 4, if is_hover { th::SURFACE_ACTIVE } else { SURFACE_BOT }, 255);
+                sc.stroke_rounded_rect(icx - 4, icy - 4, 8, 8, 2, icon_col, 240);
             }
             CtxAction::NewWindow => {
                 sc.fill_rect(icx - 4, icy - 1, 9, 2, icon_col, 255);

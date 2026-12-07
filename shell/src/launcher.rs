@@ -1,11 +1,13 @@
 use crate::apps::{glyph_for_name, ids_match, AppEntry, IconCache, PinnedApp};
-use crate::panel::{INPUT_BG, SURFACE_BORDER, SURFACE_BOT, SURFACE_TOP, TEXT_PRIMARY, TEXT_SECONDARY};
+use crate::glass::BackdropBlur;
+use crate::panel::{TEXT_PRIMARY, TEXT_SECONDARY};
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 use rustx_common::theme::{self as th, AccentPalette};
 
-pub const LAUNCHER_W: u32 = 580;
-pub const LAUNCHER_H: u32 = 464;
-pub const PIN_BTN_W: i32 = 72;
+pub const LAUNCHER_W: u32 = 600;
+pub const LAUNCHER_H: u32 = 476;
+pub const LAUNCHER_RADIUS: i32 = 16;
+pub const PIN_BTN_W: i32 = 74;
 pub const PIN_BTN_H: i32 = 26;
 pub const PIN_BTN_X: i32 = LAUNCHER_W as i32 - 28 - PIN_BTN_W;
 
@@ -14,6 +16,9 @@ pub fn draw_launcher(
     canvas: &mut Canvas,
     fonts: &mut FontCache,
     icons: &mut IconCache,
+    backdrop: &BackdropBlur,
+    win_x: i32,
+    win_y: i32,
     scale: f32,
     query: &str,
     filtered: &[&AppEntry],
@@ -22,25 +27,28 @@ pub fn draw_launcher(
     pin_hover_row: Option<usize>,
     accent: AccentPalette,
 ) {
-    let phys_w = canvas.width as i32;
-    let phys_h = canvas.height as i32;
-    let b = scale_i32(1, scale).max(1);
-    canvas.fill_vgradient_rect(0, 0, phys_w, phys_h, SURFACE_TOP, SURFACE_BOT, 255);
-    canvas.fill_rect(0, 0, phys_w, b, SURFACE_BORDER, 255);
-    canvas.fill_rect(0, phys_h - b, phys_w, b, SURFACE_BORDER, 255);
-    canvas.fill_rect(0, 0, b, phys_h, SURFACE_BORDER, 255);
-    canvas.fill_rect(phys_w - b, 0, b, phys_h, SURFACE_BORDER, 255);
-    canvas.fill_rect(b, b, (phys_w - b * 2).max(0), 1, 0xFFFFFF, 22);
+    backdrop.fill_frosted_panel(
+        canvas,
+        win_x,
+        win_y,
+        scale_i32(LAUNCHER_RADIUS, scale),
+        0x161B28,
+        0x0E121B,
+        226,
+        0xFFFFFF,
+        44,
+        38,
+    );
 
     let ico_px = scale_u32(32, scale);
     let mut sc = ScaledCanvas::new(canvas, scale);
     let w = LAUNCHER_W as i32;
     let h = LAUNCHER_H as i32;
 
-    sc.fill_rounded_rect(20, 20, w - 40, 44, 12, INPUT_BG, 245);
-    sc.stroke_rounded_rect(20, 20, w - 40, 44, 12, accent.primary, 210);
+    sc.fill_rounded_rect(20, 20, w - 40, 44, 12, 0x080B12, 185);
+    sc.stroke_rounded_rect(20, 20, w - 40, 44, 12, accent.primary, 175);
     sc.fill_circle(37, 40, 5.5, TEXT_SECONDARY, 255);
-    sc.fill_circle(37, 40, 3.6, INPUT_BG, 255);
+    sc.fill_circle(37, 40, 3.6, 0x0A0D14, 255);
     for d in 0i32..=4 {
         sc.draw_stroke_dot(41 + d, 44 + d, TEXT_SECONDARY, 255);
     }
@@ -66,8 +74,9 @@ pub fn draw_launcher(
             let ry = start_y + (i as i32) * row_h;
             let is_selected = abs_idx == selected;
             if is_selected {
-                sc.fill_vgradient_rounded_rect(18, ry, w - 36, row_h - 4, 11, accent.primary, accent.dark, 238);
-                sc.draw_top_specular(18, ry + 1, w - 36, 11, 0xFFFFFF, 34);
+                sc.fill_rounded_rect(18, ry, w - 36, row_h - 4, 12, accent.primary, 54);
+                sc.stroke_rounded_rect(18, ry, w - 36, row_h - 4, 12, accent.border, 155);
+                sc.fill_rounded_rect(20, ry + 7, 3, row_h - 18, 1, accent.primary, 255);
             }
 
             let app_id = app.app_id();
@@ -81,10 +90,10 @@ pub fn draw_launcher(
             }
 
             let disp_name = sc.truncate_text_bold(fonts, &app.name, 13.5, text_max_w);
-            sc.draw_text_bold(fonts, &disp_name, 72, ry + 21, 13.5, if is_selected { 0xFFFFFF } else { TEXT_PRIMARY });
+            sc.draw_text_bold(fonts, &disp_name, 72, ry + 21, 13.5, if is_selected { 0xF9FAFB } else { TEXT_PRIMARY });
             if !app.comment.is_empty() {
                 let short = sc.truncate_text(fonts, &app.comment, 11.0, text_max_w);
-                let sub_color = if is_selected { 0xE5E7EB } else { TEXT_SECONDARY };
+                let sub_color = if is_selected { 0xD1D5DB } else { TEXT_SECONDARY };
                 sc.draw_text(fonts, &short, 72, ry + 36, 11.0, sub_color);
             }
 
@@ -93,28 +102,28 @@ pub fn draw_launcher(
             let py = ry + 9;
 
             if is_pinned {
-                let (bg, border) = if is_pin_hover {
-                    (th::SURFACE_ACTIVE, accent.border)
+                let (bg, alpha, border) = if is_pin_hover {
+                    (0xFFFFFF, 46, accent.border)
                 } else if is_selected {
-                    (accent.dark, accent.border)
+                    (accent.primary, 75, accent.border)
                 } else {
-                    (accent.soft_bg, accent.primary)
+                    (accent.primary, 40, accent.primary)
                 };
-                sc.fill_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, 13, bg, 235);
-                sc.stroke_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, 13, border, 220);
+                sc.fill_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, 13, bg, alpha);
+                sc.stroke_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, 13, border, 200);
                 let dot_col = if is_selected { 0xFFFFFF } else { accent.soft_fg };
                 sc.fill_circle(PIN_BTN_X + 12, py + 13, 2.5, dot_col, 255);
                 sc.draw_text_bold(fonts, "Pinned", PIN_BTN_X + 19, py + 17, 11.5, 0xFFFFFF);
             } else {
-                let (bg, border, txt) = if is_pin_hover {
-                    (th::SURFACE_ACTIVE, accent.border, TEXT_PRIMARY)
+                let (bg, alpha, border, txt) = if is_pin_hover {
+                    (0xFFFFFF, 44, accent.border, TEXT_PRIMARY)
                 } else if is_selected {
-                    (accent.dark, accent.border, 0xFFFFFF)
+                    (0xFFFFFF, 28, accent.border, 0xFFFFFF)
                 } else {
-                    (th::SURFACE, th::BORDER_STRONG, TEXT_SECONDARY)
+                    (0xFFFFFF, 16, th::BORDER_STRONG, TEXT_SECONDARY)
                 };
-                sc.fill_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, 13, bg, 225);
-                sc.stroke_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, 13, border, 200);
+                sc.fill_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, 13, bg, alpha);
+                sc.stroke_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, 13, border, 150);
                 let label = if is_pin_hover { "+ Pin" } else { "Pin" };
                 let lw = sc.measure_text(fonts, label, 11.5);
                 sc.draw_text(
@@ -129,7 +138,7 @@ pub fn draw_launcher(
         }
     }
 
-    sc.fill_rect(20, h - 40, w - 40, 1, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(20, h - 40, w - 40, 1, 0xFFFFFF, 22);
     sc.draw_text(
         fonts,
         "Type to search   Enter: Launch   Click Pin: Dock   Esc: Close",

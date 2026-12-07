@@ -319,6 +319,43 @@ impl Canvas {
         }
     }
 
+    /// Draws an antialiased circular annulus `[r_in, r_out]` with an optional top or top-right notch.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_ring_arc(
+        &mut self,
+        cx: i32,
+        cy: i32,
+        r_in: f32,
+        r_out: f32,
+        gap_top: bool,
+        gap_top_right: bool,
+        color: u32,
+        alpha: u8,
+    ) {
+        let (r, g, b) = unpack_rgb(color);
+        let r_ceil = r_out.ceil() as i32 + 1;
+        let gap_half = ((r_out - r_in).max(1.2) * 1.15).max(1.8);
+        for dy in -r_ceil..=r_ceil {
+            for dx in -r_ceil..=r_ceil {
+                let fx = dx as f32;
+                let fy = dy as f32;
+                if gap_top && fy < 0.0 && fx.abs() < gap_half {
+                    continue;
+                }
+                if gap_top_right && fy < 0.5 && fx > 0.5 && fy > -gap_half * 1.8 {
+                    continue;
+                }
+                let dist = (fx * fx + fy * fy).sqrt();
+                let cov_out = (r_out + 0.5 - dist).clamp(0.0, 1.0);
+                let cov_in = (dist - (r_in - 0.5)).clamp(0.0, 1.0);
+                let cov = cov_out.min(cov_in);
+                if cov > 0.0 {
+                    self.blend_pixel(cx + dx, cy + dy, r, g, b, ((alpha as f32) * cov) as u8);
+                }
+            }
+        }
+    }
+
     pub fn draw_text_w(
         &mut self,
         fonts: &mut FontCache,
@@ -396,8 +433,21 @@ impl Canvas {
         }
     }
 
-    /// Blits canvas to X11 drawable in <= 128 KB strips to respect max request size limits.
+    /// Blits canvas to X11 drawable at `(0, 0)` in <= 128 KB strips.
     pub fn put_to_x11(&self, conn: &RustConnection, drawable: Drawable, gc: Gcontext, depth: u8) {
+        self.put_to_x11_at(conn, drawable, gc, depth, 0, 0);
+    }
+
+    /// Blits canvas to X11 drawable at `(dst_x, dst_y)` in <= 128 KB strips to respect max request size limits.
+    pub fn put_to_x11_at(
+        &self,
+        conn: &RustConnection,
+        drawable: Drawable,
+        gc: Gcontext,
+        depth: u8,
+        dst_x: i16,
+        dst_y: i16,
+    ) {
         let row_bytes = (self.width * 4) as usize;
         if row_bytes == 0 {
             return;
@@ -414,8 +464,8 @@ impl Canvas {
                 gc,
                 self.width as u16,
                 chunk_h as u16,
-                0,
-                y as i16,
+                dst_x,
+                dst_y.saturating_add(y as i16),
                 0,
                 depth,
                 &self.data[start..end],
@@ -558,6 +608,30 @@ impl<'a> ScaledCanvas<'a> {
     pub fn fill_circle(&mut self, cx: i32, cy: i32, radius: f32, color: u32, alpha: u8) {
         self.inner
             .fill_circle(self.s(cx), self.s(cy), radius * self.scale, color, alpha);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_ring_arc(
+        &mut self,
+        cx: i32,
+        cy: i32,
+        r_in: f32,
+        r_out: f32,
+        gap_top: bool,
+        gap_top_right: bool,
+        color: u32,
+        alpha: u8,
+    ) {
+        self.inner.stroke_ring_arc(
+            self.s(cx),
+            self.s(cy),
+            r_in * self.scale,
+            r_out * self.scale,
+            gap_top,
+            gap_top_right,
+            color,
+            alpha,
+        );
     }
 
     pub fn draw_text_w(
