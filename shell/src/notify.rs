@@ -1,4 +1,5 @@
 use crate::apps::IconCache;
+use crate::glass::BackdropBlur;
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 pub use rustx_common::notify::NOTIFY_SOCK_PATH;
 use rustx_common::theme::{self as th, AccentPalette};
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant};
 
 pub const TOAST_W: i32 = 340;
 pub const TOAST_H: i32 = 76;
+pub const TOAST_RADIUS: i32 = 14;
 
 #[derive(Clone)]
 pub struct ToastEvent {
@@ -26,6 +28,8 @@ pub struct ToastEvent {
 pub struct LiveToast {
     pub id: u32,
     pub win: u32,
+    pub x: i32,
+    pub y: i32,
     pub icon_name: String,
     pub summary: String,
     pub body: String,
@@ -667,22 +671,26 @@ pub fn draw_toast(
     toast: &mut LiveToast,
     fonts: &mut FontCache,
     icons: &mut IconCache,
+    backdrop: &BackdropBlur,
     scale: f32,
     accent: AccentPalette,
 ) {
-    let w = toast.canvas.width as i32;
-    let h = toast.canvas.height as i32;
-    let b = scale_i32(1, scale).max(1);
-    toast.canvas.fill_vgradient_rect(0, 0, w, h, th::SURFACE_ELEVATED, th::BG_SIDEBAR, 255);
-    toast.canvas.fill_rect(0, 0, w, b, th::BORDER_STRONG, 255);
-    toast.canvas.fill_rect(0, h - b, w, b, th::BORDER_STRONG, 255);
-    toast.canvas.fill_rect(0, 0, b, h, th::BORDER_STRONG, 255);
-    toast.canvas.fill_rect(w - b, 0, b, h, th::BORDER_STRONG, 255);
-    toast.canvas.fill_rect(b, b, (w - b * 2).max(0), 1, 0xFFFFFF, 20);
-    toast.canvas.fill_rect(b, b, scale_i32(3, scale).max(2), h - b * 2, accent.primary, 255);
+    backdrop.fill_frosted_panel(
+        &mut toast.canvas,
+        toast.x,
+        toast.y,
+        scale_i32(TOAST_RADIUS, scale),
+        0x161B28,
+        0x0E121B,
+        226,
+        0xFFFFFF,
+        44,
+        36,
+    );
 
     let ico_px = scale_u32(34, scale);
     let mut sc = ScaledCanvas::new(&mut toast.canvas, scale);
+    sc.fill_rounded_rect(6, 12, 3, TOAST_H - 24, 1, accent.primary, 255);
     if let Some(ico) = icons.get(&toast.icon_name, ico_px) {
         sc.blit_rgba_scaled(14, 21, ico.width, ico.height, &ico.data);
     } else if let Some(ico) = icons.get("preferences-system", ico_px) {

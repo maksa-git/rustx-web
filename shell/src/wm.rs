@@ -15,21 +15,23 @@ use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
 pub const TITLE_H: i32 = 38;
 pub const BORDER: i32 = 3;
 pub const CSD_BORDER: i32 = 2;
+pub const WIN_RADIUS: i32 = 10;
 pub const CORNER_GRAB: i32 = 14;
 pub const MIN_WIN_W: i32 = 220;
 pub const MIN_WIN_H: i32 = 120;
 
-const FRAME_BG_ACTIVE: u32 = 0x13161C;
-const FRAME_TITLE_TOP_ACTIVE: u32 = 0x1B1F27;
-const FRAME_TITLE_BOT_ACTIVE: u32 = 0x14171E;
-const FRAME_BG_INACTIVE: u32 = 0x0F1116;
-const FRAME_TITLE_TOP_INACTIVE: u32 = 0x13161B;
-const FRAME_TITLE_BOT_INACTIVE: u32 = 0x101217;
-const FRAME_BORDER_ACTIVE: u32 = th::BORDER_STRONG;
-const FRAME_BORDER_INACTIVE: u32 = th::BORDER_HAIRLINE;
+const FRAME_OUTER_CONTOUR: u32 = 0x06080C;
+const FRAME_BG_ACTIVE: u32 = 0x12151B;
+const FRAME_TITLE_TOP_ACTIVE: u32 = 0x1A1E26;
+const FRAME_TITLE_BOT_ACTIVE: u32 = 0x141820;
+const FRAME_BG_INACTIVE: u32 = 0x0E1015;
+const FRAME_TITLE_TOP_INACTIVE: u32 = 0x13161C;
+const FRAME_TITLE_BOT_INACTIVE: u32 = 0x101318;
+const FRAME_BORDER_ACTIVE: u32 = 0x465066;
+const FRAME_BORDER_INACTIVE: u32 = 0x272C37;
 const TITLE_HAIRLINE: u32 = th::BORDER_HAIRLINE;
 const BTN_CLOSE_HOVER: u32 = th::DANGER;
-const BTN_HOVER_BG: u32 = th::SURFACE_ACTIVE;
+const BTN_HOVER_BG: u32 = 0x2A3140;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SnapZone {
@@ -282,6 +284,7 @@ pub struct WindowManager {
     last_title_click: Option<(Window, Instant)>,
     saved_sizes: HashMap<String, (i32, i32)>,
     tb_canvas: Canvas,
+    bot_canvas: Canvas,
     last_btn1_time: Option<(Window, u32)>,
     pub icons: IconCache,
     pub accent: AccentPalette,
@@ -474,6 +477,7 @@ impl WindowManager {
             last_title_click: None,
             saved_sizes: load_saved_sizes(),
             tb_canvas: Canvas::new(1, title_h as u32),
+            bot_canvas: Canvas::new(1, 1),
             last_btn1_time: None,
             icons: IconCache::new(),
             accent: init_accent,
@@ -617,6 +621,19 @@ impl WindowManager {
         }
         self.raise_shell_overlays(conn);
         let _ = conn.flush();
+    }
+
+    fn apply_client_shape(&self, conn: &RustConnection, idx: usize) {
+        let Some(c) = self.clients.get(idx) else {
+            return;
+        };
+        let rounded = c.decorated && !c.maximized && !c.fullscreen && c.snapped == SnapZone::None;
+        let r = if rounded {
+            scale_i32(WIN_RADIUS, self.scale)
+        } else {
+            0
+        };
+        crate::glass::apply_rounded_shape(conn, c.frame, c.w.max(1) as u32, c.h.max(1) as u32, r);
     }
 
     pub fn set_accent(&mut self, conn: &RustConnection, fonts: &mut FontCache, accent: AccentPalette) {
@@ -1215,6 +1232,7 @@ impl WindowManager {
         };
         self.clients.push(managed);
         let new_idx = self.clients.len() - 1;
+        self.apply_client_shape(conn, new_idx);
         self.sync_net_wm_state(conn, new_idx);
 
         let _ = conn.map_window(frame);
@@ -1389,7 +1407,7 @@ impl WindowManager {
     pub fn draw_frame(&mut self, conn: &RustConnection, fonts: &mut FontCache, idx: usize) {
         let s = |v: i32| scale_i32(v, self.scale);
         let step_char = s(8).max(1);
-        let (frame, client, cw, ch, decorated, maximized, border_i32, hover_btn, is_internal_settings, title_disp, icon_name) = {
+        let (frame, client, cw, ch, decorated, maximized, snapped, border_i32, hover_btn, is_internal_settings, title_disp, icon_name) = {
             let c = &self.clients[idx];
             if c.fullscreen || c.w <= 0 || c.h <= 0 {
                 return;
@@ -1410,6 +1428,7 @@ impl WindowManager {
                 c.h,
                 c.decorated,
                 c.maximized,
+                c.snapped,
                 b,
                 c.hover_btn,
                 c.is_internal_settings,
@@ -1418,6 +1437,12 @@ impl WindowManager {
             )
         };
         let is_active = self.active == Some(client);
+        let rounded = decorated && !maximized && snapped == SnapZone::None;
+        let win_r = if rounded {
+            scale_i32(WIN_RADIUS, self.scale).clamp(2, (ch / 3).max(2))
+        } else {
+            0
+        };
         let border_col = if is_active {
             FRAME_BORDER_ACTIVE
         } else {
@@ -1439,7 +1464,7 @@ impl WindowManager {
             FRAME_TITLE_BOT_INACTIVE
         };
 
-        // Draw crisp side & bottom borders directly using GC (zero large buffer allocation)
+        // Draw crisp side & bottom cavity + 3-layer rim (dark outer contour + metallic rim)
         let _ = conn.change_gc(self.gc, &ChangeGCAux::new().foreground(bg_col));
         let b = border_i32 as u16;
         let w = cw as u16;
@@ -1452,6 +1477,15 @@ impl WindowManager {
         let _ = conn.poly_fill_rectangle(frame, self.gc, &rects);
 
         let _ = conn.change_gc(self.gc, &ChangeGCAux::new().foreground(border_col));
+        let inner_rim = [
+            Rectangle { x: 1, y: 1, width: 1, height: h.saturating_sub(2) },
+            Rectangle { x: (cw - 2).max(0) as i16, y: 1, width: 1, height: h.saturating_sub(2) },
+            Rectangle { x: 1, y: (ch - 2).max(0) as i16, width: w.saturating_sub(2), height: 1 },
+            Rectangle { x: 1, y: 1, width: w.saturating_sub(2), height: 1 },
+        ];
+        let _ = conn.poly_fill_rectangle(frame, self.gc, &inner_rim);
+
+        let _ = conn.change_gc(self.gc, &ChangeGCAux::new().foreground(FRAME_OUTER_CONTOUR));
         let outer = [
             Rectangle { x: 0, y: 0, width: 1, height: h },
             Rectangle { x: (cw - 1) as i16, y: 0, width: 1, height: h },
@@ -1465,20 +1499,66 @@ impl WindowManager {
             return;
         }
 
-        // Reuse persistent titlebar buffer with gradient, specular rim & centered title
+        // Reuse persistent titlebar buffer with optional rounded top mask, rim & specular highlight
         let gc = self.gc;
         let depth = self.depth;
         let th = self.title_h;
+        if rounded && win_r > 0 && ch > th + win_r && cw > 6 {
+            let bot = &mut self.bot_canvas;
+            bot.resize(cw as u32, win_r as u32);
+            bot.clear(bg_col);
+            bot.stroke_rounded_rect(0, -win_r, cw, win_r * 2, win_r, FRAME_OUTER_CONTOUR, 255);
+            bot.stroke_rounded_rect(
+                1,
+                -win_r + 1,
+                (cw - 2).max(1),
+                (win_r * 2 - 2).max(2),
+                (win_r - 1).max(1),
+                border_col,
+                255,
+            );
+            bot.put_to_x11_at(conn, frame, gc, depth, 0, (ch - win_r) as i16);
+        }
+
         let tw = fonts.measure_text_w(&title_disp, 13.0 * self.scale, is_active);
         let accent_primary = self.accent.primary;
         let tb = &mut self.tb_canvas;
         tb.resize(cw as u32, th as u32);
-        tb.fill_vgradient_rect(0, 0, cw, th, title_top, title_bot, 255);
-        tb.fill_rect(0, 0, cw, 1, border_col, 255);
-        tb.fill_rect(1, 1, (cw - 2).max(0), 1, 0xFFFFFF, if is_active { 18 } else { 8 });
-        tb.fill_rect(0, 0, 1, th, border_col, 255);
-        tb.fill_rect(cw - 1, 0, 1, th, border_col, 255);
-        tb.fill_rect(0, th - 1, cw, 1, TITLE_HAIRLINE, 255);
+        if rounded && win_r > 0 && cw > 6 {
+            tb.clear(FRAME_OUTER_CONTOUR);
+            tb.fill_vgradient_rounded_rect(
+                1,
+                1,
+                cw - 2,
+                th + win_r + 2,
+                (win_r - 1).max(1),
+                title_top,
+                title_bot,
+                255,
+            );
+            tb.stroke_rounded_rect(0, 0, cw, th + win_r + 4, win_r, FRAME_OUTER_CONTOUR, 255);
+            tb.stroke_rounded_rect(
+                1,
+                1,
+                cw - 2,
+                th + win_r + 2,
+                (win_r - 1).max(1),
+                border_col,
+                255,
+            );
+            tb.draw_top_specular(2, 2, (cw - 4).max(1), win_r, 0xFFFFFF, if is_active { 26 } else { 10 });
+            tb.fill_rect(2, th - 1, (cw - 4).max(0), 1, TITLE_HAIRLINE, 255);
+        } else {
+            tb.fill_vgradient_rect(0, 0, cw, th, title_top, title_bot, 255);
+            tb.fill_rect(0, 0, cw, 1, FRAME_OUTER_CONTOUR, 255);
+            tb.fill_rect(1, 1, (cw - 2).max(0), 1, border_col, 255);
+            tb.fill_rect(2, 2, (cw - 4).max(0), 1, 0xFFFFFF, if is_active { 22 } else { 9 });
+            tb.fill_rect(0, 0, 1, th, FRAME_OUTER_CONTOUR, 255);
+            tb.fill_rect(1, 1, 1, th - 1, border_col, 255);
+            tb.fill_rect(cw - 1, 0, 1, th, FRAME_OUTER_CONTOUR, 255);
+            tb.fill_rect((cw - 2).max(0), 1, 1, th - 1, border_col, 255);
+            tb.fill_rect(2, th - 1, (cw - 4).max(0), 1, TITLE_HAIRLINE, 255);
+        }
 
         let cy = th / 2;
         let ico_px = scale_u32(18, self.scale);
@@ -1488,12 +1568,12 @@ impl WindowManager {
             icon_name.as_str()
         };
         if let Some(ico) = self.icons.get(ico_key, ico_px) {
-            let ix = s(12);
+            let ix = s(14);
             let iy = (th - ico.height as i32) / 2;
             self.tb_canvas.blit_rgba(ix, iy, ico.width, ico.height, &ico.data);
         } else {
             self.tb_canvas.fill_circle(
-                s(16),
+                s(18),
                 cy,
                 3.0 * self.scale,
                 if is_active { accent_primary } else { th::BORDER_STRONG },
@@ -1502,14 +1582,14 @@ impl WindowManager {
         }
 
         let tb = &mut self.tb_canvas;
-        let max_right = (cw - s(110) - tw).max(s(36));
-        let tx = ((cw - tw) / 2).clamp(s(36), max_right);
+        let max_right = (cw - s(112) - tw).max(s(38));
+        let tx = ((cw - tw) / 2).clamp(s(38), max_right);
         let title_col = if is_active { th::TEXT_PRIMARY } else { th::TEXT_MUTED };
         tb.draw_text_w(fonts, &title_disp, tx, s(24), 13.0 * self.scale, title_col, is_active);
 
         // Minimalist hover-revealed circular controls: Minimize (1), Maximize/Restore (2), Close (3)
         let t = self.scale.round().max(1.0) as i32;
-        let r_btn = 11.0 * self.scale;
+        let r_btn = 12.0 * self.scale;
         let close_cx = cw - s(22);
         let max_cx = cw - s(52);
         let min_cx = if is_internal_settings { cw - s(52) } else { cw - s(82) };
@@ -1666,6 +1746,7 @@ impl WindowManager {
             frame,
             &ConfigureWindowAux::new().x(x).y(y).width(w as u32).height(h as u32),
         );
+        self.apply_client_shape(conn, idx);
         let _ = conn.configure_window(
             client,
             &ConfigureWindowAux::new().x(bx).y(by).width(cw as u32).height(ch as u32),

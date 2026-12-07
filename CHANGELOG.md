@@ -2,6 +2,14 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## v1.1.0 — Frosted Wallpaper Glass, Floating Pill Dock & X11 `SHAPE` Rounded Windows
+
+- **True X11 `SHAPE` Rounded Geometry (`shell/src/glass.rs`, `shell/src/wm.rs`):** Added non-composited X11 `SHAPE` bounding masks (`WIN_RADIUS = 10` outer frame with curved bottom corner rims via `Canvas::put_to_x11_at`) plus matching rounded masks across the floating pill dock (`DOCK_RADIUS = 18`), hover tooltips (`TOOLTIP_RADIUS = 9`), Spotlight launcher (`LAUNCHER_RADIUS = 16`), context menus (`CTX_RADIUS = 12`), popups (`POPUP_RADIUS = 14`), and notification toasts (`TOAST_RADIUS = 14`).
+- **Precomputed Frosted Wallpaper Glass (`BackdropBlur`):** Computes a 1/4-resolution 3-pass Gaussian blur of the active wallpaper once on wallpaper or resize changes (zero per-frame blur overhead) and blends smooth frosted glass across the top bar, pill dock, tooltips, Spotlight launcher, Clock/Switcher/Power/WinMenu popups, context menus, and toasts.
+- **Floating Auto-Sizing Pill Dock & Hover Tooltips (`shell/src/panel.rs`):** Compact centered floating pill dock that resizes dynamically as apps launch/close, paired with frosted label tooltips hovering above tiles and borderless-at-rest top-bar pills.
+- **Antialiased Hollow Ring Glyphs (`common/src/gfx.rs`):** Added `Canvas::stroke_ring_arc` and `ScaledCanvas::stroke_ring_arc` so top-bar Power and Power-menu icons stay crisp over frosted glass without opaque cutout fills.
+- **Studio Silk-Ribbon Mesh Wallpapers (`shell/src/wallpaper.rs`):** Upgraded presets `0..=5` (`Aurora Cobalt`, `Nebula Violet`, `Emerald Aurora`, `Ember Dusk`, `Carbon Obsidian`, `Arctic Frost`) with sweeping dual-octave silk ribbons and deep obsidian vignette framing.
+
 ## v1.0.0 — Obsidian Graphite UI, Inter Typography & Workspace Polish
 
 - **Obsidian Graphite Design System (`common/src/theme.rs`):** Unified surface, border, and semantic colors across `rustx-wm`, `rustx-shell`, `rustx-store`, `rustx-terminal`, and the browser portal (`web-client/`).

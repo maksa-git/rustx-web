@@ -4,9 +4,9 @@
 
 # rustx-web
 
-**Pure-Rust Linux desktop, custom X11 window manager (`rustx-wm`), bulk 95-app Store (`rustx-store`), lightweight terminal (`rustx-terminal`), and TurboJPEG web portal streamed straight to your browser.**
+**Pure-Rust Linux desktop, X11 `SHAPE` rounded window manager (`rustx-wm`), frosted wallpaper glass shell (`rustx-shell`), bulk 95-app Store (`rustx-store`), lightweight terminal (`rustx-terminal`), and TurboJPEG web portal streamed straight to your browser.**
 
-Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Electron · Obsidian Graphite + Inter UI · 4 Static `musl` Binaries (`13.2 MB` Total, `x86_64` + `aarch64`) · `132 MB` Measured Idle LXC RAM
+Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Picom Compositor · Frosted Wallpaper Glass + Floating Pill Dock · 4 Static `musl` Binaries (`13.2 MB` Total, `x86_64` + `aarch64`) · `121 MB` Measured Idle LXC RAM
 
 [![CI](https://github.com/maksa-git/rustx-web/actions/workflows/ci.yml/badge.svg)](https://github.com/maksa-git/rustx-web/actions/workflows/ci.yml)
 [![Release](https://github.com/maksa-git/rustx-web/actions/workflows/release.yml/badge.svg)](https://github.com/maksa-git/rustx-web/actions/workflows/release.yml)
@@ -17,9 +17,9 @@ Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Electron · Obsidian Graphite + 
 
 ---
 
-![rustx-web Obsidian Graphite desktop with Inter typography and fastfetch](docs/desktop-overview.jpg)
+![rustx-web frosted wallpaper glass desktop with X11 SHAPE rounded Store and Terminal](docs/desktop-overview.jpg)
 
-*Pure-Rust `rustx-shell` + `rustx-wm` + `rustx-terminal` running `fastfetch` (`Locale: C.UTF-8`) at `2560x1440` (`125%` scale) inside an unprivileged Debian 13 Proxmox LXC (`132 MB` measured container RAM via `free -m`, zero GTK/XFCE/Openbox packages).*
+*Pure-Rust `rustx-shell` + `rustx-wm` (frosted wallpaper glass top bar, floating pill dock, `Aurora Cobalt` silk-ribbon mesh, and X11 `SHAPE` rounded frames) running `RustX Store` and `rustx-terminal` at `2560x1440` (`125%` scale) inside an unprivileged Debian 13 Proxmox LXC (`121 MB` idle / `196 MB` multi-app RAM via `free -m`).*
 
 </div>
 
@@ -30,27 +30,28 @@ Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Electron · Obsidian Graphite + 
 | RustX Store (95 Apps · 4 Bundles) | `rustx-terminal` (`btop++`) |
 | :---: | :---: |
 | ![RustX Store](docs/rustx-store.jpg) | ![rustx-terminal running btop](docs/terminal-btop.jpg) |
-| **Bordered `Installed` dot-pills, version & MB footprint, `Updates` tab & APT search** | **Procedural Braille graphs, Box Drawing, drag-to-copy & Obsidian context menu** |
+| **Bordered `Installed` dot-pills, real SVG icons, `Updates` tab & APT search** | **Rounded X11 `SHAPE` frame, Braille graphs, Box Drawing & right-click menu** |
 
-| Settings — Appearance & Live Accents | Settings — Display & Live XRandR |
+| Settings — Appearance & Silk Ribbons | Settings — Display & Live XRandR |
 | :---: | :---: |
-| ![RustX Settings Appearance and Accent Themes](docs/settings-appearance.jpg) | ![RustX Settings Display and XRandR Live Scaling](docs/settings-display.jpg) |
-| **Live 5-accent switcher (`Cobalt`..`Graphite`), 6 aurora presets & custom images** | **Live `100%`–`200%` DPI scale + `720p`–`4K` XRandR switching with zero restart** |
+| ![RustX Settings Appearance and Silk Ribbons](docs/settings-appearance.jpg) | ![RustX Settings Display and XRandR Live Scaling](docs/settings-display.jpg) |
+| **Live 5-accent switcher (`Cobalt`..`Graphite`), 6 silk-ribbon presets & custom images** | **Live `100%`–`200%` DPI scale + `720p`–`4K` XRandR switching with zero restart** |
 
 ---
 
 ## Highlights
 
-- **Pure Mouse-First Obsidian Graphite UI (`Zero Key Combos`, Zero Touch Mode)** — Built on shared `common/src/theme.rs` tokens with **dual-weight Inter v4.0** (`Regular` + `SemiBold`) embedded directly in `FontCache`. Every window manager, shell, terminal, and web-portal control works directly via clicks, edge/corner dragging, and context menus — zero global hotkeys intercept your browser or remote apps.
-- **RustX Store (`rustx-store`, 3.4 MB, 0 MB closed / ~28 MB open RSS)** — Standalone pure-Rust X11 bulk App Store backed by [`catalog.json`](catalog.json) with 115 embedded SVG/PNG app icons rendered via pure-Rust `resvg` + `png`:
+- **Pure Mouse-First Frosted Glass & X11 `SHAPE` UI (`Zero Key Combos`, Zero Touch Mode)** — Built on shared `common/src/theme.rs` tokens with **dual-weight Inter v4.0** (`Regular` + `SemiBold`). Every window manager, shell, terminal, and web-portal control works directly via clicks, edge/corner dragging, and context menus — zero compositor bloat and zero global hotkeys intercepting your browser or remote apps.
+- **RustX Store (`rustx-store`, 3.4 MB, 0 MB closed / ~29 MB open RSS)** — Standalone pure-Rust X11 bulk App Store backed by [`catalog.json`](catalog.json) with 115 embedded SVG/PNG app icons rendered via pure-Rust `resvg` + `png`:
   - **95 curated apps across 9 app categories** + **Installed** (exact package version & MB footprint), **APT Search**, and **System Updates** (`apt list --upgradable`, **Check Updates**, **Queue All Updates**).
   - **4 one-click starter bundles** (`Daily Essentials`, `Dev Workstation`, `Sysadmin Pack`, `Creative Studio`), batched multi-app installs, automatic `--no-sandbox` LXC wrapper patching, live log drawer, **Launch** / **Remove** actions, and desktop toast notifications.
-- **Built-in `rustx-wm`, Shell, Notifications & Settings (`rustx-shell`, 3.2 MB, ~25 MB RSS)** — Pure-Rust X11 window manager and desktop environment:
-  - **Top Panel** (`Activities` switcher, segmented **4-workspace capsule** `1`–`4`, centered Clock Calendar popup, live RAM badge, vector `>_` Terminal / `3x3` Apps / **Power Menu**).
-  - **Obsidian Floating Dock** with pinned/running grouping, persistent pinning (`~/.config/rustx-shell/pinned.conf`), active underline indicators, and right-click context menus.
-  - **7-Zone Quarter / Half / Max Drag Snapping** (48 px corner quarter snaps + left/right half + top maximize), hover-revealed titlebar window buttons, right-click actions menu (`Move to Workspace 1–4`, `Maximize`, `Minimize`, `Always on Top`, `Close`), and 8-edge resize.
-  - **Native Toast Daemon** (`org.freedesktop.Notifications` D-Bus + `/tmp/rustx-notify.sock`) with accented top-right stacked cards.
-  - **4-Tab RustX Settings** (`Appearance` with live 5-accent switcher + 6 procedural aurora presets + custom PNG/JPG wallpapers, `Display` with live DPI scale + live XRandR resolution switching, `Keyboard` with 12 clickable `setxkbmap` layouts, `About System` with 1-click `rustx-update`).
+- **Built-in `rustx-wm`, Frosted Shell, Notifications & Settings (`rustx-shell`, 3.2 MB, ~25 MB RSS)** — Pure-Rust X11 window manager and desktop environment:
+  - **True X11 `SHAPE` Rounded Windows** (`WIN_RADIUS = 10` outer frame + curved top titlebar and bottom corner rims with metallic highlights — zero GPU or compositing daemon required).
+  - **Precomputed Frosted Wallpaper Glass (`BackdropBlur`)** — 1/4-res 3-pass Gaussian blur of the active wallpaper computed once on wallpaper/resize change for zero per-frame blur cost across the top panel, floating pill dock, hover tooltips, Spotlight launcher (`600x476`), popups, context menus, and notification toasts.
+  - **Borderless-at-Rest Top Bar & Floating Pill Dock** (`Activities` switcher, segmented **4-workspace capsule** `1`–`4`, centered Clock Calendar popup, hollow vector icons, dynamic auto-sizing **Floating Pill Dock** with hover tooltips, and right-click context menus).
+  - **7-Zone Quarter / Half / Max Drag Snapping** (48 px corner quarter snaps + left/right half + top maximize), hover-revealed titlebar window buttons, right-click actions menu (`Move to Workspace 1–4`, `Maximize`, `Minimize`, `Close`), and 8-edge resize.
+  - **Native Toast Daemon** (`org.freedesktop.Notifications` D-Bus + `/tmp/rustx-notify.sock`) with rounded frosted top-right stacked cards.
+  - **4-Tab RustX Settings** (`Appearance` with live 5-accent switcher + 6 studio **Silk-Ribbon** presets + custom PNG/JPG wallpapers, `Display` with live DPI scale + live XRandR resolution switching, `Keyboard` with 12 clickable `setxkbmap` layouts, `About System` with 1-click `rustx-update`).
 - **Custom `rustx-terminal` (1.4 MB, ~22 MB open RSS)** — Pure-Rust `/dev/ptmx` + `vte` X11 terminal enforcing `LANG=C.UTF-8`, TrueColor + 256-color Obsidian palette, procedural Braille/Block/Box Drawing glyphs, DEC `?2026` synchronized frames, SGR mouse tracking, auto drag-copy (`CLIPBOARD` + `PRIMARY`), middle-click paste, and right-click context menu.
 - **TurboJPEG + Audio + Files + Auth Web Portal (`rustx-web-daemon`, 5.2 MB, ~19 MB RSS)** — MIT-SHM + XDamage dirty-rect capture (`60 FPS` active / `1 FPS` idle), sharp `TJSAMP_444` text chroma, `Balanced` / `Crisp` / `Fast` quality presets, live XRandR browser Auto-Fit, PulseAudio `module-pipe-sink` Stereo IMA-ADPCM `/ws/audio` stream, two-way native X11 `CLIPBOARD`, `/api/files*` drawer with XHR progress bar & browser drag-drop (up to 512 MB), plus optional `--password` SHA-256 cookie auth and embedded `rustls` HTTPS/WSS (`--tls`).
 
@@ -124,13 +125,13 @@ http://<CONTAINER_IP>:8080
 
 ## Measured Footprint (Debian 13 LXC, `2560x1440` `@ 125%`)
 
-| Component | Binary Size (`musl`) | Measured RSS | Notes |
+| Component | Static Binary (`musl`) | Measured RSS | Notes |
 |---|---:|---:|---|
-| `bin/rustx-shell` *(DE + `rustx-wm`)* | 3.2 MB | ~25 MB | `26,076 KB` RSS · Inter Regular+SemiBold, 5 accents, D-Bus toasts, Settings |
-| `bin/rustx-store` *(95-App Store)* | 3.4 MB | 0 MB closed (~28 MB open) | `28,656 KB` RSS open · 115 SVG/PNG icons, `Updates` tab & APT search |
-| `bin/rustx-terminal` *(PTY + VTE)* | 1.4 MB | ~22 MB open | `22,268 KB` RSS open · 0 GTK/VTE deps, procedural Braille/Box glyphs |
-| `bin/rustx-web-daemon` *(Stream + Portal)* | 5.2 MB | ~19 MB | `19,760 KB` RSS · TurboJPEG `TJSAMP_444`, `rustls` TLS, ADPCM, `/api/files*`, XFixes |
-| `Xorg dummy` + `pulseaudio` + `systemd` | System | ~121 MB shared/sys | `Xorg` `116,860 KB`, `pulseaudio` `7,084 KB` · **Total booted container RAM: `132 MB`** (`free -m`) |
+| `bin/rustx-shell` *(DE + `rustx-wm`)* | 3.2 MB | ~25 MB | `25,940 KB` RSS · X11 `SHAPE` frames, `BackdropBlur` frosted glass, floating pill dock & tooltips, 5 accents |
+| `bin/rustx-store` *(95-App Store)* | 3.4 MB | 0 MB closed (~29 MB open) | `29,280 KB` RSS open · 115 SVG/PNG icons, `Updates` tab & APT search |
+| `bin/rustx-terminal` *(PTY + VTE)* | 1.4 MB | ~22 MB open | `22,192 KB` RSS open · 0 GTK/VTE deps, procedural Braille/Box glyphs |
+| `bin/rustx-web-daemon` *(Stream + Portal)* | 5.2 MB | ~4 MB idle (~19 MB stream) | `3,924 KB` idle / `18,944 KB` stream · TurboJPEG `TJSAMP_444`, `rustls` TLS, ADPCM, `/api/files*` |
+| `Xorg dummy` + `pulseaudio` + `systemd` | System | ~106 MB shared/sys | `Xorg` `101,772 KB` idle · **Total booted idle container RAM: `121 MB`** (`free -m`) |
 
 ---
 

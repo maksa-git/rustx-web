@@ -11,84 +11,84 @@ fn orb_falloff(tx: f32, ty: f32, cx: f32, cy: f32, k: f32) -> f32 {
 }
 
 pub fn wallpaper_rgb(preset: usize, tx: f32, ty: f32, px: u32, py: u32) -> (u8, u8, u8) {
+    // Sweeping curved silk-ribbon crest & dual-octave caustic sheen
+    let bend = tx * 3.1 - ty * 2.25 + 0.42 * ((tx * 2.1 + ty * 1.4) * 3.14159).sin();
+    let ribbon1 = ((bend * 2.2).sin() * 0.5 + 0.5).powi(3);
+    let ribbon2 = (((tx * 1.8 + ty * 3.1 - 0.6).cos() * 0.5 + 0.5).powi(4))
+        * (1.0 - (ty - 0.52).abs() * 1.35).max(0.0);
+    let silk = ribbon1 * (1.0 - (ty - 0.48).abs() * 1.25).max(0.0);
+
     let (mut r, mut g, mut b) = match preset {
         1 => {
-            let o1 = orb_falloff(tx, ty, 0.25, 0.24, 5.2);
-            let o2 = orb_falloff(tx, ty, 0.78, 0.72, 4.6);
-            let o3 = orb_falloff(tx, ty, 0.62, 0.22, 6.0);
+            // Nebula Violet — deep obsidian perimeter, velvety violet-magenta aurora ribbons
+            let o1 = orb_falloff(tx, ty, 0.24, 0.28, 5.2);
+            let o2 = orb_falloff(tx, ty, 0.78, 0.72, 4.8);
+            let o3 = orb_falloff(tx, ty, 0.56, 0.22, 6.2);
             (
-                13.0 + 78.0 * o1 + 110.0 * o2 + 34.0 * o3,
-                8.0 + 36.0 * o1 + 32.0 * o2 + 30.0 * o3,
-                27.0 + 148.0 * o1 + 92.0 * o2 + 124.0 * o3,
+                8.0 + 62.0 * o1 + 98.0 * o2 + 32.0 * o3 + 34.0 * silk + 20.0 * ribbon2,
+                5.0 + 22.0 * o1 + 26.0 * o2 + 24.0 * o3 + 16.0 * silk + 14.0 * ribbon2,
+                16.0 + 132.0 * o1 + 88.0 * o2 + 114.0 * o3 + 48.0 * silk + 36.0 * ribbon2,
             )
         }
         2 => {
-            let o1 = orb_falloff(tx, ty, 0.22, 0.30, 4.8);
+            // Emerald Aurora — deep forest obsidian with luminous jade-teal sweep
+            let o1 = orb_falloff(tx, ty, 0.22, 0.30, 5.0);
             let o2 = orb_falloff(tx, ty, 0.76, 0.68, 5.0);
             let o3 = orb_falloff(tx, ty, 0.52, 0.18, 6.4);
             (
-                6.0 + 10.0 * o1 + 16.0 * o2 + 14.0 * o3,
-                21.0 + 102.0 * o1 + 96.0 * o2 + 64.0 * o3,
-                22.0 + 74.0 * o1 + 104.0 * o2 + 110.0 * o3,
+                5.0 + 8.0 * o1 + 14.0 * o2 + 10.0 * o3 + 8.0 * silk + 10.0 * ribbon2,
+                12.0 + 88.0 * o1 + 86.0 * o2 + 58.0 * o3 + 38.0 * silk + 32.0 * ribbon2,
+                14.0 + 64.0 * o1 + 92.0 * o2 + 96.0 * o3 + 32.0 * silk + 26.0 * ribbon2,
             )
         }
         3 => {
-            let o1 = orb_falloff(tx, ty, 0.28, 0.28, 5.0);
-            let o2 = orb_falloff(tx, ty, 0.78, 0.66, 4.8);
-            let o3 = orb_falloff(tx, ty, 0.55, 0.16, 6.5);
+            // Ember Dusk — warm dark mahogany slate with coral-amber ribbon glow
+            let o1 = orb_falloff(tx, ty, 0.28, 0.28, 5.2);
+            let o2 = orb_falloff(tx, ty, 0.78, 0.66, 5.0);
+            let o3 = orb_falloff(tx, ty, 0.55, 0.18, 6.5);
             (
-                22.0 + 132.0 * o1 + 116.0 * o2 + 92.0 * o3,
-                11.0 + 54.0 * o1 + 24.0 * o2 + 62.0 * o3,
-                18.0 + 26.0 * o1 + 58.0 * o2 + 22.0 * o3,
+                12.0 + 116.0 * o1 + 98.0 * o2 + 78.0 * o3 + 42.0 * silk + 28.0 * ribbon2,
+                7.0 + 42.0 * o1 + 22.0 * o2 + 48.0 * o3 + 18.0 * silk + 14.0 * ribbon2,
+                11.0 + 22.0 * o1 + 48.0 * o2 + 20.0 * o3 + 14.0 * silk + 16.0 * ribbon2,
             )
         }
         4 => {
+            // Carbon Obsidian — architectural neutral graphite satin wave
             let o1 = orb_falloff(tx, ty, 0.50, 0.24, 4.4);
             let o2 = orb_falloff(tx, ty, 0.24, 0.78, 5.2);
-            let beam = (((tx * 1.6 + ty * 1.1) * 3.14159).sin() * 0.5 + 0.5).powi(3);
             (
-                10.0 + 18.0 * o1 + 10.0 * o2 + 9.0 * beam,
-                11.0 + 19.0 * o1 + 11.0 * o2 + 10.0 * beam,
-                14.0 + 23.0 * o1 + 14.0 * o2 + 12.0 * beam,
+                7.0 + 18.0 * o1 + 10.0 * o2 + 16.0 * silk + 11.0 * ribbon2,
+                8.0 + 19.0 * o1 + 11.0 * o2 + 17.0 * silk + 12.0 * ribbon2,
+                10.0 + 22.0 * o1 + 13.0 * o2 + 20.0 * silk + 14.0 * ribbon2,
             )
         }
         5 => {
-            let o1 = orb_falloff(tx, ty, 0.24, 0.22, 4.6);
-            let o2 = orb_falloff(tx, ty, 0.76, 0.74, 4.8);
+            // Arctic Frost — deep glacial midnight with icy cyan-azure fold
+            let o1 = orb_falloff(tx, ty, 0.24, 0.22, 4.8);
+            let o2 = orb_falloff(tx, ty, 0.76, 0.74, 5.0);
             let o3 = orb_falloff(tx, ty, 0.55, 0.42, 6.2);
             (
-                10.0 + 34.0 * o1 + 16.0 * o2 + 54.0 * o3,
-                21.0 + 92.0 * o1 + 66.0 * o2 + 88.0 * o3,
-                36.0 + 132.0 * o1 + 114.0 * o2 + 116.0 * o3,
+                7.0 + 26.0 * o1 + 14.0 * o2 + 42.0 * o3 + 20.0 * silk + 14.0 * ribbon2,
+                13.0 + 78.0 * o1 + 58.0 * o2 + 74.0 * o3 + 38.0 * silk + 24.0 * ribbon2,
+                22.0 + 116.0 * o1 + 98.0 * o2 + 102.0 * o3 + 48.0 * silk + 32.0 * ribbon2,
             )
         }
         _ => {
-            let o1 = orb_falloff(tx, ty, 0.24, 0.26, 4.8);
-            let o2 = orb_falloff(tx, ty, 0.80, 0.74, 5.0);
-            let o3 = orb_falloff(tx, ty, 0.64, 0.22, 5.8);
+            // Aurora Cobalt — studio royal cobalt + cyan silk ribbon with deep obsidian framing
+            let o1 = orb_falloff(tx, ty, 0.24, 0.26, 5.0);
+            let o2 = orb_falloff(tx, ty, 0.78, 0.72, 5.0);
+            let o3 = orb_falloff(tx, ty, 0.62, 0.20, 6.0);
             (
-                9.0 + 36.0 * o1 + 12.0 * o2 + 52.0 * o3,
-                14.0 + 74.0 * o1 + 98.0 * o2 + 46.0 * o3,
-                28.0 + 136.0 * o1 + 124.0 * o2 + 138.0 * o3,
+                6.0 + 24.0 * o1 + 10.0 * o2 + 38.0 * o3 + 18.0 * silk + 14.0 * ribbon2,
+                10.0 + 60.0 * o1 + 82.0 * o2 + 38.0 * o3 + 36.0 * silk + 26.0 * ribbon2,
+                20.0 + 122.0 * o1 + 108.0 * o2 + 124.0 * o3 + 52.0 * silk + 36.0 * ribbon2,
             )
         }
     };
 
-    let wave = ((tx * 3.4 - ty * 2.1 + 0.35).sin() * 0.5 + 0.5).powi(2);
-    let band = wave * (1.0 - (ty - 0.48).abs() * 1.4).max(0.0);
-    if preset == 4 {
-        r += 11.0 * band;
-        g += 12.0 * band;
-        b += 14.0 * band;
-    } else {
-        r += 10.0 * band;
-        g += 14.0 * band;
-        b += 22.0 * band;
-    }
-
     let vx = tx - 0.5;
     let vy = ty - 0.5;
-    let vig = (1.0 - (vx * vx + vy * vy) * 0.55).clamp(0.55, 1.0);
+    let vig = (1.0 - (vx * vx + vy * vy) * 0.72).clamp(0.42, 1.0);
     r *= vig;
     g *= vig;
     b *= vig;

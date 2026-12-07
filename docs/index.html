@@ -4,16 +4,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>rustx-web — Pure-Rust Browser Desktop, WM, Terminal &amp; 95-App Store</title>
-  <meta name="description" content="Pure-Rust headless Linux desktop, Inter dual-weight Obsidian Graphite UI, 4-workspace X11 WM, 95-app Store, PulseAudio ADPCM audio, file transfers, and 60 FPS TurboJPEG web portal in 13.2 MB static musl binaries (~132 MB RAM)." />
+  <meta name="description" content="Pure-Rust headless Linux desktop with frosted wallpaper glass, floating pill dock, X11 SHAPE rounded windows, Inter dual-weight UI, 95-app Store, ADPCM audio, and 60 FPS TurboJPEG web portal in 13.2 MB static musl binaries (121 MB idle RAM)." />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="rustx-web — Pure-Rust Linux Desktop in Your Browser" />
-  <meta property="og:description" content="Zero GTK, XFCE, or VNC bloat. 4 static musl binaries (13.2 MB total), ~132 MB idle Debian 13 LXC RAM, Inter dual-weight UI, live 5-accent theme, and 95-app Store." />
+  <meta property="og:description" content="Zero GTK, XFCE, or VNC bloat. Frosted wallpaper glass, floating pill dock, X11 SHAPE rounded windows, 4 static musl binaries (13.2 MB total), 121 MB idle Debian 13 LXC RAM, and 95-app Store." />
   <meta property="og:url" content="https://maksa-git.github.io/rustx-web/" />
   <meta property="og:image" content="https://maksa-git.github.io/rustx-web/og-card.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="rustx-web — Pure-Rust Linux Desktop in Your Browser" />
-  <meta name="twitter:description" content="4 static musl binaries (13.2 MB total), ~132 MB idle LXC RAM, 95-app Store, XRandR live resize, and 60 FPS TurboJPEG portal." />
+  <meta name="twitter:description" content="Frosted wallpaper glass, X11 SHAPE rounded windows, 4 static musl binaries (13.2 MB total), 121 MB idle LXC RAM, 95-app Store, and 60 FPS TurboJPEG portal." />
   <meta name="twitter:image" content="https://maksa-git.github.io/rustx-web/og-card.png" />
   <style>
     :root {
@@ -527,11 +527,12 @@
 
 <main class="wrap">
   <section class="hero">
-    <div class="kicker"><span class="kdot"></span>Pure Rust · Obsidian Graphite + Inter UI · Zero Key Combos · x86_64 &amp; ARM64</div>
+    <div class="kicker"><span class="kdot"></span>Pure Rust · Frosted Wallpaper Glass · X11 SHAPE Rounded Windows · Zero Key Combos</div>
     <h1>A full Linux container desktop in 13.2 MB — streamed to your browser.</h1>
     <p>
-      Zero GTK, XFCE, Openbox, or VNC bloat. Runs a 4-workspace X11 window manager, live 5-accent theme system,
-      95-app Store, TUI terminal, stereo IMA-ADPCM audio, file manager, and built-in TLS portal in 132 MB idle RAM.
+      Zero GTK, XFCE, Openbox, or compositor bloat. Features X11 <code>SHAPE</code> rounded windows,
+      precomputed frosted wallpaper glass, floating pill dock with hover tooltips, studio silk wallpapers,
+      95-app Store, TUI terminal, stereo IMA-ADPCM audio, and TLS portal in 121 MB idle RAM.
     </p>
     <div class="hero-actions">
       <a class="btn btn-primary" href="#quickstart">Deploy in 1 Command</a>
@@ -540,7 +541,7 @@
 
     <div class="metrics">
       <div class="metric"><div class="metric-val" id="stat-total-mb">13.2 MB</div><div class="metric-lbl">4 static musl binaries total</div></div>
-      <div class="metric"><div class="metric-val">132 MB</div><div class="metric-lbl">Measured Debian 13 LXC idle RAM</div></div>
+      <div class="metric"><div class="metric-val">121 MB</div><div class="metric-lbl">Measured Debian 13 LXC idle RAM</div></div>
       <div class="metric"><div class="metric-val">95 Apps</div><div class="metric-lbl">Curated Store + Updates + 4 bundles</div></div>
       <div class="metric"><div class="metric-val">60 FPS</div><div class="metric-lbl">Live XRandR + ADPCM + TurboJPEG</div></div>
     </div>
@@ -553,10 +554,10 @@
     </div>
 
     <div class="tabs" id="showcase-tabs">
-      <button class="tab active" data-img="desktop-overview.jpg" data-cap="Desktop Overview — Obsidian Graphite shell with Inter SemiBold typography, segmented workspaces (1–4), icon top bar, and rustx-terminal running fastfetch.">Overview</button>
-      <button class="tab" data-img="rustx-store.jpg" data-cap="RustX Store — 95 curated apps across 9 categories, bordered Installed version/MB dot-pills, System Updates tab, and 4 one-click bundles.">RustX Store</button>
-      <button class="tab" data-img="terminal-btop.jpg" data-cap="rustx-terminal — procedural Braille graphs, rounded Box Drawing, drag-to-copy, middle-click paste, and right-click context menu.">Terminal (btop++)</button>
-      <button class="tab" data-img="settings-appearance.jpg" data-cap="Settings (Appearance) — Live 5-preset Accent Color picker (Cobalt, Emerald, Indigo, Amber, Graphite) + 6 procedural backdrops & custom wallpapers.">Appearance &amp; Accents</button>
+      <button class="tab active" data-img="desktop-overview.jpg" data-cap="Desktop Overview — Frosted wallpaper glass top bar & floating pill dock, silk-ribbon backdrop, X11 SHAPE rounded RustX Store & rustx-terminal showing live 196 MB multi-app footprint.">Overview</button>
+      <button class="tab" data-img="rustx-store.jpg" data-cap="RustX Store — 95 curated apps across 9 categories in a rounded X11 SHAPE frame, real SVG icons, System Updates tab, and 4 one-click bundles.">RustX Store</button>
+      <button class="tab" data-img="terminal-btop.jpg" data-cap="rustx-terminal — Rounded SHAPE window with metallic rim, procedural Braille graphs, Box Drawing, drag-to-copy, and Obsidian context menu.">Terminal (btop++)</button>
+      <button class="tab" data-img="settings-appearance.jpg" data-cap="Settings (Appearance) — Live 5-preset Accent Color picker (Cobalt..Graphite) + 6 studio silk-ribbon mesh presets & custom image wallpapers.">Appearance &amp; Silk Mesh</button>
       <button class="tab" data-img="settings-display.jpg" data-cap="Settings (Display) — Live 100%–200% DPI scaling + live XRandR resolution switching from 720p to 4K without restarting apps.">Display &amp; XRandR</button>
     </div>
 
@@ -567,7 +568,7 @@
       </div>
       <img id="showcase-img" src="desktop-overview.jpg" alt="rustx-web desktop overview" />
       <div class="showcase-bar">
-        <span id="showcase-cap">Desktop Overview — Obsidian Graphite shell with Inter SemiBold typography, segmented workspaces (1–4), icon top bar, and rustx-terminal running fastfetch.</span>
+        <span id="showcase-cap">Desktop Overview — Frosted wallpaper glass top bar &amp; floating pill dock, silk-ribbon backdrop, X11 SHAPE rounded RustX Store &amp; rustx-terminal showing live 196 MB multi-app footprint.</span>
         <span class="zoom-hint">Click image to zoom</span>
       </div>
     </div>
@@ -575,20 +576,20 @@
 
   <section id="features">
     <div class="sec-head">
-      <h2>Mouse-First Capabilities</h2>
-      <p>Every action works directly via clicks, edge/corner dragging, and context menus — zero global hotkeys intercept your apps.</p>
+      <h2>Zero-Compositor Glass &amp; Mouse-First Controls</h2>
+      <p>True rounded windows and frosted glass without Picom or GPU overhead — every action works via clicks, edge/corner dragging, and context menus.</p>
     </div>
 
     <div class="bento">
       <article class="bento-card">
-        <span class="bento-tag">Design &amp; Themes</span>
-        <h3>Inter UI &amp; Live 5 Accents</h3>
-        <p>Dual-weight Inter Regular + SemiBold typography paired with 5 instant accent presets (Cobalt, Emerald, Indigo, Amber, Graphite) across WM, panel, Store, and Settings.</p>
+        <span class="bento-tag">Glass &amp; X11 SHAPE</span>
+        <h3>Frosted Glass &amp; Rounded Frames</h3>
+        <p>Precomputed 1/4-res 3-pass Gaussian <code>BackdropBlur</code> paints zero-overhead frosted wallpaper glass under X11 <code>SHAPE</code> rounded frames, floating pill dock, tooltips, Spotlight launcher, popups, and toasts.</p>
       </article>
       <article class="bento-card">
         <span class="bento-tag">Window Manager</span>
-        <h3>4 Workspaces &amp; 7-Zone Snap</h3>
-        <p>Segmented top-bar workspace capsule, Activities visual switcher, Clock Calendar popup, right-click titlebar menu, and corner/edge quarter-half-max drag snapping.</p>
+        <h3>Floating Pill Dock &amp; 7-Zone Snap</h3>
+        <p>Auto-sizing floating pill dock with rounded hover tooltips, borderless-at-rest frosted top bar, segmented workspace capsule (1–4), clock calendar, and 48 px corner/edge window snapping.</p>
       </article>
       <article class="bento-card">
         <span class="bento-tag">Display</span>
@@ -625,8 +626,8 @@
           <div class="cmp-name">rustx-web (Pure Rust)</div>
           <div class="cmp-sub">Measured on Debian 13 LXC · 13.2 MB bins</div>
         </div>
-        <div class="cmp-track"><div class="cmp-fill rustx" style="width: 14%"></div></div>
-        <div class="cmp-val good">132 MB RAM</div>
+        <div class="cmp-track"><div class="cmp-fill rustx" style="width: 13%"></div></div>
+        <div class="cmp-val good">121 MB RAM</div>
       </div>
       <div class="cmp-row">
         <div>
@@ -727,12 +728,12 @@
             <td><span class="comp-cell"><img class="comp-ico" src="icons/preferences-system.svg" alt="" />rustx-shell</span></td>
             <td id="sz-shell">3.2 MB musl</td>
             <td>~25 MB</td>
-            <td>EWMH X11 WM, 4 workspaces, quarter-snap, Inter UI, 5 accent themes, D-Bus toasts, XRandR Settings</td>
+            <td>EWMH X11 WM + <code>SHAPE</code> rounded frames, <code>BackdropBlur</code> frosted glass, floating pill dock &amp; tooltips, Inter UI, 5 accents, silk wallpapers, XRandR Settings</td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-store.svg" alt="" />rustx-store</span></td>
             <td id="sz-store">3.4 MB musl</td>
-            <td>0 MB closed / ~28 MB open</td>
+            <td>0 MB closed / ~29 MB open</td>
             <td>Zero-daemon 95-app Store, 115 embedded icons, Installed metadata, Updates tab &amp; APT Search</td>
           </tr>
           <tr>
@@ -744,14 +745,14 @@
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/cat-comms.svg" alt="" />rustx-web-daemon</span></td>
             <td id="sz-daemon">5.2 MB musl</td>
-            <td>~19 MB</td>
+            <td>~4 MB idle / ~19 MB stream</td>
             <td>XDamage + TurboJPEG (<code>TJSAMP_444</code>), ADPCM audio, <code>/api/files*</code>, XFixes clipboard &amp; <code>rustls</code></td>
           </tr>
           <tr>
             <td><strong>Total Booted Debian 13 LXC</strong></td>
             <td><strong id="sz-total">13.2 MB total</strong></td>
-            <td><strong>132 MB RAM</strong></td>
-            <td>Full <code>2560x1440</code> Xorg dummy (<code>~114 MB</code>) + PulseAudio (<code>~7 MB</code>) streamed over HTTP/HTTPS</td>
+            <td><strong>121 MB RAM</strong></td>
+            <td>Full <code>2560x1440</code> Xorg dummy (<code>~99 MB idle</code>) + PulseAudio (<code>~7 MB</code>) streamed over HTTP/HTTPS</td>
           </tr>
         </tbody>
       </table>

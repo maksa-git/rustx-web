@@ -1,4 +1,5 @@
 mod apps;
+mod glass;
 mod launcher;
 mod notify;
 mod panel;
@@ -12,17 +13,20 @@ use apps::{
     save_pinned_apps, scan_applications, AppEntry, IconCache, PinnedApp,
 };
 use chrono::{Datelike, Local};
-use launcher::{draw_launcher, LAUNCHER_H, LAUNCHER_W, PIN_BTN_W, PIN_BTN_X};
-use notify::{draw_toast, LiveToast, NotifyServer, ToastEvent, TOAST_H, TOAST_W};
+use glass::{apply_rounded_shape, BackdropBlur};
+use launcher::{draw_launcher, LAUNCHER_H, LAUNCHER_RADIUS, LAUNCHER_W, PIN_BTN_W, PIN_BTN_X};
+use notify::{draw_toast, LiveToast, NotifyServer, ToastEvent, TOAST_H, TOAST_RADIUS, TOAST_W};
 use panel::{
-    build_dock_slots, compute_dock_layout, draw_ctx_menu, draw_dock, draw_top_bar, hit_dock_slot,
-    top_bar_hit, BarHit, CtxAction, CtxMenuItem, CtxMenuState, DockSlot, DockSlotKind,
-    CTX_HEADER_H, CTX_ROW_H, CTX_W, DOCK_H, DOCK_TILE, SURFACE_BOT, TOP_BAR_BOT, TOP_BAR_H,
+    build_dock_slots, compute_dock_layout, dock_tooltip_width, draw_ctx_menu, draw_dock,
+    draw_dock_tooltip, draw_top_bar, hit_dock_slot, top_bar_hit, BarHit, CtxAction, CtxMenuItem,
+    CtxMenuState, DockLayout, DockSlot, DockSlotKind, CTX_HEADER_H, CTX_RADIUS, CTX_ROW_H, CTX_W,
+    DOCK_H, DOCK_MARGIN_B, DOCK_RADIUS, DOCK_TILE, SURFACE_BOT, TOOLTIP_H, TOOLTIP_RADIUS,
+    TOP_BAR_BOT, TOP_BAR_H,
 };
 use popups::{
-    draw_popup, popup_logical_size, winmenu_snap_for_row, TopPopup, CAL_W, POW_ROW_H, POW_W,
-    POWER_ITEMS, SW_FOOT_H, SW_HEAD_H, SW_ROW_H, SW_W, WINMENU_HEAD_H, WINMENU_ITEMS,
-    WINMENU_ROW_H,
+    draw_popup, popup_logical_size, winmenu_snap_for_row, TopPopup, CAL_W, POPUP_RADIUS,
+    POW_ROW_H, POW_W, POWER_ITEMS, SW_FOOT_H, SW_HEAD_H, SW_ROW_H, SW_W, WINMENU_HEAD_H,
+    WINMENU_ITEMS, WINMENU_ROW_H,
 };
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache};
 use rustx_common::theme as th;
@@ -120,7 +124,7 @@ fn set_root_wallpaper(
     preset: usize,
     custom_wp: Option<&str>,
     prev_pixmap: &mut Option<Pixmap>,
-) {
+) -> BackdropBlur {
     let mut wp = Canvas::new(w, h);
     let loaded_custom = custom_wp
         .and_then(|p| wallpaper::draw_custom(&mut wp, Path::new(p)).ok())
@@ -128,11 +132,12 @@ fn set_root_wallpaper(
     if !loaded_custom {
         wallpaper::draw_preset(&mut wp, preset);
     }
+    let backdrop = BackdropBlur::from_wallpaper(&wp);
 
-    let Ok(pixmap) = conn.generate_id() else { return };
-    let Ok(gc) = conn.generate_id() else { return };
+    let Ok(pixmap) = conn.generate_id() else { return backdrop };
+    let Ok(gc) = conn.generate_id() else { return backdrop };
     if conn.create_pixmap(depth, pixmap, root, w as u16, h as u16).is_err() {
-        return;
+        return backdrop;
     }
     let _ = conn.create_gc(gc, pixmap, &CreateGCAux::new());
     wp.put_to_x11(conn, pixmap, gc, depth);
@@ -156,6 +161,48 @@ fn set_root_wallpaper(
         let _ = conn.free_pixmap(old);
     }
     let _ = conn.flush();
+    backdrop
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_dock_window(
+    conn: &RustConnection,
+    dock_win: Window,
+    layout: &DockLayout,
+    dock_canvas: &mut Canvas,
+    sw: u32,
+    sh: u32,
+    dock_h: u32,
+    ui_scale: f32,
+    dock_x_ref: &mut i32,
+    dock_y_ref: &mut u32,
+    phys_dock_w_ref: &mut u32,
+    force_shape: bool,
+) {
+    let phys_w = scale_u32(layout.pill_w as u32, ui_scale);
+    let dx = ((sw as i32 - phys_w as i32) / 2).max(8);
+    let dy = sh.saturating_sub(dock_h + scale_u32(DOCK_MARGIN_B as u32, ui_scale));
+    if force_shape || dx != *dock_x_ref || dy != *dock_y_ref || phys_w != *phys_dock_w_ref {
+        *dock_x_ref = dx;
+        *dock_y_ref = dy;
+        *phys_dock_w_ref = phys_w;
+        dock_canvas.resize(phys_w, dock_h);
+        let _ = conn.configure_window(
+            dock_win,
+            &ConfigureWindowAux::new()
+                .x(dx)
+                .y(dy as i32)
+                .width(phys_w)
+                .height(dock_h),
+        );
+        apply_rounded_shape(
+            conn,
+            dock_win,
+            phys_w,
+            dock_h,
+            scale_i32(DOCK_RADIUS, ui_scale),
+        );
+    }
 }
 
 #[repr(C)]
@@ -256,15 +303,28 @@ fn save_current_settings(wp: usize, custom: &Option<String>, scale: f32, kbd: &s
     });
 }
 
-fn layout_toasts(conn: &RustConnection, toasts: &[LiveToast], sw: u32, bar_h: u32, scale: f32) {
+#[allow(clippy::too_many_arguments)]
+fn layout_toasts(
+    conn: &RustConnection,
+    toasts: &mut [LiveToast],
+    sw: u32,
+    bar_h: u32,
+    scale: f32,
+) -> Vec<usize> {
     let tw = scale_u32(TOAST_W as u32, scale);
     let th = scale_u32(TOAST_H as u32, scale);
     let gap = scale_i32(10, scale);
     let x = (sw as i32 - tw as i32 - scale_i32(14, scale)).max(8);
     let mut y = bar_h as i32 + scale_i32(12, scale);
-    for t in toasts.iter().rev() {
+    let mut moved = Vec::new();
+    for idx in (0..toasts.len()).rev() {
+        if toasts[idx].x != x || toasts[idx].y != y {
+            toasts[idx].x = x;
+            toasts[idx].y = y;
+            moved.push(idx);
+        }
         let _ = conn.configure_window(
-            t.win,
+            toasts[idx].win,
             &ConfigureWindowAux::new()
                 .x(x)
                 .y(y)
@@ -275,6 +335,34 @@ fn layout_toasts(conn: &RustConnection, toasts: &[LiveToast], sw: u32, bar_h: u3
         y += th as i32 + gap;
     }
     let _ = conn.flush();
+    moved
+}
+
+#[allow(clippy::too_many_arguments)]
+fn redraw_toasts_at(
+    conn: &RustConnection,
+    depth: u8,
+    fonts: &mut FontCache,
+    icons: &mut IconCache,
+    backdrop: &BackdropBlur,
+    toasts: &mut [LiveToast],
+    indices: &[usize],
+    scale: f32,
+    accent: th::AccentPalette,
+) {
+    for &idx in indices {
+        if let Some(t) = toasts.get_mut(idx) {
+            draw_toast(t, fonts, icons, backdrop, scale, accent);
+            if let Ok(gc) = conn.generate_id() {
+                if gc != 0 {
+                    let _ = conn.create_gc(gc, t.win, &CreateGCAux::new());
+                    t.canvas.put_to_x11(conn, t.win, gc, depth);
+                    let _ = conn.free_gc(gc);
+                }
+            }
+        }
+    }
+    let _ = conn.flush();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -283,6 +371,7 @@ fn push_toast(
     screen: &Screen,
     fonts: &mut FontCache,
     icons: &mut IconCache,
+    backdrop: &BackdropBlur,
     toasts: &mut Vec<LiveToast>,
     ev: ToastEvent,
     sw: u32,
@@ -294,7 +383,8 @@ fn push_toast(
         if let Some(pos) = toasts.iter().position(|t| t.id == ev.id) {
             let t = toasts.remove(pos);
             let _ = conn.destroy_window(t.win);
-            layout_toasts(conn, toasts, sw, bar_h, scale);
+            let moved = layout_toasts(conn, toasts, sw, bar_h, scale);
+            redraw_toasts_at(conn, screen.root_depth, fonts, icons, backdrop, toasts, &moved, scale, accent);
         }
         return;
     }
@@ -328,10 +418,13 @@ fn push_toast(
     {
         return;
     }
+    apply_rounded_shape(conn, win, tw, th_px, scale_i32(TOAST_RADIUS, scale));
 
-    let mut toast = LiveToast {
+    let toast = LiveToast {
         id: ev.id,
         win,
+        x: 0,
+        y: 0,
         icon_name: ev.icon_name,
         summary: ev.summary,
         body: ev.body,
@@ -339,19 +432,15 @@ fn push_toast(
         close_hover: false,
         canvas: Canvas::new(tw, th_px),
     };
-    draw_toast(&mut toast, fonts, icons, scale, accent);
     toasts.push(toast);
-    layout_toasts(conn, toasts, sw, bar_h, scale);
-    let _ = conn.map_window(win);
-    if let Some(last) = toasts.last() {
-        let gc = conn.generate_id().unwrap_or(0);
-        if gc != 0 {
-            let _ = conn.create_gc(gc, win, &CreateGCAux::new());
-            last.canvas.put_to_x11(conn, win, gc, screen.root_depth);
-            let _ = conn.free_gc(gc);
-        }
+    let moved = layout_toasts(conn, toasts, sw, bar_h, scale);
+    let mut to_draw = moved;
+    let last_idx = toasts.len() - 1;
+    if !to_draw.contains(&last_idx) {
+        to_draw.push(last_idx);
     }
-    let _ = conn.flush();
+    let _ = conn.map_window(win);
+    redraw_toasts_at(conn, screen.root_depth, fonts, icons, backdrop, toasts, &to_draw, scale, accent);
 }
 
 enum UpdateWorkerMsg {
@@ -462,7 +551,7 @@ fn main() {
     apply_xft_dpi(&conn, screen.root, ui_scale);
     apply_keyboard_layout(&active_kbd);
     let mut prev_wp_pixmap: Option<Pixmap> = None;
-    set_root_wallpaper(
+    let mut backdrop = set_root_wallpaper(
         &conn,
         screen.root,
         depth,
@@ -484,7 +573,7 @@ fn main() {
 
     let mut bar_h = scale_u32(TOP_BAR_H, ui_scale);
     let mut dock_h = scale_u32(DOCK_H, ui_scale);
-    let mut dock_reserve_h = dock_h;
+    let mut dock_reserve_h = dock_h + scale_u32((DOCK_MARGIN_B + 4) as u32, ui_scale);
     let mut work_h = sh.saturating_sub(bar_h + dock_reserve_h).max(200);
     let mut launch_scale = effective_win_scale(LAUNCHER_W, LAUNCHER_H, sw, work_h, ui_scale);
     let mut phys_launch_w = scale_u32(LAUNCHER_W, launch_scale);
@@ -638,21 +727,24 @@ fn main() {
     );
 
     let dock_win = conn.generate_id().unwrap();
-    wm.set_shell_windows(&[bar_win, dock_win, launch_win, ctx_win, popup_win]);
+    let tooltip_win = conn.generate_id().unwrap();
+    wm.set_shell_windows(&[bar_win, dock_win, tooltip_win, launch_win, ctx_win, popup_win]);
     wm.adopt_existing_windows(&conn, &mut fonts);
     wm.sync_client_icons(&conn, &mut fonts, &all_apps);
 
     let mut dock_slots = build_dock_slots(&pinned_apps, &all_apps, &wm);
     let mut dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
-    let mut dock_y = sh.saturating_sub(dock_h);
+    let mut phys_dock_w = scale_u32(dock_layout.pill_w as u32, ui_scale);
+    let mut dock_x = ((sw as i32 - phys_dock_w as i32) / 2).max(8);
+    let mut dock_y = sh.saturating_sub(dock_h + scale_u32(DOCK_MARGIN_B as u32, ui_scale));
 
     conn.create_window(
         depth,
         dock_win,
         screen.root,
-        0,
+        dock_x as i16,
         dock_y as i16,
-        sw as u16,
+        phys_dock_w as u16,
         dock_h as u16,
         0,
         WindowClass::INPUT_OUTPUT,
@@ -668,7 +760,26 @@ fn main() {
             ),
     )
     .unwrap();
+    apply_rounded_shape(&conn, dock_win, phys_dock_w, dock_h, scale_i32(DOCK_RADIUS, ui_scale));
     let _ = conn.map_window(dock_win);
+
+    conn.create_window(
+        depth,
+        tooltip_win,
+        screen.root,
+        0,
+        0,
+        80,
+        scale_u32(TOOLTIP_H as u32, ui_scale) as u16,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        screen.root_visual,
+        &CreateWindowAux::new()
+            .background_pixel(TOP_BAR_BOT)
+            .override_redirect(1)
+            .event_mask(EventMask::EXPOSURE),
+    )
+    .unwrap();
 
     let gc = conn.generate_id().unwrap();
     let _ = conn.create_gc(gc, bar_win, &CreateGCAux::new());
@@ -678,6 +789,7 @@ fn main() {
     let cur_text = wm.cursors.text;
     set_win_cursor(&conn, bar_win, cur_default);
     set_win_cursor(&conn, dock_win, cur_default);
+    set_win_cursor(&conn, tooltip_win, cur_default);
     set_win_cursor(&conn, launch_win, cur_default);
     set_win_cursor(&conn, ctx_win, cur_default);
     set_win_cursor(&conn, popup_win, cur_default);
@@ -688,7 +800,8 @@ fn main() {
     let (upd_tx, upd_rx) = mpsc::channel::<UpdateWorkerMsg>();
 
     let mut bar_canvas = Canvas::new(sw, bar_h);
-    let mut dock_canvas = Canvas::new(sw, dock_h);
+    let mut dock_canvas = Canvas::new(phys_dock_w, dock_h);
+    let mut tooltip_canvas: Option<Canvas> = None;
     let mut launch_canvas: Option<Canvas> = None;
     let mut ctx_canvas: Option<Canvas> = None;
     let mut popup_canvas: Option<Canvas> = None;
@@ -703,11 +816,21 @@ fn main() {
 
     let mut bar_hover = BarHit::None;
     let mut dock_hover: Option<usize> = None;
+    let mut tooltip_slot: Option<usize> = None;
+    let mut tooltip_label = String::new();
+    let mut tooltip_x = 0i32;
+    let mut tooltip_y = 0i32;
+    let mut tooltip_w = 1u32;
+    let mut tooltip_h = scale_u32(TOOLTIP_H as u32, ui_scale);
     let mut launcher_open = false;
     let mut launcher_pin_hover: Option<usize> = None;
     let mut ctx_menu: Option<CtxMenuState> = None;
+    let mut ctx_x = 0i32;
+    let mut ctx_y = 0i32;
     let mut active_popup = TopPopup::None;
     let mut popup_scale = 1.0f32;
+    let mut popup_x = 0i32;
+    let mut popup_y = 0i32;
     let mut popup_w = 1u32;
     let mut popup_h = 1u32;
 
@@ -728,14 +851,31 @@ fn main() {
 
     let mut bar_dirty = true;
     let mut dock_dirty = true;
+    let mut tooltip_dirty = false;
     let mut launch_dirty = false;
     let mut ctx_dirty = false;
     let mut popup_dirty = false;
     let mut settings_dirty = false;
     let mut force_dock_sync = false;
 
+    let hide_tooltip = |conn: &RustConnection,
+                        tooltip_win: Window,
+                        tooltip_slot: &mut Option<usize>,
+                        tooltip_canvas: &mut Option<Canvas>,
+                        tooltip_dirty: &mut bool| {
+        if tooltip_slot.take().is_some() {
+            *tooltip_canvas = None;
+            *tooltip_dirty = false;
+            let _ = conn.unmap_window(tooltip_win);
+        }
+    };
+
+    #[allow(clippy::too_many_arguments)]
     let open_launcher = |conn: &RustConnection,
                          launch_win: Window,
+                         phys_launch_w: u32,
+                         phys_launch_h: u32,
+                         launch_scale: f32,
                          launcher_open: &mut bool,
                          launcher_pin_hover: &mut Option<usize>,
                          all_apps: &mut Vec<AppEntry>,
@@ -754,6 +894,13 @@ fn main() {
         *selected = 0;
         *launcher_pin_hover = None;
         *launcher_open = true;
+        apply_rounded_shape(
+            conn,
+            launch_win,
+            phys_launch_w,
+            phys_launch_h,
+            scale_i32(LAUNCHER_RADIUS, launch_scale),
+        );
         let _ = conn.map_window(launch_win);
         let _ = conn.configure_window(launch_win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
         let _ = conn.set_input_focus(InputFocus::POINTER_ROOT, launch_win, x11rb::CURRENT_TIME);
@@ -822,10 +969,13 @@ fn main() {
         }
     };
 
+    #[allow(clippy::too_many_arguments)]
     let open_popup_at = |conn: &RustConnection,
                          popup_win: Window,
                          active_popup: &mut TopPopup,
                          popup_scale_ref: &mut f32,
+                         popup_x_ref: &mut i32,
+                         popup_y_ref: &mut i32,
                          popup_w_ref: &mut u32,
                          popup_h_ref: &mut u32,
                          popup_dirty: &mut bool,
@@ -834,6 +984,7 @@ fn main() {
                          anchor_x: i32,
                          anchor_y: i32,
                          sw: u32,
+                         sh: u32,
                          work_h: u32,
                          ui_scale: f32| {
         let (lw, lh) = popup_logical_size(&new_popup);
@@ -841,7 +992,7 @@ fn main() {
         let pw = scale_u32(lw as u32, pscale);
         let ph = scale_u32(lh as u32, pscale);
         let px = anchor_x.clamp(6, (sw as i32 - pw as i32 - 6).max(6));
-        let py = anchor_y.clamp(4, (sw.max(work_h) as i32).max(4));
+        let py = anchor_y.clamp(4, (sh as i32 - ph as i32 - 6).max(4));
         let _ = conn.configure_window(
             popup_win,
             &ConfigureWindowAux::new()
@@ -850,6 +1001,13 @@ fn main() {
                 .width(pw)
                 .height(ph)
                 .stack_mode(StackMode::ABOVE),
+        );
+        apply_rounded_shape(
+            conn,
+            popup_win,
+            pw,
+            ph,
+            scale_i32(POPUP_RADIUS, pscale),
         );
         let _ = conn.map_window(popup_win);
         let _ = conn.configure_window(popup_win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
@@ -867,18 +1025,24 @@ fn main() {
         let _ = conn.flush();
         *active_popup = new_popup;
         *popup_scale_ref = pscale;
+        *popup_x_ref = px;
+        *popup_y_ref = py;
         *popup_w_ref = pw;
         *popup_h_ref = ph;
         *popup_dirty = true;
         *bar_dirty = true;
     };
 
+    #[allow(clippy::too_many_arguments)]
     let open_ctx_menu = |conn: &RustConnection,
                          ctx_win: Window,
                          ctx_menu: &mut Option<CtxMenuState>,
+                         ctx_x_ref: &mut i32,
+                         ctx_y_ref: &mut i32,
                          ctx_dirty: &mut bool,
                          slot: &DockSlot,
                          slot_x: i32,
+                         dock_x: i32,
                          dock_y: u32,
                          bar_h: u32,
                          work_h: u32,
@@ -966,10 +1130,10 @@ fn main() {
         let ctx_scale = effective_win_scale(CTX_W as u32, log_h, sw, work_h, ui_scale);
         let ctx_w = scale_u32(CTX_W as u32, ctx_scale);
         let ctx_h = scale_u32(log_h, ctx_scale);
-        let slot_center = scale_i32(slot_x + DOCK_TILE / 2, ui_scale);
+        let slot_center = dock_x + scale_i32(slot_x + DOCK_TILE / 2, ui_scale);
         let mx = (slot_center - (ctx_w as i32) / 2)
             .clamp(8, (sw as i32 - ctx_w as i32 - 8).max(8));
-        let my = (dock_y as i32 - ctx_h as i32 - scale_i32(6, ui_scale)).max(bar_h as i32 + 4);
+        let my = (dock_y as i32 - ctx_h as i32 - scale_i32(8, ui_scale)).max(bar_h as i32 + 4);
         let _ = conn.configure_window(
             ctx_win,
             &ConfigureWindowAux::new()
@@ -978,6 +1142,13 @@ fn main() {
                 .width(ctx_w)
                 .height(ctx_h)
                 .stack_mode(StackMode::ABOVE),
+        );
+        apply_rounded_shape(
+            conn,
+            ctx_win,
+            ctx_w,
+            ctx_h,
+            scale_i32(CTX_RADIUS, ctx_scale),
         );
         let _ = conn.map_window(ctx_win);
         let _ = conn.configure_window(ctx_win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
@@ -993,6 +1164,8 @@ fn main() {
             x11rb::CURRENT_TIME,
         );
         let _ = conn.flush();
+        *ctx_x_ref = mx;
+        *ctx_y_ref = my;
         *ctx_menu = Some(CtxMenuState {
             slot: slot.clone(),
             items,
@@ -1023,6 +1196,7 @@ fn main() {
 
     loop {
         if toggle_signal.swap(false, Ordering::SeqCst) {
+            hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
             close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &wm);
             close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &wm);
             if launcher_open {
@@ -1040,6 +1214,9 @@ fn main() {
                 open_launcher(
                     &conn,
                     launch_win,
+                    phys_launch_w,
+                    phys_launch_h,
+                    launch_scale,
                     &mut launcher_open,
                     &mut launcher_pin_hover,
                     &mut all_apps,
@@ -1115,7 +1292,7 @@ fn main() {
                     res_error = None;
                     live_randr = has_live_xrandr();
 
-                    set_root_wallpaper(
+                    backdrop = set_root_wallpaper(
                         &conn,
                         screen.root,
                         depth,
@@ -1126,6 +1303,7 @@ fn main() {
                         custom_wp.as_deref(),
                         &mut prev_wp_pixmap,
                     );
+                    hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
 
                     work_h = sh.saturating_sub(bar_h + dock_reserve_h).max(200);
                     let _ = conn.configure_window(
@@ -1147,18 +1325,33 @@ fn main() {
                             .width(phys_launch_w)
                             .height(phys_launch_h),
                     );
+                    apply_rounded_shape(
+                        &conn,
+                        launch_win,
+                        phys_launch_w,
+                        phys_launch_h,
+                        scale_i32(LAUNCHER_RADIUS, launch_scale),
+                    );
                     launch_canvas = None;
                     if launcher_open {
                         launch_dirty = true;
                     }
 
                     dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
-                    dock_y = sh.saturating_sub(dock_h);
-                    let _ = conn.configure_window(
+                    sync_dock_window(
+                        &conn,
                         dock_win,
-                        &ConfigureWindowAux::new().x(0).y(dock_y as i32).width(sw).height(dock_h),
+                        &dock_layout,
+                        &mut dock_canvas,
+                        sw,
+                        sh,
+                        dock_h,
+                        ui_scale,
+                        &mut dock_x,
+                        &mut dock_y,
+                        &mut phys_dock_w,
+                        true,
                     );
-                    dock_canvas.resize(sw, dock_h);
 
                     settings_scale = effective_win_scale(SETTINGS_W, SETTINGS_H, sw, work_h, ui_scale);
                     phys_settings_w = scale_u32(SETTINGS_W, settings_scale);
@@ -1177,10 +1370,25 @@ fn main() {
                         phys_settings_w as i32,
                         phys_settings_h as i32,
                     );
-                    layout_toasts(&conn, &live_toasts, sw, bar_h, ui_scale);
+                    layout_toasts(&conn, &mut live_toasts, sw, bar_h, ui_scale);
+                    let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
+                    redraw_toasts_at(
+                        &conn,
+                        depth,
+                        &mut fonts,
+                        &mut icons,
+                        &backdrop,
+                        &mut live_toasts,
+                        &all_idx,
+                        ui_scale,
+                        th::accent_by_idx(active_accent),
+                    );
                     sys_info = SystemInfo::collect(sw, sh, ui_scale);
                     bar_dirty = true;
                     dock_dirty = true;
+                    if !matches!(active_popup, TopPopup::None) {
+                        popup_dirty = true;
+                    }
                     if settings_open {
                         settings_dirty = true;
                     }
@@ -1201,6 +1409,7 @@ fn main() {
                     root_y,
                 } => {
                     close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &wm);
+                    hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
                     let title = wm
                         .clients
                         .iter()
@@ -1212,6 +1421,8 @@ fn main() {
                         popup_win,
                         &mut active_popup,
                         &mut popup_scale,
+                        &mut popup_x,
+                        &mut popup_y,
                         &mut popup_w,
                         &mut popup_h,
                         &mut popup_dirty,
@@ -1224,6 +1435,7 @@ fn main() {
                         root_x,
                         root_y,
                         sw,
+                        sh,
                         work_h,
                         ui_scale,
                     );
@@ -1240,6 +1452,8 @@ fn main() {
                         bar_dirty = true;
                     } else if e.window == dock_win {
                         dock_dirty = true;
+                    } else if e.window == tooltip_win && tooltip_slot.is_some() {
+                        tooltip_dirty = true;
                     } else if e.window == launch_win && launcher_open {
                         launch_dirty = true;
                     } else if e.window == ctx_win && ctx_menu.is_some() {
@@ -1249,7 +1463,7 @@ fn main() {
                     } else if e.window == settings_win && settings_open {
                         settings_dirty = true;
                     } else if let Some(t) = live_toasts.iter_mut().find(|t| t.win == e.window) {
-                        draw_toast(t, &mut fonts, &mut icons, ui_scale, th::accent_by_idx(active_accent));
+                        draw_toast(t, &mut fonts, &mut icons, &backdrop, ui_scale, th::accent_by_idx(active_accent));
                         t.canvas.put_to_x11(&conn, t.win, gc, depth);
                     }
                 }
@@ -1397,6 +1611,47 @@ fn main() {
                                 if dock_hover.is_some() { cur_pointer } else { cur_default },
                             );
                             dock_dirty = true;
+                            if let Some(idx) = dock_hover {
+                                if let (Some(slot), Some(slot_x)) = (
+                                    dock_slots.get(idx),
+                                    dock_layout.item_xs.get(idx).copied().flatten(),
+                                ) {
+                                    let lw = dock_tooltip_width(&mut fonts, &slot.name, ui_scale);
+                                    let pw = scale_u32(lw as u32, ui_scale);
+                                    let ph = scale_u32(TOOLTIP_H as u32, ui_scale);
+                                    let center_x = dock_x + scale_i32(slot_x + DOCK_TILE / 2, ui_scale);
+                                    let tx = (center_x - (pw as i32) / 2)
+                                        .clamp(8, (sw as i32 - pw as i32 - 8).max(8));
+                                    let ty = (dock_y as i32 - ph as i32 - scale_i32(8, ui_scale))
+                                        .max(bar_h as i32 + 4);
+                                    let _ = conn.configure_window(
+                                        tooltip_win,
+                                        &ConfigureWindowAux::new()
+                                            .x(tx)
+                                            .y(ty)
+                                            .width(pw)
+                                            .height(ph)
+                                            .stack_mode(StackMode::ABOVE),
+                                    );
+                                    apply_rounded_shape(
+                                        &conn,
+                                        tooltip_win,
+                                        pw,
+                                        ph,
+                                        scale_i32(TOOLTIP_RADIUS, ui_scale),
+                                    );
+                                    let _ = conn.map_window(tooltip_win);
+                                    tooltip_slot = Some(idx);
+                                    tooltip_label = slot.name.clone();
+                                    tooltip_x = tx;
+                                    tooltip_y = ty;
+                                    tooltip_w = pw;
+                                    tooltip_h = ph;
+                                    tooltip_dirty = true;
+                                }
+                            } else {
+                                hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
+                            }
                         }
                     } else if e.event == launch_win && launcher_open {
                         let ex = to_logical_i32(e.event_x, launch_scale);
@@ -1463,7 +1718,7 @@ fn main() {
                         let nh = tx >= TOAST_W - 34 && ty <= 34;
                         if nh != t.close_hover {
                             t.close_hover = nh;
-                            draw_toast(t, &mut fonts, &mut icons, ui_scale, th::accent_by_idx(active_accent));
+                            draw_toast(t, &mut fonts, &mut icons, &backdrop, ui_scale, th::accent_by_idx(active_accent));
                             t.canvas.put_to_x11(&conn, t.win, gc, depth);
                             let _ = conn.flush();
                         }
@@ -1474,9 +1729,10 @@ fn main() {
                         bar_hover = BarHit::None;
                         set_win_cursor(&conn, bar_win, cur_default);
                         bar_dirty = true;
-                    } else if e.event == dock_win && dock_hover.is_some() {
+                    } else if e.event == dock_win && (dock_hover.is_some() || tooltip_slot.is_some()) {
                         dock_hover = None;
                         set_win_cursor(&conn, dock_win, cur_default);
+                        hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
                         dock_dirty = true;
                     } else if e.event == launch_win && launcher_pin_hover.is_some() {
                         launcher_pin_hover = None;
@@ -1601,9 +1857,13 @@ fn main() {
                                 }
                             }
                             PopExec::OpenLauncher => {
+                                hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
                                 open_launcher(
                                     &conn,
                                     launch_win,
+                                    phys_launch_w,
+                                    phys_launch_h,
+                                    launch_scale,
                                     &mut launcher_open,
                                     &mut launcher_pin_hover,
                                     &mut all_apps,
@@ -1622,7 +1882,7 @@ fn main() {
                                     custom_wps = discover_custom_wallpapers();
                                     apps_mtime = (None, None);
                                     all_apps = load_all_apps();
-                                    set_root_wallpaper(
+                                    backdrop = set_root_wallpaper(
                                         &conn,
                                         screen.root,
                                         depth,
@@ -1633,8 +1893,21 @@ fn main() {
                                         custom_wp.as_deref(),
                                         &mut prev_wp_pixmap,
                                     );
+                                    let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
+                                    redraw_toasts_at(
+                                        &conn,
+                                        depth,
+                                        &mut fonts,
+                                        &mut icons,
+                                        &backdrop,
+                                        &mut live_toasts,
+                                        &all_idx,
+                                        ui_scale,
+                                        th::accent_by_idx(active_accent),
+                                    );
                                     force_dock_sync = true;
                                     bar_dirty = true;
+                                    dock_dirty = true;
                                 }
                                 3 => {
                                     let _ = Command::new("sh")
@@ -1692,8 +1965,10 @@ fn main() {
                         if e.detail == 3 {
                             let rx = e.root_x as i32;
                             let ry = e.root_y as i32;
-                            if (0..sw as i32).contains(&rx) && (dock_y as i32..sh as i32).contains(&ry) {
-                                let dmx = (rx as f32 / ui_scale).floor() as i32;
+                            if (dock_x..dock_x + phys_dock_w as i32).contains(&rx)
+                                && (dock_y as i32..(dock_y + dock_h) as i32).contains(&ry)
+                            {
+                                let dmx = ((rx - dock_x) as f32 / ui_scale).floor() as i32;
                                 if let Some(idx) = hit_dock_slot(&dock_layout, dmx) {
                                     if let Some(slot) = dock_slots.get(idx) {
                                         if slot.kind == DockSlotKind::App {
@@ -1702,9 +1977,12 @@ fn main() {
                                                     &conn,
                                                     ctx_win,
                                                     &mut ctx_menu,
+                                                    &mut ctx_x,
+                                                    &mut ctx_y,
                                                     &mut ctx_dirty,
                                                     slot,
                                                     slot_x,
+                                                    dock_x,
                                                     dock_y,
                                                     bar_h,
                                                     work_h,
@@ -1784,6 +2062,7 @@ fn main() {
                     }
                 }
                 x11rb::protocol::Event::ButtonPress(e) if e.detail == 3 && e.event == dock_win => {
+                    hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
                     close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &wm);
                     close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &wm);
                     let mx = to_logical_i32(e.event_x, ui_scale);
@@ -1798,9 +2077,12 @@ fn main() {
                                         &conn,
                                         ctx_win,
                                         &mut ctx_menu,
+                                        &mut ctx_x,
+                                        &mut ctx_y,
                                         &mut ctx_dirty,
                                         slot,
                                         slot_x,
+                                        dock_x,
                                         dock_y,
                                         bar_h,
                                         work_h,
@@ -1820,7 +2102,18 @@ fn main() {
                     if let Some(pos) = live_toasts.iter().position(|t| t.win == e.event) {
                         let t = live_toasts.remove(pos);
                         let _ = conn.destroy_window(t.win);
-                        layout_toasts(&conn, &live_toasts, sw, bar_h, ui_scale);
+                        let moved = layout_toasts(&conn, &mut live_toasts, sw, bar_h, ui_scale);
+                        redraw_toasts_at(
+                            &conn,
+                            depth,
+                            &mut fonts,
+                            &mut icons,
+                            &backdrop,
+                            &mut live_toasts,
+                            &moved,
+                            ui_scale,
+                            th::accent_by_idx(active_accent),
+                        );
                         continue;
                     }
 
@@ -1837,6 +2130,7 @@ fn main() {
                         );
                         match hit {
                             BarHit::Activities => {
+                                hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
                                 if launcher_open {
                                     close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &wm);
                                 }
@@ -1845,6 +2139,8 @@ fn main() {
                                     popup_win,
                                     &mut active_popup,
                                     &mut popup_scale,
+                                    &mut popup_x,
+                                    &mut popup_y,
                                     &mut popup_w,
                                     &mut popup_h,
                                     &mut popup_dirty,
@@ -1858,6 +2154,7 @@ fn main() {
                                     scale_i32(8, ui_scale),
                                     bar_h as i32 + 6,
                                     sw,
+                                    sh,
                                     work_h,
                                     ui_scale,
                                 );
@@ -1873,6 +2170,7 @@ fn main() {
                                 bar_dirty = true;
                             }
                             BarHit::Clock => {
+                                hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
                                 let now = Local::now().date_naive();
                                 let px = (sw as i32 - scale_i32(CAL_W, ui_scale)) / 2;
                                 open_popup_at(
@@ -1880,6 +2178,8 @@ fn main() {
                                     popup_win,
                                     &mut active_popup,
                                     &mut popup_scale,
+                                    &mut popup_x,
+                                    &mut popup_y,
                                     &mut popup_w,
                                     &mut popup_h,
                                     &mut popup_dirty,
@@ -1894,6 +2194,7 @@ fn main() {
                                     px,
                                     bar_h as i32 + 6,
                                     sw,
+                                    sh,
                                     work_h,
                                     ui_scale,
                                 );
@@ -1902,12 +2203,16 @@ fn main() {
                                 launch_command(&detect_terminal_cmd(), false);
                             }
                             BarHit::Apps => {
+                                hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
                                 if launcher_open {
                                     close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &wm);
                                 } else {
                                     open_launcher(
                                         &conn,
                                         launch_win,
+                                        phys_launch_w,
+                                        phys_launch_h,
+                                        launch_scale,
                                         &mut launcher_open,
                                         &mut launcher_pin_hover,
                                         &mut all_apps,
@@ -1921,12 +2226,15 @@ fn main() {
                                 }
                             }
                             BarHit::Power => {
+                                hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
                                 let px = sw as i32 - scale_i32(POW_W + 8, ui_scale);
                                 open_popup_at(
                                     &conn,
                                     popup_win,
                                     &mut active_popup,
                                     &mut popup_scale,
+                                    &mut popup_x,
+                                    &mut popup_y,
                                     &mut popup_w,
                                     &mut popup_h,
                                     &mut popup_dirty,
@@ -1935,6 +2243,7 @@ fn main() {
                                     px,
                                     bar_h as i32 + 6,
                                     sw,
+                                    sh,
                                     work_h,
                                     ui_scale,
                                 );
@@ -1942,6 +2251,7 @@ fn main() {
                             BarHit::None => {}
                         }
                     } else if e.event == dock_win {
+                        hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
                         let mx = to_logical_i32(e.event_x, ui_scale);
                         if let Some(idx) = hit_dock_slot(&dock_layout, mx) {
                             if let Some(slot) = dock_slots.get(idx).cloned() {
@@ -1953,6 +2263,9 @@ fn main() {
                                             open_launcher(
                                                 &conn,
                                                 launch_win,
+                                                phys_launch_w,
+                                                phys_launch_h,
+                                                launch_scale,
                                                 &mut launcher_open,
                                                 &mut launcher_pin_hover,
                                                 &mut all_apps,
@@ -2049,7 +2362,7 @@ fn main() {
                                     let accent = th::accent_by_idx(active_accent);
                                     wm.set_accent(&conn, &mut fonts, accent);
                                     for t in &mut live_toasts {
-                                        draw_toast(t, &mut fonts, &mut icons, ui_scale, accent);
+                                        draw_toast(t, &mut fonts, &mut icons, &backdrop, ui_scale, accent);
                                         t.canvas.put_to_x11(&conn, t.win, gc, depth);
                                     }
                                     bar_dirty = true;
@@ -2068,7 +2381,7 @@ fn main() {
                                     custom_wp = None;
                                     active_wp = idx;
                                     save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd, active_accent);
-                                    set_root_wallpaper(
+                                    backdrop = set_root_wallpaper(
                                         &conn,
                                         screen.root,
                                         depth,
@@ -2079,13 +2392,27 @@ fn main() {
                                         custom_wp.as_deref(),
                                         &mut prev_wp_pixmap,
                                     );
+                                    let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
+                                    redraw_toasts_at(
+                                        &conn,
+                                        depth,
+                                        &mut fonts,
+                                        &mut icons,
+                                        &backdrop,
+                                        &mut live_toasts,
+                                        &all_idx,
+                                        ui_scale,
+                                        th::accent_by_idx(active_accent),
+                                    );
+                                    bar_dirty = true;
+                                    dock_dirty = true;
                                     settings_dirty = true;
                                 }
                             }
                             SettingsHit::UseAurora => {
                                 if custom_wp.take().is_some() {
                                     save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd, active_accent);
-                                    set_root_wallpaper(
+                                    backdrop = set_root_wallpaper(
                                         &conn,
                                         screen.root,
                                         depth,
@@ -2096,6 +2423,20 @@ fn main() {
                                         None,
                                         &mut prev_wp_pixmap,
                                     );
+                                    let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
+                                    redraw_toasts_at(
+                                        &conn,
+                                        depth,
+                                        &mut fonts,
+                                        &mut icons,
+                                        &backdrop,
+                                        &mut live_toasts,
+                                        &all_idx,
+                                        ui_scale,
+                                        th::accent_by_idx(active_accent),
+                                    );
+                                    bar_dirty = true;
+                                    dock_dirty = true;
                                     settings_dirty = true;
                                 }
                             }
@@ -2103,7 +2444,7 @@ fn main() {
                                 if let Some((_, path)) = custom_wps.get(idx) {
                                     custom_wp = Some(path.clone());
                                     save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd, active_accent);
-                                    set_root_wallpaper(
+                                    backdrop = set_root_wallpaper(
                                         &conn,
                                         screen.root,
                                         depth,
@@ -2114,6 +2455,20 @@ fn main() {
                                         custom_wp.as_deref(),
                                         &mut prev_wp_pixmap,
                                     );
+                                    let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
+                                    redraw_toasts_at(
+                                        &conn,
+                                        depth,
+                                        &mut fonts,
+                                        &mut icons,
+                                        &backdrop,
+                                        &mut live_toasts,
+                                        &all_idx,
+                                        ui_scale,
+                                        th::accent_by_idx(active_accent),
+                                    );
+                                    bar_dirty = true;
+                                    dock_dirty = true;
                                     settings_dirty = true;
                                 }
                             }
@@ -2143,8 +2498,9 @@ fn main() {
 
                                     bar_h = scale_u32(TOP_BAR_H, ui_scale);
                                     dock_h = scale_u32(DOCK_H, ui_scale);
-                                    dock_reserve_h = dock_h;
+                                    dock_reserve_h = dock_h + scale_u32((DOCK_MARGIN_B + 4) as u32, ui_scale);
                                     work_h = sh.saturating_sub(bar_h + dock_reserve_h).max(200);
+                                    hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
 
                                     let _ = conn.configure_window(bar_win, &ConfigureWindowAux::new().height(bar_h));
                                     bar_canvas.resize(sw, bar_h);
@@ -2162,18 +2518,33 @@ fn main() {
                                             .width(phys_launch_w)
                                             .height(phys_launch_h),
                                     );
+                                    apply_rounded_shape(
+                                        &conn,
+                                        launch_win,
+                                        phys_launch_w,
+                                        phys_launch_h,
+                                        scale_i32(LAUNCHER_RADIUS, launch_scale),
+                                    );
                                     launch_canvas = None;
                                     if launcher_open {
                                         launch_dirty = true;
                                     }
 
                                     dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
-                                    dock_y = sh.saturating_sub(dock_h);
-                                    let _ = conn.configure_window(
+                                    sync_dock_window(
+                                        &conn,
                                         dock_win,
-                                        &ConfigureWindowAux::new().x(0).y(dock_y as i32).width(sw).height(dock_h),
+                                        &dock_layout,
+                                        &mut dock_canvas,
+                                        sw,
+                                        sh,
+                                        dock_h,
+                                        ui_scale,
+                                        &mut dock_x,
+                                        &mut dock_y,
+                                        &mut phys_dock_w,
+                                        true,
                                     );
-                                    dock_canvas.resize(sw, dock_h);
 
                                     settings_scale = effective_win_scale(SETTINGS_W, SETTINGS_H, sw, work_h, ui_scale);
                                     phys_settings_w = scale_u32(SETTINGS_W, settings_scale);
@@ -2191,7 +2562,19 @@ fn main() {
                                         phys_settings_w as i32,
                                         phys_settings_h as i32,
                                     );
-                                    layout_toasts(&conn, &live_toasts, sw, bar_h, ui_scale);
+                                    layout_toasts(&conn, &mut live_toasts, sw, bar_h, ui_scale);
+                                    let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
+                                    redraw_toasts_at(
+                                        &conn,
+                                        depth,
+                                        &mut fonts,
+                                        &mut icons,
+                                        &backdrop,
+                                        &mut live_toasts,
+                                        &all_idx,
+                                        ui_scale,
+                                        th::accent_by_idx(active_accent),
+                                    );
                                     sys_info = SystemInfo::collect(sw, sh, ui_scale);
                                     bar_dirty = true;
                                     dock_dirty = true;
@@ -2360,6 +2743,7 @@ fn main() {
                 &screen,
                 &mut fonts,
                 &mut icons,
+                &backdrop,
                 &mut live_toasts,
                 ev,
                 sw,
@@ -2382,7 +2766,18 @@ fn main() {
                 }
             }
             live_toasts = kept;
-            layout_toasts(&conn, &live_toasts, sw, bar_h, ui_scale);
+            let moved = layout_toasts(&conn, &mut live_toasts, sw, bar_h, ui_scale);
+            redraw_toasts_at(
+                &conn,
+                depth,
+                &mut fonts,
+                &mut icons,
+                &backdrop,
+                &mut live_toasts,
+                &moved,
+                ui_scale,
+                th::accent_by_idx(active_accent),
+            );
         }
 
         wm.sync_client_icons(&conn, &mut fonts, &all_apps);
@@ -2410,8 +2805,23 @@ fn main() {
             force_dock_sync = false;
             dock_slots = new_slots;
             dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
+            sync_dock_window(
+                &conn,
+                dock_win,
+                &dock_layout,
+                &mut dock_canvas,
+                sw,
+                sh,
+                dock_h,
+                ui_scale,
+                &mut dock_x,
+                &mut dock_y,
+                &mut phys_dock_w,
+                false,
+            );
             if dock_hover.is_some_and(|i| i >= dock_slots.len()) {
                 dock_hover = None;
+                hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
             }
             dock_dirty = true;
         }
@@ -2441,6 +2851,7 @@ fn main() {
                 &mut bar_canvas,
                 &mut fonts,
                 &mut icons,
+                &backdrop,
                 ui_scale,
                 bar_hover,
                 launcher_open,
@@ -2464,6 +2875,9 @@ fn main() {
                 &mut dock_canvas,
                 &mut fonts,
                 &mut icons,
+                &backdrop,
+                dock_x,
+                dock_y as i32,
                 &dock_slots,
                 &dock_layout,
                 ui_scale,
@@ -2473,6 +2887,21 @@ fn main() {
             );
             dock_canvas.put_to_x11(&conn, dock_win, gc, depth);
             dock_dirty = false;
+        }
+        if tooltip_slot.is_some() && tooltip_dirty {
+            let tc = tooltip_canvas.get_or_insert_with(|| Canvas::new(tooltip_w, tooltip_h));
+            tc.resize(tooltip_w, tooltip_h);
+            draw_dock_tooltip(
+                tc,
+                &mut fonts,
+                &backdrop,
+                tooltip_x,
+                tooltip_y,
+                &tooltip_label,
+                ui_scale,
+            );
+            tc.put_to_x11(&conn, tooltip_win, gc, depth);
+            tooltip_dirty = false;
         }
         if launcher_open && launch_dirty {
             let q = query.to_lowercase();
@@ -2490,6 +2919,9 @@ fn main() {
                 lc,
                 &mut fonts,
                 &mut icons,
+                &backdrop,
+                lx as i32,
+                ly as i32,
                 launch_scale,
                 &query,
                 &filtered,
@@ -2505,7 +2937,7 @@ fn main() {
             if let Some(menu) = &ctx_menu {
                 let cc = ctx_canvas.get_or_insert_with(|| Canvas::new(menu.w, menu.h));
                 cc.resize(menu.w, menu.h);
-                draw_ctx_menu(cc, &mut fonts, menu, accent);
+                draw_ctx_menu(cc, &mut fonts, &backdrop, ctx_x, ctx_y, menu, accent);
                 cc.put_to_x11(&conn, ctx_win, gc, depth);
             }
             ctx_dirty = false;
@@ -2513,7 +2945,7 @@ fn main() {
         if popup_dirty && !matches!(active_popup, TopPopup::None) {
             let pc = popup_canvas.get_or_insert_with(|| Canvas::new(popup_w, popup_h));
             pc.resize(popup_w, popup_h);
-            draw_popup(pc, &mut fonts, &mut icons, &active_popup, popup_scale, accent);
+            draw_popup(pc, &mut fonts, &mut icons, &backdrop, popup_x, popup_y, &active_popup, popup_scale, accent);
             pc.put_to_x11(&conn, popup_win, gc, depth);
             popup_dirty = false;
         }

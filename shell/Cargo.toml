@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 rustx-common = { path = "../common", features = ["gfx", "icons"] }
-x11rb = { workspace = true, features = ["xfixes", "randr"] }
+x11rb = { workspace = true, features = ["xfixes", "randr", "shape"] }
 fontdue.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 signal-hook = "0.3"
