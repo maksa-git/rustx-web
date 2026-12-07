@@ -81,6 +81,9 @@ pub fn glyph_for_name(name: &str, icon_name: &str) -> String {
     if icon_name == "__rustx_terminal__" {
         return ">_".to_string();
     }
+    if icon_name == "__rustx_store__" {
+        return "ST".to_string();
+    }
     name.chars()
         .find(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_uppercase().to_string())
@@ -533,6 +536,22 @@ pub fn default_pinned_apps(all_apps: &[AppEntry]) -> Vec<PinnedApp> {
             icon_name: "__rustx_terminal__".to_string(),
             terminal: false,
             color: 0x3B82F6,
+        });
+    }
+
+    if let Some(store) = all_apps
+        .iter()
+        .find(|a| a.app_id() == "rustx-store" || a.icon_name == "__rustx_store__")
+    {
+        pins.push(store.to_pinned());
+    } else if Path::new("/usr/local/bin/rustx-store").is_file() {
+        pins.push(PinnedApp {
+            id: "rustx-store".to_string(),
+            name: "RustX Store".to_string(),
+            exec: "/usr/local/bin/rustx-store".to_string(),
+            icon_name: "__rustx_store__".to_string(),
+            terminal: false,
+            color: 0x10B981,
         });
     }
 

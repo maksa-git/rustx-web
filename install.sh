@@ -143,7 +143,7 @@ elif [ "$INIT_SYS" = "openrc" ]; then
     rc-service rustx-web stop 2>/dev/null || true
 fi
 
-for proc in rustx-web-daemon rustx-shell rustx-terminal Xvfb; do
+for proc in rustx-web-daemon rustx-shell rustx-terminal rustx-store Xvfb; do
     pkill -9 -x "$proc" 2>/dev/null || true
 done
 
@@ -240,6 +240,15 @@ else
     chmod 755 /usr/local/bin/rustx-terminal
 fi
 
+if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/bin/rustx-store" ]; then
+    install -m 755 "${SCRIPT_DIR}/bin/rustx-store" /usr/local/bin/rustx-store
+else
+    curl -fsSL "${AUTH_HEADER[@]}" \
+        "https://raw.githubusercontent.com/${REPO}/${BRANCH}/bin/rustx-store" \
+        -o /usr/local/bin/rustx-store
+    chmod 755 /usr/local/bin/rustx-store
+fi
+
 mkdir -p /usr/share/applications
 cat << 'EOF' > /usr/share/applications/rustx-terminal.desktop
 [Desktop Entry]
@@ -250,6 +259,18 @@ Exec=/usr/local/bin/rustx-terminal
 Icon=__rustx_terminal__
 Terminal=false
 Categories=System;TerminalEmulator;
+EOF
+
+cat << 'EOF' > /usr/share/applications/rustx-store.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Store
+Comment=Curated bulk App Store (95 apps & 1-click bundles)
+Exec=/usr/local/bin/rustx-store
+Icon=__rustx_store__
+Terminal=false
+StartupWMClass=rustx-store
+Categories=System;PackageManager;
 EOF
 
 mkdir -p /etc/rustx-web
@@ -406,7 +427,7 @@ echo -e "${BOLD}${GREEN}  rustx-web is ready!${NC}"
 echo -e "${GREEN}==============================================================${NC}"
 echo -e "  ${BOLD}URL:${NC}         ${CYAN}http://${IP}:${HTTP_PORT}${NC}"
 echo -e "  ${BOLD}Port:${NC}        ${HTTP_PORT}"
-echo -e "  ${BOLD}Bundle:${NC}      rustx-shell + rustx-wm + rustx-terminal + rustx-web-daemon"
+echo -e "  ${BOLD}Bundle:${NC}      rustx-shell + rustx-wm + rustx-terminal + rustx-store + rustx-web-daemon"
 echo -e "  ${BOLD}Resolution:${NC}  ${RESOLUTION} @ ${FPS_TARGET} FPS (JPEG quality ${JPEG_QUALITY})"
 echo -e "  ${BOLD}Login:${NC}       ${DESK_USER} / ${DESK_USER} ${DIM}(passwordless sudo)${NC}"
 echo -e "  ${BOLD}Config:${NC}      /etc/rustx-web/config.conf"
