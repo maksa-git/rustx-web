@@ -1,4 +1,5 @@
-use crate::canvas::{scale_i32, Canvas, FontCache};
+use crate::apps::{AppEntry, IconCache};
+use crate::canvas::{scale_i32, scale_u32, Canvas, FontCache};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -246,6 +247,7 @@ pub struct ManagedClient {
     pub app_id: Option<String>,
     pub wm_class: Option<String>,
     pub wm_instance: Option<String>,
+    pub icon_name: String,
 }
 
 pub struct WindowManager {
@@ -282,6 +284,7 @@ pub struct WindowManager {
     kc_up: Option<u8>,
     kc_down: Option<u8>,
     last_btn1_time: Option<(Window, u32)>,
+    pub icons: IconCache,
 }
 
 impl WindowManager {
@@ -462,6 +465,7 @@ impl WindowManager {
             kc_up: None,
             kc_down: None,
             last_btn1_time: None,
+            icons: IconCache::new(),
         };
         wm.grab_global_keys(conn);
         let _ = conn.flush();
@@ -605,6 +609,46 @@ impl WindowManager {
             .iter()
             .find(|c| c.client == active_id && !c.minimized && !c.hidden)
             .map(|c| c.title.as_str())
+    }
+
+    pub fn active_icon(&self) -> Option<&str> {
+        let active_id = self.active?;
+        self.clients
+            .iter()
+            .find(|c| c.client == active_id && !c.minimized && !c.hidden)
+            .map(|c| c.icon_name.as_str())
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn sync_client_icons(
+        &mut self,
+        conn: &RustConnection,
+        fonts: &mut FontCache,
+        all_apps: &[AppEntry],
+    ) {
+        for idx in 0..self.clients.len() {
+            let resolved = if self.clients[idx].is_internal_settings {
+                "__rustx_settings__".to_string()
+            } else if let Some(app) = all_apps.iter().find(|a| {
+                a.matches_window(
+                    self.clients[idx].wm_class.as_deref(),
+                    self.clients[idx].wm_instance.as_deref(),
+                    &self.clients[idx].title,
+                )
+            }) {
+                app.icon_name.clone()
+            } else {
+                self.clients[idx]
+                    .wm_class
+                    .clone()
+                    .or_else(|| self.clients[idx].wm_instance.clone())
+                    .unwrap_or_default()
+            };
+            if resolved != self.clients[idx].icon_name {
+                self.clients[idx].icon_name = resolved;
+                self.draw_frame(conn, fonts, idx);
+            }
+        }
     }
 
     pub fn minimized_count(&self) -> usize {
@@ -1072,6 +1116,15 @@ impl WindowManager {
         );
         self.set_client_wm_state(conn, client, 1);
 
+        let icon_name = if is_internal_settings {
+            "__rustx_settings__".to_string()
+        } else {
+            wm_class
+                .clone()
+                .or_else(|| wm_instance.clone())
+                .unwrap_or_default()
+        };
+
         let managed = ManagedClient {
             client,
             frame,
@@ -1093,6 +1146,7 @@ impl WindowManager {
             app_id,
             wm_class,
             wm_instance,
+            icon_name,
         };
         self.clients.push(managed);
         let new_idx = self.clients.len() - 1;
@@ -1266,13 +1320,13 @@ impl WindowManager {
     pub fn draw_frame(&mut self, conn: &RustConnection, fonts: &mut FontCache, idx: usize) {
         let s = |v: i32| scale_i32(v, self.scale);
         let step_char = s(8).max(1);
-        let (frame, client, cw, ch, decorated, maximized, border_i32, hover_btn, is_internal_settings, title_disp) = {
+        let (frame, client, cw, ch, decorated, maximized, border_i32, hover_btn, is_internal_settings, title_disp, icon_name) = {
             let c = &self.clients[idx];
             if c.fullscreen || c.w <= 0 || c.h <= 0 {
                 return;
             }
             let b = self.client_border(c);
-            let max_title_chars = ((c.w - s(136)).max(s(40)) / step_char) as usize;
+            let max_title_chars = ((c.w - s(144)).max(s(40)) / step_char) as usize;
             let title_disp: String = if c.title.chars().count() > max_title_chars {
                 let mut st: String = c.title.chars().take(max_title_chars.saturating_sub(1)).collect();
                 st.push('…');
@@ -1291,6 +1345,7 @@ impl WindowManager {
                 c.hover_btn,
                 c.is_internal_settings,
                 title_disp,
+                c.icon_name.clone(),
             )
         };
         let is_active = self.active == Some(client);
@@ -1356,10 +1411,23 @@ impl WindowManager {
         tb.fill_rect(0, th - 1, cw, 1, TITLE_HAIRLINE, 255);
 
         let cy = th / 2;
-        tb.fill_circle(s(16), cy, 3.0 * self.scale, if is_active { 0x3B82F6 } else { 0x475569 }, 255);
+        let ico_px = scale_u32(18, self.scale);
+        let ico_key = if icon_name.is_empty() {
+            "application-x-executable"
+        } else {
+            icon_name.as_str()
+        };
+        if let Some(ico) = self.icons.get(ico_key, ico_px) {
+            let ix = s(12);
+            let iy = (th - ico.height as i32) / 2;
+            self.tb_canvas.blit_rgba(ix, iy, ico.width, ico.height, &ico.data);
+        } else {
+            self.tb_canvas.fill_circle(s(16), cy, 3.0 * self.scale, if is_active { 0x3B82F6 } else { 0x475569 }, 255);
+        }
 
-        let max_right = (cw - s(110) - tw).max(s(30));
-        let tx = ((cw - tw) / 2).clamp(s(30), max_right);
+        let tb = &mut self.tb_canvas;
+        let max_right = (cw - s(110) - tw).max(s(36));
+        let tx = ((cw - tw) / 2).clamp(s(36), max_right);
         let title_col = if is_active { 0xF1F5F9 } else { 0x7B859B };
         tb.draw_text(fonts, &title_disp, tx, s(24), 13.0 * self.scale, title_col);
 
@@ -1973,8 +2041,15 @@ impl WindowManager {
                         let _ = conn.flush();
                     } else if e.atom == AtomEnum::WM_CLASS.into() && !self.clients[idx].is_internal_settings {
                         let (cls, inst) = self.read_window_class_pair(conn, e.window);
-                        self.clients[idx].wm_class = cls;
-                        self.clients[idx].wm_instance = inst;
+                        self.clients[idx].wm_class = cls.clone();
+                        self.clients[idx].wm_instance = inst.clone();
+                        if self.clients[idx].icon_name.is_empty() {
+                            if let Some(ic) = cls.or(inst) {
+                                self.clients[idx].icon_name = ic;
+                                self.draw_frame(conn, fonts, idx);
+                                let _ = conn.flush();
+                            }
+                        }
                     }
                     return (true, WmAction::None);
                 }

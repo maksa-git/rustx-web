@@ -16,3 +16,5 @@ fontdue = "0.9"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 libc = "0.2"
+png = "0.17"
+resvg = { version = "0.45", default-features = false }

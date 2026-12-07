@@ -1,3 +1,4 @@
+use crate::apps::IconCache;
 use crate::canvas::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 use std::fs;
 use std::io::Write;
@@ -364,6 +365,7 @@ pub fn hit_test(tab: SettingsTab, phys_x: i32, phys_y: i32, scale: f32) -> Setti
 pub fn draw_settings(
     canvas: &mut Canvas,
     fonts: &mut FontCache,
+    icons: &mut IconCache,
     thumbs: &WallpaperThumbs,
     tab: SettingsTab,
     active_wp: usize,
@@ -386,12 +388,19 @@ pub fn draw_settings(
     canvas.fill_rect(0, 0, sb_w, phys_h, 0x11151E, 255);
     canvas.fill_rect(sb_w, 0, 1, phys_h, 0x252D40, 255);
 
+    let h_ico_px = scale_u32(28, scale);
+    let t_ico_px = scale_u32(16, scale);
+    let a_ico_px = scale_u32(46, scale);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
-    // Sidebar brand header with mini gradient emblem
-    sc.fill_vgradient_rounded_rect(16, 18, 28, 28, 8, 0x3B82F6, 0x6366F1, 255);
-    sc.draw_top_specular(16, 19, 28, 8, 0xFFFFFF, 45);
-    sc.draw_text(fonts, "RX", 21, 37, 12.0, 0xF8FAFC);
+    // Sidebar brand header with real Settings SVG icon
+    if let Some(ico) = icons.get("preferences-system", h_ico_px) {
+        sc.blit_rgba_scaled(16, 18, ico.width, ico.height, &ico.data);
+    } else {
+        sc.fill_vgradient_rounded_rect(16, 18, 28, 28, 8, 0x3B82F6, 0x6366F1, 255);
+        sc.draw_top_specular(16, 19, 28, 8, 0xFFFFFF, 45);
+        sc.draw_text(fonts, "RX", 21, 37, 12.0, 0xF8FAFC);
+    }
     sc.draw_text(fonts, "Settings", 52, 38, 16.0, 0xF1F5F9);
     sc.fill_rect(14, 55, SIDEBAR_W - 28, 1, 0x202738, 255);
 
@@ -399,8 +408,11 @@ pub fn draw_settings(
     draw_sidebar_tab(
         &mut sc,
         fonts,
+        icons,
+        t_ico_px,
         66,
         "Appearance",
+        "sys-appearance",
         tab == SettingsTab::Appearance,
         hover == SettingsHit::TabAppearance,
         0x60A5FA,
@@ -410,8 +422,11 @@ pub fn draw_settings(
     draw_sidebar_tab(
         &mut sc,
         fonts,
+        icons,
+        t_ico_px,
         110,
         "Display",
+        "sys-display",
         tab == SettingsTab::Display,
         hover == SettingsHit::TabDisplay,
         0x38BDF8,
@@ -421,8 +436,11 @@ pub fn draw_settings(
     draw_sidebar_tab(
         &mut sc,
         fonts,
+        icons,
+        t_ico_px,
         154,
         "About System",
+        "sys-about",
         tab == SettingsTab::About,
         hover == SettingsHit::TabAbout,
         0x10B981,
@@ -723,9 +741,13 @@ pub fn draw_settings(
             sc.fill_vgradient_rounded_rect(content_x, 24, content_w, 78, 13, 0x1E2536, 0x181D2B, 255);
             sc.stroke_rounded_rect(content_x, 24, content_w, 78, 13, 0x2E3850, 255);
             sc.draw_top_specular(content_x, 25, content_w, 13, 0xFFFFFF, 28);
-            sc.fill_vgradient_rounded_rect(content_x + 16, 39, 48, 48, 13, 0x3B82F6, 0x6366F1, 255);
-            sc.draw_top_specular(content_x + 16, 40, 48, 13, 0xFFFFFF, 45);
-            sc.draw_text(fonts, "RX", content_x + 27, 69, 18.5, 0xFFFFFF);
+            if let Some(ico) = icons.get("preferences-system", a_ico_px) {
+                sc.blit_rgba_scaled(content_x + 17, 40, ico.width, ico.height, &ico.data);
+            } else {
+                sc.fill_vgradient_rounded_rect(content_x + 16, 39, 48, 48, 13, 0x3B82F6, 0x6366F1, 255);
+                sc.draw_top_specular(content_x + 16, 40, 48, 13, 0xFFFFFF, 45);
+                sc.draw_text(fonts, "RX", content_x + 27, 69, 18.5, 0xFFFFFF);
+            }
             sc.draw_text(fonts, &sys.hostname, content_x + 78, 57, 17.0, 0xF1F5F9);
             sc.draw_text(
                 fonts,
@@ -769,11 +791,15 @@ pub fn draw_settings(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_sidebar_tab(
     sc: &mut ScaledCanvas,
     fonts: &mut FontCache,
+    icons: &mut IconCache,
+    ico_px: u32,
     y: i32,
     label: &str,
+    icon_name: &str,
     active: bool,
     hovered: bool,
     dot_col: u32,
@@ -785,6 +811,10 @@ fn draw_sidebar_tab(
         sc.fill_rounded_rect(12, y, SIDEBAR_W - 24, 38, 10, 0x1E2536, 255);
         sc.stroke_rounded_rect(12, y, SIDEBAR_W - 24, 38, 10, 0x2D374E, 180);
     }
-    sc.fill_circle(31, y + 19, 4.5, if active { 0xFFFFFF } else { dot_col }, 255);
+    if let Some(ico) = icons.get(icon_name, ico_px) {
+        sc.blit_rgba_scaled(22, y + 11, ico.width, ico.height, &ico.data);
+    } else {
+        sc.fill_circle(31, y + 19, 4.5, if active { 0xFFFFFF } else { dot_col }, 255);
+    }
     sc.draw_text(fonts, label, 46, y + 24, 13.5, 0xF1F5F9);
 }

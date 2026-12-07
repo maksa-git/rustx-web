@@ -43,6 +43,8 @@ pub struct StoreApp {
     pub desktop_fix: Vec<String>,
     pub upstream_cmd: String,
     pub remove_cmd: String,
+    #[serde(default)]
+    pub icon: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -106,6 +108,23 @@ impl Category {
             Category::Comms => Some("comms"),
             Category::Security => Some("security"),
             Category::All | Category::Installed | Category::AptSearch => None,
+        }
+    }
+
+    pub fn icon_name(self) -> &'static str {
+        match self {
+            Category::All => "cat-all",
+            Category::Browsers => "cat-browsers",
+            Category::Dev => "cat-dev",
+            Category::Files => "cat-files",
+            Category::System => "cat-system",
+            Category::Media => "cat-media",
+            Category::Graphics => "cat-graphics",
+            Category::Office => "cat-office",
+            Category::Comms => "cat-comms",
+            Category::Security => "cat-security",
+            Category::Installed => "cat-installed",
+            Category::AptSearch => "cat-apt",
         }
     }
 }

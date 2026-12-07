@@ -229,6 +229,24 @@ impl Canvas {
         }
     }
 
+    pub fn blit_rgba(&mut self, dst_x: i32, dst_y: i32, w: u32, h: u32, rgba: &[u8]) {
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                let idx = ((y as u32 * w + x as u32) * 4) as usize;
+                if idx + 3 < rgba.len() {
+                    self.blend_pixel(
+                        dst_x + x,
+                        dst_y + y,
+                        rgba[idx],
+                        rgba[idx + 1],
+                        rgba[idx + 2],
+                        rgba[idx + 3],
+                    );
+                }
+            }
+        }
+    }
+
     pub fn draw_text(
         &mut self,
         fonts: &mut FontCache,
@@ -411,6 +429,10 @@ impl<'a> ScaledCanvas<'a> {
     pub fn fill_circle(&mut self, cx: i32, cy: i32, radius: f32, color: u32, alpha: u8) {
         self.inner
             .fill_circle(self.s(cx), self.s(cy), radius * self.scale, color, alpha);
+    }
+
+    pub fn blit_rgba_scaled(&mut self, x: i32, y: i32, w: u32, h: u32, rgba: &[u8]) {
+        self.inner.blit_rgba(self.s(x), self.s(y), w, h, rgba);
     }
 
     pub fn draw_text(

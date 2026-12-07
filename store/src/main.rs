@@ -1,10 +1,12 @@
 mod canvas;
 mod catalog;
+mod icons;
 mod installer;
 mod ui;
 
 use canvas::{scale_i32, scale_u32, Canvas, FontCache};
 use catalog::{detect_installed, load_initial_catalog, Category};
+use icons::IconCache;
 use installer::{
     launch_app, spawn_apt_search, spawn_batch_install, spawn_catalog_refresh, spawn_remove_app,
     PkgMgr, SelfPipe, WorkerMsg,
@@ -223,6 +225,7 @@ fn main() {
 
     let mut state = StoreState::new(catalog, installed, pkg_mgr, log_w, log_h);
     let mut fonts = FontCache::new();
+    let mut icons = IconCache::new();
     let mut canvas = Canvas::new(init_phys_w, init_phys_h);
     let mut dirty = true;
 
@@ -575,7 +578,7 @@ fn main() {
         }
 
         if dirty {
-            draw_ui(&mut canvas, &mut fonts, &state, win_scale);
+            draw_ui(&mut canvas, &mut fonts, &mut icons, &state, win_scale);
             canvas.put_to_x11(&conn, win, gc, depth);
             dirty = false;
         }

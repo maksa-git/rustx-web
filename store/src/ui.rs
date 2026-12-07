@@ -1,5 +1,6 @@
-use crate::canvas::{FontCache, ScaledCanvas};
+use crate::canvas::{scale_u32, FontCache, ScaledCanvas};
 use crate::catalog::{parse_hex_color, Catalog, Category, StoreApp};
+use crate::icons::IconCache;
 use crate::installer::{AptSearchHit, PkgMgr};
 use std::collections::HashSet;
 
@@ -20,8 +21,6 @@ const TEXT_SECONDARY: u32 = 0x94A3B8;
 const TEXT_MUTED: u32 = 0x64748B;
 const ACCENT_BLUE: u32 = 0x3B82F6;
 const ACCENT_BLUE_DARK: u32 = 0x2563EB;
-const ACCENT_GREEN: u32 = 0x10B981;
-const ACCENT_GREEN_DARK: u32 = 0x059669;
 const DANGER_BG: u32 = 0x351B27;
 const DANGER_HOVER: u32 = 0xE11D48;
 const DANGER_TEXT: u32 = 0xFDA4AF;
@@ -225,19 +224,6 @@ impl StoreState {
     }
 }
 
-fn draw_shop_bag(sc: &mut ScaledCanvas, x: i32, y: i32, size: i32) {
-    sc.fill_vgradient_rounded_rect(x, y, size, size, 10, ACCENT_GREEN, ACCENT_GREEN_DARK, 255);
-    sc.draw_top_specular(x, y + 1, size, 10, 0xFFFFFF, 44);
-    let bx = x + 9;
-    let by = y + 14;
-    let bw = size - 18;
-    let bh = size - 21;
-    sc.fill_rounded_rect(bx, by, bw, bh, 3, TEXT_PRIMARY, 245);
-    sc.fill_rounded_rect(bx + 4, y + 8, bw - 8, 7, 3, TEXT_PRIMARY, 245);
-    sc.fill_rounded_rect(bx + 6, y + 10, bw - 12, 4, 2, ACCENT_GREEN_DARK, 255);
-    sc.fill_rect(bx + bw / 2 - 4, by + 6, 8, 2, ACCENT_GREEN_DARK, 255);
-}
-
 fn search_box_rect(win_w: i32) -> (i32, i32, i32, i32) {
     let sx = SIDEBAR_W + 16;
     let sw = (win_w - sx - 116).max(160);
@@ -401,6 +387,8 @@ pub fn hit_test(state: &StoreState, lx: i32, ly: i32) -> HitZone {
 fn draw_app_card(
     sc: &mut ScaledCanvas,
     fonts: &mut FontCache,
+    icons: &mut IconCache,
+    ico_px: u32,
     state: &StoreState,
     app: &StoreApp,
     app_idx: usize,
@@ -426,19 +414,28 @@ fn draw_app_card(
     sc.stroke_rounded_rect(x, y, w, CARD_H, 12, border, 230);
     sc.draw_top_specular(x, y + 1, w, 12, 0xFFFFFF, if is_queued { 44 } else { 20 });
 
-    // Badge
-    let badge_col = parse_hex_color(&app.color);
-    sc.fill_vgradient_rounded_rect(x + 14, y + 14, 36, 36, 10, badge_col, 0x182030, 255);
-    sc.draw_top_specular(x + 14, y + 15, 36, 10, 0xFFFFFF, 34);
-    let bw = sc.measure_text(fonts, &app.badge, 12.5);
-    sc.draw_text(
-        fonts,
-        &app.badge,
-        x + 14 + (36 - bw) / 2,
-        y + 37,
-        12.5,
-        TEXT_PRIMARY,
-    );
+    // Real SVG/PNG app icon
+    let icon_key = if !app.icon.is_empty() {
+        app.icon.as_str()
+    } else {
+        app.id.as_str()
+    };
+    if let Some(ico) = icons.get(icon_key, ico_px) {
+        sc.blit_rgba_scaled(x + 14, y + 14, ico.width, ico.height, &ico.data);
+    } else {
+        let badge_col = parse_hex_color(&app.color);
+        sc.fill_vgradient_rounded_rect(x + 14, y + 14, 36, 36, 10, badge_col, 0x182030, 255);
+        sc.draw_top_specular(x + 14, y + 15, 36, 10, 0xFFFFFF, 34);
+        let bw = sc.measure_text(fonts, &app.badge, 12.5);
+        sc.draw_text(
+            fonts,
+            &app.badge,
+            x + 14 + (36 - bw) / 2,
+            y + 37,
+            12.5,
+            TEXT_PRIMARY,
+        );
+    }
 
     // Status tag (top-right)
     let (tag_txt, tag_bg, tag_fg) = if is_inst {
@@ -507,6 +504,8 @@ fn draw_app_card(
 fn draw_apt_card(
     sc: &mut ScaledCanvas,
     fonts: &mut FontCache,
+    icons: &mut IconCache,
+    ico_px: u32,
     state: &StoreState,
     hit: &AptSearchHit,
     idx: usize,
@@ -528,8 +527,14 @@ fn draw_apt_card(
     sc.fill_vgradient_rounded_rect(x, y, w, CARD_H, 12, bg, 0x121824, 255);
     sc.stroke_rounded_rect(x, y, w, CARD_H, 12, border, 230);
 
-    let title = sc.truncate_text(fonts, &hit.pkg, 13.5, w - 108);
-    sc.draw_text(fonts, &title, x + 14, y + 28, 13.5, TEXT_PRIMARY);
+    if let Some(ico) = icons.get(&hit.pkg, ico_px) {
+        sc.blit_rgba_scaled(x + 14, y + 14, ico.width, ico.height, &ico.data);
+    } else if let Some(ico) = icons.get("cat-apt", ico_px) {
+        sc.blit_rgba_scaled(x + 14, y + 14, ico.width, ico.height, &ico.data);
+    }
+
+    let title = sc.truncate_text(fonts, &hit.pkg, 13.5, w - 144);
+    sc.draw_text(fonts, &title, x + 56, y + 29, 13.5, TEXT_PRIMARY);
 
     let is_inst = hit.desc.starts_with("[Installed]");
     if is_inst {
@@ -539,7 +544,7 @@ fn draw_apt_card(
     }
 
     let desc = sc.truncate_text(fonts, &hit.desc, 11.5, w - 28);
-    sc.draw_text(fonts, &desc, x + 14, y + 54, 11.5, TEXT_SECONDARY);
+    sc.draw_text(fonts, &desc, x + 14, y + 60, 11.5, TEXT_SECONDARY);
 
     let by = y + 73;
     if is_queued {
@@ -561,11 +566,21 @@ fn draw_apt_card(
     }
 }
 
-pub fn draw_ui(canvas: &mut crate::canvas::Canvas, fonts: &mut FontCache, state: &StoreState, scale: f32) {
+pub fn draw_ui(
+    canvas: &mut crate::canvas::Canvas,
+    fonts: &mut FontCache,
+    icons: &mut IconCache,
+    state: &StoreState,
+    scale: f32,
+) {
     let w = state.win_w;
     let h = state.win_h;
     let content_bot = state.content_bottom();
     let (cx0, cy0, _, card_w, cols) = state.grid_metrics();
+
+    let card_ico_px = scale_u32(36, scale);
+    let apt_ico_px = scale_u32(30, scale);
+    let cat_ico_px = scale_u32(15, scale);
 
     let mut sc = ScaledCanvas::new(canvas, scale);
 
@@ -592,7 +607,7 @@ pub fn draw_ui(canvas: &mut crate::canvas::Canvas, fonts: &mut FontCache, state:
                 if y + CARD_H <= cy0 || y >= content_bot {
                     continue;
                 }
-                draw_apt_card(&mut sc, fonts, state, hit, i, x, y, card_w);
+                draw_apt_card(&mut sc, fonts, icons, apt_ico_px, state, hit, i, x, y, card_w);
             }
         }
     } else {
@@ -609,7 +624,7 @@ pub fn draw_ui(canvas: &mut crate::canvas::Canvas, fonts: &mut FontCache, state:
                     continue;
                 }
                 let app = &state.catalog.apps[app_idx];
-                draw_app_card(&mut sc, fonts, state, app, app_idx, x, y, card_w);
+                draw_app_card(&mut sc, fonts, icons, card_ico_px, state, app, app_idx, x, y, card_w);
             }
         }
     }
@@ -697,7 +712,9 @@ pub fn draw_ui(canvas: &mut crate::canvas::Canvas, fonts: &mut FontCache, state:
     // 4. Sidebar
     sc.fill_rect(0, 0, SIDEBAR_W, h, SIDEBAR_BG, 255);
     sc.fill_rect(SIDEBAR_W - 1, 0, 1, h, BORDER_SUBTLE, 255);
-    draw_shop_bag(&mut sc, 16, 11, 36);
+    if let Some(ico) = icons.get("rustx-store", card_ico_px) {
+        sc.blit_rgba_scaled(16, 11, ico.width, ico.height, &ico.data);
+    }
     sc.draw_text(fonts, "RustX Store", 62, 27, 15.0, TEXT_PRIMARY);
     let sub_pkg = format!("{} · {} apps", state.pkg_mgr.name().split(' ').next().unwrap_or("Linux"), state.catalog.apps.len());
     sc.draw_text(fonts, &sub_pkg, 62, 43, 10.5, TEXT_SECONDARY);
@@ -716,8 +733,11 @@ pub fn draw_ui(canvas: &mut crate::canvas::Canvas, fonts: &mut FontCache, state:
         } else if hov {
             sc.fill_rounded_rect(bx, by, bw, bh, 7, 0x1E273B, 255);
         }
+        if let Some(ico) = icons.get(cat.icon_name(), cat_ico_px) {
+            sc.blit_rgba_scaled(bx + 8, by + 3, ico.width, ico.height, &ico.data);
+        }
         let col = if active { TEXT_PRIMARY } else { TEXT_SECONDARY };
-        sc.draw_text(fonts, cat.label(), bx + 10, by + 15, 11.5, col);
+        sc.draw_text(fonts, cat.label(), bx + 28, by + 15, 11.5, col);
         let cnt = state.category_count(cat);
         if cnt > 0 || cat != Category::AptSearch {
             let cs = cnt.to_string();
