@@ -1,5 +1,5 @@
 use crate::apps::{AppEntry, IconCache};
-use crate::canvas::{scale_i32, scale_u32, Canvas, FontCache};
+use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;

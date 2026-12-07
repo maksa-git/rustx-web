@@ -3,193 +3,201 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>rustx-web — Pure-Rust Browser Desktop, WM, Terminal & 95-App Store</title>
-  <meta name="description" content="Pure-Rust headless Linux desktop, custom X11 window manager, bulk 95-app Store, PulseAudio streaming, file transfers, and 60 FPS TurboJPEG browser stream in 13.0 MB total binaries." />
+  <title>rustx-web — Pure-Rust Browser Desktop, WM, Terminal &amp; 95-App Store</title>
+  <meta name="description" content="Pure-Rust headless Linux desktop, 4-workspace X11 WM, 95-app Store, PulseAudio ADPCM audio, file transfers, and 60 FPS TurboJPEG web portal in 13.1 MB static musl binaries." />
   <style>
     :root {
-      --bg: #090c14;
-      --bg-elev: #0f1420;
-      --card: #141a29;
-      --card-hover: #1a2235;
-      --border: rgba(148, 163, 184, 0.16);
-      --border-strong: rgba(96, 165, 250, 0.4);
+      --bg: #070a11;
+      --surface: #0d121d;
+      --card: #121826;
+      --card-hi: #182135;
+      --line: rgba(148, 163, 184, 0.14);
+      --line-hi: rgba(96, 165, 250, 0.45);
       --text: #f1f5f9;
       --muted: #94a3b8;
       --dim: #64748b;
       --blue: #3b82f6;
-      --blue-bright: #60a5fa;
+      --blue-hi: #60a5fa;
       --emerald: #10b981;
       --violet: #8b5cf6;
-      --amber: #f59e0b;
+      --radius: 16px;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
+    [hidden] { display: none !important; }
     html { scroll-behavior: smooth; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
       background:
-        radial-gradient(900px 520px at 15% -5%, rgba(59, 130, 246, 0.22), transparent 65%),
-        radial-gradient(800px 460px at 85% 4%, rgba(139, 92, 246, 0.18), transparent 65%),
+        radial-gradient(960px 540px at 14% -6%, rgba(59, 130, 246, 0.2), transparent 62%),
+        radial-gradient(840px 480px at 88% 2%, rgba(16, 185, 129, 0.12), transparent 60%),
         var(--bg);
       color: var(--text);
       line-height: 1.58;
       -webkit-font-smoothing: antialiased;
     }
 
-    a { color: var(--blue-bright); text-decoration: none; }
+    a { color: var(--blue-hi); text-decoration: none; }
     a:hover { text-decoration: underline; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.9em;
+      color: #cbd5e1;
+    }
+    .wrap { max-width: 1160px; margin: 0 auto; padding: 0 22px; }
 
-    .container { max-width: 1180px; margin: 0 auto; padding: 0 22px; }
-
-    /* Nav */
+    /* Header */
     header {
       position: sticky;
       top: 0;
-      z-index: 50;
+      z-index: 40;
       backdrop-filter: blur(18px);
       -webkit-backdrop-filter: blur(18px);
-      background: rgba(9, 12, 20, 0.8);
-      border-bottom: 1px solid var(--border);
+      background: rgba(7, 10, 17, 0.8);
+      border-bottom: 1px solid var(--line);
     }
     .nav {
-      height: 62px;
+      min-height: 60px;
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
+      gap: 12px 20px;
+      padding-top: 10px;
+      padding-bottom: 10px;
     }
     .brand {
-      display: flex;
+      display: inline-flex;
       align-items: center;
       gap: 10px;
-      font-weight: 700;
+      font-weight: 750;
       font-size: 16px;
       color: var(--text);
-      text-decoration: none !important;
+      text-decoration: none;
     }
     .brand-dot {
-      width: 11px;
-      height: 11px;
+      width: 10px;
+      height: 10px;
       border-radius: 50%;
       background: linear-gradient(135deg, var(--blue), var(--emerald));
       box-shadow: 0 0 14px rgba(59, 130, 246, 0.75);
     }
     .nav-links {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 20px;
+      gap: 6px 18px;
       font-size: 13.5px;
     }
-    .nav-links a { color: var(--muted); font-weight: 500; }
-    .nav-links a:hover { color: var(--text); text-decoration: none; }
-    .btn-sm {
-      padding: 7px 14px;
+    .nav-links a { color: var(--muted); font-weight: 500; text-decoration: none; }
+    .nav-links a:hover { color: var(--text); }
+    .nav-cta {
+      padding: 6px 13px;
       border-radius: 999px;
       background: rgba(59, 130, 246, 0.16);
       border: 1px solid rgba(96, 165, 250, 0.4);
       color: #dbeafe !important;
-      font-weight: 600;
+      font-weight: 600 !important;
     }
-    .btn-sm:hover { background: rgba(59, 130, 246, 0.28); }
+    .nav-cta:hover { background: rgba(59, 130, 246, 0.28); }
 
     /* Hero */
-    .hero { padding: 72px 0 46px; text-align: center; }
-    .pill-kicker {
+    .hero { padding: 68px 0 42px; text-align: center; }
+    .kicker {
       display: inline-flex;
       align-items: center;
       gap: 8px;
       padding: 6px 14px;
       border-radius: 999px;
-      background: rgba(16, 185, 129, 0.11);
-      border: 1px solid rgba(16, 185, 129, 0.32);
+      background: rgba(16, 185, 129, 0.1);
+      border: 1px solid rgba(16, 185, 129, 0.28);
       color: #6ee7b7;
       font-size: 12.5px;
       font-weight: 600;
-      margin-bottom: 20px;
+      margin-bottom: 18px;
     }
     .hero h1 {
-      font-size: clamp(2.1rem, 4.4vw, 3.35rem);
-      line-height: 1.12;
-      letter-spacing: -0.028em;
+      font-size: clamp(2.1rem, 4.5vw, 3.4rem);
+      line-height: 1.1;
+      letter-spacing: -0.03em;
       font-weight: 800;
-      margin-bottom: 18px;
-      background: linear-gradient(180deg, #ffffff 10%, #cbd5e1 100%);
+      margin-bottom: 16px;
+      background: linear-gradient(180deg, #ffffff 15%, #94a3b8 100%);
       -webkit-background-clip: text;
       background-clip: text;
       color: transparent;
     }
     .hero p {
-      max-width: 740px;
-      margin: 0 auto 28px;
-      font-size: 17px;
+      max-width: 710px;
+      margin: 0 auto 26px;
+      font-size: 16.5px;
       color: var(--muted);
     }
-    .hero-ctas {
+    .hero-actions {
       display: flex;
       justify-content: center;
       flex-wrap: wrap;
       gap: 12px;
-      margin-bottom: 42px;
+      margin-bottom: 38px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 20px;
+      border-radius: 12px;
+      font-weight: 600;
+      font-size: 14px;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, filter 0.15s ease;
+      text-decoration: none !important;
     }
     .btn-primary {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 12px 22px;
-      border-radius: 12px;
       background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
       border: 1px solid #60a5fa;
-      color: #ffffff;
-      font-weight: 600;
-      font-size: 14.5px;
-      box-shadow: 0 10px 28px rgba(37, 99, 235, 0.35);
+      color: #fff;
+      box-shadow: 0 10px 26px rgba(37, 99, 235, 0.32);
     }
-    .btn-primary:hover { text-decoration: none; filter: brightness(1.08); }
-    .btn-secondary {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 12px 22px;
-      border-radius: 12px;
-      background: rgba(20, 26, 41, 0.9);
-      border: 1px solid var(--border);
+    .btn-primary:hover { filter: brightness(1.08); }
+    .btn-ghost {
+      background: var(--card);
+      border: 1px solid var(--line);
       color: var(--text);
-      font-weight: 600;
-      font-size: 14.5px;
     }
-    .btn-secondary:hover { text-decoration: none; background: var(--card-hover); border-color: rgba(148,163,184,0.35); }
+    .btn-ghost:hover { background: var(--card-hi); border-color: rgba(148, 163, 184, 0.32); }
 
-    .stats-grid {
+    .metrics {
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 14px;
-      margin-top: 8px;
+      gap: 12px;
     }
-    .stat-card {
-      background: linear-gradient(180deg, rgba(22, 29, 44, 0.9), rgba(15, 20, 32, 0.9));
-      border: 1px solid var(--border);
+    .metric {
+      background: linear-gradient(180deg, rgba(18, 24, 38, 0.92), rgba(13, 18, 29, 0.92));
+      border: 1px solid var(--line);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
       border-radius: 14px;
-      padding: 18px 16px;
+      padding: 16px 14px;
     }
-    .stat-val { font-size: 24px; font-weight: 800; color: #fff; margin-bottom: 3px; }
-    .stat-lbl { font-size: 12.5px; color: var(--muted); }
+    .metric-val { font-size: 23px; font-weight: 800; color: #fff; }
+    .metric-lbl { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
 
-    section { padding: 56px 0; }
-    .sec-head { margin-bottom: 26px; }
-    .sec-head h2 { font-size: 27px; font-weight: 750; letter-spacing: -0.02em; margin-bottom: 6px; }
+    /* Sections */
+    section { padding: 52px 0; }
+    .sec-head { margin-bottom: 22px; }
+    .sec-head h2 { font-size: 26px; font-weight: 760; letter-spacing: -0.02em; margin-bottom: 6px; }
     .sec-head p { color: var(--muted); font-size: 15px; }
 
-    /* Showcase tabs */
+    /* Tabs */
     .tabs {
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
-      margin-bottom: 16px;
+      margin-bottom: 14px;
     }
-    .tab-btn {
+    .tab {
       padding: 8px 14px;
       border-radius: 10px;
-      border: 1px solid var(--border);
+      border: 1px solid var(--line);
       background: var(--card);
       color: var(--muted);
       font-size: 13px;
@@ -197,58 +205,200 @@
       cursor: pointer;
       transition: 0.15s ease;
     }
-    .tab-btn:hover { background: var(--card-hover); color: var(--text); }
-    .tab-btn.active {
+    .tab:hover { background: var(--card-hi); color: var(--text); }
+    .tab.active {
       background: linear-gradient(180deg, #3b82f6, #2563eb);
       border-color: #60a5fa;
-      color: #ffffff;
+      color: #fff;
     }
-    .showcase-frame {
+
+    /* Showcase */
+    .showcase-card {
       background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 16px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
       overflow: hidden;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.52);
     }
-    .showcase-frame img {
+    .showcase-card img {
       width: 100%;
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
       display: block;
       cursor: zoom-in;
-      background: #090c14;
+      background: var(--bg);
     }
-    .showcase-cap {
+    .showcase-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
       padding: 13px 18px;
-      border-top: 1px solid var(--border);
+      border-top: 1px solid var(--line);
+      background: rgba(13, 18, 29, 0.96);
       font-size: 13.5px;
       color: var(--muted);
-      background: rgba(15, 20, 32, 0.95);
     }
+    .zoom-hint { font-size: 12px; color: var(--dim); white-space: nowrap; }
+
+    /* Bento capabilities */
+    .bento {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .bento-card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+      border-radius: var(--radius);
+      padding: 20px;
+    }
+    .bento-tag {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--blue-hi);
+      margin-bottom: 8px;
+    }
+    .bento-card h3 { font-size: 16.5px; font-weight: 700; margin-bottom: 6px; }
+    .bento-card p { font-size: 13.5px; color: var(--muted); }
+
+    /* Interactive Store Explorer */
+    .explorer {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 20px;
+    }
+    .explorer-top {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+    .search-box {
+      flex: 1 1 280px;
+      max-width: 440px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      outline: none;
+    }
+    .search-box:focus { border-color: var(--blue); }
+    .catalog-count { font-size: 13px; color: var(--muted); font-weight: 600; }
+
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-bottom: 12px;
+    }
+    .bundle-pill {
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--card);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .bundle-pill .b-dot { width: 8px; height: 8px; border-radius: 50%; }
+    .bundle-pill.active { background: rgba(59, 130, 246, 0.24); border-color: var(--blue-hi); }
+
+    .cat-pill {
+      padding: 5px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: #0f1523;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .cat-pill.active { background: var(--blue); border-color: var(--blue-hi); color: #fff; }
+
+    .app-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
+      gap: 10px;
+      max-height: 510px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    .app-card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 12px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .app-card:hover { background: var(--card-hi); border-color: rgba(148, 163, 184, 0.28); }
+    .app-head { display: flex; align-items: center; gap: 10px; }
+    .app-icon { width: 32px; height: 32px; object-fit: contain; flex-shrink: 0; }
+    .app-name {
+      font-size: 13.5px;
+      font-weight: 650;
+      flex: 1;
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .src-tag {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      text-transform: uppercase;
+    }
+    .src-apt { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; }
+    .src-upstream { background: rgba(139, 92, 246, 0.22); color: #ddd6fe; }
+    .app-desc { font-size: 12px; color: var(--muted); }
+    .empty-state {
+      text-align: center;
+      padding: 36px 16px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .empty-state button { margin-top: 10px; }
 
     /* Quick Start */
     .install-box {
       background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 16px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
       padding: 20px;
     }
+    .pane-desc { font-size: 14px; color: var(--muted); }
+    .pane-note { font-size: 13px; color: var(--dim); }
     .cmd-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      background: #090d16;
-      border: 1px solid rgba(148, 163, 184, 0.2);
+      background: var(--bg);
+      border: 1px solid var(--line);
       border-radius: 11px;
-      padding: 13px 15px;
-      margin: 12px 0;
+      padding: 12px 14px;
+      margin: 10px 0;
       overflow-x: auto;
     }
-    .cmd-row code {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 13px;
-      color: #e2e8f0;
-      white-space: nowrap;
-    }
+    .cmd-row code { font-size: 13px; color: #e2e8f0; white-space: nowrap; }
     .copy-btn {
       flex-shrink: 0;
       padding: 6px 12px;
@@ -262,178 +412,29 @@
     }
     .copy-btn:hover { background: rgba(59, 130, 246, 0.3); }
 
-    /* Feature Stack Grid */
-    .feat-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 16px;
-    }
-    .feat-card {
+    /* Unified Stack Table */
+    .table-wrap {
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      overflow-x: auto;
       background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 15px;
-      padding: 22px;
     }
-    .feat-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 10px;
-    }
-    .feat-top h3 { font-size: 17px; font-weight: 700; }
-    .size-badge {
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; min-width: 640px; }
+    th, td { padding: 12px 15px; border-bottom: 1px solid var(--line); text-align: left; }
+    th {
+      background: rgba(13, 18, 29, 0.92);
       font-size: 11.5px;
-      font-weight: 600;
-      padding: 3px 9px;
-      border-radius: 999px;
-      background: rgba(59, 130, 246, 0.14);
-      border: 1px solid rgba(96, 165, 250, 0.3);
-      color: #93c5fd;
-    }
-    .feat-card p { font-size: 14px; color: var(--muted); }
-
-    /* Interactive App Store Explorer */
-    .explorer-shell {
-      background: var(--bg-elev);
-      border: 1px solid var(--border);
-      border-radius: 18px;
-      padding: 22px;
-    }
-    .explorer-controls {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 12px;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 16px;
-    }
-    .search-input {
-      flex: 1 1 280px;
-      max-width: 440px;
-      padding: 10px 14px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
-      background: #090d16;
-      color: var(--text);
-      font-size: 14px;
-      outline: none;
-    }
-    .search-input:focus { border-color: var(--blue); }
-    .bundle-bar {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-bottom: 12px;
-    }
-    .bundle-pill {
-      padding: 6px 12px;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-      background: var(--card);
-      color: var(--text);
-      font-size: 12.5px;
-      font-weight: 600;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-    }
-    .bundle-pill .b-dot { width: 8px; height: 8px; border-radius: 50%; }
-    .bundle-pill.active { background: rgba(59, 130, 246, 0.24); border-color: var(--blue-bright); }
-    .cat-bar {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-bottom: 18px;
-    }
-    .cat-pill {
-      padding: 5px 11px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: #101624;
-      color: var(--muted);
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .cat-pill.active { background: var(--blue); border-color: var(--blue-bright); color: #fff; }
-
-    .app-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-      gap: 11px;
-      max-height: 540px;
-      overflow-y: auto;
-      padding-right: 4px;
-    }
-    .app-card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 12px 13px;
-      display: flex;
-      flex-direction: column;
-      gap: 7px;
-    }
-    .app-card:hover { background: var(--card-hover); border-color: rgba(148, 163, 184, 0.3); }
-    .app-head { display: flex; align-items: center; gap: 10px; }
-    .app-icon {
-      width: 34px;
-      height: 34px;
-      object-fit: contain;
-      flex-shrink: 0;
-    }
-    .feat-title-wrap {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-    .feat-icon {
-      width: 24px;
-      height: 24px;
-      object-fit: contain;
-      flex-shrink: 0;
-    }
-    .app-badge {
-      width: 32px;
-      height: 32px;
-      border-radius: 8px;
-      display: grid;
-      place-items: center;
-      font-weight: 700;
-      font-size: 11.5px;
-      color: #fff;
-      flex-shrink: 0;
-    }
-    .app-title { font-size: 13.5px; font-weight: 650; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .src-tag {
-      font-size: 10px;
-      font-weight: 700;
-      padding: 2px 7px;
-      border-radius: 999px;
       text-transform: uppercase;
+      color: var(--muted);
+      letter-spacing: 0.05em;
     }
-    .src-apt { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; }
-    .src-upstream { background: rgba(139, 92, 246, 0.2); color: #ddd6fe; }
-    .app-desc { font-size: 12px; color: var(--muted); }
-
-    /* Table */
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      overflow: hidden;
-      font-size: 13.5px;
-    }
-    th, td { padding: 11px 15px; border-bottom: 1px solid var(--border); text-align: left; }
-    th { background: rgba(15, 20, 32, 0.9); font-size: 12px; text-transform: uppercase; color: var(--muted); letter-spacing: 0.04em; }
     tr:last-child td { border-bottom: none; }
+    .comp-cell { display: inline-flex; align-items: center; gap: 10px; font-weight: 650; }
+    .comp-ico { width: 22px; height: 22px; object-fit: contain; }
 
     footer {
-      border-top: 1px solid var(--border);
-      padding: 28px 0 42px;
+      border-top: 1px solid var(--line);
+      padding: 26px 0 40px;
       color: var(--dim);
       font-size: 13px;
       display: flex;
@@ -446,246 +447,308 @@
     #lightbox {
       position: fixed;
       inset: 0;
-      background: rgba(5, 7, 12, 0.9);
+      background: rgba(5, 7, 12, 0.92);
       backdrop-filter: blur(8px);
-      display: none;
+      display: flex;
       align-items: center;
       justify-content: center;
       z-index: 200;
       padding: 24px;
       cursor: zoom-out;
     }
-    #lightbox.open { display: flex; }
-    #lightbox img { max-width: 96vw; max-height: 92vh; border-radius: 12px; border: 1px solid var(--border); }
+    #lightbox img {
+      max-width: 95vw;
+      max-height: 90vh;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      box-shadow: 0 24px 72px rgba(0, 0, 0, 0.7);
+    }
 
-    @media (max-width: 820px) {
-      .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .feat-grid { grid-template-columns: 1fr; }
-      .nav-links { display: none; }
+    @media (max-width: 900px) {
+      .bento { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 640px) {
+      .nav-links { font-size: 12.5px; gap: 6px 12px; }
+      .kicker { font-size: 11px; padding: 5px 11px; }
+      .hero { padding: 42px 0 28px; }
+      .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .bento { grid-template-columns: 1fr; }
     }
   </style>
 </head>
 <body>
 
 <header>
-  <div class="container nav">
+  <div class="wrap nav">
     <a class="brand" href="#">
       <span class="brand-dot"></span>
       <span>rustx-web</span>
     </a>
-    <nav class="nav-links">
+    <nav class="nav-links" aria-label="Primary">
       <a href="#showcase">Showcase</a>
-      <a href="#store">95-App Store</a>
+      <a href="#features">Capabilities</a>
+      <a href="#store">Store</a>
       <a href="#quickstart">Quick Start</a>
-      <a href="#stack">Architecture</a>
-      <a class="btn-sm" href="https://github.com/maksa-git/rustx-web" target="_blank" rel="noopener">GitHub Repo</a>
+      <a href="#stack">Stack</a>
+      <a class="nav-cta" href="https://github.com/maksa-git/rustx-web" target="_blank" rel="noopener">GitHub</a>
     </nav>
   </div>
 </header>
 
-<main class="container">
+<main class="wrap">
   <section class="hero">
-    <div class="pill-kicker">Pure-Rust Desktop · 4 Static Musl Binaries · Zero Key Combos · x86_64 &amp; ARM64</div>
-    <h1>A full Linux container desktop in 13.0 MB — streamed to your browser.</h1>
+    <div class="kicker">Pure Rust · 4 Static Musl Binaries · Zero Key Combos · x86_64 &amp; ARM64</div>
+    <h1>A full Linux container desktop in 13.1 MB — streamed to your browser.</h1>
     <p>
-      Built from scratch in zero-dependency Rust: 4-workspace window manager with quarter-screen snapping,
-      mouse-first panel, calendar &amp; toast notifications, pixel-exact TUI terminal, curated 95-app Store,
-      and a TLS-capable TurboJPEG + Stereo ADPCM audio &amp; file-transfer web portal.
+      Zero GTK, XFCE, Openbox, or VNC bloat. Runs a 4-workspace X11 window manager, bulk 95-app Store,
+      TUI terminal, stereo IMA-ADPCM PulseAudio stream, file manager, and built-in TLS portal in ~130 MB RAM.
     </p>
-    <div class="hero-ctas">
-      <a class="btn-primary" href="#quickstart">Deploy in 1 Command</a>
-      <a class="btn-secondary" href="#store">Browse 95 Store Apps</a>
-      <a class="btn-secondary" href="https://github.com/maksa-git/rustx-web" target="_blank" rel="noopener">View Source on GitHub</a>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="#quickstart">Deploy in 1 Command</a>
+      <a class="btn btn-ghost" href="#store">Browse 95 Store Apps</a>
     </div>
 
-    <div class="stats-grid">
-      <div class="stat-card"><div class="stat-val">13.0 MB</div><div class="stat-lbl">Total size of all 4 static musl binaries</div></div>
-      <div class="stat-card"><div class="stat-val">~130 MB</div><div class="stat-lbl">Live idle RAM for full Debian 13 LXC desktop</div></div>
-      <div class="stat-card"><div class="stat-val">95 Apps</div><div class="stat-lbl">Bulk 1-click Store + Updates tab + 4 bundles</div></div>
-      <div class="stat-card"><div class="stat-val">60 FPS</div><div class="stat-lbl">XRandR live resize + ADPCM audio + TurboJPEG</div></div>
+    <div class="metrics">
+      <div class="metric"><div class="metric-val" id="stat-total-mb">13.1 MB</div><div class="metric-lbl">4 static musl binaries total</div></div>
+      <div class="metric"><div class="metric-val">~130 MB</div><div class="metric-lbl">Idle Debian 13 LXC container RAM</div></div>
+      <div class="metric"><div class="metric-val">95 Apps</div><div class="metric-lbl">Curated Store + Updates + 4 bundles</div></div>
+      <div class="metric"><div class="metric-val">60 FPS</div><div class="metric-lbl">Live XRandR + ADPCM + TurboJPEG</div></div>
     </div>
   </section>
 
   <section id="showcase">
     <div class="sec-head">
       <h2>Live Desktop Showcase (2560x1440 @ 125%)</h2>
-      <p>Captured live over the rustx-web WebSocket stream inside a Debian 13 Proxmox LXC container. Click any image to zoom.</p>
+      <p>Captured live over the rustx-web WebSocket stream on an unprivileged Debian 13 Proxmox LXC container.</p>
     </div>
 
     <div class="tabs" id="showcase-tabs">
-      <button class="tab-btn active" data-img="desktop-overview.jpg" data-cap="Desktop Overview — rustx-shell + 4 workspaces + Activities switcher + solid KDE-style taskbar + rustx-terminal running fastfetch.">Desktop Overview</button>
-      <button class="tab-btn" data-img="rustx-store.jpg" data-cap="RustX Store — 95 curated apps, 4 starter bundles, installed version/MB metadata, Updates tab, and native install toast alerts.">RustX Store (95 Apps)</button>
-      <button class="tab-btn" data-img="terminal-btop.jpg" data-cap="rustx-terminal running btop++ — procedural pixel-exact Braille graphs, rounded box drawing, drag-copy, middle-click paste &amp; right-click menu.">Terminal (btop++)</button>
-      <button class="tab-btn" data-img="settings-display.jpg" data-cap="RustX Settings (Display) — Live 100%-200% HiDPI scaling via Xft.dpi + live XRandR virtual resolution switching up to 4K.">Settings: Display &amp; XRandR</button>
-      <button class="tab-btn" data-img="settings-appearance.jpg" data-cap="RustX Settings (Appearance) — 6 procedural aurora radial-mesh wallpapers + custom PNG/JPG wallpaper picker, Keyboard layouts &amp; About System updater.">Settings: Wallpapers</button>
+      <button class="tab active" data-img="desktop-overview.jpg" data-cap="Desktop Overview — Obsidian Aurora shell, 4 workspaces, Activities switcher, solid taskbar, and rustx-terminal running fastfetch.">Overview</button>
+      <button class="tab" data-img="rustx-store.jpg" data-cap="RustX Store — 95 curated apps across 9 categories, Installed version/MB metadata, System Updates tab, and 4 one-click bundles.">RustX Store</button>
+      <button class="tab" data-img="terminal-btop.jpg" data-cap="rustx-terminal — procedural Braille graphs, rounded Box Drawing, drag-to-copy, middle-click paste, and right-click context menu.">Terminal (btop++)</button>
+      <button class="tab" data-img="settings-display.jpg" data-cap="Settings (Display) — Live 100%-200% DPI scaling + live XRandR resolution switching from 720p to 4K without restarting apps.">Display &amp; XRandR</button>
+      <button class="tab" data-img="settings-appearance.jpg" data-cap="Settings (Appearance) — 6 procedural radial-mesh backdrops plus custom PNG/JPG wallpaper picker, Keyboard layouts &amp; About updater.">Wallpapers</button>
     </div>
 
-    <div class="showcase-frame">
-      <img id="showcase-img" src="desktop-overview.jpg" alt="rustx-web screenshot" />
-      <div class="showcase-cap" id="showcase-cap">Desktop Overview — rustx-shell + 4 workspaces + Activities switcher + solid KDE-style taskbar + rustx-terminal running fastfetch.</div>
+    <div class="showcase-card">
+      <img id="showcase-img" src="desktop-overview.jpg" alt="rustx-web desktop overview" />
+      <div class="showcase-bar">
+        <span id="showcase-cap">Desktop Overview — Obsidian Aurora shell, 4 workspaces, Activities switcher, solid taskbar, and rustx-terminal running fastfetch.</span>
+        <span class="zoom-hint">Click image to zoom</span>
+      </div>
+    </div>
+  </section>
+
+  <section id="features">
+    <div class="sec-head">
+      <h2>Mouse-First Capabilities</h2>
+      <p>Every action works directly via clicks, edge/corner dragging, and context menus — zero global hotkeys intercept your apps.</p>
+    </div>
+
+    <div class="bento">
+      <article class="bento-card">
+        <span class="bento-tag">Window Manager</span>
+        <h3>4 Workspaces &amp; 7-Zone Snap</h3>
+        <p>Top-bar workspace pills (1–4), Activities visual switcher, Clock Calendar popup, right-click titlebar menu, and corner/edge quarter-half-max drag snapping.</p>
+      </article>
+      <article class="bento-card">
+        <span class="bento-tag">Display</span>
+        <h3>Live XRandR &amp; Sharp Text</h3>
+        <p>Instant Xorg dummy mode switching from 720p to 4K (plus browser Auto-Fit) paired with crisp <code>TJSAMP_444</code> chroma on text dirty rects.</p>
+      </article>
+      <article class="bento-card">
+        <span class="bento-tag">Audio</span>
+        <h3>Stereo IMA-ADPCM Stream</h3>
+        <p>PulseAudio <code>module-pipe-sink</code> decoded in real time via Web Audio over <code>/ws/audio</code> with zero CPU drain when muted or idle.</p>
+      </article>
+      <article class="bento-card">
+        <span class="bento-tag">Workspace Sync</span>
+        <h3>Files &amp; Two-Way Clipboard</h3>
+        <p>Drag files onto the canvas or browse <code>/api/files*</code> (up to 512 MB), plus XFixes two-way <code>CLIPBOARD</code> sync between browser and container.</p>
+      </article>
+      <article class="bento-card">
+        <span class="bento-tag">Security</span>
+        <h3>Auth Cookies &amp; Built-In TLS</h3>
+        <p>Protect portals with SHA-256 session tokens (<code>--password</code>) and embedded <code>rustls</code> HTTPS/WSS (<code>--tls</code>) — zero external reverse proxy required.</p>
+      </article>
+      <article class="bento-card">
+        <span class="bento-tag">Maintenance</span>
+        <h3>D-Bus Toasts &amp; Self-Updater</h3>
+        <p>Native <code>org.freedesktop.Notifications</code> toast stack, Store System Updates tab, and 1-command in-place updates via <code>rustx-update</code>.</p>
+      </article>
     </div>
   </section>
 
   <section id="store">
     <div class="sec-head">
       <h2>Interactive RustX Store Catalog (95 Apps · 4 Bundles)</h2>
-      <p>Zero Gaming/Emulation bloat. Every curated package includes multi-distro mappings plus automatic <code>--no-sandbox</code> LXC wrappers for Chromium &amp; Electron apps.</p>
+      <p>Zero Gaming/Emulation bloat. Multi-distro mappings plus automatic <code>--no-sandbox</code> LXC wrappers for Chromium &amp; Electron apps.</p>
     </div>
 
-    <div class="explorer-shell">
-      <div class="explorer-controls">
-        <input id="app-search" class="search-input" type="search" placeholder="Filter all 95 curated apps (e.g. vscode, chrome, btop, gimp, tailscale)..." />
-        <div id="catalog-count" style="font-size:13px;color:var(--muted);font-weight:600;">Loading catalog...</div>
+    <div class="explorer">
+      <div class="explorer-top">
+        <input id="app-search" class="search-box" type="search" placeholder="Search 95 curated apps (e.g. vscode, chrome, btop, gimp, tailscale)..." />
+        <div id="catalog-count" class="catalog-count">Loading catalog...</div>
       </div>
 
-      <div class="bundle-bar" id="bundle-bar"></div>
-      <div class="cat-bar" id="cat-bar"></div>
+      <div class="pill-row" id="bundle-bar"></div>
+      <div class="pill-row" id="cat-bar"></div>
       <div class="app-grid" id="app-grid"></div>
+      <div class="empty-state" id="app-empty" hidden>
+        <div>No apps match your current filter.</div>
+        <button id="btn-reset-store" class="tab" type="button">Reset Filters</button>
+      </div>
     </div>
   </section>
 
   <section id="quickstart">
     <div class="sec-head">
       <h2>Quick Start</h2>
-      <p>Deploy from a Proxmox VE host, inside any <code>x86_64</code> / <code>aarch64</code> Linux container, or with Docker Compose.</p>
+      <p>Deploy from a Proxmox VE host, inside any <code>x86_64</code> / <code>aarch64</code> container, or with Docker Compose.</p>
     </div>
 
     <div class="install-box">
       <div class="tabs" id="install-tabs">
-        <button class="tab-btn active" data-target="pve">Proxmox VE Host (TUI Wizard)</button>
-        <button class="tab-btn" data-target="ct">Existing Container (Debian / Ubuntu / Arch / Fedora / Alpine)</button>
-        <button class="tab-btn" data-target="docker">Docker Compose</button>
+        <button class="tab active" data-target="pve">Proxmox VE Host (TUI Wizard)</button>
+        <button class="tab" data-target="ct">Existing Container (Debian / Ubuntu / Arch / Fedora / Alpine)</button>
+        <button class="tab" data-target="docker">Docker Compose</button>
       </div>
 
-      <div id="pane-pve">
-        <p style="font-size:14px;color:var(--muted);">Run as <code>root</code> in your Proxmox VE host shell:</p>
+      <div id="pane-pve" class="install-pane">
+        <p class="pane-desc">Run as <code>root</code> in your Proxmox VE host shell:</p>
         <div class="cmd-row">
           <code id="cmd-pve">bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/pve-install.sh)"</code>
           <button class="copy-btn" data-copy="cmd-pve">Copy</button>
         </div>
-        <p style="font-size:13px;color:var(--dim);">Enforces <code>--unprivileged 1</code> + <code>--features nesting=1</code>, installs all 4 binaries + <code>rustx-update</code>, and prints <code>http://&lt;CT_IP&gt;:8080</code> into container Notes.</p>
+        <p class="pane-note">Enforces <code>--unprivileged 1</code> + <code>--features nesting=1</code>, installs all 4 binaries + <code>rustx-update</code>, and writes <code>http://&lt;CT_IP&gt;:8080</code> to container Notes.</p>
       </div>
 
-      <div id="pane-ct" style="display:none;">
-        <p style="font-size:14px;color:var(--muted);">Run as <code>root</code> inside Debian, Ubuntu, Arch, Fedora, openSUSE, or Alpine (supports <code>--password</code> and <code>--tls</code>):</p>
+      <div id="pane-ct" class="install-pane" hidden>
+        <p class="pane-desc">Run as <code>root</code> inside Debian, Ubuntu, Arch, Fedora, openSUSE, or Alpine (optional <code>--password</code> and <code>--tls</code>):</p>
         <div class="cmd-row">
           <code id="cmd-ct">curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/install.sh | bash -s -- -y --res 1920x1080 --port 8080</code>
           <button class="copy-btn" data-copy="cmd-ct">Copy</button>
         </div>
-        <p style="font-size:13px;color:var(--dim);">Update anytime with <code>rustx-update</code>. Stream opens at <code>http://&lt;CONTAINER_IP&gt;:8080</code>.</p>
+        <p class="pane-note">Update anytime with <code>rustx-update</code> or Settings → About System. Portal opens at <code>http://&lt;CONTAINER_IP&gt;:8080</code>.</p>
       </div>
 
-      <div id="pane-docker" style="display:none;">
-        <p style="font-size:14px;color:var(--muted);">Clone the repo and boot a full container desktop cleanly:</p>
+      <div id="pane-docker" class="install-pane" hidden>
+        <p class="pane-desc">Clone the repository and boot a ready-to-stream container desktop:</p>
         <div class="cmd-row">
           <code id="cmd-docker">docker compose up -d --build</code>
           <button class="copy-btn" data-copy="cmd-docker">Copy</button>
         </div>
-        <p style="font-size:13px;color:var(--dim);">Uses Xorg dummy + PulseAudio with configurable <code>RESOLUTION</code>, <code>AUTH_PASSWORD</code>, and persistent <code>/home/desk</code> volume.</p>
+        <p class="pane-note">Runs Xorg dummy + PulseAudio with configurable <code>RESOLUTION</code>, <code>AUTH_PASSWORD</code>, and persistent <code>/home/desk</code> volume.</p>
       </div>
     </div>
   </section>
 
   <section id="stack">
     <div class="sec-head">
-      <h2>Pure-Rust Architecture &amp; Footprint</h2>
-      <p>Four self-contained static <code>musl</code> PIE binaries (<code>x86_64</code> &amp; <code>aarch64</code>) — zero GTK, Qt, Electron, or VNC dependencies.</p>
+      <h2>Pure-Rust Workspace &amp; Measured Footprint</h2>
+      <p>Shared <code>rustx-common</code> library plus four static <code>musl</code> PIE executables (<code>x86_64</code> &amp; <code>aarch64</code>).</p>
     </div>
 
-    <div class="feat-grid" style="margin-bottom:22px;">
-      <div class="feat-card">
-        <div class="feat-top">
-          <div class="feat-title-wrap"><img class="feat-icon" src="icons/preferences-system.svg" alt="" /><h3>rustx-shell + rustx-wm</h3></div>
-          <span class="size-badge">3.1 MB static</span>
-        </div>
-        <p>4-workspace EWMH X11 WM with 7-zone corner/edge mouse snapping, titlebar right-click menu, Activities switcher, Calendar popup, D-Bus/socket toast notifications, custom PNG/JPG wallpapers, 12 X11 keyboard layouts, and live XRandR resolution + DPI scaling.</p>
-      </div>
-      <div class="feat-card">
-        <div class="feat-top">
-          <div class="feat-title-wrap"><img class="feat-icon" src="icons/rustx-store.svg" alt="" /><h3>rustx-store</h3></div>
-          <span class="size-badge">3.3 MB static</span>
-        </div>
-        <p>Zero-daemon bulk App Store supporting 95 curated apps, 4 starter bundles, Installed version/MB metadata, built-in Updates tab, APT Search, automatic LXC <code>--no-sandbox</code> patching, live log drawer, and native desktop toast alerts.</p>
-      </div>
-      <div class="feat-card">
-        <div class="feat-top">
-          <div class="feat-title-wrap"><img class="feat-icon" src="icons/rustx-terminal.svg" alt="" /><h3>rustx-terminal</h3></div>
-          <span class="size-badge">1.4 MB static</span>
-        </div>
-        <p>Pure-Rust PTY + VTE emulator enforcing <code>C.UTF-8</code>, TrueColor, procedural Braille &amp; Box Drawing glyphs, SGR mouse tracking, auto-copy on drag/double-click, middle-click paste, and right-click Obsidian Glass context menu.</p>
-      </div>
-      <div class="feat-card">
-        <div class="feat-top">
-          <div class="feat-title-wrap"><img class="feat-icon" src="icons/cat-comms.svg" alt="" /><h3>rustx-web-daemon + portal</h3></div>
-          <span class="size-badge">5.2 MB static</span>
-        </div>
-        <p>MIT-SHM + XDamage + <code>TJSAMP_444</code> crisp TurboJPEG capture, live XRandR browser auto-fit, Stereo IMA-ADPCM PulseAudio streaming, two-way X11 clipboard bridge, sandboxed file manager + drag-drop upload, SHA-256 cookie auth &amp; built-in <code>rustls</code> TLS.</p>
-      </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Component</th><th>Static Binary</th><th>Live RSS</th><th>Role &amp; Subsystems</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="comp-cell"><img class="comp-ico" src="icons/preferences-system.svg" alt="" />rustx-shell</span></td>
+            <td id="sz-shell">3.2 MB musl</td>
+            <td>~25 MB</td>
+            <td>EWMH X11 WM, 4 workspaces, quarter-snap, panel/dock popups, D-Bus toasts, XRandR Settings</td>
+          </tr>
+          <tr>
+            <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-store.svg" alt="" />rustx-store</span></td>
+            <td id="sz-store">3.3 MB musl</td>
+            <td>0 MB closed</td>
+            <td>Zero-daemon 95-app Store, 115 embedded icons, Installed metadata, Updates tab &amp; APT Search</td>
+          </tr>
+          <tr>
+            <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-terminal.svg" alt="" />rustx-terminal</span></td>
+            <td id="sz-term">1.4 MB musl</td>
+            <td>~22 MB open</td>
+            <td><code>/dev/ptmx</code> + VTE, procedural Braille/Box glyphs, auto drag-copy &amp; right-click menu</td>
+          </tr>
+          <tr>
+            <td><span class="comp-cell"><img class="comp-ico" src="icons/cat-comms.svg" alt="" />rustx-web-daemon</span></td>
+            <td id="sz-daemon">5.2 MB musl</td>
+            <td>~19 MB</td>
+            <td>XDamage + TurboJPEG (<code>TJSAMP_444</code>), ADPCM audio, <code>/api/files*</code>, XFixes clipboard &amp; <code>rustls</code></td>
+          </tr>
+          <tr>
+            <td><strong>Total Booted Debian 13 LXC</strong></td>
+            <td><strong id="sz-total">13.1 MB total</strong></td>
+            <td><strong>~130 MB</strong></td>
+            <td>Full <code>2560x1440</code> Xorg dummy + PulseAudio desktop streamed over HTTP/HTTPS</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
-
-    <table>
-      <thead>
-        <tr><th>Component</th><th>Binary</th><th>Live RSS</th><th>Notes</th></tr>
-      </thead>
-      <tbody>
-        <tr><td><strong>rustx-shell</strong> (DE + WM)</td><td>3.1 MB static musl</td><td>~25 MB</td><td>4 workspaces, corner/edge snapping, D-Bus toasts, XRandR Settings</td></tr>
-        <tr><td><strong>rustx-store</strong> (95-App Store)</td><td>3.3 MB static musl</td><td>0 MB closed</td><td>Self-pipe X11 event loop, 115 embedded icons, Updates tab</td></tr>
-        <tr><td><strong>rustx-terminal</strong> (PTY + VTE)</td><td>1.4 MB static musl</td><td>~22 MB open</td><td>Embedded DejaVu Mono, procedural glyphs, right-click menu</td></tr>
-        <tr><td><strong>rustx-web-daemon</strong> (Portal + TLS)</td><td>5.2 MB static musl</td><td>~19 MB</td><td>TurboJPEG + TJSAMP_444, ADPCM audio, <code>/api/files*</code>, X11 clipboard, <code>rustls</code></td></tr>
-        <tr><td><strong>Total Booted Debian 13 LXC</strong></td><td><strong>13.0 MB total</strong></td><td><strong>~130 MB</strong></td><td>Full <code>2560x1440</code> Xorg + PulseAudio desktop streamed over HTTP/HTTPS</td></tr>
-      </tbody>
-    </table>
   </section>
 </main>
 
-<footer class="container">
+<footer class="wrap">
   <div><strong>rustx-web</strong> — MIT License · Pure-Rust Linux Container Desktop</div>
   <div><a href="https://github.com/maksa-git/rustx-web" target="_blank" rel="noopener">github.com/maksa-git/rustx-web</a></div>
 </footer>
 
-<div id="lightbox"><img id="lightbox-img" src="" alt="Zoomed preview" /></div>
+<div id="lightbox" hidden><img id="lightbox-img" src="" alt="Zoomed preview" /></div>
 
 <script>
 (() => {
-  // Showcase switcher + lightbox
-  const img = document.getElementById('showcase-img');
-  const cap = document.getElementById('showcase-cap');
-  const lb = document.getElementById('lightbox');
-  const lbImg = document.getElementById('lightbox-img');
+  const $ = (id) => document.getElementById(id);
 
-  document.querySelectorAll('#showcase-tabs .tab-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('#showcase-tabs .tab-btn').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-      img.src = btn.dataset.img;
-      cap.textContent = btn.dataset.cap;
-    });
+  // Showcase tabs + accessible lightbox
+  const showcaseTabs = [...document.querySelectorAll('#showcase-tabs .tab')];
+  const showcaseImg = $('showcase-img');
+  const showcaseCap = $('showcase-cap');
+  const lightbox = $('lightbox');
+  const lightboxImg = $('lightbox-img');
+  let activeShot = 0;
+
+  function setShot(index) {
+    activeShot = (index + showcaseTabs.length) % showcaseTabs.length;
+    const btn = showcaseTabs[activeShot];
+    showcaseTabs.forEach((b, i) => b.classList.toggle('active', i === activeShot));
+    showcaseImg.src = btn.dataset.img;
+    showcaseImg.alt = btn.textContent.trim();
+    showcaseCap.textContent = btn.dataset.cap;
+    if (!lightbox.hidden) {
+      lightboxImg.src = showcaseImg.src;
+      lightboxImg.alt = showcaseImg.alt;
+    }
+  }
+
+  showcaseTabs.forEach((btn, i) => btn.addEventListener('click', () => setShot(i)));
+  showcaseImg.addEventListener('click', () => {
+    lightboxImg.src = showcaseImg.src;
+    lightboxImg.alt = showcaseImg.alt;
+    lightbox.hidden = false;
+  });
+  lightbox.addEventListener('click', () => { lightbox.hidden = true; });
+  document.addEventListener('keydown', (e) => {
+    if (lightbox.hidden) return;
+    if (e.key === 'Escape') lightbox.hidden = true;
+    else if (e.key === 'ArrowRight') setShot(activeShot + 1);
+    else if (e.key === 'ArrowLeft') setShot(activeShot - 1);
   });
 
-  img.addEventListener('click', () => {
-    lbImg.src = img.src;
-    lb.classList.add('open');
-  });
-  lb.addEventListener('click', () => lb.classList.remove('open'));
-
-  // Quick start tabs + copy
-  document.querySelectorAll('#install-tabs .tab-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('#install-tabs .tab-btn').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-      const tgt = btn.dataset.target;
-      for (const id of ['pve', 'ct', 'docker']) {
-        const el = document.getElementById('pane-' + id);
-        if (el) el.style.display = id === tgt ? 'block' : 'none';
-      }
-    });
+  // Quick start tabs + clipboard copy
+  $('install-tabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('.tab');
+    if (!btn) return;
+    document.querySelectorAll('#install-tabs .tab').forEach((b) => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('.install-pane').forEach((p) => { p.hidden = p.id !== `pane-${btn.dataset.target}`; });
   });
 
   document.querySelectorAll('.copy-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const text = document.getElementById(btn.dataset.copy).textContent;
       try {
-        await navigator.clipboard.writeText(text);
+        await navigator.clipboard.writeText($(btn.dataset.copy).textContent);
         btn.textContent = 'Copied!';
         setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
       } catch {}
@@ -694,106 +757,96 @@
 
   // Store catalog explorer
   const CAT_LABELS = {
-    all: 'All Apps',
-    browsers: 'Browsers',
-    dev: 'Dev & IDEs',
-    files: 'Files & Utils',
-    system: 'System & TUI',
-    media: 'Media',
-    graphics: 'Graphics & 3D',
-    office: 'Office & Docs',
-    comms: 'Comms & Net',
-    security: 'Security & VPN'
+    all: 'All Apps', browsers: 'Browsers', dev: 'Dev & IDEs', files: 'Files & Utils',
+    system: 'System & TUI', media: 'Media', graphics: 'Graphics & 3D',
+    office: 'Office & Docs', comms: 'Comms & Net', security: 'Security & VPN',
   };
 
   let catalog = null;
   let activeCat = 'all';
-  let activeBundleId = null;
+  let activeBundle = null;
 
-  const searchEl = document.getElementById('app-search');
-  const countEl = document.getElementById('catalog-count');
-  const bundleBar = document.getElementById('bundle-bar');
-  const catBar = document.getElementById('cat-bar');
-  const gridEl = document.getElementById('app-grid');
-
-  function escHtml(s) {
-    return s.replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  }
+  const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   function renderExplorer() {
     if (!catalog) return;
-    const q = searchEl.value.trim().toLowerCase();
-    const bundleSet = activeBundleId
-      ? new Set((catalog.bundles.find((b) => b.id === activeBundleId) || {}).apps || [])
-      : null;
+    const q = $('app-search').value.trim().toLowerCase();
+    const bSet = activeBundle ? new Set(catalog.bundles.find((b) => b.id === activeBundle)?.apps || []) : null;
 
-    const list = catalog.apps.filter((a) => {
-      if (activeCat !== 'all' && a.category !== activeCat) return false;
-      if (bundleSet && !bundleSet.has(a.id)) return false;
-      if (q && !a.name.toLowerCase().includes(q) && !a.desc.toLowerCase().includes(q) && !a.id.toLowerCase().includes(q)) {
-        return false;
-      }
-      return true;
-    });
+    const list = catalog.apps.filter((a) =>
+      (activeCat === 'all' || a.category === activeCat) &&
+      (!bSet || bSet.has(a.id)) &&
+      (!q || a.name.toLowerCase().includes(q) || a.desc.toLowerCase().includes(q) || a.id.toLowerCase().includes(q))
+    );
 
-    countEl.textContent = `Showing ${list.length} of ${catalog.apps.length} apps`;
-    gridEl.innerHTML = list.map((a) => {
-      const ico = a.icon ? `icons/${escHtml(a.icon)}` : `icons/${escHtml(a.id)}.svg`;
-      return `
+    $('catalog-count').textContent = `Showing ${list.length} of ${catalog.apps.length} apps`;
+    $('app-empty').hidden = list.length > 0;
+    $('app-grid').innerHTML = list.map((a) => `
       <div class="app-card">
         <div class="app-head">
-          <img class="app-icon" src="${ico}" alt="${escHtml(a.name)}" loading="lazy" />
-          <div class="app-title" title="${escHtml(a.name)}">${escHtml(a.name)}</div>
-          <span class="src-tag ${a.source === 'upstream' ? 'src-upstream' : 'src-apt'}">${escHtml(a.source)}</span>
+          <img class="app-icon" src="icons/${esc(a.icon || `${a.id}.svg`)}" alt="${esc(a.name)}" loading="lazy" />
+          <div class="app-name" title="${esc(a.name)}">${esc(a.name)}</div>
+          <span class="src-tag ${a.source === 'upstream' ? 'src-upstream' : 'src-apt'}">${esc(a.source)}</span>
         </div>
-        <div class="app-desc">${escHtml(a.desc)}</div>
-      </div>
-    `;
-    }).join('');
+        <div class="app-desc">${esc(a.desc)}</div>
+      </div>`).join('');
   }
 
-  function buildControls() {
-    bundleBar.innerHTML = catalog.bundles.map((b) => `
-      <button class="bundle-pill" data-bundle="${escHtml(b.id)}">
-        <span class="b-dot" style="background:${escHtml(b.color)}"></span>
-        <span>${escHtml(b.name)} (${b.apps.length})</span>
-      </button>
-    `).join('');
-
-    bundleBar.querySelectorAll('.bundle-pill').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        activeBundleId = activeBundleId === btn.dataset.bundle ? null : btn.dataset.bundle;
-        bundleBar.querySelectorAll('.bundle-pill').forEach((x) => {
-          x.classList.toggle('active', x.dataset.bundle === activeBundleId);
-        });
-        renderExplorer();
-      });
-    });
-
-    const cats = ['all', 'browsers', 'dev', 'files', 'system', 'media', 'graphics', 'office', 'comms', 'security'];
-    catBar.innerHTML = cats.map((k) => {
-      const cnt = k === 'all' ? catalog.apps.length : catalog.apps.filter((a) => a.category === k).length;
-      return `<button class="cat-pill ${k === 'all' ? 'active' : ''}" data-cat="${k}">${CAT_LABELS[k]} (${cnt})</button>`;
-    }).join('');
-
-    catBar.querySelectorAll('.cat-pill').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        activeCat = btn.dataset.cat;
-        catBar.querySelectorAll('.cat-pill').forEach((x) => {
-          x.classList.toggle('active', x.dataset.cat === activeCat);
-        });
-        renderExplorer();
-      });
-    });
-
-    searchEl.addEventListener('input', renderExplorer);
+  function resetFilters() {
+    $('app-search').value = '';
+    activeCat = 'all';
+    activeBundle = null;
+    document.querySelectorAll('.bundle-pill').forEach((x) => x.classList.remove('active'));
+    document.querySelectorAll('.cat-pill').forEach((x) => x.classList.toggle('active', x.dataset.cat === 'all'));
     renderExplorer();
   }
 
   fetch('catalog.json')
     .then((r) => r.json())
-    .then((data) => { catalog = data; buildControls(); })
-    .catch(() => { countEl.textContent = 'Could not load catalog.json'; });
+    .then((data) => {
+      catalog = data;
+      const bundleBar = $('bundle-bar');
+      bundleBar.innerHTML = '';
+      for (const b of data.bundles) {
+        const btn = document.createElement('button');
+        btn.className = 'bundle-pill';
+        btn.dataset.bundle = b.id;
+        const dot = document.createElement('span');
+        dot.className = 'b-dot';
+        dot.style.background = b.color;
+        const txt = document.createElement('span');
+        txt.textContent = `${b.name} (${b.apps.length})`;
+        btn.append(dot, txt);
+        bundleBar.appendChild(btn);
+      }
+
+      bundleBar.addEventListener('click', (e) => {
+        const btn = e.target.closest('.bundle-pill');
+        if (!btn) return;
+        activeBundle = activeBundle === btn.dataset.bundle ? null : btn.dataset.bundle;
+        bundleBar.querySelectorAll('.bundle-pill').forEach((x) => x.classList.toggle('active', x.dataset.bundle === activeBundle));
+        renderExplorer();
+      });
+
+      const catBar = $('cat-bar');
+      catBar.innerHTML = Object.keys(CAT_LABELS).map((k) => {
+        const cnt = k === 'all' ? data.apps.length : data.apps.filter((a) => a.category === k).length;
+        return `<button class="cat-pill${k === 'all' ? ' active' : ''}" data-cat="${k}">${CAT_LABELS[k]} (${cnt})</button>`;
+      }).join('');
+
+      catBar.addEventListener('click', (e) => {
+        const btn = e.target.closest('.cat-pill');
+        if (!btn) return;
+        activeCat = btn.dataset.cat;
+        catBar.querySelectorAll('.cat-pill').forEach((x) => x.classList.toggle('active', x.dataset.cat === activeCat));
+        renderExplorer();
+      });
+
+      $('app-search').addEventListener('input', renderExplorer);
+      $('btn-reset-store').addEventListener('click', resetFilters);
+      renderExplorer();
+    })
+    .catch(() => { $('catalog-count').textContent = 'Could not load catalog.json'; });
 })();
 </script>
 </body>

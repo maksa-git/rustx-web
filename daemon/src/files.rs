@@ -9,15 +9,12 @@ use axum::{
 use bytes::Bytes;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use std::io::Write;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const MAX_UPLOAD_BYTES: u64 = 512 * 1024 * 1024;
-const NOTIFY_SOCK_PATH: &str = "/tmp/rustx-notify.sock";
 
 #[derive(Deserialize)]
 pub struct DirQuery {
@@ -163,18 +160,13 @@ fn send_upload_toast(filename: &str, dir_rel: &str) {
         format!("~/{}", dir_rel)
     };
     tokio::task::spawn_blocking(move || {
-        let Ok(mut stream) = UnixStream::connect(NOTIFY_SOCK_PATH) else {
-            return;
-        };
-        let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-        let payload = serde_json::json!({
-            "app": "rustx-web",
-            "icon": "cat-files",
-            "summary": "File Uploaded",
-            "body": format!("Saved {} to {}", fname, dname),
-            "timeout_ms": 5000
-        });
-        let _ = writeln!(stream, "{}", payload);
+        rustx_common::notify::send_toast(
+            "rustx-web",
+            "cat-files",
+            "File Uploaded",
+            &format!("Saved {} to {}", fname, dname),
+            5000,
+        );
     });
 }
 

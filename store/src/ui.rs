@@ -1,4 +1,4 @@
-use crate::canvas::{scale_u32, FontCache, ScaledCanvas};
+use rustx_common::gfx::{scale_u32, Canvas, FontCache, ScaledCanvas};
 use crate::catalog::{parse_hex_color, Catalog, Category, InstalledPkgMeta, StoreApp};
 use crate::icons::IconCache;
 use crate::installer::{AptSearchHit, PkgMgr, UpgradablePkg};
@@ -680,7 +680,7 @@ fn draw_update_card(
 }
 
 pub fn draw_ui(
-    canvas: &mut crate::canvas::Canvas,
+    canvas: &mut Canvas,
     fonts: &mut FontCache,
     icons: &mut IconCache,
     state: &StoreState,

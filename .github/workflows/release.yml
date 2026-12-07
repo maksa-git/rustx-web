@@ -37,7 +37,7 @@ jobs:
 
       - name: Fetch static libjpeg-turbo for musl (${{ matrix.alpine_arch }})
         run: |
-          ALPINE_BASE="https://dl-cdn.alpinelinux.org/alpine/v3.21/main/${{ matrix.alpine_arch }}"
+          ALPINE_BASE="https://dl-cdn.alpinux.org/alpine/v3.21/main/${{ matrix.alpine_arch }}"
           PKG=$(curl -fsSL "${ALPINE_BASE}/" | grep -oE 'libjpeg-turbo-static-[^"]+\.apk' | head -n1)
           mkdir -p /tmp/musl-turbojpeg
           curl -fsSL "${ALPINE_BASE}/${PKG}" | tar -xz -C /tmp/musl-turbojpeg
@@ -53,19 +53,15 @@ jobs:
           fi
           echo "MUSL_TURBOJPEG_DIR=/tmp/musl-turbojpeg/usr/lib" >> "$GITHUB_ENV"
 
-      - name: Build static musl binaries (0 warnings enforced)
+      - name: Build static musl binaries (workspace, 0 warnings enforced)
         run: |
           set -e
+          cargo build --workspace --bins --release --target ${{ matrix.target }}
           OUT="dist/${{ matrix.artifact_arch }}"
           mkdir -p "$OUT"
-          for dir in daemon shell store terminal; do
-            echo "=== Building ${dir} (${{ matrix.target }}) ==="
-            (cd "$dir" && cargo build --release --target ${{ matrix.target }})
+          for bin in rustx-web-daemon rustx-shell rustx-store rustx-terminal; do
+            cp "target/${{ matrix.target }}/release/${bin}" "$OUT/"
           done
-          cp daemon/target/${{ matrix.target }}/release/rustx-web-daemon "$OUT/"
-          cp shell/target/${{ matrix.target }}/release/rustx-shell "$OUT/"
-          cp store/target/${{ matrix.target }}/release/rustx-store "$OUT/"
-          cp terminal/target/${{ matrix.target }}/release/rustx-terminal "$OUT/"
           tar -czf "rustx-web-linux-${{ matrix.artifact_arch }}-musl.tar.gz" -C "$OUT" .
 
       - name: Upload Build Artifact

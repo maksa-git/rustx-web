@@ -1,16 +1,15 @@
-mod canvas;
 mod catalog;
 mod icons;
 mod installer;
 mod ui;
 
-use canvas::{scale_i32, scale_u32, Canvas, FontCache};
 use catalog::{detect_installed, installed_dpkg_meta, load_initial_catalog, Category};
 use icons::IconCache;
 use installer::{
     launch_app, spawn_apt_search, spawn_batch_install, spawn_catalog_refresh, spawn_check_updates,
     spawn_remove_app, spawn_upgrade_packages, PkgMgr, SelfPipe, WorkerMsg,
 };
+use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache};
 use std::os::unix::io::AsRawFd;
 use std::sync::mpsc;
 use ui::{draw_ui, hit_test, HitZone, StoreState, BASE_H, BASE_W};

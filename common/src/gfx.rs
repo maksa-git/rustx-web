@@ -11,6 +11,12 @@ pub struct FontCache {
     glyphs: HashMap<(char, u32), (fontdue::Metrics, Vec<u8>)>,
 }
 
+impl Default for FontCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FontCache {
     pub fn new() -> Self {
         let font = Font::from_bytes(FONT_BYTES, FontSettings::default())
@@ -38,6 +44,7 @@ impl FontCache {
     }
 }
 
+/// 32-bit BGRA software canvas matching X11 24-bit TrueColor ZPixmap layout.
 pub struct Canvas {
     pub width: u32,
     pub height: u32,
@@ -83,6 +90,16 @@ impl Canvas {
         }
     }
 
+    pub fn clear(&mut self, color: u32) {
+        let (r, g, b) = unpack_rgb(color);
+        for chunk in self.data.chunks_exact_mut(4) {
+            chunk[0] = b;
+            chunk[1] = g;
+            chunk[2] = r;
+            chunk[3] = 255;
+        }
+    }
+
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32, alpha: u8) {
         let (r, g, b) = unpack_rgb(color);
         let x0 = x.max(0);
@@ -107,6 +124,37 @@ impl Canvas {
         alpha: u8,
     ) {
         self.fill_vgradient_rounded_rect(x, y, w, h, radius, color, color, alpha);
+    }
+
+    pub fn fill_vgradient_rect(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        top_col: u32,
+        bot_col: u32,
+        alpha: u8,
+    ) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let (r0, g0, b0) = unpack_rgb(top_col);
+        let (r1, g1, b1) = unpack_rgb(bot_col);
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = (x + w).min(self.width as i32);
+        let y1 = (y + h).min(self.height as i32);
+        let denom = (h - 1).max(1) as f32;
+        for py in y0..y1 {
+            let t = ((py - y) as f32 / denom).clamp(0.0, 1.0);
+            let r = (r0 as f32 + (r1 as f32 - r0 as f32) * t) as u8;
+            let g = (g0 as f32 + (g1 as f32 - g0 as f32) * t) as u8;
+            let b = (b0 as f32 + (b1 as f32 - b0 as f32) * t) as u8;
+            for px in x0..x1 {
+                self.blend_pixel(px, py, r, g, b, alpha);
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -152,7 +200,50 @@ impl Canvas {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    pub fn draw_top_specular(&mut self, x: i32, y: i32, w: i32, radius: i32, color: u32, alpha: u8) {
+        let inset = radius.max(4);
+        if w <= inset * 2 + 2 {
+            return;
+        }
+        let (r, g, b) = unpack_rgb(color);
+        let start = x + inset;
+        let end = x + w - inset;
+        for px in start..end {
+            let edge_dist = (px - start).min(end - 1 - px);
+            let fade = if edge_dist < 6 { (edge_dist as f32 + 1.0) / 6.0 } else { 1.0 };
+            self.blend_pixel(px, y, r, g, b, ((alpha as f32) * fade) as u8);
+        }
+    }
+
+    pub fn blit_canvas_rounded(&mut self, dst_x: i32, dst_y: i32, radius: i32, src: &Canvas) {
+        let sw = src.width as i32;
+        let sh = src.height as i32;
+        if sw <= 0 || sh <= 0 {
+            return;
+        }
+        let rad = radius.min(sw / 2).min(sh / 2) as f32;
+        for sy in 0..sh {
+            for sx in 0..sw {
+                let cov = rounded_rect_coverage(sx, sy, sw, sh, rad);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let idx = ((sy as u32 * src.width + sx as u32) * 4) as usize;
+                if idx + 3 < src.data.len() {
+                    let a = ((src.data[idx + 3] as f32) * cov) as u8;
+                    self.blend_pixel(
+                        dst_x + sx,
+                        dst_y + sy,
+                        src.data[idx + 2],
+                        src.data[idx + 1],
+                        src.data[idx],
+                        a,
+                    );
+                }
+            }
+        }
+    }
+
     pub fn stroke_rounded_rect(
         &mut self,
         x: i32,
@@ -178,8 +269,7 @@ impl Canvas {
                 let lx = (px - x) as f32 + 0.5;
                 let ly = (py - y) as f32 + 0.5;
                 let on_edge = lx < 1.2 || lx > w as f32 - 1.2 || ly < 1.2 || ly > h as f32 - 1.2;
-                let in_corner =
-                    (lx < rad || lx > w as f32 - rad) && (ly < rad || ly > h as f32 - rad);
+                let in_corner = (lx < rad || lx > w as f32 - rad) && (ly < rad || ly > h as f32 - rad);
                 if in_corner {
                     let dx = if lx < rad { rad - lx } else { lx - (w as f32 - rad) };
                     let dy = if ly < rad { rad - ly } else { ly - (h as f32 - rad) };
@@ -195,53 +285,17 @@ impl Canvas {
         }
     }
 
-    pub fn draw_top_specular(&mut self, x: i32, y: i32, w: i32, radius: i32, color: u32, alpha: u8) {
-        let inset = radius.max(4);
-        if w <= inset * 2 + 2 {
-            return;
-        }
-        let (r, g, b) = unpack_rgb(color);
-        let start = x + inset;
-        let end = x + w - inset;
-        for px in start..end {
-            let edge_dist = (px - start).min(end - 1 - px);
-            let fade = if edge_dist < 6 {
-                (edge_dist as f32 + 1.0) / 6.0
-            } else {
-                1.0
-            };
-            self.blend_pixel(px, y, r, g, b, ((alpha as f32) * fade) as u8);
-        }
-    }
-
     pub fn fill_circle(&mut self, cx: i32, cy: i32, radius: f32, color: u32, alpha: u8) {
         let (r, g, b) = unpack_rgb(color);
         let r_ceil = radius.ceil() as i32 + 1;
         for dy in -r_ceil..=r_ceil {
             for dx in -r_ceil..=r_ceil {
-                let dist = ((dx as f32).powi(2) + (dy as f32).powi(2)).sqrt();
-                if dist <= radius + 0.6 {
-                    let cov = (radius + 0.6 - dist).clamp(0.0, 1.0);
-                    let a = ((alpha as f32) * cov) as u8;
-                    self.blend_pixel(cx + dx, cy + dy, r, g, b, a);
-                }
-            }
-        }
-    }
-
-    pub fn blit_rgba(&mut self, dst_x: i32, dst_y: i32, w: u32, h: u32, rgba: &[u8]) {
-        for y in 0..h as i32 {
-            for x in 0..w as i32 {
-                let idx = ((y as u32 * w + x as u32) * 4) as usize;
-                if idx + 3 < rgba.len() {
-                    self.blend_pixel(
-                        dst_x + x,
-                        dst_y + y,
-                        rgba[idx],
-                        rgba[idx + 1],
-                        rgba[idx + 2],
-                        rgba[idx + 3],
-                    );
+                let dist = ((dx * dx + dy * dy) as f32).sqrt();
+                if dist <= radius - 0.5 {
+                    self.blend_pixel(cx + dx, cy + dy, r, g, b, alpha);
+                } else if dist < radius + 0.5 {
+                    let cov = (radius + 0.5 - dist).clamp(0.0, 1.0);
+                    self.blend_pixel(cx + dx, cy + dy, r, g, b, ((alpha as f32) * cov) as u8);
                 }
             }
         }
@@ -259,14 +313,17 @@ impl Canvas {
         let (r, g, b) = unpack_rgb(color);
         let mut cursor_x = x as f32;
         for ch in text.chars() {
-            let (metrics, bitmap) = fonts.rasterize(ch, px);
+            let (metrics, bitmap) = {
+                let entry = fonts.rasterize(ch, px);
+                (entry.0, entry.1.clone())
+            };
             let gx = cursor_x.round() as i32 + metrics.xmin;
             let gy = baseline_y - metrics.height as i32 - metrics.ymin;
             for row in 0..metrics.height {
                 for col in 0..metrics.width {
-                    let alpha = bitmap[row * metrics.width + col];
-                    if alpha > 0 {
-                        self.blend_pixel(gx + col as i32, gy + row as i32, r, g, b, alpha);
+                    let a = bitmap[row * metrics.width + col];
+                    if a > 0 {
+                        self.blend_pixel(gx + col as i32, gy + row as i32, r, g, b, a);
                     }
                 }
             }
@@ -274,58 +331,87 @@ impl Canvas {
         }
     }
 
+    /// Alpha-blends a straight RGBA8888 bitmap onto the canvas.
+    pub fn blit_rgba(&mut self, dst_x: i32, dst_y: i32, src_w: u32, src_h: u32, rgba: &[u8]) {
+        for sy in 0..src_h {
+            for sx in 0..src_w {
+                let idx = ((sy * src_w + sx) * 4) as usize;
+                if idx + 3 < rgba.len() {
+                    let a = rgba[idx + 3];
+                    if a > 0 {
+                        self.blend_pixel(
+                            dst_x + sx as i32,
+                            dst_y + sy as i32,
+                            rgba[idx],
+                            rgba[idx + 1],
+                            rgba[idx + 2],
+                            a,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Blits canvas to X11 drawable in <= 128 KB strips to respect max request size limits.
     pub fn put_to_x11(&self, conn: &RustConnection, drawable: Drawable, gc: Gcontext, depth: u8) {
-        if self.width == 0 || self.height == 0 {
+        let row_bytes = (self.width * 4) as usize;
+        if row_bytes == 0 {
             return;
         }
-        let row_bytes = (self.width as usize) * 4;
-        let max_chunk_rows = (131_072 / row_bytes).max(1) as u32;
+        let max_rows = (131_072 / row_bytes).max(1) as u32;
         let mut y = 0u32;
         while y < self.height {
-            let h = (self.height - y).min(max_chunk_rows);
+            let chunk_h = (self.height - y).min(max_rows);
             let start = (y as usize) * row_bytes;
-            let end = ((y + h) as usize) * row_bytes;
+            let end = ((y + chunk_h) as usize) * row_bytes;
             let _ = conn.put_image(
                 ImageFormat::Z_PIXMAP,
                 drawable,
                 gc,
                 self.width as u16,
-                h as u16,
+                chunk_h as u16,
                 0,
                 y as i16,
                 0,
                 depth,
                 &self.data[start..end],
             );
-            y += h;
+            y += chunk_h;
         }
         let _ = conn.flush();
     }
 }
 
 #[inline]
-fn rounded_rect_coverage(lx: i32, ly: i32, w: i32, h: i32, rad: f32) -> f32 {
-    if rad <= 0.5 {
+fn rounded_rect_coverage(local_x: i32, local_y: i32, w: i32, h: i32, rad: f32) -> f32 {
+    let lx = local_x as f32 + 0.5;
+    let ly = local_y as f32 + 0.5;
+    let dx = if lx < rad {
+        rad - lx
+    } else if lx > w as f32 - rad {
+        lx - (w as f32 - rad)
+    } else {
+        0.0
+    };
+    let dy = if ly < rad {
+        rad - ly
+    } else if ly > h as f32 - rad {
+        ly - (h as f32 - rad)
+    } else {
+        0.0
+    };
+    if dx == 0.0 && dy == 0.0 {
         return 1.0;
     }
-    let px = lx as f32 + 0.5;
-    let py = ly as f32 + 0.5;
-    let cx = if px < rad {
-        rad - px
-    } else if px > (w as f32 - rad) {
-        px - (w as f32 - rad)
+    let dist = (dx * dx + dy * dy).sqrt();
+    if dist <= rad - 0.5 {
+        1.0
+    } else if dist < rad + 0.5 {
+        (rad + 0.5 - dist).clamp(0.0, 1.0)
     } else {
-        return 1.0;
-    };
-    let cy = if py < rad {
-        rad - py
-    } else if py > (h as f32 - rad) {
-        py - (h as f32 - rad)
-    } else {
-        return 1.0;
-    };
-    let dist = (cx * cx + cy * cy).sqrt();
-    (rad + 0.5 - dist).clamp(0.0, 1.0)
+        0.0
+    }
 }
 
 #[inline]
@@ -431,10 +517,6 @@ impl<'a> ScaledCanvas<'a> {
             .fill_circle(self.s(cx), self.s(cy), radius * self.scale, color, alpha);
     }
 
-    pub fn blit_rgba_scaled(&mut self, x: i32, y: i32, w: u32, h: u32, rgba: &[u8]) {
-        self.inner.blit_rgba(self.s(x), self.s(y), w, h, rgba);
-    }
-
     pub fn draw_text(
         &mut self,
         fonts: &mut FontCache,
@@ -472,6 +554,20 @@ impl<'a> ScaledCanvas<'a> {
             out.push('…');
             out
         }
+    }
+
+    pub fn draw_stroke_dot(&mut self, x: i32, y: i32, color: u32, alpha: u8) {
+        let d = self.scale.round().max(1.0) as i32;
+        self.inner.fill_rect(self.s(x), self.s(y), d, d, color, alpha);
+    }
+
+    pub fn blit_rgba_scaled(&mut self, x: i32, y: i32, w: u32, h: u32, rgba: &[u8]) {
+        self.inner.blit_rgba(self.s(x), self.s(y), w, h, rgba);
+    }
+
+    pub fn blit_canvas_rounded_scaled(&mut self, x: i32, y: i32, radius: i32, src: &Canvas) {
+        let sr = self.s(radius).max(1);
+        self.inner.blit_canvas_rounded(self.s(x), self.s(y), sr, src);
     }
 }
 
