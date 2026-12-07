@@ -252,7 +252,7 @@ run_wizard() {
     CURRENT_STEP="Interactive configuration"
 
     if ! wt_box --title "rustx-web · Proxmox VE Setup" --yesno \
-        "This wizard creates a clean, isolated Debian LXC container running the pure-Rust browser desktop:\n\n  • Window Manager & DE:  rustx-wm + rustx-shell (Obsidian Glass)\n  • Streaming Portal:     rustx-web-daemon (60/1 FPS TurboJPEG)\n  • Footprint:            ~150 MB container RAM, zero Openbox\n\nAutomatically enforced (no manual PVE edits needed):\n  • Unprivileged Container: Yes (--unprivileged 1)\n  • Nested Features:        Enabled (--features nesting=1)\n\nNo host files or existing CTs/VMs are touched.\nProceed?" 19 72; then
+        "This wizard creates a clean, isolated Debian LXC container running the pure-Rust browser desktop:\n\n  • Window Manager & DE:  rustx-wm + rustx-shell (Obsidian Glass)\n  • Built-in Apps:        rustx-terminal + rustx-store (95-app bulk store)\n  • Streaming Portal:     rustx-web-daemon (60/1 FPS TurboJPEG)\n  • Footprint:            ~98 MB container RAM, zero Openbox/XFCE bloat\n\nAutomatically enforced (no manual PVE edits needed):\n  • Unprivileged Container: Yes (--unprivileged 1)\n  • Nested Features:        Enabled (--features nesting=1)\n\nNo host files or existing CTs/VMs are touched.\nProceed?" 20 74; then
         abort_cancel
     fi
 
@@ -582,7 +582,7 @@ create_and_provision_ct() {
     fi
 
     CURRENT_STEP="Installing rustx-web inside CT ${CTID}"
-    step_banner 4 5 "Installing rustx-shell + rustx-wm + rustx-web-daemon inside CT ${CTID}"
+    step_banner 4 5 "Installing rustx-shell + rustx-terminal + rustx-store + rustx-web-daemon inside CT ${CTID}"
     pct exec "$CTID" -- env \
         REPO="$REPO" \
         BRANCH="$BRANCH" \
@@ -616,7 +616,7 @@ create_and_provision_ct() {
     notes=$(cat << EOF
 ### rustx-web (Pure-Rust Browser Desktop)
 - **Web Portal:** http://${ct_ip}:${HTTP_PORT}
-- **Bundle:** rustx-shell + rustx-wm + rustx-web-daemon
+- **Bundle:** rustx-shell + rustx-wm + rustx-terminal + rustx-store + rustx-web-daemon
 - **Resolution:** ${RESOLUTION} @ ${FPS_TARGET} FPS
 - **Desktop User:** \`desk\` (passwordless sudo)
 EOF
@@ -649,7 +649,7 @@ main() {
 
     if [ -r /dev/tty ]; then
         wt_box --title "rustx-web CT ${CTID} Ready" --msgbox \
-            "CT ${CTID} (${HOSTNAME}) is provisioned and running!\n\n  Portal URL:  http://${ct_ip}:${HTTP_PORT}\n  Service:     rustx-web (${SVC_STATUS})\n  Bundle:      rustx-shell + rustx-wm + TurboJPEG\n  Resolution:  ${RESOLUTION} @ ${FPS_TARGET} FPS\n  Login:       ${cred_msg}\n\nOpen http://${ct_ip}:${HTTP_PORT} in any web browser." \
+            "CT ${CTID} (${HOSTNAME}) is provisioned and running!\n\n  Portal URL:  http://${ct_ip}:${HTTP_PORT}\n  Service:     rustx-web (${SVC_STATUS})\n  Bundle:      rustx-shell + rustx-terminal + rustx-store + daemon\n  Resolution:  ${RESOLUTION} @ ${FPS_TARGET} FPS\n  Login:       ${cred_msg}\n\nOpen http://${ct_ip}:${HTTP_PORT} in any web browser." \
             15 68 || true
     fi
 

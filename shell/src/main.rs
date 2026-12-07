@@ -492,6 +492,24 @@ fn draw_terminal_tile(sc: &mut ScaledCanvas, x: i32, y: i32, size: i32) {
     sc.fill_rect(lx + arm + 5, cy + arm, uw, 2, TEXT_PRIMARY, 255);
 }
 
+fn draw_store_tile(sc: &mut ScaledCanvas, x: i32, y: i32, size: i32) {
+    let rad = if size >= 36 { 10 } else { 9 };
+    sc.fill_vgradient_rounded_rect(x, y, size, size, rad, ACCENT_GREEN, 0x059669, 255);
+    sc.draw_top_specular(x, y + 1, size, rad, 0xFFFFFF, 42);
+    let pad = (size * 23) / 100;
+    let bx = x + pad;
+    let bw = (size - pad * 2).max(12);
+    let by = y + (size * 38) / 100;
+    let bh = (size - pad - (size * 38) / 100).max(10);
+    // Handle arc + bag body
+    sc.fill_rounded_rect(bx + 4, y + (size * 22) / 100, (bw - 8).max(6), (size * 20) / 100, 3, TEXT_PRIMARY, 245);
+    sc.fill_rounded_rect(bx + 6, y + (size * 27) / 100, (bw - 12).max(2), (size * 12) / 100, 2, 0x059669, 255);
+    sc.fill_rounded_rect(bx, by, bw, bh, 3, TEXT_PRIMARY, 248);
+    // Subtle smile/slot accent inside bag
+    let cx = bx + bw / 2;
+    sc.fill_rect(cx - 4, by + (bh * 34) / 100, 8, 2, 0x059669, 255);
+}
+
 fn top_bar_act_w(fonts: &mut FontCache, scale: f32) -> i32 {
     let tw = ((fonts.measure_text("Activities", 13.0 * scale) as f32) / scale).round() as i32;
     (25 + tw + 13).clamp(90, 114)
@@ -686,6 +704,8 @@ fn draw_dock(
             }
         } else if slot.icon_name == "__rustx_terminal__" {
             draw_terminal_tile(&mut sc, x, ty, tile);
+        } else if slot.icon_name == "__rustx_store__" {
+            draw_store_tile(&mut sc, x, ty, tile);
         } else if let Some(ico) = icons.get(&slot.icon_name, ico_px) {
             sc.blit_rgba_scaled(x + 4, ty + 4, ico.width, ico.height, &ico.data);
         } else {
@@ -899,6 +919,8 @@ fn draw_launcher(
 
             if app.icon_name == "__rustx_terminal__" {
                 draw_terminal_tile(&mut sc, 28, ry + 6, 32);
+            } else if app.icon_name == "__rustx_store__" {
+                draw_store_tile(&mut sc, 28, ry + 6, 32);
             } else if app.exec == "__rustx_settings__" {
                 if let Some(ico) = icons.get(&app.icon_name, ico_px) {
                     sc.blit_rgba_scaled(28, ry + 6, ico.width, ico.height, &ico.data);

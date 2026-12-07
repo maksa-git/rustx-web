@@ -2,13 +2,14 @@
 
 # rustx-web
 
-**Pure-Rust Linux desktop, custom X11 window manager (`rustx-wm`), and zero-passthrough TurboJPEG portal streamed straight to your browser.**
+**Pure-Rust Linux desktop, custom X11 window manager (`rustx-wm`), bulk 95-app Store (`rustx-store`), lightweight terminal (`rustx-terminal`), and TurboJPEG web portal streamed straight to your browser.**
 
-Zero Openbox · Zero XFCE/GTK Bloat · Zero Electron · No GPU passthrough · Proxmox VE Host & Container Installers
+Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Electron · 4 Static `musl` Binaries (`7.8 MB` Total) · Proxmox VE Host & Container Installers
 
+[![Website](https://img.shields.io/badge/Website-GitHub%20Pages-3B82F6?style=flat-square)](https://maksa-git.github.io/rustx-web/)
 [![Distros](https://img.shields.io/badge/Debian%20%7C%20Ubuntu%20%7C%20Arch%20%7C%20Fedora%20%7C%20openSUSE%20%7C%20Alpine-Supported-0F172A?style=flat-square)](#quick-start)
-[![Rust](https://img.shields.io/badge/Stack-Pure%20Rust%20(shell%20%2B%20wm%20%2B%20terminal%20%2B%20daemon)-3B82F6?style=flat-square)](#architecture)
-[![Unprivileged LXC](https://img.shields.io/badge/Proxmox%20LXC-Unprivileged-10B981?style=flat-square)](#proxmox-ve-lxc-profile)
+[![RustX Store](https://img.shields.io/badge/RustX%20Store-95%20Apps%20%C2%B7%204%20Bundles-10B981?style=flat-square)](#rustx-store)
+[![Unprivileged LXC](https://img.shields.io/badge/Proxmox%20LXC-Unprivileged-059669?style=flat-square)](#proxmox-ve-lxc-profile)
 [![License: MIT](https://img.shields.io/badge/License-MIT-334155?style=flat-square)](LICENSE)
 
 </div>
@@ -19,13 +20,25 @@ Zero Openbox · Zero XFCE/GTK Bloat · Zero Electron · No GPU passthrough · Pr
 
 <div align="center">
 
-![rustx-web desktop with rustx-terminal and RustX Settings About](docs/desktop-overview.jpg)
+![rustx-web desktop with fastfetch and solid KDE-style bottom bar](docs/desktop-overview.jpg)
 
-*100% pure-Rust `rustx-shell` + `rustx-wm` + `rustx-terminal` session inside a Debian 13 unprivileged LXC container at `2560x1440` (`~121 MiB` total container RAM used, zero GTK/XFCE/Openbox packages).*
+*Pure-Rust `rustx-shell` + `rustx-wm` + `rustx-terminal` running `fastfetch` (`Locale: C.UTF-8`) at `2560x1440` (`125%` scale) inside an unprivileged Debian 13 Proxmox LXC (`~100–130 MB` container RAM used, zero GTK/XFCE/Openbox packages).*
 
-![RustX Settings Appearance with 6 procedural aurora wallpapers](docs/settings-appearance.jpg)
+![RustX Store with 95 curated apps and 1-click bundles](docs/rustx-store.jpg)
 
-*Built-in **RustX Settings** app, procedural Aurora Cobalt backdrop, frosted wallpaper-blended dock, and rounded titlebar controls — all rendered without an external X11 compositor.*
+***RustX Store (`rustx-store`)** — 95 curated apps across 9 categories, 4 one-click starter bundles, multi-select batch `apt` + official `.deb`/tarball installer, live APT search, and automatic `--no-sandbox` LXC wrapper patching.*
+
+![rustx-terminal running btop with procedural Braille graphs](docs/terminal-btop.jpg)
+
+***`rustx-terminal` running `btop++`** — Pixel-exact procedural Unicode Braille graphs (`U+2800..U+28FF`), rounded Box Drawing (`╭─╮│╰─╯`), synchronized output (`?2026`), and SGR mouse tracking (`?1006`).*
+
+![RustX Settings Display and Scaling](docs/settings-display.jpg)
+
+***RustX Settings (`Display`)** — Live `100%`–`200%` HiDPI scaling (`Xft.dpi` + root `RESOURCE_MANAGER` live propagation) and one-click virtual display resolution switching (`720p` to `4K`).*
+
+![RustX Settings Appearance](docs/settings-appearance.jpg)
+
+***RustX Settings (`Appearance`)** — 6 procedural aurora radial-mesh wallpapers and zero-compositor Obsidian Glass desktop styling.*
 
 </div>
 
@@ -33,17 +46,24 @@ Zero Openbox · Zero XFCE/GTK Bloat · Zero Electron · No GPU passthrough · Pr
 
 ## Highlights
 
-- **Built-in `rustx-wm` (Pure-Rust X11 WM)** — Replaces Openbox (~27 MB of packages eliminated) directly inside `rustx-shell`: centered spawns, per-app remembered resized dimensions, live edge-snap previews, 8-edge resize with synced cursors, active/inactive gradient titlebars, CSD `_NET_WM_MOVERESIZE` & `WM_CHANGE_STATE` (Firefox, Chrome, VS Code, GTK3/4), and EWMH/ICCCM compliance.
-- **Custom `rustx-terminal` (Pure-Rust X11 Terminal)** — Replaces `xfce4-terminal` (eliminating 66 GTK3/VTE/XFCE/Wayland dependencies and ~96 MB of disk bloat): direct `/dev/ptmx` PTY, full VT100/xterm-256color/TrueColor `vte` state machine, embedded DejaVu Sans Mono Regular/Bold fonts, dirty-row incremental X11 rendering, X11 clipboard (`Ctrl+Shift+C/V`), 2000-line scrollback, and font zoom (`Ctrl+=`/`-`/`0`).
-- **Obsidian Aurora Glass Desktop (`rustx-shell`)** — Floating top bar with RAM pill & minimized restore chip, wallpaper-blended frosted dock, `mtime`-cached launcher search, built-in **RustX Settings** (6 procedural radial-mesh wallpapers + live container specs), and event-driven POSIX `poll()` (`< 1%` idle CPU, lazy overlay buffers).
-- **2-Gear TurboJPEG Browser Stream (`rustx-web-daemon`)** — MIT-SHM + XDamage dirty-rect capture, pinned 60 FPS active / 1 FPS idle heartbeat, zero-client CPU sleep, adaptive Wi-Fi JPEG quality scaling on congested links, compact 3–5 byte binary WebSocket input, and live XFixes browser cursor sync.
-- **Frosted Glass Web Portal (`web-client`)** — Zero external JS dependencies; auto-hiding top-right control bar with monochrome icons, clipboard paste modal, FPS pointer-lock mode, and fullscreen keyboard capture.
+- **RustX Store (`rustx-store`, 1.8 MB, 0 MB idle RAM)** — Standalone pure-Rust X11 bulk App Store backed by a GitHub-syncable [`catalog.json`](catalog.json):
+  - **95 curated apps across 9 categories** (`Browsers`, `Dev & IDEs`, `Files & Utils`, `System & TUI`, `Media`, `Graphics & 3D`, `Office & Docs`, `Comms & Net`, `Security & VPN`) — zero bloat, zero Snap wrappers.
+  - **4 one-click starter bundles** (`Daily Essentials`, `Dev Workstation`, `Sysadmin Pack`, `Creative Studio`) plus **Queue All Shown** and multi-select batch execution.
+  - Combines native repo installs (`apt`, `pacman`, `dnf`, `apk`) in a single batched transaction with official upstream `.deb`/tarball/repo recipes (`Chrome`, `Brave`, `Vivaldi`, `LibreWolf`, `Zen Browser`, `VS Code`, `VSCodium`, `Sublime Text`, `DBeaver`, `Bruno`, `Obsidian`, `Discord`, `Telegram`, `LocalSend`, `RustDesk`, `Bitwarden`, `Tailscale`, `Yazi`, `Lazygit`).
+  - Automatically patches Chromium/Electron `.desktop` launchers with `--no-sandbox --disable-dev-shm-usage` so GUI apps work cleanly inside unprivileged Proxmox LXCs.
+  - Built-in **APT Search** tab (`apt-cache search`) for installing any Debian package, plus live progress bar, toggleable output log drawer, **Launch**, and **Remove** buttons.
+- **Built-in `rustx-wm` & Obsidian Aurora Desktop (`rustx-shell`, 2.0 MB)** — Pure-Rust X11 window manager and desktop shell replacing Openbox, XFCE, and KDE Panels:
+  - Full-width solid KDE-style bottom taskbar with dynamic running-app grouping, focus/multi-window/minimized pills, persistent pinning (`~/.config/rustx-shell/pinned.conf`), and right-click context menus.
+  - Centered spawns, edge snapping, 8-edge resize, CSD `_NET_WM_MOVERESIZE` / `WM_CHANGE_STATE`, work-area clamping below/above bars, searchable App Launcher with 1-click pinning, and **RustX Settings** (procedural backdrops, live `100%`–`200%` scaling, resolution switching `1280x720`–`3840x2160`).
+- **Custom `rustx-terminal` (1.4 MB)** — Pure-Rust `/dev/ptmx` + `vte` X11 terminal:
+  - Enforces `LANG=C.UTF-8` out of the box, 24-bit TrueColor + 256-color palette, procedural Braille/Block/Box Drawing glyphs, DEC synchronized output (`?2026`), SGR/X10 mouse reporting (`?1000`/`?1002`/`?1003`/`?1006`, `Shift` bypass), `CSI b` (`REP`), double-click word selection, 2000-line scrollback, clipboard (`Ctrl+Shift+C/V`), and live DPI/zoom rescaling.
+- **2-Gear TurboJPEG Browser Stream (`rustx-web-daemon`, 2.8 MB) & Frosted Web Portal** — MIT-SHM + XDamage dirty-rect capture, pinned 60 FPS active / 1 FPS idle heartbeat, zero-client CPU sleep, bottom-right auto-hiding control pill (clear of panels and window close buttons), clipboard paste modal, FPS pointer-lock mode, and fullscreen keyboard capture.
 
 ---
 
 ## Quick Start
 
-### Option 1 — Proxmox VE Host *(Fresh LXC via TUI Wizard)*
+### Option 1 — Proxmox VE Host *(Fresh Unprivileged LXC via TUI Wizard)*
 
 Run directly in the **Proxmox VE host shell** as `root`:
 
@@ -51,8 +71,8 @@ Run directly in the **Proxmox VE host shell** as `root`:
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/pve-install.sh)"
 ```
 
-- Interactive `whiptail` TUI asks for target storage disk, disk size, CPU cores, RAM, display resolution, and network (or pick **Default** for one-click smart values).
-- Automatically enforces **unprivileged LXC + `nesting=1`**, uses a cached Debian 13/12 template (or downloads one via `pveam`), installs `rustx-web`, and writes the portal URL right into the container's Proxmox **Notes**.
+- Interactive `whiptail` wizard configures storage, disk size, CPU cores, RAM, display resolution, and network (or pick **Quick Default**).
+- Enforces **unprivileged LXC + `nesting=1`**, installs the full 4-binary `rustx-web` suite + `C.UTF-8` locale, and writes the portal URL to Proxmox container **Notes**.
 
 ### Option 2 — Inside an Existing Linux Container / VM
 
@@ -79,7 +99,7 @@ Open any browser and navigate to:
 http://<CONTAINER_IP>:8080
 ```
 
-- **Default login:** `desk` / `rustx` for **Proxmox Host TUI installs** *(Proxmox requires >= 5-char passwords; customizable in the TUI)*, or `desk` / `desk` for standalone `install.sh` installs *(both with passwordless `sudo`)*.
+- **Default login:** `desk` / `rustx` for **Proxmox Host TUI installs** *(customizable in the wizard)*, or `desk` / `desk` for standalone `install.sh` installs *(both configured with passwordless `sudo`)*.
 
 ---
 
@@ -95,18 +115,20 @@ http://<CONTAINER_IP>:8080
 | Close Active Window | `Alt + F4` |
 | Open Terminal | `Ctrl + Alt + T` |
 | Terminal Copy / Paste / Zoom | `Ctrl+Shift+C` / `Ctrl+Shift+V` / `Ctrl + =/-/0` |
-| Toggle Pointer Lock (FPS Mode) | `Ctrl + Alt + M` *(or browser top-right pill)* |
+| Bypass TUI Mouse for Text Select | Hold `Shift` + Drag in `rustx-terminal` |
+| Toggle Pointer Lock (FPS Mode) | `Ctrl + Alt + M` *(or browser bottom-right pill)* |
 
 ---
 
-## Footprint (`2560x1440` on Debian 13 LXC)
+## Measured Footprint (Debian 13 LXC)
 
-| Component | Binary Size | Live RSS | Notes |
+| Component | Binary Size | Idle / Live RSS | Notes |
 |---|---:|---:|---|
-| `bin/rustx-shell` *(DE + `rustx-wm`)* | ~1.9 MB | ~23–25 MB | Static `musl` PIE binary, 0 external WM packages |
-| `bin/rustx-terminal` *(PTY + VTE)* | ~1.4 MB | ~22 MB | Static `musl` PIE binary, 0 GTK/VTE dependencies |
-| `bin/rustx-web-daemon` *(Stream + Input)* | ~2.8 MB | ~17 MB | Static `musl` PIE + static `libturbojpeg` |
-| `Xvfb :0` + `dbus-daemon` | System | ~56 MB | Software X11 framebuffer (`-screen 0 2560x1440x24`) |
+| `bin/rustx-shell` *(DE + `rustx-wm`)* | 2.0 MB | ~24 MB | Static `musl` PIE binary, 0 external WM/panel deps |
+| `bin/rustx-store` *(95-App Store)* | 1.8 MB | 0 MB closed | Event-driven X11 + self-pipe worker, zero daemons |
+| `bin/rustx-terminal` *(PTY + VTE)* | 1.4 MB | ~22 MB | Static `musl` PIE binary, 0 GTK/VTE deps |
+| `bin/rustx-web-daemon` *(Stream + Input)* | 2.8 MB | ~10–17 MB | Static `musl` PIE + static `libturbojpeg` |
+| `Xvfb :0` + `systemd` base | System | ~55 MB | Total idle container RAM **~98–130 MB** |
 
 ---
 
@@ -126,6 +148,11 @@ FPS_TARGET=60
 JPEG_QUALITY=78
 ```
 
+### User Shell Files (`~/.config/rustx-shell/`)
+
+- `settings.conf` — Persists `WALLPAPER=` preset (`0`–`5`) and `SCALE=` (`1.00`–`2.00`).
+- `pinned.conf` — Tab-separated dock pins (managed via **App Launcher Pin**, dock **Right-Click Context Menu**, or manual edits).
+
 ### Service Management
 
 ```bash
@@ -138,7 +165,7 @@ journalctl -u rustx-web -f
 
 ### Proxmox VE LXC Profile
 
-Works on a factory-default unprivileged container with zero GPU/input device passthrough:
+Works cleanly on a factory-default unprivileged container with zero GPU/input passthrough:
 
 ```ini
 arch: amd64
@@ -159,13 +186,16 @@ unprivileged: 1
 rustx-web/
 ├── bin/
 │   ├── rustx-shell          # Static x86_64 musl pure-Rust DE + rustx-wm + Settings
-│   ├── rustx-terminal       # Static x86_64 musl pure-Rust X11/PTY/VTE terminal
+│   ├── rustx-store          # Static x86_64 musl bulk 95-app Store & APT Search UI
+│   ├── rustx-terminal       # Static x86_64 musl X11/PTY/VTE terminal w/ procedural glyphs
 │   └── rustx-web-daemon     # Static x86_64 musl XShm + XDamage + SIMD TurboJPEG server
+├── catalog.json             # 95-app + 4-bundle curated registry synced by rustx-store
 ├── daemon/                  # Axum WebSocket server, XDamage capture & binary XTest input
-├── shell/                   # Desktop shell, canvas renderer, settings app & rustx-wm
+├── shell/                   # Desktop shell, HiDPI canvas renderer, Settings & rustx-wm
+├── store/                   # Pure-Rust RustX Store application
 ├── terminal/                # Pure-Rust X11 terminal emulator (/dev/ptmx + vte + fontdue)
 ├── web-client/              # Zero-dependency HTML/CSS/JS browser portal
-├── docs/                    # Showcase screenshots
+├── docs/                    # GitHub Pages site (index.html, catalog.json) & screenshots
 ├── install.sh               # Existing container installer (apt, pacman, dnf, zypper, apk)
 ├── pve-install.sh           # Proxmox VE host TUI LXC provisioner
 └── LICENSE

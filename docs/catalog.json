@@ -1,0 +1,2915 @@
+{
+  "version": 1,
+  "bundles": [
+    {
+      "id": "daily",
+      "name": "Daily Essentials",
+      "desc": "Browser, files, archives, images, PDFs, media & vault",
+      "color": "#3B82F6",
+      "apps": [
+        "firefox-esr",
+        "pcmanfm",
+        "xarchiver",
+        "viewnior",
+        "evince",
+        "vlc",
+        "keepassxc"
+      ]
+    },
+    {
+      "id": "dev",
+      "name": "Dev Workstation",
+      "desc": "VS Code, Git+gh, GCC/Make, Python, Node, Neovim, Meld & CLI",
+      "color": "#10B981",
+      "apps": [
+        "vscode",
+        "git-gh",
+        "build-essential",
+        "python3",
+        "nodejs",
+        "neovim",
+        "meld",
+        "modern-cli"
+      ]
+    },
+    {
+      "id": "sysadmin",
+      "name": "Sysadmin Pack",
+      "desc": "btop, nvtop, fastfetch, tmux, ncdu, Remmina, FileZilla, Tailscale",
+      "color": "#8B5CF6",
+      "apps": [
+        "btop",
+        "nvtop",
+        "fastfetch",
+        "tmux",
+        "ncdu",
+        "remmina",
+        "filezilla",
+        "wireshark-nmap",
+        "tailscale"
+      ]
+    },
+    {
+      "id": "creative",
+      "name": "Creative Studio",
+      "desc": "GIMP 3, Inkscape, Krita, Audacity, OBS Studio, Kdenlive & VLC",
+      "color": "#F59E0B",
+      "apps": [
+        "gimp",
+        "inkscape",
+        "krita",
+        "audacity",
+        "obs-studio",
+        "kdenlive",
+        "vlc"
+      ]
+    }
+  ],
+  "apps": [
+    {
+      "id": "firefox-esr",
+      "name": "Firefox ESR",
+      "category": "browsers",
+      "desc": "Mozilla Extended Support Release web browser",
+      "badge": "FF",
+      "color": "#E66100",
+      "source": "apt",
+      "apt": [
+        "firefox-esr"
+      ],
+      "pacman": [
+        "firefox"
+      ],
+      "dnf": [
+        "firefox"
+      ],
+      "apk": [
+        "firefox-esr"
+      ],
+      "check_bin": [
+        "firefox-esr"
+      ],
+      "check_pkg": "firefox-esr",
+      "launch": "firefox-esr",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "chromium",
+      "name": "Chromium",
+      "category": "browsers",
+      "desc": "Open-source Chromium browser with container fixups",
+      "badge": "CR",
+      "color": "#3B82F6",
+      "source": "apt",
+      "apt": [
+        "chromium"
+      ],
+      "pacman": [
+        "chromium"
+      ],
+      "dnf": [
+        "chromium"
+      ],
+      "apk": [
+        "chromium"
+      ],
+      "check_bin": [
+        "chromium"
+      ],
+      "check_pkg": "chromium",
+      "launch": "chromium",
+      "terminal": false,
+      "desktop_fix": [
+        "chromium"
+      ],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "google-chrome",
+      "name": "Google Chrome",
+      "category": "browsers",
+      "desc": "Official Google Chrome stable browser (.deb)",
+      "badge": "GC",
+      "color": "#2563EB",
+      "source": "upstream",
+      "apt": [],
+      "pacman": [
+        "google-chrome"
+      ],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "google-chrome",
+        "google-chrome-stable"
+      ],
+      "check_pkg": "google-chrome-stable",
+      "launch": "google-chrome-stable",
+      "terminal": false,
+      "desktop_fix": [
+        "google-chrome"
+      ],
+      "upstream_cmd": "curl -fsSL -o /tmp/rx_chrome.deb \"https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb\" && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/rx_chrome.deb && rm -f /tmp/rx_chrome.deb",
+      "remove_cmd": ""
+    },
+    {
+      "id": "brave",
+      "name": "Brave Browser",
+      "category": "browsers",
+      "desc": "Privacy-focused Chromium browser with built-in adblock",
+      "badge": "BR",
+      "color": "#F97316",
+      "source": "upstream",
+      "apt": [
+        "brave-browser"
+      ],
+      "pacman": [
+        "brave-bin"
+      ],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "brave-browser"
+      ],
+      "check_pkg": "brave-browser",
+      "launch": "brave-browser",
+      "terminal": false,
+      "desktop_fix": [
+        "brave-browser"
+      ],
+      "upstream_cmd": "curl -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg \"https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg\" && echo \"deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main\" > /etc/apt/sources.list.d/brave-browser-release.list && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y brave-browser",
+      "remove_cmd": ""
+    },
+    {
+      "id": "vivaldi",
+      "name": "Vivaldi",
+      "category": "browsers",
+      "desc": "Customizable power-user Chromium browser",
+      "badge": "VV",
+      "color": "#EF4444",
+      "source": "upstream",
+      "apt": [
+        "vivaldi-stable"
+      ],
+      "pacman": [
+        "vivaldi"
+      ],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "vivaldi",
+        "vivaldi-stable"
+      ],
+      "check_pkg": "vivaldi-stable",
+      "launch": "vivaldi-stable",
+      "terminal": false,
+      "desktop_fix": [
+        "vivaldi"
+      ],
+      "upstream_cmd": "command -v gpg >/dev/null || (apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gpg) && curl -fsSL \"https://repo.vivaldi.com/archive/linux_signing_key.pub\" | gpg --dearmor --yes -o /usr/share/keyrings/vivaldi-browser.gpg && echo \"deb [signed-by=/usr/share/keyrings/vivaldi-browser.gpg arch=amd64] https://repo.vivaldi.com/archive/deb/ stable main\" > /etc/apt/sources.list.d/vivaldi-archive.list && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y vivaldi-stable",
+      "remove_cmd": ""
+    },
+    {
+      "id": "librewolf",
+      "name": "LibreWolf",
+      "category": "browsers",
+      "desc": "Privacy-hardened Firefox fork via extrepo",
+      "badge": "LW",
+      "color": "#06B6D4",
+      "source": "upstream",
+      "apt": [
+        "librewolf"
+      ],
+      "pacman": [
+        "librewolf-bin"
+      ],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "librewolf"
+      ],
+      "check_pkg": "librewolf",
+      "launch": "librewolf",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends extrepo && extrepo enable librewolf && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y librewolf",
+      "remove_cmd": ""
+    },
+    {
+      "id": "zen-browser",
+      "name": "Zen Browser",
+      "category": "browsers",
+      "desc": "Modern vertical-tab Firefox browser",
+      "badge": "ZN",
+      "color": "#8B5CF6",
+      "source": "upstream",
+      "apt": [],
+      "pacman": [
+        "zen-browser-bin"
+      ],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "zen-browser"
+      ],
+      "check_pkg": "",
+      "launch": "zen-browser",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "URL=$(curl -fsSL \"https://api.github.com/repos/zen-browser/desktop/releases/latest\" | grep -oE \"https://[^\\\"]*zen\\.linux-x86_64\\.tar\\.xz\" | head -n1) && [ -n \"$URL\" ] && curl -fsSL -o /tmp/rx_zen.tar.xz \"$URL\" && rm -rf /opt/zen && mkdir -p /opt/zen && tar -xJf /tmp/rx_zen.tar.xz --strip-components=1 -C /opt/zen && rm -f /tmp/rx_zen.tar.xz && ln -sf /opt/zen/zen /usr/local/bin/zen-browser && printf \"[Desktop Entry]\\nType=Application\\nName=Zen Browser\\nComment=Modern Firefox browser\\nExec=/usr/local/bin/zen-browser %%u\\nIcon=/opt/zen/browser/chrome/icons/default/default128.png\\nTerminal=false\\nCategories=Network;WebBrowser;\\n\" > /usr/share/applications/zen-browser.desktop",
+      "remove_cmd": "rm -rf /opt/zen /usr/local/bin/zen-browser /usr/share/applications/zen-browser.desktop"
+    },
+    {
+      "id": "vscode",
+      "name": "VS Code",
+      "category": "dev",
+      "desc": "Visual Studio Code editor with container sandbox fixup",
+      "badge": "VS",
+      "color": "#0284C7",
+      "source": "upstream",
+      "apt": [
+        "code"
+      ],
+      "pacman": [
+        "visual-studio-code-bin"
+      ],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "code"
+      ],
+      "check_pkg": "code",
+      "launch": "code",
+      "terminal": false,
+      "desktop_fix": [
+        "code"
+      ],
+      "upstream_cmd": "curl -fsSL -o /tmp/rx_vscode.deb \"https://code.visualstudio.com/sha/download?build=stable&os=linux-deb-x64\" && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/rx_vscode.deb && rm -f /tmp/rx_vscode.deb",
+      "remove_cmd": ""
+    },
+    {
+      "id": "vscodium",
+      "name": "VSCodium",
+      "category": "dev",
+      "desc": "Telemetry-free community build of VS Code",
+      "badge": "VC",
+      "color": "#2563EB",
+      "source": "upstream",
+      "apt": [
+        "codium"
+      ],
+      "pacman": [
+        "vscodium-bin"
+      ],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "codium"
+      ],
+      "check_pkg": "codium",
+      "launch": "codium",
+      "terminal": false,
+      "desktop_fix": [
+        "codium"
+      ],
+      "upstream_cmd": "command -v gpg >/dev/null || (apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gpg) && curl -fsSL \"https://gitlab.com/paulcarroty/vscodium-deb-rpm-repo/raw/master/pub.gpg\" | gpg --dearmor --yes -o /usr/share/keyrings/vscodium-archive-keyring.gpg && echo \"deb [signed-by=/usr/share/keyrings/vscodium-archive-keyring.gpg] https://paulcarroty.gitlab.io/vscodium-deb-rpm-repo/debs vscodium main\" > /etc/apt/sources.list.d/vscodium.list && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y codium",
+      "remove_cmd": ""
+    },
+    {
+      "id": "sublime-text",
+      "name": "Sublime Text",
+      "category": "dev",
+      "desc": "Ultra-fast native multi-cursor code editor",
+      "badge": "ST",
+      "color": "#F59E0B",
+      "source": "upstream",
+      "apt": [
+        "sublime-text"
+      ],
+      "pacman": [
+        "sublime-text-4"
+      ],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "subl"
+      ],
+      "check_pkg": "sublime-text",
+      "launch": "subl",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "command -v gpg >/dev/null || (apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gpg) && curl -fsSL \"https://download.sublimetext.com/sublimehq-pub.gpg\" | gpg --dearmor --yes -o /usr/share/keyrings/sublimehq-pub.gpg && echo \"deb [signed-by=/usr/share/keyrings/sublimehq-pub.gpg] https://download.sublimetext.com/ apt/stable/\" > /etc/apt/sources.list.d/sublime-text.list && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y sublime-text",
+      "remove_cmd": ""
+    },
+    {
+      "id": "geany",
+      "name": "Geany",
+      "category": "dev",
+      "desc": "Fast lightweight GTK IDE (~10 MB)",
+      "badge": "GY",
+      "color": "#10B981",
+      "source": "apt",
+      "apt": [
+        "geany"
+      ],
+      "pacman": [
+        "geany"
+      ],
+      "dnf": [
+        "geany"
+      ],
+      "apk": [
+        "geany"
+      ],
+      "check_bin": [
+        "geany"
+      ],
+      "check_pkg": "geany",
+      "launch": "geany",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "mousepad",
+      "name": "Mousepad",
+      "category": "dev",
+      "desc": "Simple, lightweight GUI notepad editor",
+      "badge": "MP",
+      "color": "#64748B",
+      "source": "apt",
+      "apt": [
+        "mousepad"
+      ],
+      "pacman": [
+        "mousepad"
+      ],
+      "dnf": [
+        "mousepad"
+      ],
+      "apk": [
+        "mousepad"
+      ],
+      "check_bin": [
+        "mousepad"
+      ],
+      "check_pkg": "mousepad",
+      "launch": "mousepad",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "featherpad",
+      "name": "FeatherPad",
+      "category": "dev",
+      "desc": "Fast tabbed Qt text and code editor",
+      "badge": "FP",
+      "color": "#0EA5E9",
+      "source": "apt",
+      "apt": [
+        "featherpad"
+      ],
+      "pacman": [
+        "featherpad"
+      ],
+      "dnf": [
+        "featherpad"
+      ],
+      "apk": [
+        "featherpad"
+      ],
+      "check_bin": [
+        "featherpad"
+      ],
+      "check_pkg": "featherpad",
+      "launch": "featherpad",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "kate",
+      "name": "Kate",
+      "category": "dev",
+      "desc": "Feature-rich multi-view text editor",
+      "badge": "KT",
+      "color": "#3B82F6",
+      "source": "apt",
+      "apt": [
+        "kate"
+      ],
+      "pacman": [
+        "kate"
+      ],
+      "dnf": [
+        "kate"
+      ],
+      "apk": [
+        "kate"
+      ],
+      "check_bin": [
+        "kate"
+      ],
+      "check_pkg": "kate",
+      "launch": "kate",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "neovim",
+      "name": "Neovim",
+      "category": "dev",
+      "desc": "Modern hyperextensible terminal code editor",
+      "badge": "NV",
+      "color": "#16A34A",
+      "source": "apt",
+      "apt": [
+        "neovim"
+      ],
+      "pacman": [
+        "neovim"
+      ],
+      "dnf": [
+        "neovim"
+      ],
+      "apk": [
+        "neovim"
+      ],
+      "check_bin": [
+        "nvim"
+      ],
+      "check_pkg": "neovim",
+      "launch": "nvim",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "vim",
+      "name": "Vim",
+      "category": "dev",
+      "desc": "Classic modal terminal text editor",
+      "badge": "VM",
+      "color": "#15803D",
+      "source": "apt",
+      "apt": [
+        "vim"
+      ],
+      "pacman": [
+        "vim"
+      ],
+      "dnf": [
+        "vim"
+      ],
+      "apk": [
+        "vim"
+      ],
+      "check_bin": [
+        "vim"
+      ],
+      "check_pkg": "vim",
+      "launch": "vim",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "micro",
+      "name": "Micro",
+      "category": "dev",
+      "desc": "Modern intuitive terminal editor with Ctrl+C/V",
+      "badge": "MC",
+      "color": "#14B8A6",
+      "source": "apt",
+      "apt": [
+        "micro"
+      ],
+      "pacman": [
+        "micro"
+      ],
+      "dnf": [
+        "micro"
+      ],
+      "apk": [
+        "micro"
+      ],
+      "check_bin": [
+        "micro"
+      ],
+      "check_pkg": "micro",
+      "launch": "micro",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "meld",
+      "name": "Meld",
+      "category": "dev",
+      "desc": "Visual 2-way and 3-way diff & merge tool",
+      "badge": "ML",
+      "color": "#8B5CF6",
+      "source": "apt",
+      "apt": [
+        "meld"
+      ],
+      "pacman": [
+        "meld"
+      ],
+      "dnf": [
+        "meld"
+      ],
+      "apk": [
+        "meld"
+      ],
+      "check_bin": [
+        "meld"
+      ],
+      "check_pkg": "meld",
+      "launch": "meld",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "sqlitebrowser",
+      "name": "DB Browser SQLite",
+      "category": "dev",
+      "desc": "Visual database browser & editor for SQLite",
+      "badge": "SQ",
+      "color": "#0284C7",
+      "source": "apt",
+      "apt": [
+        "sqlitebrowser"
+      ],
+      "pacman": [
+        "sqlitebrowser"
+      ],
+      "dnf": [
+        "sqlitebrowser"
+      ],
+      "apk": [
+        "sqlitebrowser"
+      ],
+      "check_bin": [
+        "sqlitebrowser"
+      ],
+      "check_pkg": "sqlitebrowser",
+      "launch": "sqlitebrowser",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "dbeaver",
+      "name": "DBeaver CE",
+      "category": "dev",
+      "desc": "Universal SQL client (Postgres, MySQL, SQLite)",
+      "badge": "DB",
+      "color": "#78716C",
+      "source": "upstream",
+      "apt": [
+        "dbeaver-ce"
+      ],
+      "pacman": [
+        "dbeaver"
+      ],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "dbeaver-ce",
+        "dbeaver"
+      ],
+      "check_pkg": "dbeaver-ce",
+      "launch": "dbeaver-ce",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "curl -fsSL -o /tmp/rx_dbeaver.deb \"https://dbeaver.io/files/dbeaver-ce_latest_amd64.deb\" && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/rx_dbeaver.deb && rm -f /tmp/rx_dbeaver.deb",
+      "remove_cmd": ""
+    },
+    {
+      "id": "bruno",
+      "name": "Bruno",
+      "category": "dev",
+      "desc": "Offline-first open-source API client",
+      "badge": "BN",
+      "color": "#F59E0B",
+      "source": "upstream",
+      "apt": [
+        "bruno"
+      ],
+      "pacman": [
+        "bruno-bin"
+      ],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "bruno"
+      ],
+      "check_pkg": "bruno",
+      "launch": "bruno",
+      "terminal": false,
+      "desktop_fix": [
+        "bruno"
+      ],
+      "upstream_cmd": "URL=$(curl -fsSL \"https://api.github.com/repos/usebruno/bruno/releases/latest\" | grep -oE \"https://[^\\\"]*bruno_[^/]*amd64[^/]*\\.deb\" | head -n1) && [ -n \"$URL\" ] && curl -fsSL -o /tmp/rx_bruno.deb \"$URL\" && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/rx_bruno.deb && rm -f /tmp/rx_bruno.deb",
+      "remove_cmd": ""
+    },
+    {
+      "id": "git-gh",
+      "name": "Git + GitHub CLI",
+      "category": "dev",
+      "desc": "Git version control + official gh CLI",
+      "badge": "GH",
+      "color": "#475569",
+      "source": "apt",
+      "apt": [
+        "git",
+        "gh"
+      ],
+      "pacman": [
+        "git",
+        "github-cli"
+      ],
+      "dnf": [
+        "git",
+        "gh"
+      ],
+      "apk": [
+        "git"
+      ],
+      "check_bin": [
+        "git",
+        "gh"
+      ],
+      "check_pkg": "git",
+      "launch": "gh --help; bash",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "build-essential",
+      "name": "Build Essentials",
+      "category": "dev",
+      "desc": "GCC, G++, Make, and C/C++ build headers",
+      "badge": "CC",
+      "color": "#0D9488",
+      "source": "apt",
+      "apt": [
+        "build-essential",
+        "cmake"
+      ],
+      "pacman": [
+        "base-devel",
+        "cmake"
+      ],
+      "dnf": [
+        "gcc",
+        "gcc-c++",
+        "make",
+        "cmake"
+      ],
+      "apk": [
+        "build-essential"
+      ],
+      "check_bin": [
+        "gcc",
+        "make"
+      ],
+      "check_pkg": "build-essential",
+      "launch": "gcc --version; bash",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "python3",
+      "name": "Python 3 + pip",
+      "category": "dev",
+      "desc": "Python 3 interpreter, pip, and venv",
+      "badge": "PY",
+      "color": "#EAB308",
+      "source": "apt",
+      "apt": [
+        "python3",
+        "python3-pip",
+        "python3-venv"
+      ],
+      "pacman": [
+        "python",
+        "python-pip"
+      ],
+      "dnf": [
+        "python3"
+      ],
+      "apk": [
+        "python3"
+      ],
+      "check_bin": [
+        "python3"
+      ],
+      "check_pkg": "python3-pip",
+      "launch": "python3",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "nodejs",
+      "name": "Node.js + npm",
+      "category": "dev",
+      "desc": "JavaScript runtime and npm package manager",
+      "badge": "JS",
+      "color": "#22C55E",
+      "source": "apt",
+      "apt": [
+        "nodejs",
+        "npm"
+      ],
+      "pacman": [
+        "nodejs",
+        "npm"
+      ],
+      "dnf": [
+        "nodejs"
+      ],
+      "apk": [
+        "nodejs"
+      ],
+      "check_bin": [
+        "node",
+        "npm"
+      ],
+      "check_pkg": "nodejs",
+      "launch": "node",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "golang",
+      "name": "Go Toolchain",
+      "category": "dev",
+      "desc": "Go programming language compiler & tools",
+      "badge": "GO",
+      "color": "#06B6D4",
+      "source": "apt",
+      "apt": [
+        "golang-go"
+      ],
+      "pacman": [
+        "go"
+      ],
+      "dnf": [
+        "golang"
+      ],
+      "apk": [
+        "golang-go"
+      ],
+      "check_bin": [
+        "go"
+      ],
+      "check_pkg": "golang-go",
+      "launch": "go version; bash",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "rust",
+      "name": "Rust + Cargo",
+      "category": "dev",
+      "desc": "Rust compiler and Cargo package manager",
+      "badge": "RS",
+      "color": "#EA580C",
+      "source": "apt",
+      "apt": [
+        "rustc",
+        "cargo"
+      ],
+      "pacman": [
+        "rust"
+      ],
+      "dnf": [
+        "rust",
+        "cargo"
+      ],
+      "apk": [
+        "rustc"
+      ],
+      "check_bin": [
+        "rustc",
+        "cargo"
+      ],
+      "check_pkg": "rustc",
+      "launch": "rustc --version; bash",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "lazygit",
+      "name": "Lazygit",
+      "category": "dev",
+      "desc": "Fast terminal UI for git repositories",
+      "badge": "LG",
+      "color": "#F43F5E",
+      "source": "upstream",
+      "apt": [],
+      "pacman": [
+        "lazygit"
+      ],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "lazygit"
+      ],
+      "check_pkg": "",
+      "launch": "lazygit",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "URL=$(curl -fsSL \"https://api.github.com/repos/jesseduffield/lazygit/releases/latest\" | grep -oE \"https://[^\\\"]*Linux_x86_64\\.tar\\.gz\" | head -n1) && [ -n \"$URL\" ] && curl -fsSL -o /tmp/rx_lg.tar.gz \"$URL\" && tar -xzf /tmp/rx_lg.tar.gz -C /usr/local/bin lazygit && chmod 755 /usr/local/bin/lazygit && rm -f /tmp/rx_lg.tar.gz && printf \"[Desktop Entry]\\nType=Application\\nName=Lazygit\\nComment=Terminal UI for git\\nExec=lazygit\\nIcon=git\\nTerminal=true\\nCategories=Development;\\n\" > /usr/share/applications/lazygit.desktop",
+      "remove_cmd": "rm -f /usr/local/bin/lazygit /usr/share/applications/lazygit.desktop"
+    },
+    {
+      "id": "docker",
+      "name": "Docker Engine",
+      "category": "dev",
+      "desc": "Docker container runtime CLI and daemon",
+      "badge": "DK",
+      "color": "#0284C7",
+      "source": "apt",
+      "apt": [
+        "docker.io"
+      ],
+      "pacman": [
+        "docker"
+      ],
+      "dnf": [
+        "moby-engine"
+      ],
+      "apk": [
+        "docker.io"
+      ],
+      "check_bin": [
+        "docker"
+      ],
+      "check_pkg": "docker.io",
+      "launch": "docker --help; bash",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "podman",
+      "name": "Podman",
+      "category": "dev",
+      "desc": "Daemonless OCI container engine",
+      "badge": "PD",
+      "color": "#7C3AED",
+      "source": "apt",
+      "apt": [
+        "podman"
+      ],
+      "pacman": [
+        "podman"
+      ],
+      "dnf": [
+        "podman"
+      ],
+      "apk": [
+        "podman"
+      ],
+      "check_bin": [
+        "podman"
+      ],
+      "check_pkg": "podman",
+      "launch": "podman --help; bash",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "pcmanfm",
+      "name": "PCManFM",
+      "category": "files",
+      "desc": "Ultra-lightweight tabbed GUI file manager",
+      "badge": "FM",
+      "color": "#3B82F6",
+      "source": "apt",
+      "apt": [
+        "pcmanfm"
+      ],
+      "pacman": [
+        "pcmanfm"
+      ],
+      "dnf": [
+        "pcmanfm"
+      ],
+      "apk": [
+        "pcmanfm"
+      ],
+      "check_bin": [
+        "pcmanfm"
+      ],
+      "check_pkg": "pcmanfm",
+      "launch": "pcmanfm",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "thunar",
+      "name": "Thunar",
+      "category": "files",
+      "desc": "Fast clean GTK file manager",
+      "badge": "TH",
+      "color": "#2563EB",
+      "source": "apt",
+      "apt": [
+        "thunar"
+      ],
+      "pacman": [
+        "thunar"
+      ],
+      "dnf": [
+        "thunar"
+      ],
+      "apk": [
+        "thunar"
+      ],
+      "check_bin": [
+        "thunar"
+      ],
+      "check_pkg": "thunar",
+      "launch": "thunar",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "nemo",
+      "name": "Nemo",
+      "category": "files",
+      "desc": "Dual-pane capable Cinnamon file manager",
+      "badge": "NM",
+      "color": "#10B981",
+      "source": "apt",
+      "apt": [
+        "nemo"
+      ],
+      "pacman": [
+        "nemo"
+      ],
+      "dnf": [
+        "nemo"
+      ],
+      "apk": [
+        "nemo"
+      ],
+      "check_bin": [
+        "nemo"
+      ],
+      "check_pkg": "nemo",
+      "launch": "nemo",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "xarchiver",
+      "name": "Xarchiver",
+      "category": "files",
+      "desc": "Lightweight archive GUI (.zip, .tar, .7z)",
+      "badge": "XA",
+      "color": "#F59E0B",
+      "source": "apt",
+      "apt": [
+        "xarchiver"
+      ],
+      "pacman": [
+        "xarchiver"
+      ],
+      "dnf": [
+        "xarchiver"
+      ],
+      "apk": [
+        "xarchiver"
+      ],
+      "check_bin": [
+        "xarchiver"
+      ],
+      "check_pkg": "xarchiver",
+      "launch": "xarchiver",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "galculator",
+      "name": "Galculator",
+      "category": "files",
+      "desc": "Fast GTK scientific & programmer calculator",
+      "badge": "CL",
+      "color": "#6366F1",
+      "source": "apt",
+      "apt": [
+        "galculator"
+      ],
+      "pacman": [
+        "galculator"
+      ],
+      "dnf": [
+        "galculator"
+      ],
+      "apk": [
+        "galculator"
+      ],
+      "check_bin": [
+        "galculator"
+      ],
+      "check_pkg": "galculator",
+      "launch": "galculator",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "flameshot",
+      "name": "Flameshot",
+      "category": "files",
+      "desc": "Powerful interactive screenshot & annotation tool",
+      "badge": "FL",
+      "color": "#A855F7",
+      "source": "apt",
+      "apt": [
+        "flameshot"
+      ],
+      "pacman": [
+        "flameshot"
+      ],
+      "dnf": [
+        "flameshot"
+      ],
+      "apk": [
+        "flameshot"
+      ],
+      "check_bin": [
+        "flameshot"
+      ],
+      "check_pkg": "flameshot",
+      "launch": "flameshot",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "copyq",
+      "name": "CopyQ",
+      "category": "files",
+      "desc": "Searchable clipboard manager with history",
+      "badge": "CQ",
+      "color": "#0EA5E9",
+      "source": "apt",
+      "apt": [
+        "copyq"
+      ],
+      "pacman": [
+        "copyq"
+      ],
+      "dnf": [
+        "copyq"
+      ],
+      "apk": [
+        "copyq"
+      ],
+      "check_bin": [
+        "copyq"
+      ],
+      "check_pkg": "copyq",
+      "launch": "copyq",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "viewnior",
+      "name": "Viewnior",
+      "category": "files",
+      "desc": "Minimal instant image viewer",
+      "badge": "VW",
+      "color": "#EC4899",
+      "source": "apt",
+      "apt": [
+        "viewnior"
+      ],
+      "pacman": [
+        "viewnior"
+      ],
+      "dnf": [
+        "viewnior"
+      ],
+      "apk": [
+        "viewnior"
+      ],
+      "check_bin": [
+        "viewnior"
+      ],
+      "check_pkg": "viewnior",
+      "launch": "viewnior",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "gthumb",
+      "name": "gThumb",
+      "category": "files",
+      "desc": "Image organizer, viewer & quick editor",
+      "badge": "GT",
+      "color": "#8B5CF6",
+      "source": "apt",
+      "apt": [
+        "gthumb"
+      ],
+      "pacman": [
+        "gthumb"
+      ],
+      "dnf": [
+        "gthumb"
+      ],
+      "apk": [
+        "gthumb"
+      ],
+      "check_bin": [
+        "gthumb"
+      ],
+      "check_pkg": "gthumb",
+      "launch": "gthumb",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "bleachbit",
+      "name": "BleachBit",
+      "category": "files",
+      "desc": "System cache and privacy cleaner",
+      "badge": "BB",
+      "color": "#EF4444",
+      "source": "apt",
+      "apt": [
+        "bleachbit"
+      ],
+      "pacman": [
+        "bleachbit"
+      ],
+      "dnf": [
+        "bleachbit"
+      ],
+      "apk": [
+        "bleachbit"
+      ],
+      "check_bin": [
+        "bleachbit"
+      ],
+      "check_pkg": "bleachbit",
+      "launch": "bleachbit",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "baobab",
+      "name": "Disk Analyzer",
+      "category": "files",
+      "desc": "Visual directory disk space treemap",
+      "badge": "DA",
+      "color": "#14B8A6",
+      "source": "apt",
+      "apt": [
+        "baobab"
+      ],
+      "pacman": [
+        "baobab"
+      ],
+      "dnf": [
+        "baobab"
+      ],
+      "apk": [
+        "baobab"
+      ],
+      "check_bin": [
+        "baobab"
+      ],
+      "check_pkg": "baobab",
+      "launch": "baobab",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "cpu-x",
+      "name": "CPU-X",
+      "category": "files",
+      "desc": "CPU, RAM & GPU hardware information GUI",
+      "badge": "CX",
+      "color": "#F97316",
+      "source": "apt",
+      "apt": [
+        "cpu-x"
+      ],
+      "pacman": [
+        "cpu-x"
+      ],
+      "dnf": [
+        "cpu-x"
+      ],
+      "apk": [
+        "cpu-x"
+      ],
+      "check_bin": [
+        "cpu-x"
+      ],
+      "check_pkg": "cpu-x",
+      "launch": "cpu-x",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "btop",
+      "name": "btop++",
+      "category": "system",
+      "desc": "Modern Braille CPU, RAM, disk & net monitor",
+      "badge": "BT",
+      "color": "#E11D48",
+      "source": "apt",
+      "apt": [
+        "btop"
+      ],
+      "pacman": [
+        "btop"
+      ],
+      "dnf": [
+        "btop"
+      ],
+      "apk": [
+        "btop"
+      ],
+      "check_bin": [
+        "btop"
+      ],
+      "check_pkg": "btop",
+      "launch": "btop",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "htop",
+      "name": "htop",
+      "category": "system",
+      "desc": "Interactive process & memory viewer",
+      "badge": "HT",
+      "color": "#10B981",
+      "source": "apt",
+      "apt": [
+        "htop"
+      ],
+      "pacman": [
+        "htop"
+      ],
+      "dnf": [
+        "htop"
+      ],
+      "apk": [
+        "htop"
+      ],
+      "check_bin": [
+        "htop"
+      ],
+      "check_pkg": "htop",
+      "launch": "htop",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "nvtop",
+      "name": "nvtop",
+      "category": "system",
+      "desc": "Real-time GPU utilization monitor (AMD/NVIDIA/Intel)",
+      "badge": "NG",
+      "color": "#84CC16",
+      "source": "apt",
+      "apt": [
+        "nvtop"
+      ],
+      "pacman": [
+        "nvtop"
+      ],
+      "dnf": [
+        "nvtop"
+      ],
+      "apk": [
+        "nvtop"
+      ],
+      "check_bin": [
+        "nvtop"
+      ],
+      "check_pkg": "nvtop",
+      "launch": "nvtop",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "fastfetch",
+      "name": "Fastfetch",
+      "category": "system",
+      "desc": "Instant hardware & distro info summary",
+      "badge": "FF",
+      "color": "#3B82F6",
+      "source": "apt",
+      "apt": [
+        "fastfetch"
+      ],
+      "pacman": [
+        "fastfetch"
+      ],
+      "dnf": [
+        "fastfetch"
+      ],
+      "apk": [
+        "fastfetch"
+      ],
+      "check_bin": [
+        "fastfetch"
+      ],
+      "check_pkg": "fastfetch",
+      "launch": "fastfetch; bash",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "tmux",
+      "name": "tmux",
+      "category": "system",
+      "desc": "Terminal multiplexer for split panes & sessions",
+      "badge": "TX",
+      "color": "#22C55E",
+      "source": "apt",
+      "apt": [
+        "tmux"
+      ],
+      "pacman": [
+        "tmux"
+      ],
+      "dnf": [
+        "tmux"
+      ],
+      "apk": [
+        "tmux"
+      ],
+      "check_bin": [
+        "tmux"
+      ],
+      "check_pkg": "tmux",
+      "launch": "tmux",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "mc",
+      "name": "Midnight Cmdr",
+      "category": "system",
+      "desc": "Classic dual-pane TUI file manager",
+      "badge": "MC",
+      "color": "#1D4ED8",
+      "source": "apt",
+      "apt": [
+        "mc"
+      ],
+      "pacman": [
+        "mc"
+      ],
+      "dnf": [
+        "mc"
+      ],
+      "apk": [
+        "mc"
+      ],
+      "check_bin": [
+        "mc"
+      ],
+      "check_pkg": "mc",
+      "launch": "mc",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "ranger",
+      "name": "Ranger",
+      "category": "system",
+      "desc": "Vim-keybinding TUI file explorer",
+      "badge": "RG",
+      "color": "#F59E0B",
+      "source": "apt",
+      "apt": [
+        "ranger"
+      ],
+      "pacman": [
+        "ranger"
+      ],
+      "dnf": [
+        "ranger"
+      ],
+      "apk": [
+        "ranger"
+      ],
+      "check_bin": [
+        "ranger"
+      ],
+      "check_pkg": "ranger",
+      "launch": "ranger",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "yazi",
+      "name": "Yazi",
+      "category": "system",
+      "desc": "Blazing-fast async Rust TUI file manager",
+      "badge": "YZ",
+      "color": "#FBBF24",
+      "source": "upstream",
+      "apt": [],
+      "pacman": [
+        "yazi"
+      ],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "yazi"
+      ],
+      "check_pkg": "",
+      "launch": "yazi",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends unzip && URL=$(curl -fsSL \"https://api.github.com/repos/sxyazi/yazi/releases/latest\" | grep -oE \"https://[^\\\"]*yazi-x86_64-unknown-linux-gnu\\.zip\" | head -n1) && [ -n \"$URL\" ] && curl -fsSL -o /tmp/rx_yazi.zip \"$URL\" && unzip -oq /tmp/rx_yazi.zip -d /tmp/rx_yazi && install -m 755 /tmp/rx_yazi/yazi-x86_64-unknown-linux-gnu/yazi /usr/local/bin/yazi && install -m 755 /tmp/rx_yazi/yazi-x86_64-unknown-linux-gnu/ya /usr/local/bin/ya && rm -rf /tmp/rx_yazi /tmp/rx_yazi.zip && printf \"[Desktop Entry]\\nType=Application\\nName=Yazi\\nComment=Rust TUI file manager\\nExec=yazi\\nIcon=system-file-manager\\nTerminal=true\\nCategories=System;FileManager;\\n\" > /usr/share/applications/yazi.desktop",
+      "remove_cmd": "rm -f /usr/local/bin/yazi /usr/local/bin/ya /usr/share/applications/yazi.desktop"
+    },
+    {
+      "id": "ncdu",
+      "name": "ncdu",
+      "category": "system",
+      "desc": "Fast curses disk usage analyzer",
+      "badge": "NC",
+      "color": "#06B6D4",
+      "source": "apt",
+      "apt": [
+        "ncdu"
+      ],
+      "pacman": [
+        "ncdu"
+      ],
+      "dnf": [
+        "ncdu"
+      ],
+      "apk": [
+        "ncdu"
+      ],
+      "check_bin": [
+        "ncdu"
+      ],
+      "check_pkg": "ncdu",
+      "launch": "ncdu",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "modern-cli",
+      "name": "Modern CLI Pack",
+      "category": "system",
+      "desc": "ripgrep, fd, bat, eza, fzf, jq & tree bundle",
+      "badge": "CL",
+      "color": "#8B5CF6",
+      "source": "apt",
+      "apt": [
+        "ripgrep",
+        "fd-find",
+        "bat",
+        "eza",
+        "fzf",
+        "jq",
+        "tree"
+      ],
+      "pacman": [
+        "ripgrep",
+        "fd",
+        "bat",
+        "eza",
+        "fzf",
+        "jq",
+        "tree"
+      ],
+      "dnf": [
+        "ripgrep"
+      ],
+      "apk": [
+        "ripgrep"
+      ],
+      "check_bin": [
+        "rg",
+        "fzf",
+        "jq",
+        "eza"
+      ],
+      "check_pkg": "ripgrep",
+      "launch": "eza -la; bash",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "zsh-starship",
+      "name": "Zsh + Starship",
+      "category": "system",
+      "desc": "Zsh shell, Starship prompt & zoxide jumper",
+      "badge": "ZS",
+      "color": "#EC4899",
+      "source": "apt",
+      "apt": [
+        "zsh",
+        "starship",
+        "zoxide"
+      ],
+      "pacman": [
+        "zsh",
+        "starship",
+        "zoxide"
+      ],
+      "dnf": [
+        "zsh"
+      ],
+      "apk": [
+        "zsh"
+      ],
+      "check_bin": [
+        "zsh",
+        "starship",
+        "zoxide"
+      ],
+      "check_pkg": "starship",
+      "launch": "zsh",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "fish",
+      "name": "Fish Shell",
+      "category": "system",
+      "desc": "Friendly autosuggesting interactive shell",
+      "badge": "FS",
+      "color": "#10B981",
+      "source": "apt",
+      "apt": [
+        "fish"
+      ],
+      "pacman": [
+        "fish"
+      ],
+      "dnf": [
+        "fish"
+      ],
+      "apk": [
+        "fish"
+      ],
+      "check_bin": [
+        "fish"
+      ],
+      "check_pkg": "fish",
+      "launch": "fish",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "archive-cli",
+      "name": "Archive & Net CLI",
+      "category": "system",
+      "desc": "7zip, unzip, rsync, wget & aria2 utilities",
+      "badge": "AR",
+      "color": "#64748B",
+      "source": "apt",
+      "apt": [
+        "p7zip-full",
+        "unzip",
+        "rsync",
+        "wget",
+        "aria2"
+      ],
+      "pacman": [
+        "p7zip",
+        "unzip",
+        "rsync",
+        "wget",
+        "aria2"
+      ],
+      "dnf": [
+        "p7zip-full"
+      ],
+      "apk": [
+        "p7zip-full"
+      ],
+      "check_bin": [
+        "7z",
+        "aria2c",
+        "rsync"
+      ],
+      "check_pkg": "p7zip-full",
+      "launch": "7z --help; bash",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "vlc",
+      "name": "VLC Media Player",
+      "category": "media",
+      "desc": "Plays almost any video or audio file",
+      "badge": "VL",
+      "color": "#EA580C",
+      "source": "apt",
+      "apt": [
+        "vlc"
+      ],
+      "pacman": [
+        "vlc"
+      ],
+      "dnf": [
+        "vlc"
+      ],
+      "apk": [
+        "vlc"
+      ],
+      "check_bin": [
+        "vlc"
+      ],
+      "check_pkg": "vlc",
+      "launch": "vlc",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "mpv",
+      "name": "mpv Player",
+      "category": "media",
+      "desc": "Ultra-lightweight high-quality media player",
+      "badge": "MV",
+      "color": "#9333EA",
+      "source": "apt",
+      "apt": [
+        "mpv"
+      ],
+      "pacman": [
+        "mpv"
+      ],
+      "dnf": [
+        "mpv"
+      ],
+      "apk": [
+        "mpv"
+      ],
+      "check_bin": [
+        "mpv"
+      ],
+      "check_pkg": "mpv",
+      "launch": "mpv",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "smplayer",
+      "name": "SMPlayer",
+      "category": "media",
+      "desc": "Clean full-featured GUI frontend for mpv",
+      "badge": "SM",
+      "color": "#2563EB",
+      "source": "apt",
+      "apt": [
+        "smplayer"
+      ],
+      "pacman": [
+        "smplayer"
+      ],
+      "dnf": [
+        "smplayer"
+      ],
+      "apk": [
+        "smplayer"
+      ],
+      "check_bin": [
+        "smplayer"
+      ],
+      "check_pkg": "smplayer",
+      "launch": "smplayer",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "audacious",
+      "name": "Audacious",
+      "category": "media",
+      "desc": "Lightweight Winamp-style music player",
+      "badge": "AU",
+      "color": "#3B82F6",
+      "source": "apt",
+      "apt": [
+        "audacious"
+      ],
+      "pacman": [
+        "audacious"
+      ],
+      "dnf": [
+        "audacious"
+      ],
+      "apk": [
+        "audacious"
+      ],
+      "check_bin": [
+        "audacious"
+      ],
+      "check_pkg": "audacious",
+      "launch": "audacious",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "audacity",
+      "name": "Audacity",
+      "category": "media",
+      "desc": "Multitrack audio recorder and waveform editor",
+      "badge": "AD",
+      "color": "#0284C7",
+      "source": "apt",
+      "apt": [
+        "audacity"
+      ],
+      "pacman": [
+        "audacity"
+      ],
+      "dnf": [
+        "audacity"
+      ],
+      "apk": [
+        "audacity"
+      ],
+      "check_bin": [
+        "audacity"
+      ],
+      "check_pkg": "audacity",
+      "launch": "audacity",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "obs-studio",
+      "name": "OBS Studio",
+      "category": "media",
+      "desc": "Screen recording and live streaming studio",
+      "badge": "OB",
+      "color": "#1E293B",
+      "source": "apt",
+      "apt": [
+        "obs-studio"
+      ],
+      "pacman": [
+        "obs-studio"
+      ],
+      "dnf": [
+        "obs-studio"
+      ],
+      "apk": [
+        "obs-studio"
+      ],
+      "check_bin": [
+        "obs"
+      ],
+      "check_pkg": "obs-studio",
+      "launch": "obs",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "kdenlive",
+      "name": "Kdenlive",
+      "category": "media",
+      "desc": "Non-linear multitrack video editor",
+      "badge": "KD",
+      "color": "#3B82F6",
+      "source": "apt",
+      "apt": [
+        "kdenlive"
+      ],
+      "pacman": [
+        "kdenlive"
+      ],
+      "dnf": [
+        "kdenlive"
+      ],
+      "apk": [
+        "kdenlive"
+      ],
+      "check_bin": [
+        "kdenlive"
+      ],
+      "check_pkg": "kdenlive",
+      "launch": "kdenlive",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "shotcut",
+      "name": "Shotcut",
+      "category": "media",
+      "desc": "Clean cross-platform video editing suite",
+      "badge": "SC",
+      "color": "#0EA5E9",
+      "source": "apt",
+      "apt": [
+        "shotcut"
+      ],
+      "pacman": [
+        "shotcut"
+      ],
+      "dnf": [
+        "shotcut"
+      ],
+      "apk": [
+        "shotcut"
+      ],
+      "check_bin": [
+        "shotcut"
+      ],
+      "check_pkg": "shotcut",
+      "launch": "shotcut",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "handbrake",
+      "name": "HandBrake",
+      "category": "media",
+      "desc": "Video transcoder and preset compressor",
+      "badge": "HB",
+      "color": "#F59E0B",
+      "source": "apt",
+      "apt": [
+        "handbrake"
+      ],
+      "pacman": [
+        "handbrake"
+      ],
+      "dnf": [
+        "handbrake"
+      ],
+      "apk": [
+        "handbrake"
+      ],
+      "check_bin": [
+        "ghb"
+      ],
+      "check_pkg": "handbrake",
+      "launch": "ghb",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "ffmpeg-ytdlp",
+      "name": "FFmpeg + yt-dlp",
+      "category": "media",
+      "desc": "Media converter and video downloader CLI",
+      "badge": "YT",
+      "color": "#DC2626",
+      "source": "apt",
+      "apt": [
+        "ffmpeg",
+        "yt-dlp"
+      ],
+      "pacman": [
+        "ffmpeg",
+        "yt-dlp"
+      ],
+      "dnf": [
+        "ffmpeg"
+      ],
+      "apk": [
+        "ffmpeg"
+      ],
+      "check_bin": [
+        "ffmpeg",
+        "yt-dlp"
+      ],
+      "check_pkg": "ffmpeg",
+      "launch": "ffmpeg -version; bash",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "gimp",
+      "name": "GIMP 3",
+      "category": "graphics",
+      "desc": "Full-featured photo & raster image editor",
+      "badge": "GM",
+      "color": "#78716C",
+      "source": "apt",
+      "apt": [
+        "gimp"
+      ],
+      "pacman": [
+        "gimp"
+      ],
+      "dnf": [
+        "gimp"
+      ],
+      "apk": [
+        "gimp"
+      ],
+      "check_bin": [
+        "gimp"
+      ],
+      "check_pkg": "gimp",
+      "launch": "gimp",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "inkscape",
+      "name": "Inkscape",
+      "category": "graphics",
+      "desc": "Vector graphics & SVG illustration suite",
+      "badge": "IK",
+      "color": "#1E293B",
+      "source": "apt",
+      "apt": [
+        "inkscape"
+      ],
+      "pacman": [
+        "inkscape"
+      ],
+      "dnf": [
+        "inkscape"
+      ],
+      "apk": [
+        "inkscape"
+      ],
+      "check_bin": [
+        "inkscape"
+      ],
+      "check_pkg": "inkscape",
+      "launch": "inkscape",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "krita",
+      "name": "Krita",
+      "category": "graphics",
+      "desc": "Digital painting & illustration studio",
+      "badge": "KR",
+      "color": "#EC4899",
+      "source": "apt",
+      "apt": [
+        "krita"
+      ],
+      "pacman": [
+        "krita"
+      ],
+      "dnf": [
+        "krita"
+      ],
+      "apk": [
+        "krita"
+      ],
+      "check_bin": [
+        "krita"
+      ],
+      "check_pkg": "krita",
+      "launch": "krita",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "blender",
+      "name": "Blender",
+      "category": "graphics",
+      "desc": "3D modeling, sculpting & animation suite",
+      "badge": "BL",
+      "color": "#F97316",
+      "source": "apt",
+      "apt": [
+        "blender"
+      ],
+      "pacman": [
+        "blender"
+      ],
+      "dnf": [
+        "blender"
+      ],
+      "apk": [
+        "blender"
+      ],
+      "check_bin": [
+        "blender"
+      ],
+      "check_pkg": "blender",
+      "launch": "blender",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "darktable",
+      "name": "Darktable",
+      "category": "graphics",
+      "desc": "RAW photography lighttable & darkroom",
+      "badge": "DT",
+      "color": "#D97706",
+      "source": "apt",
+      "apt": [
+        "darktable"
+      ],
+      "pacman": [
+        "darktable"
+      ],
+      "dnf": [
+        "darktable"
+      ],
+      "apk": [
+        "darktable"
+      ],
+      "check_bin": [
+        "darktable"
+      ],
+      "check_pkg": "darktable",
+      "launch": "darktable",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "kolourpaint",
+      "name": "KolourPaint",
+      "category": "graphics",
+      "desc": "Simple fast MS Paint-style image editor",
+      "badge": "KP",
+      "color": "#10B981",
+      "source": "apt",
+      "apt": [
+        "kolourpaint"
+      ],
+      "pacman": [
+        "kolourpaint"
+      ],
+      "dnf": [
+        "kolourpaint"
+      ],
+      "apk": [
+        "kolourpaint"
+      ],
+      "check_bin": [
+        "kolourpaint"
+      ],
+      "check_pkg": "kolourpaint",
+      "launch": "kolourpaint",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "freecad",
+      "name": "FreeCAD",
+      "category": "graphics",
+      "desc": "Parametric 3D CAD modeler & assembly tool",
+      "badge": "FC",
+      "color": "#2563EB",
+      "source": "apt",
+      "apt": [
+        "freecad"
+      ],
+      "pacman": [
+        "freecad"
+      ],
+      "dnf": [
+        "freecad"
+      ],
+      "apk": [
+        "freecad"
+      ],
+      "check_bin": [
+        "freecad"
+      ],
+      "check_pkg": "freecad",
+      "launch": "freecad",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "kicad",
+      "name": "KiCad 9",
+      "category": "graphics",
+      "desc": "Schematic capture and PCB layout EDA suite",
+      "badge": "KC",
+      "color": "#1D4ED8",
+      "source": "apt",
+      "apt": [
+        "kicad"
+      ],
+      "pacman": [
+        "kicad"
+      ],
+      "dnf": [
+        "kicad"
+      ],
+      "apk": [
+        "kicad"
+      ],
+      "check_bin": [
+        "kicad"
+      ],
+      "check_pkg": "kicad",
+      "launch": "kicad",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "godot",
+      "name": "Godot Engine",
+      "category": "graphics",
+      "desc": "Open-source 2D/3D engine & interactive editor",
+      "badge": "GD",
+      "color": "#3B82F6",
+      "source": "apt",
+      "apt": [
+        "godot3"
+      ],
+      "pacman": [
+        "godot"
+      ],
+      "dnf": [
+        "godot3"
+      ],
+      "apk": [
+        "godot3"
+      ],
+      "check_bin": [
+        "godot3",
+        "godot"
+      ],
+      "check_pkg": "godot3",
+      "launch": "godot3",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "libreoffice",
+      "name": "LibreOffice",
+      "category": "office",
+      "desc": "Full Writer, Calc, Impress & Draw suite",
+      "badge": "LO",
+      "color": "#16A34A",
+      "source": "apt",
+      "apt": [
+        "libreoffice"
+      ],
+      "pacman": [
+        "libreoffice-fresh"
+      ],
+      "dnf": [
+        "libreoffice"
+      ],
+      "apk": [
+        "libreoffice"
+      ],
+      "check_bin": [
+        "libreoffice"
+      ],
+      "check_pkg": "libreoffice",
+      "launch": "libreoffice",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "obsidian",
+      "name": "Obsidian",
+      "category": "office",
+      "desc": "Local-first Markdown knowledge base & graph",
+      "badge": "OB",
+      "color": "#7C3AED",
+      "source": "upstream",
+      "apt": [
+        "obsidian"
+      ],
+      "pacman": [
+        "obsidian"
+      ],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "obsidian"
+      ],
+      "check_pkg": "obsidian",
+      "launch": "obsidian",
+      "terminal": false,
+      "desktop_fix": [
+        "obsidian"
+      ],
+      "upstream_cmd": "URL=$(curl -fsSL \"https://api.github.com/repos/obsidianmd/obsidian-releases/releases/latest\" | grep -oE \"https://[^\\\"]*obsidian_[^/]*amd64\\.deb\" | head -n1) && [ -n \"$URL\" ] && curl -fsSL -o /tmp/rx_obsidian.deb \"$URL\" && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/rx_obsidian.deb && rm -f /tmp/rx_obsidian.deb",
+      "remove_cmd": ""
+    },
+    {
+      "id": "evince",
+      "name": "Evince",
+      "category": "office",
+      "desc": "Fast clean PDF and PostScript document viewer",
+      "badge": "EV",
+      "color": "#E11D48",
+      "source": "apt",
+      "apt": [
+        "evince"
+      ],
+      "pacman": [
+        "evince"
+      ],
+      "dnf": [
+        "evince"
+      ],
+      "apk": [
+        "evince"
+      ],
+      "check_bin": [
+        "evince"
+      ],
+      "check_pkg": "evince",
+      "launch": "evince",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "okular",
+      "name": "Okular",
+      "category": "office",
+      "desc": "Universal document viewer with annotations",
+      "badge": "OK",
+      "color": "#0284C7",
+      "source": "apt",
+      "apt": [
+        "okular"
+      ],
+      "pacman": [
+        "okular"
+      ],
+      "dnf": [
+        "okular"
+      ],
+      "apk": [
+        "okular"
+      ],
+      "check_bin": [
+        "okular"
+      ],
+      "check_pkg": "okular",
+      "launch": "okular",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "zathura",
+      "name": "Zathura",
+      "category": "office",
+      "desc": "Minimal keyboard-driven PDF viewer",
+      "badge": "ZT",
+      "color": "#0F766E",
+      "source": "apt",
+      "apt": [
+        "zathura"
+      ],
+      "pacman": [
+        "zathura"
+      ],
+      "dnf": [
+        "zathura"
+      ],
+      "apk": [
+        "zathura"
+      ],
+      "check_bin": [
+        "zathura"
+      ],
+      "check_pkg": "zathura",
+      "launch": "zathura",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "xournalpp",
+      "name": "Xournal++",
+      "category": "office",
+      "desc": "Handwriting notes & PDF annotation tool",
+      "badge": "XP",
+      "color": "#0EA5E9",
+      "source": "apt",
+      "apt": [
+        "xournalpp"
+      ],
+      "pacman": [
+        "xournalpp"
+      ],
+      "dnf": [
+        "xournalpp"
+      ],
+      "apk": [
+        "xournalpp"
+      ],
+      "check_bin": [
+        "xournalpp"
+      ],
+      "check_pkg": "xournalpp",
+      "launch": "xournalpp",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "calibre",
+      "name": "Calibre",
+      "category": "office",
+      "desc": "E-book library manager, converter & reader",
+      "badge": "CB",
+      "color": "#78350F",
+      "source": "apt",
+      "apt": [
+        "calibre"
+      ],
+      "pacman": [
+        "calibre"
+      ],
+      "dnf": [
+        "calibre"
+      ],
+      "apk": [
+        "calibre"
+      ],
+      "check_bin": [
+        "calibre"
+      ],
+      "check_pkg": "calibre",
+      "launch": "calibre",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "discord",
+      "name": "Discord",
+      "category": "comms",
+      "desc": "Voice, video & community chat client (.deb)",
+      "badge": "DC",
+      "color": "#5865F2",
+      "source": "upstream",
+      "apt": [
+        "discord"
+      ],
+      "pacman": [
+        "discord"
+      ],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "discord",
+        "Discord"
+      ],
+      "check_pkg": "discord",
+      "launch": "discord",
+      "terminal": false,
+      "desktop_fix": [
+        "discord"
+      ],
+      "upstream_cmd": "curl -fsSL -o /tmp/rx_discord.deb \"https://discord.com/api/download?platform=linux&format=deb\" && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/rx_discord.deb && rm -f /tmp/rx_discord.deb",
+      "remove_cmd": ""
+    },
+    {
+      "id": "telegram",
+      "name": "Telegram Desktop",
+      "category": "comms",
+      "desc": "Official fast native Telegram messaging app",
+      "badge": "TG",
+      "color": "#0EA5E9",
+      "source": "upstream",
+      "apt": [],
+      "pacman": [
+        "telegram-desktop"
+      ],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "telegram-desktop"
+      ],
+      "check_pkg": "",
+      "launch": "telegram-desktop",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "curl -fsSL -o /tmp/rx_tg.tar.xz \"https://telegram.org/dl/desktop/linux\" && rm -rf /opt/telegram && mkdir -p /opt/telegram && tar -xJf /tmp/rx_tg.tar.xz --strip-components=1 -C /opt/telegram && rm -f /tmp/rx_tg.tar.xz && ln -sf /opt/telegram/Telegram /usr/local/bin/telegram-desktop && printf \"[Desktop Entry]\\nType=Application\\nName=Telegram Desktop\\nComment=Official desktop version of Telegram\\nExec=/usr/local/bin/telegram-desktop -- %%u\\nIcon=telegram\\nTerminal=false\\nCategories=Network;InstantMessaging;\\n\" > /usr/share/applications/telegram-desktop.desktop",
+      "remove_cmd": "rm -rf /opt/telegram /usr/local/bin/telegram-desktop /usr/share/applications/telegram-desktop.desktop"
+    },
+    {
+      "id": "thunderbird",
+      "name": "Thunderbird",
+      "category": "comms",
+      "desc": "Full email, calendar & RSS desktop client",
+      "badge": "TB",
+      "color": "#2563EB",
+      "source": "apt",
+      "apt": [
+        "thunderbird"
+      ],
+      "pacman": [
+        "thunderbird"
+      ],
+      "dnf": [
+        "thunderbird"
+      ],
+      "apk": [
+        "thunderbird"
+      ],
+      "check_bin": [
+        "thunderbird"
+      ],
+      "check_pkg": "thunderbird",
+      "launch": "thunderbird",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "localsend",
+      "name": "LocalSend",
+      "category": "comms",
+      "desc": "LAN AirDrop-style encrypted file sharing",
+      "badge": "LS",
+      "color": "#10B981",
+      "source": "upstream",
+      "apt": [
+        "localsend"
+      ],
+      "pacman": [
+        "localsend-bin"
+      ],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "localsend_app"
+      ],
+      "check_pkg": "localsend",
+      "launch": "localsend_app",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "URL=$(curl -fsSL \"https://api.github.com/repos/localsend/localsend/releases/latest\" | grep -oE \"https://[^\\\"]*LocalSend-[^/]*linux-x86-64\\.deb\" | head -n1) && [ -n \"$URL\" ] && curl -fsSL -o /tmp/rx_localsend.deb \"$URL\" && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/rx_localsend.deb && rm -f /tmp/rx_localsend.deb",
+      "remove_cmd": ""
+    },
+    {
+      "id": "qbittorrent",
+      "name": "qBittorrent",
+      "category": "comms",
+      "desc": "Full-featured fast BitTorrent client",
+      "badge": "QB",
+      "color": "#2563EB",
+      "source": "apt",
+      "apt": [
+        "qbittorrent"
+      ],
+      "pacman": [
+        "qbittorrent"
+      ],
+      "dnf": [
+        "qbittorrent"
+      ],
+      "apk": [
+        "qbittorrent"
+      ],
+      "check_bin": [
+        "qbittorrent"
+      ],
+      "check_pkg": "qbittorrent",
+      "launch": "qbittorrent",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "transmission",
+      "name": "Transmission",
+      "category": "comms",
+      "desc": "Minimal lightweight GTK torrent client",
+      "badge": "TR",
+      "color": "#DC2626",
+      "source": "apt",
+      "apt": [
+        "transmission-gtk"
+      ],
+      "pacman": [
+        "transmission-gtk"
+      ],
+      "dnf": [
+        "transmission-gtk"
+      ],
+      "apk": [
+        "transmission-gtk"
+      ],
+      "check_bin": [
+        "transmission-gtk"
+      ],
+      "check_pkg": "transmission-gtk",
+      "launch": "transmission-gtk",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "filezilla",
+      "name": "FileZilla",
+      "category": "comms",
+      "desc": "Cross-platform FTP, FTPS & SFTP client",
+      "badge": "FZ",
+      "color": "#B91C1C",
+      "source": "apt",
+      "apt": [
+        "filezilla"
+      ],
+      "pacman": [
+        "filezilla"
+      ],
+      "dnf": [
+        "filezilla"
+      ],
+      "apk": [
+        "filezilla"
+      ],
+      "check_bin": [
+        "filezilla"
+      ],
+      "check_pkg": "filezilla",
+      "launch": "filezilla",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "remmina",
+      "name": "Remmina",
+      "category": "comms",
+      "desc": "RDP, VNC, SPICE & SSH remote desktop client",
+      "badge": "RM",
+      "color": "#0284C7",
+      "source": "apt",
+      "apt": [
+        "remmina"
+      ],
+      "pacman": [
+        "remmina"
+      ],
+      "dnf": [
+        "remmina"
+      ],
+      "apk": [
+        "remmina"
+      ],
+      "check_bin": [
+        "remmina"
+      ],
+      "check_pkg": "remmina",
+      "launch": "remmina",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "rustdesk",
+      "name": "RustDesk",
+      "category": "comms",
+      "desc": "Open-source self-hostable remote desktop",
+      "badge": "RD",
+      "color": "#3B82F6",
+      "source": "upstream",
+      "apt": [
+        "rustdesk"
+      ],
+      "pacman": [
+        "rustdesk-bin"
+      ],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "rustdesk"
+      ],
+      "check_pkg": "rustdesk",
+      "launch": "rustdesk",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "URL=$(curl -fsSL \"https://api.github.com/repos/rustdesk/rustdesk/releases/latest\" | grep -oE \"https://[^\\\"]*rustdesk-[^/]*x86_64\\.deb\" | head -n1) && [ -n \"$URL\" ] && curl -fsSL -o /tmp/rx_rustdesk.deb \"$URL\" && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/rx_rustdesk.deb && rm -f /tmp/rx_rustdesk.deb",
+      "remove_cmd": ""
+    },
+    {
+      "id": "putty",
+      "name": "PuTTY",
+      "category": "comms",
+      "desc": "Classic SSH, telnet & serial terminal GUI",
+      "badge": "PT",
+      "color": "#0EA5E9",
+      "source": "apt",
+      "apt": [
+        "putty"
+      ],
+      "pacman": [
+        "putty"
+      ],
+      "dnf": [
+        "putty"
+      ],
+      "apk": [
+        "putty"
+      ],
+      "check_bin": [
+        "putty"
+      ],
+      "check_pkg": "putty",
+      "launch": "putty",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "wireshark-nmap",
+      "name": "Wireshark + Nmap",
+      "category": "comms",
+      "desc": "Network packet analyzer & port scanner",
+      "badge": "WS",
+      "color": "#0369A1",
+      "source": "apt",
+      "apt": [
+        "wireshark",
+        "nmap"
+      ],
+      "pacman": [
+        "wireshark-qt",
+        "nmap"
+      ],
+      "dnf": [
+        "wireshark"
+      ],
+      "apk": [
+        "wireshark"
+      ],
+      "check_bin": [
+        "wireshark",
+        "nmap"
+      ],
+      "check_pkg": "wireshark",
+      "launch": "wireshark",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "keepassxc",
+      "name": "KeePassXC",
+      "category": "security",
+      "desc": "Offline cross-platform password vault",
+      "badge": "KP",
+      "color": "#16A34A",
+      "source": "apt",
+      "apt": [
+        "keepassxc"
+      ],
+      "pacman": [
+        "keepassxc"
+      ],
+      "dnf": [
+        "keepassxc"
+      ],
+      "apk": [
+        "keepassxc"
+      ],
+      "check_bin": [
+        "keepassxc"
+      ],
+      "check_pkg": "keepassxc",
+      "launch": "keepassxc",
+      "terminal": false,
+      "desktop_fix": [],
+      "upstream_cmd": "",
+      "remove_cmd": ""
+    },
+    {
+      "id": "bitwarden",
+      "name": "Bitwarden",
+      "category": "security",
+      "desc": "Cloud/self-hosted encrypted password manager",
+      "badge": "BW",
+      "color": "#1D4ED8",
+      "source": "upstream",
+      "apt": [
+        "bitwarden"
+      ],
+      "pacman": [
+        "bitwarden"
+      ],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "bitwarden"
+      ],
+      "check_pkg": "bitwarden",
+      "launch": "bitwarden",
+      "terminal": false,
+      "desktop_fix": [
+        "bitwarden"
+      ],
+      "upstream_cmd": "curl -fsSL -o /tmp/rx_bw.deb \"https://vault.bitwarden.com/download/?app=desktop&platform=linux&variant=deb\" && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/rx_bw.deb && rm -f /tmp/rx_bw.deb",
+      "remove_cmd": ""
+    },
+    {
+      "id": "tailscale",
+      "name": "Tailscale",
+      "category": "security",
+      "desc": "Zero-config WireGuard mesh VPN daemon & CLI",
+      "badge": "TS",
+      "color": "#475569",
+      "source": "upstream",
+      "apt": [
+        "tailscale"
+      ],
+      "pacman": [
+        "tailscale"
+      ],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "tailscale"
+      ],
+      "check_pkg": "tailscale",
+      "launch": "tailscale status; bash",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "curl -fsSL https://tailscale.com/install.sh | sh",
+      "remove_cmd": ""
+    }
+  ]
+}
