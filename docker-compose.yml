@@ -1,0 +1,14 @@
+services:
+  rustx-web:
+    build: .
+    container_name: rustx-web
+    ports:
+      - "8080:8080"
+    shm_size: "1gb"
+    environment:
+      - RESOLUTION=1920x1080
+      - HTTP_PORT=8080
+      - FPS_TARGET=60
+      - JPEG_QUALITY=78
+      - AUTH_PASSWORD=
+    restart: unless-stopped

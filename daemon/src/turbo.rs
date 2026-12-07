@@ -3,6 +3,7 @@ use bytes::{BufMut, Bytes, BytesMut};
 use std::os::raw::{c_int, c_uchar, c_ulong, c_void};
 
 pub const TJPF_BGRX: c_int = 3;
+pub const TJSAMP_444: c_int = 0;
 pub const TJSAMP_420: c_int = 2;
 pub const TJFLAG_FASTDCT: c_int = 2048;
 pub const TJFLAG_NOREALLOC: c_int = 1024;
@@ -39,13 +40,14 @@ impl TurboJpegCompressor {
         if handle.is_null() {
             return Err(anyhow!("Failed to initialize TurboJPEG compressor"));
         }
-        let max_size = unsafe { tjBufSize(width as c_int, height as c_int, TJSAMP_420) } as usize;
+        let max_size = unsafe { tjBufSize(width as c_int, height as c_int, TJSAMP_444) } as usize;
         let buffer = vec![0u8; max_size.max(256 * 1024)];
         Ok(Self { handle, buffer })
     }
 
     /// Zero-copy sub-rectangle compression directly from a tightly packed or strided BGRX buffer.
     /// Prepends an 8-byte big-endian header: [x: u16, y: u16, w: u16, h: u16] + JPEG bytes.
+    #[allow(clippy::too_many_arguments)]
     pub fn compress_rect_bgrx(
         &mut self,
         src: &[u8],
@@ -55,8 +57,9 @@ impl TurboJpegCompressor {
         w: u16,
         h: u16,
         quality: u8,
+        subsamp: c_int,
     ) -> Result<Bytes> {
-        let needed_size = unsafe { tjBufSize(w as c_int, h as c_int, TJSAMP_420) } as usize;
+        let needed_size = unsafe { tjBufSize(w as c_int, h as c_int, subsamp) } as usize;
         if self.buffer.len() < needed_size {
             self.buffer.resize(needed_size, 0);
         }
@@ -74,7 +77,7 @@ impl TurboJpegCompressor {
                 TJPF_BGRX,
                 &mut jpeg_buf,
                 &mut jpeg_size,
-                TJSAMP_420,
+                subsamp,
                 quality as c_int,
                 TJFLAG_FASTDCT | TJFLAG_NOREALLOC,
             )

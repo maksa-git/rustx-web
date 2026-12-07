@@ -617,6 +617,8 @@ create_and_provision_ct() {
 ### rustx-web (Pure-Rust Browser Desktop)
 - **Web Portal:** http://${ct_ip}:${HTTP_PORT}
 - **Bundle:** rustx-shell + rustx-wm + rustx-terminal + rustx-store + rustx-web-daemon
+- **Features:** Audio Stream, Drag-and-Drop Files, Two-Way Clipboard, Live XRandR Resize
+- **Updater:** \`rustx-update\`
 - **Resolution:** ${RESOLUTION} @ ${FPS_TARGET} FPS
 - **Desktop User:** \`desk\` (passwordless sudo)
 EOF

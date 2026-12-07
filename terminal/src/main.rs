@@ -140,6 +140,159 @@ impl KeymapCache {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TermMenuAction {
+    Copy,
+    Paste,
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
+    Clear,
+}
+
+const TERM_MENU_ITEMS: [(&str, TermMenuAction); 6] = [
+    ("Copy Selection", TermMenuAction::Copy),
+    ("Paste Clipboard", TermMenuAction::Paste),
+    ("Zoom In", TermMenuAction::ZoomIn),
+    ("Zoom Out", TermMenuAction::ZoomOut),
+    ("Reset Zoom", TermMenuAction::ResetZoom),
+    ("Clear Screen", TermMenuAction::Clear),
+];
+
+struct TermMenu {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    row_h: i32,
+    pad: i32,
+    hover: Option<usize>,
+    buf: Vec<u8>,
+}
+
+impl TermMenu {
+    fn open(rx: i32, ry: i32, win_w: i32, win_h: i32, scale: f32) -> Self {
+        let w = (164.0 * scale).round() as i32;
+        let row_h = (28.0 * scale).round() as i32;
+        let pad = (6.0 * scale).round() as i32;
+        let h = row_h * TERM_MENU_ITEMS.len() as i32 + pad * 2;
+        let x = rx.min((win_w - w - 6).max(4)).max(4);
+        let y = ry.min((win_h - h - 6).max(4)).max(4);
+        Self {
+            x,
+            y,
+            w,
+            h,
+            row_h,
+            pad,
+            hover: None,
+            buf: Vec::new(),
+        }
+    }
+
+    fn hit(&self, mx: i32, my: i32) -> Option<usize> {
+        if mx < self.x || mx >= self.x + self.w || my < self.y + self.pad || my >= self.y + self.h - self.pad {
+            return None;
+        }
+        let idx = ((my - (self.y + self.pad)) / self.row_h) as usize;
+        if idx < TERM_MENU_ITEMS.len() {
+            Some(idx)
+        } else {
+            None
+        }
+    }
+
+    fn render(
+        &mut self,
+        conn: &RustConnection,
+        win: Window,
+        gc: Gcontext,
+        depth: u8,
+        atlas: &mut FontAtlas,
+        scale: f32,
+        has_selection: bool,
+    ) {
+        let w = self.w.max(1) as usize;
+        let h = self.h.max(1) as usize;
+        if self.buf.len() != w * h * 4 {
+            self.buf.resize(w * h * 4, 0);
+        }
+        TermRenderer::fill_strip(&mut self.buf, w, 0, w, 0, h, 0x161B26);
+        // 1px crisp Obsidian Glass border
+        TermRenderer::fill_strip(&mut self.buf, w, 0, w, 0, 1, 0x35405A);
+        TermRenderer::fill_strip(&mut self.buf, w, 0, w, h - 1, h, 0x35405A);
+        TermRenderer::fill_strip(&mut self.buf, w, 0, 1, 0, h, 0x35405A);
+        TermRenderer::fill_strip(&mut self.buf, w, w - 1, w, 0, h, 0x35405A);
+
+        let font_px = (12.5 * scale).clamp(11.0, 26.0);
+        let lm = atlas.reg.horizontal_line_metrics(font_px);
+        let asc = lm.map(|m| m.ascent).unwrap_or(font_px * 0.8);
+        let desc = lm.map(|m| m.descent).unwrap_or(-font_px * 0.2);
+        let pad_x = (12.0 * scale).round() as i32;
+
+        for (i, (label, act)) in TERM_MENU_ITEMS.iter().enumerate() {
+            let ry0 = self.pad + (i as i32) * self.row_h;
+            let ry1 = ry0 + self.row_h;
+            let is_hov = self.hover == Some(i);
+            let disabled = *act == TermMenuAction::Copy && !has_selection;
+            if is_hov && !disabled {
+                TermRenderer::fill_strip(
+                    &mut self.buf,
+                    w,
+                    5,
+                    w.saturating_sub(5),
+                    ry0 as usize,
+                    ry1 as usize,
+                    0x2563EB,
+                );
+            }
+            let fg = if disabled {
+                0x64748B
+            } else if is_hov {
+                0xFFFFFF
+            } else {
+                0xF1F5F9
+            };
+            let baseline = ry0 as f32 + (self.row_h as f32 - (asc - desc)) * 0.5 + asc;
+            let mut pen_x = pad_x as f32;
+            for ch in label.chars() {
+                let (m, bmp) = atlas.reg.rasterize(ch, font_px);
+                let gx = pen_x.round() as i32 + m.xmin;
+                let gy = baseline.round() as i32 - m.height as i32 - m.ymin;
+                for gr in 0..m.height {
+                    let py = gy + gr as i32;
+                    if py < 1 || py >= h as i32 - 1 {
+                        continue;
+                    }
+                    for gcx in 0..m.width {
+                        let px = gx + gcx as i32;
+                        if px < 1 || px >= w as i32 - 1 {
+                            continue;
+                        }
+                        let a = bmp[gr * m.width + gcx];
+                        if a > 0 {
+                            TermRenderer::blend_strip_px(&mut self.buf, w, px as usize, py as usize, fg, a);
+                        }
+                    }
+                }
+                pen_x += m.advance_width;
+            }
+        }
+        let _ = conn.put_image(
+            ImageFormat::Z_PIXMAP,
+            win,
+            gc,
+            self.w as u16,
+            self.h as u16,
+            self.x as i16,
+            self.y as i16,
+            0,
+            depth,
+            &self.buf,
+        );
+    }
+}
+
 struct TermRenderer {
     win_w: i32,
     win_h: i32,
@@ -539,13 +692,14 @@ impl TermRenderer {
         atlas: &mut FontAtlas,
         focused: bool,
         sel: Option<((usize, usize), (usize, usize))>,
-    ) {
+    ) -> bool {
         if self.win_w <= 0 || self.win_h <= 0 {
-            return;
+            return false;
         }
         let w = self.win_w as usize;
         let ch = atlas.cell_h as usize;
         let cw = atlas.cell_w as usize;
+        let mut drew_any = false;
 
         if grid.full_redraw {
             let _ = conn.change_gc(gc, &ChangeGCAux::new().foreground(DEFAULT_BG));
@@ -561,6 +715,7 @@ impl TermRenderer {
             );
             grid.dirty_rows.fill(true);
             grid.full_redraw = false;
+            drew_any = true;
         }
 
         let needed = w * ch * 4;
@@ -690,7 +845,9 @@ impl TermRenderer {
 
             let y_off = (PAD_Y + (r as i32) * atlas.cell_h) as i16;
             Self::put_chunked(conn, win, gc, depth, self.win_w as u16, y_off, atlas.cell_h as u16, &self.row_buf);
+            drew_any = true;
         }
+        drew_any
     }
 }
 
@@ -1038,6 +1195,9 @@ fn main() {
     let mut last_click_time: Option<Instant> = None;
     let mut last_click_pos: (usize, usize) = (0, 0);
     let mut sync_start: Option<Instant> = None;
+    let mut term_menu: Option<TermMenu> = None;
+    let mut menu_dirty = false;
+    let mut paste_fallback_pending = false;
     let mut pty_buf = [0u8; 65536];
     let mut carry_over: Option<Event> = None;
 
@@ -1142,6 +1302,7 @@ fn main() {
                 }
                 Event::SelectionNotify(e) => {
                     if e.property != x11rb::NONE {
+                        paste_fallback_pending = false;
                         if let Ok(c) = conn.get_property(true, win, e.property, AtomEnum::ANY, 0, 1024 * 64) {
                             if let Ok(rep) = c.reply() {
                                 if !rep.value.is_empty() {
@@ -1155,11 +1316,71 @@ fn main() {
                                 }
                             }
                         }
+                    } else if paste_fallback_pending && e.selection == clipboard_atom {
+                        paste_fallback_pending = false;
+                        let _ = conn.convert_selection(win, AtomEnum::PRIMARY.into(), utf8_string, rx_sel_prop, e.time);
                     }
                 }
                 Event::ButtonPress(e) => {
                     let state = u16::from(e.state);
                     let shift = (state & u16::from(KeyButMask::SHIFT)) != 0;
+
+                    if let Some(menu) = term_menu.as_ref() {
+                        if e.detail == 1 {
+                            if let Some(idx) = menu.hit(e.event_x as i32, e.event_y as i32) {
+                                let act = TERM_MENU_ITEMS[idx].1;
+                                term_menu = None;
+                                menu_dirty = false;
+                                match act {
+                                    TermMenuAction::Copy => {
+                                        if let (Some(a), Some(b)) = (sel_start, sel_end) {
+                                            if a != b {
+                                                clipboard_text = grid.extract_selection(a, b);
+                                                let _ = conn.set_selection_owner(win, clipboard_atom, e.time);
+                                                let _ = conn.set_selection_owner(win, AtomEnum::PRIMARY.into(), e.time);
+                                            }
+                                        }
+                                    }
+                                    TermMenuAction::Paste => {
+                                        paste_fallback_pending = true;
+                                        let _ = conn.convert_selection(win, clipboard_atom, utf8_string, rx_sel_prop, e.time);
+                                    }
+                                    TermMenuAction::ZoomIn => {
+                                        atlas.set_size(atlas.px + 1.5);
+                                        let (nc, nr) = calc_dims(renderer.win_w, renderer.win_h, &atlas);
+                                        grid.resize(nc, nr);
+                                        pty.resize(nc as u16, nr as u16);
+                                    }
+                                    TermMenuAction::ZoomOut => {
+                                        atlas.set_size(atlas.px - 1.5);
+                                        let (nc, nr) = calc_dims(renderer.win_w, renderer.win_h, &atlas);
+                                        grid.resize(nc, nr);
+                                        pty.resize(nc as u16, nr as u16);
+                                    }
+                                    TermMenuAction::ResetZoom => {
+                                        atlas.set_size(14.5 * ui_scale);
+                                        let (nc, nr) = calc_dims(renderer.win_w, renderer.win_h, &atlas);
+                                        grid.resize(nc, nr);
+                                        pty.resize(nc as u16, nr as u16);
+                                    }
+                                    TermMenuAction::Clear => {
+                                        grid.scrollback.clear();
+                                        grid.scroll_offset = 0;
+                                        pty.write_all(b"\x0c");
+                                    }
+                                }
+                                grid.mark_all_dirty();
+                                continue;
+                            }
+                        }
+                        term_menu = None;
+                        menu_dirty = false;
+                        grid.mark_all_dirty();
+                        if e.detail == 1 {
+                            continue;
+                        }
+                    }
+
                     let pos = pixel_to_cell(e.event_x, e.event_y, &atlas, &grid);
 
                     if grid.mouse_mode != 0 && !shift {
@@ -1195,6 +1416,7 @@ fn main() {
                                 sel_end = Some(b);
                                 sel_active = false;
                                 clipboard_text = grid.extract_selection(a, b);
+                                let _ = conn.set_selection_owner(win, clipboard_atom, e.time);
                                 let _ = conn.set_selection_owner(win, AtomEnum::PRIMARY.into(), e.time);
                                 grid.mark_all_dirty();
                             }
@@ -1208,7 +1430,17 @@ fn main() {
                             grid.mark_all_dirty();
                         }
                     } else if e.detail == 2 {
-                        let _ = conn.convert_selection(win, AtomEnum::PRIMARY.into(), utf8_string, rx_sel_prop, e.time);
+                        paste_fallback_pending = true;
+                        let _ = conn.convert_selection(win, clipboard_atom, utf8_string, rx_sel_prop, e.time);
+                    } else if e.detail == 3 {
+                        term_menu = Some(TermMenu::open(
+                            e.event_x as i32,
+                            e.event_y as i32,
+                            renderer.win_w,
+                            renderer.win_h,
+                            ui_scale,
+                        ));
+                        menu_dirty = true;
                     } else if e.detail == 4 {
                         if grid.using_alt {
                             pty.write_all(b"\x1b[A\x1b[A\x1b[A");
@@ -1230,7 +1462,13 @@ fn main() {
                     }
                 }
                 Event::MotionNotify(e) => {
-                    if sel_active {
+                    if let Some(menu) = term_menu.as_mut() {
+                        let new_hov = menu.hit(e.event_x as i32, e.event_y as i32);
+                        if new_hov != menu.hover {
+                            menu.hover = new_hov;
+                            menu_dirty = true;
+                        }
+                    } else if sel_active {
                         let pos = pixel_to_cell(e.event_x, e.event_y, &atlas, &grid);
                         if sel_end != Some(pos) {
                             sel_end = Some(pos);
@@ -1264,6 +1502,7 @@ fn main() {
                         if let (Some(a), Some(b)) = (sel_start, sel_end) {
                             if a != b {
                                 clipboard_text = grid.extract_selection(a, b);
+                                let _ = conn.set_selection_owner(win, clipboard_atom, e.time);
                                 let _ = conn.set_selection_owner(win, AtomEnum::PRIMARY.into(), e.time);
                             } else {
                                 sel_start = None;
@@ -1274,68 +1513,13 @@ fn main() {
                     }
                 }
                 Event::KeyPress(e) => {
+                    if term_menu.take().is_some() {
+                        menu_dirty = false;
+                        grid.mark_all_dirty();
+                    }
                     let state = u16::from(e.state);
-                    let ctrl = state & u16::from(KeyButMask::CONTROL) != 0;
-                    let shift = state & u16::from(KeyButMask::SHIFT) != 0;
+                    let shift = (state & u16::from(KeyButMask::SHIFT)) != 0;
                     let sym = keymap.lookup(e.detail, shift);
-
-                    // Font zoom: Ctrl + =/+/-/0
-                    if ctrl && !shift && (sym == 0x003D || sym == 0x002B || sym == 0xFFAB) {
-                        atlas.set_size(atlas.px + 1.5);
-                        let (nc, nr) = calc_dims(renderer.win_w, renderer.win_h, &atlas);
-                        grid.resize(nc, nr);
-                        pty.resize(nc as u16, nr as u16);
-                        grid.mark_all_dirty();
-                        continue;
-                    }
-                    if ctrl && (sym == 0x002D || sym == 0xFFAD) {
-                        atlas.set_size(atlas.px - 1.5);
-                        let (nc, nr) = calc_dims(renderer.win_w, renderer.win_h, &atlas);
-                        grid.resize(nc, nr);
-                        pty.resize(nc as u16, nr as u16);
-                        grid.mark_all_dirty();
-                        continue;
-                    }
-                    if ctrl && sym == 0x0030 {
-                        atlas.set_size(14.5 * ui_scale);
-                        let (nc, nr) = calc_dims(renderer.win_w, renderer.win_h, &atlas);
-                        grid.resize(nc, nr);
-                        pty.resize(nc as u16, nr as u16);
-                        grid.mark_all_dirty();
-                        continue;
-                    }
-
-                    // Copy: Ctrl + Shift + C
-                    if ctrl && shift && (sym == 0x0043 || sym == 0x0063) {
-                        if let (Some(a), Some(b)) = (sel_start, sel_end) {
-                            let text = grid.extract_selection(a, b);
-                            if !text.is_empty() {
-                                clipboard_text = text;
-                                let _ = conn.set_selection_owner(win, clipboard_atom, e.time);
-                                let _ = conn.set_selection_owner(win, AtomEnum::PRIMARY.into(), e.time);
-                            }
-                        }
-                        continue;
-                    }
-
-                    // Paste: Ctrl + Shift + V or Shift + Insert
-                    if (ctrl && shift && (sym == 0x0056 || sym == 0x0076)) || (shift && sym == 0xFF63) {
-                        let _ = conn.convert_selection(win, clipboard_atom, utf8_string, rx_sel_prop, e.time);
-                        continue;
-                    }
-
-                    // Scrollback keys: Shift + PageUp / PageDown
-                    if shift && sym == 0xFF55 {
-                        let max_off = grid.scrollback.len();
-                        grid.scroll_offset = (grid.scroll_offset + grid.rows / 2).min(max_off);
-                        grid.mark_all_dirty();
-                        continue;
-                    }
-                    if shift && sym == 0xFF56 {
-                        grid.scroll_offset = grid.scroll_offset.saturating_sub(grid.rows / 2);
-                        grid.mark_all_dirty();
-                        continue;
-                    }
 
                     let bytes = encode_key(sym, state, grid.app_cursor_keys);
                     if !bytes.is_empty() {
@@ -1403,8 +1587,22 @@ fn main() {
                 (Some(a), Some(b)) if a != b => Some((a, b)),
                 _ => None,
             };
-            renderer.render_dirty(&conn, win, gc, depth, &mut grid, &mut atlas, focused, sel);
+            let drew_rows = renderer.render_dirty(&conn, win, gc, depth, &mut grid, &mut atlas, focused, sel);
+            if let Some(menu) = term_menu.as_mut() {
+                if menu_dirty || drew_rows {
+                    let has_sel = sel.is_some();
+                    menu.render(&conn, win, gc, depth, &mut atlas, ui_scale, has_sel);
+                    menu_dirty = false;
+                }
+            }
             let _ = conn.flush();
+        } else if let Some(menu) = term_menu.as_mut() {
+            if menu_dirty {
+                let has_sel = matches!((sel_start, sel_end), (Some(a), Some(b)) if a != b);
+                menu.render(&conn, win, gc, depth, &mut atlas, ui_scale, has_sel);
+                menu_dirty = false;
+                let _ = conn.flush();
+            }
         }
 
         // Check carry-over buffered X11 events before blocking on poll()

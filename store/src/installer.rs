@@ -1,10 +1,12 @@
 use crate::catalog::{installed_dpkg_set, Catalog, StoreApp};
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::thread;
+use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PkgMgr {
@@ -43,12 +45,37 @@ pub struct AptSearchHit {
     pub desc: String,
 }
 
+#[derive(Clone)]
+pub struct UpgradablePkg {
+    pub pkg: String,
+    pub current_ver: String,
+    pub new_ver: String,
+}
+
 pub enum WorkerMsg {
     Log(String),
     Progress { done: usize, total: usize, stage: String },
     Done { ok: bool, summary: String },
     AptResults(Vec<AptSearchHit>),
+    UpdatesChecked(Vec<UpgradablePkg>),
     CatalogRefreshed(Result<Catalog, String>),
+}
+
+fn json_esc(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ")
+}
+
+fn send_desktop_toast(summary: &str, body: &str) {
+    let Ok(mut stream) = UnixStream::connect("/tmp/rustx-notify.sock") else {
+        return;
+    };
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+    let _ = writeln!(
+        stream,
+        "{{\"app\":\"RustX Store\",\"icon\":\"rustx-store\",\"summary\":\"{}\",\"body\":\"{}\",\"timeout_ms\":5000}}",
+        json_esc(summary),
+        json_esc(body)
+    );
 }
 
 #[derive(Clone)]
@@ -317,21 +344,25 @@ pub fn spawn_batch_install(
 
         let total_selected = curated.len() + raw_apt_pkgs.len();
         if failures.is_empty() {
+            let summary = format!("Installed {} item(s) cleanly", total_selected);
+            send_desktop_toast("RustX Store", &summary);
             send_msg(
                 &tx,
                 &pipe,
                 WorkerMsg::Done {
                     ok: true,
-                    summary: format!("Installed {} item(s) cleanly", total_selected),
+                    summary,
                 },
             );
         } else {
+            let summary = format!("Completed with errors: {}", failures[0]);
+            send_desktop_toast("Install Error", &summary);
             send_msg(
                 &tx,
                 &pipe,
                 WorkerMsg::Done {
                     ok: false,
-                    summary: format!("Completed with errors: {}", failures[0]),
+                    summary,
                 },
             );
         }
@@ -390,14 +421,18 @@ pub fn spawn_remove_app(app: StoreApp, mgr: PkgMgr, tx: Sender<WorkerMsg>, pipe:
             .status();
 
         match res {
-            Ok(()) => send_msg(
-                &tx,
-                &pipe,
-                WorkerMsg::Done {
-                    ok: true,
-                    summary: format!("Removed {}", app.name),
-                },
-            ),
+            Ok(()) => {
+                let summary = format!("Removed {}", app.name);
+                send_desktop_toast("App Removed", &summary);
+                send_msg(
+                    &tx,
+                    &pipe,
+                    WorkerMsg::Done {
+                        ok: true,
+                        summary,
+                    },
+                );
+            }
             Err(e) => send_msg(
                 &tx,
                 &pipe,
@@ -447,6 +482,167 @@ pub fn spawn_catalog_refresh(tx: Sender<WorkerMsg>, pipe: SelfPipe) {
     thread::spawn(move || {
         let res = crate::catalog::fetch_remote_catalog();
         send_msg(&tx, &pipe, WorkerMsg::CatalogRefreshed(res));
+    });
+}
+
+pub fn spawn_check_updates(mgr: PkgMgr, tx: Sender<WorkerMsg>, pipe: SelfPipe) {
+    thread::spawn(move || {
+        let mut list = Vec::new();
+        match mgr {
+            PkgMgr::Apt => {
+                let _ = Command::new("sudo")
+                    .args(["-n", "apt-get", "update", "-qq"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                if let Ok(out) = Command::new("apt").args(["list", "--upgradable"]).output() {
+                    for line in String::from_utf8_lossy(&out.stdout).lines() {
+                        if line.starts_with("Listing") || !line.contains('/') {
+                            continue;
+                        }
+                        let mut parts = line.split_whitespace();
+                        let pkg_suite = parts.next().unwrap_or("");
+                        let new_ver = parts.next().unwrap_or("").to_string();
+                        let pkg = pkg_suite.split('/').next().unwrap_or("").trim().to_string();
+                        let cur_ver = line
+                            .split("upgradable from: ")
+                            .nth(1)
+                            .map(|s| s.trim_end_matches(']').trim().to_string())
+                            .unwrap_or_default();
+                        if !pkg.is_empty() && !new_ver.is_empty() {
+                            list.push(UpgradablePkg {
+                                pkg,
+                                current_ver: cur_ver,
+                                new_ver,
+                            });
+                        }
+                    }
+                }
+            }
+            PkgMgr::Pacman => {
+                if let Ok(out) = Command::new("pacman").arg("-Qu").output() {
+                    for line in String::from_utf8_lossy(&out.stdout).lines() {
+                        let toks: Vec<&str> = line.split_whitespace().collect();
+                        if toks.len() >= 4 {
+                            list.push(UpgradablePkg {
+                                pkg: toks[0].to_string(),
+                                current_ver: toks[1].to_string(),
+                                new_ver: toks[3].to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            PkgMgr::Dnf => {
+                if let Ok(out) = Command::new("dnf").args(["check-update", "-q"]).output() {
+                    for line in String::from_utf8_lossy(&out.stdout).lines() {
+                        let toks: Vec<&str> = line.split_whitespace().collect();
+                        if toks.len() >= 2 && toks[0].contains('.') {
+                            list.push(UpgradablePkg {
+                                pkg: toks[0].split('.').next().unwrap_or(toks[0]).to_string(),
+                                current_ver: String::new(),
+                                new_ver: toks[1].to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            PkgMgr::Apk => {
+                if let Ok(out) = Command::new("apk").args(["version", "-l", "<"]).output() {
+                    for line in String::from_utf8_lossy(&out.stdout).lines() {
+                        if let Some((left, right)) = line.split_once('<') {
+                            list.push(UpgradablePkg {
+                                pkg: left.trim().to_string(),
+                                current_ver: String::new(),
+                                new_ver: right.trim().to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        send_msg(&tx, &pipe, WorkerMsg::UpdatesChecked(list));
+    });
+}
+
+pub fn spawn_upgrade_packages(pkgs: Vec<String>, mgr: PkgMgr, tx: Sender<WorkerMsg>, pipe: SelfPipe) {
+    thread::spawn(move || {
+        send_msg(
+            &tx,
+            &pipe,
+            WorkerMsg::Progress {
+                done: 0,
+                total: 1,
+                stage: if pkgs.is_empty() {
+                    "Upgrading system packages...".to_string()
+                } else {
+                    format!("Upgrading {} package(s)...", pkgs.len())
+                },
+            },
+        );
+        let list = pkgs.join(" ");
+        let cmd = match mgr {
+            PkgMgr::Apt => {
+                if list.is_empty() {
+                    "DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y".to_string()
+                } else {
+                    format!(
+                        "DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade {}",
+                        list
+                    )
+                }
+            }
+            PkgMgr::Pacman => {
+                if list.is_empty() {
+                    "pacman -Syu --noconfirm".to_string()
+                } else {
+                    format!("pacman -S --noconfirm {}", list)
+                }
+            }
+            PkgMgr::Dnf => {
+                if list.is_empty() {
+                    "dnf upgrade -y".to_string()
+                } else {
+                    format!("dnf upgrade -y {}", list)
+                }
+            }
+            PkgMgr::Apk => {
+                if list.is_empty() {
+                    "apk upgrade".to_string()
+                } else {
+                    format!("apk add --upgrade {}", list)
+                }
+            }
+        };
+        send_msg(&tx, &pipe, WorkerMsg::Log(format!("==> Upgrade: {}", if list.is_empty() { "all" } else { &list })));
+        let res = run_streaming_shell(&cmd, &tx, &pipe);
+        match res {
+            Ok(()) => {
+                let summary = "System packages upgraded cleanly".to_string();
+                send_desktop_toast("Updates Complete", &summary);
+                send_msg(
+                    &tx,
+                    &pipe,
+                    WorkerMsg::Done {
+                        ok: true,
+                        summary,
+                    },
+                );
+            }
+            Err(e) => {
+                let summary = format!("Upgrade failed: {}", e);
+                send_desktop_toast("Upgrade Error", &summary);
+                send_msg(
+                    &tx,
+                    &pipe,
+                    WorkerMsg::Done {
+                        ok: false,
+                        summary,
+                    },
+                );
+            }
+        }
     });
 }
 

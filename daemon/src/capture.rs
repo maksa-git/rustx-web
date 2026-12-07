@@ -1,10 +1,14 @@
 use crate::turbo::TurboJpegCompressor;
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
+use std::os::raw::c_int;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tracing::{info, warn};
 use x11rb::connection::Connection;
 use x11rb::protocol::damage::{ConnectionExt as DamageExt, Damage, ReportLevel};
+use x11rb::protocol::randr::{ConnectionExt as RandrExt, NotifyMask};
 use x11rb::protocol::shm::{ConnectionExt as ShmExt, Seg};
 use x11rb::protocol::xfixes::ConnectionExt as XFixesExt;
 use x11rb::protocol::xproto::{ConnectionExt as XProtoExt, ImageFormat};
@@ -38,6 +42,7 @@ pub struct ScreenCapture {
     shm: Option<ShmContext>,
     damage: Option<Damage>,
     compressor: Mutex<TurboJpegCompressor>,
+    screen_changed: AtomicBool,
 }
 
 impl ScreenCapture {
@@ -54,6 +59,8 @@ impl ScreenCapture {
         let compressor = TurboJpegCompressor::new(width, height)?;
         let shm = Self::try_init_shm(&conn, width, height);
         let _ = conn.xfixes_query_version(4, 0);
+        let _ = conn.randr_select_input(root, NotifyMask::SCREEN_CHANGE);
+        let _ = conn.flush();
         let damage = Self::try_init_damage(&conn, root);
 
         info!(
@@ -73,6 +80,7 @@ impl ScreenCapture {
             shm,
             damage,
             compressor: Mutex::new(compressor),
+            screen_changed: AtomicBool::new(false),
         })
     }
 
@@ -138,18 +146,24 @@ impl ScreenCapture {
         let mut any = false;
 
         while let Some(ev) = conn.poll_for_event()? {
-            if let Event::DamageNotify(d) = ev {
-                let x0 = d.area.x.max(0) as u16;
-                let y0 = d.area.y.max(0) as u16;
-                let x1 = x0.saturating_add(d.area.width).min(self.width);
-                let y1 = y0.saturating_add(d.area.height).min(self.height);
-                if x1 > x0 && y1 > y0 {
-                    min_x = min_x.min(x0);
-                    min_y = min_y.min(y0);
-                    max_x = max_x.max(x1);
-                    max_y = max_y.max(y1);
-                    any = true;
+            match ev {
+                Event::DamageNotify(d) => {
+                    let x0 = d.area.x.max(0) as u16;
+                    let y0 = d.area.y.max(0) as u16;
+                    let x1 = x0.saturating_add(d.area.width).min(self.width);
+                    let y1 = y0.saturating_add(d.area.height).min(self.height);
+                    if x1 > x0 && y1 > y0 {
+                        min_x = min_x.min(x0);
+                        min_y = min_y.min(y0);
+                        max_x = max_x.max(x1);
+                        max_y = max_y.max(y1);
+                        any = true;
+                    }
                 }
+                Event::RandrScreenChangeNotify(_) => {
+                    self.screen_changed.store(true, Ordering::Relaxed);
+                }
+                _ => {}
             }
         }
 
@@ -174,8 +188,49 @@ impl ScreenCapture {
         Ok(Some((ax0, ay0, w, h)))
     }
 
+    /// Re-initializes SHM and compressor when XRandR screen geometry changes live.
+    pub fn check_screen_resize(&mut self, force_poll: bool) -> Result<Option<(u16, u16)>> {
+        if !self.screen_changed.swap(false, Ordering::Relaxed) && !force_poll {
+            return Ok(None);
+        }
+
+        let (new_w, new_h, old_seg) = {
+            let conn = self.conn.lock().unwrap();
+            let geom = conn.get_geometry(self.root)?.reply()?;
+            let w = geom.width.max(320);
+            let h = geom.height.max(240);
+            if w == self.width && h == self.height {
+                return Ok(None);
+            }
+            let seg = self.shm.as_ref().map(|s| s.seg);
+            (w, h, seg)
+        };
+
+        {
+            let conn = self.conn.lock().unwrap();
+            if let Some(seg) = old_seg {
+                let _ = conn.shm_detach(seg);
+                let _ = conn.flush();
+            }
+        }
+        self.shm = None;
+
+        let new_shm = {
+            let conn = self.conn.lock().unwrap();
+            Self::try_init_shm(&conn, new_w, new_h)
+        };
+        let new_comp = TurboJpegCompressor::new(new_w, new_h)?;
+
+        self.shm = new_shm;
+        *self.compressor.lock().unwrap() = new_comp;
+        self.width = new_w;
+        self.height = new_h;
+        info!("Screen capture dynamically resized to {}x{}", new_w, new_h);
+        Ok(Some((new_w, new_h)))
+    }
+
     /// Captures and TurboJPEG-compresses ONLY the requested rectangle (x, y, w, h).
-    pub fn capture_rect(&self, x: u16, y: u16, w: u16, h: u16, quality: u8) -> Result<Bytes> {
+    pub fn capture_rect(&self, x: u16, y: u16, w: u16, h: u16, quality: u8, subsamp: c_int) -> Result<Bytes> {
         let conn = self.conn.lock().unwrap();
         let rect_bytes = (w as usize) * (h as usize) * 4;
 
@@ -218,13 +273,14 @@ impl ScreenCapture {
             w,
             h,
             quality,
+            subsamp,
         )?;
         drop(fallback_data);
         Ok(jpeg_packet)
     }
 
-    pub fn capture_full(&self, quality: u8) -> Result<Bytes> {
-        self.capture_rect(0, 0, self.width, self.height, quality)
+    pub fn capture_full(&self, quality: u8, subsamp: c_int) -> Result<Bytes> {
+        self.capture_rect(0, 0, self.width, self.height, quality, subsamp)
     }
 
     /// Poll X11 XFixes cursor shape & map to CSS cursor string (returns Some only on change)
@@ -264,4 +320,98 @@ fn map_x11_cursor_to_css(name: &str) -> &'static str {
         "help" | "question_arrow" => "help",
         _ => "default",
     }
+}
+
+/// Switches X11 display mode live via XRandR using CVT reduced-blanking 60 Hz modelines.
+pub fn apply_xrandr_resize(display: &str, req_w: u16, req_h: u16) -> Result<()> {
+    let w = (req_w.clamp(800, 3840) & !1) as u32;
+    let h = (req_h.clamp(600, 2160) & !1) as u32;
+
+    let query = Command::new("xrandr")
+        .env("DISPLAY", display)
+        .arg("-q")
+        .output()?;
+    if !query.status.success() {
+        return Err(anyhow!("xrandr -q failed"));
+    }
+
+    let stdout = String::from_utf8_lossy(&query.stdout);
+    let mut output_name: Option<String> = None;
+    let mut exact_mode: Option<String> = None;
+    let wanted_std = format!("{}x{}", w, h);
+    let wanted_custom = format!("rustx_{}x{}", w, h);
+
+    for line in stdout.lines() {
+        if let Some((name, rest)) = line.split_once(" connected") {
+            let trimmed = name.trim();
+            if output_name.is_none() || rest.contains("primary") {
+                output_name = Some(trimmed.to_string());
+            }
+        } else if line.starts_with("   ") {
+            let mode = line.split_whitespace().next().unwrap_or("");
+            if mode == wanted_std || mode == wanted_custom {
+                exact_mode = Some(mode.to_string());
+            }
+        }
+    }
+
+    let out = output_name.unwrap_or_else(|| "default".to_string());
+    let mode_to_set = if let Some(m) = exact_mode {
+        m
+    } else {
+        // Compute clean CVT-RB 60 Hz modeline
+        let h_blank = 160u32;
+        let h_total = w + h_blank;
+        let h_sync_start = w + 48;
+        let h_sync_end = h_sync_start + 32;
+        let v_blank = ((h as f64) * 0.032).round().max(18.0) as u32;
+        let v_total = h + v_blank;
+        let v_sync_start = h + 3;
+        let v_sync_end = v_sync_start + 6;
+        let pclk_mhz = (h_total as f64) * (v_total as f64) * 60.0 / 1_000_000.0;
+
+        let newmode = Command::new("xrandr")
+            .env("DISPLAY", display)
+            .args([
+                "--newmode",
+                &wanted_custom,
+                &format!("{:.2}", pclk_mhz),
+                &w.to_string(),
+                &h_sync_start.to_string(),
+                &h_sync_end.to_string(),
+                &h_total.to_string(),
+                &h.to_string(),
+                &v_sync_start.to_string(),
+                &v_sync_end.to_string(),
+                &v_total.to_string(),
+                "+hsync",
+                "-vsync",
+            ])
+            .output()?;
+        if !newmode.status.success() {
+            let err = String::from_utf8_lossy(&newmode.stderr);
+            if !err.contains("already exists") {
+                return Err(anyhow!("xrandr --newmode failed: {}", err.trim()));
+            }
+        }
+        let addmode = Command::new("xrandr")
+            .env("DISPLAY", display)
+            .args(["--addmode", &out, &wanted_custom])
+            .output()?;
+        if !addmode.status.success() {
+            let err = String::from_utf8_lossy(&addmode.stderr);
+            return Err(anyhow!("xrandr --addmode failed: {}", err.trim()));
+        }
+        wanted_custom
+    };
+
+    let set = Command::new("xrandr")
+        .env("DISPLAY", display)
+        .args(["--output", &out, "--mode", &mode_to_set])
+        .output()?;
+    if !set.status.success() {
+        let err = String::from_utf8_lossy(&set.stderr);
+        return Err(anyhow!("xrandr --output {} --mode {} failed: {}", out, mode_to_set, err.trim()));
+    }
+    Ok(())
 }

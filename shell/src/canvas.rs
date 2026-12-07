@@ -602,6 +602,128 @@ impl<'a> ScaledCanvas<'a> {
     }
 }
 
+impl Canvas {
+    /// Decodes a local PNG or JPEG image and scales with aspect-fill into this BGRA canvas.
+    pub fn draw_custom_wallpaper(&mut self, path: &std::path::Path) -> Result<(), String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("Failed reading image: {}", e))?;
+        let lower = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        let (src_w, src_h, rgba): (u32, u32, Vec<u8>) = if lower == "png" || bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            let mut dec = png::Decoder::new(std::io::Cursor::new(&bytes));
+            dec.set_transformations(png::Transformations::normalize_to_color8());
+            let mut reader = dec.read_info().map_err(|e| format!("PNG decode error: {}", e))?;
+            let mut buf = vec![0u8; reader.output_buffer_size()];
+            let info = reader.next_frame(&mut buf).map_err(|e| format!("PNG frame error: {}", e))?;
+            let raw = &buf[..info.buffer_size()];
+            let mut out = vec![0u8; (info.width * info.height * 4) as usize];
+            match info.color_type {
+                png::ColorType::Rgba => out.copy_from_slice(raw),
+                png::ColorType::Rgb => {
+                    for (i, ch) in raw.chunks_exact(3).enumerate() {
+                        out[i * 4..i * 4 + 4].copy_from_slice(&[ch[0], ch[1], ch[2], 255]);
+                    }
+                }
+                png::ColorType::Grayscale => {
+                    for (i, &g) in raw.iter().enumerate() {
+                        out[i * 4..i * 4 + 4].copy_from_slice(&[g, g, g, 255]);
+                    }
+                }
+                png::ColorType::GrayscaleAlpha => {
+                    for (i, ch) in raw.chunks_exact(2).enumerate() {
+                        out[i * 4..i * 4 + 4].copy_from_slice(&[ch[0], ch[0], ch[0], ch[1]]);
+                    }
+                }
+                _ => return Err("Unsupported PNG color format".to_string()),
+            }
+            (info.width, info.height, out)
+        } else {
+            let mut dec = zune_jpeg::JpegDecoder::new(bytes.as_slice());
+            dec.decode_headers().map_err(|e| format!("JPEG header error: {:?}", e))?;
+            let (jw, jh) = dec.dimensions().ok_or_else(|| "Missing JPEG dimensions".to_string())?;
+            let cs = dec.get_output_colorspace();
+            let pixels = dec.decode().map_err(|e| format!("JPEG decode error: {:?}", e))?;
+            let n = jw * jh;
+            let mut out = vec![0u8; n * 4];
+            if cs == Some(zune_jpeg::zune_core::colorspace::ColorSpace::YCbCr)
+                || cs == Some(zune_jpeg::zune_core::colorspace::ColorSpace::RGB)
+            {
+                for (i, ch) in pixels.chunks_exact(3).enumerate() {
+                    out[i * 4..i * 4 + 4].copy_from_slice(&[ch[0], ch[1], ch[2], 255]);
+                }
+            } else if cs == Some(zune_jpeg::zune_core::colorspace::ColorSpace::RGBA) {
+                out.copy_from_slice(&pixels[..n * 4]);
+            } else {
+                // Fallback grayscale / generic 1-ch or 3-ch
+                if pixels.len() >= n * 3 {
+                    for (i, ch) in pixels[..n * 3].chunks_exact(3).enumerate() {
+                        out[i * 4..i * 4 + 4].copy_from_slice(&[ch[0], ch[1], ch[2], 255]);
+                    }
+                } else if pixels.len() >= n {
+                    for (i, &g) in pixels[..n].iter().enumerate() {
+                        out[i * 4..i * 4 + 4].copy_from_slice(&[g, g, g, 255]);
+                    }
+                } else {
+                    return Err("Unsupported JPEG colorspace".to_string());
+                }
+            }
+            (jw as u32, jh as u32, out)
+        };
+
+        if src_w == 0 || src_h == 0 || self.width == 0 || self.height == 0 {
+            return Err("Invalid image dimensions".to_string());
+        }
+
+        let dst_w = self.width as f32;
+        let dst_h = self.height as f32;
+        let scale = (dst_w / src_w as f32).max(dst_h / src_h as f32);
+        let crop_w = dst_w / scale;
+        let crop_h = dst_h / scale;
+        let off_x = (src_w as f32 - crop_w) * 0.5;
+        let off_y = (src_h as f32 - crop_h) * 0.5;
+        let sw_max = (src_w - 1) as i32;
+        let sh_max = (src_h - 1) as i32;
+
+        for dy in 0..self.height {
+            let sy = off_y + ((dy as f32 + 0.5) / dst_h) * crop_h - 0.5;
+            let y0 = (sy.floor() as i32).clamp(0, sh_max);
+            let y1 = (y0 + 1).min(sh_max);
+            let fy = (sy - y0 as f32).clamp(0.0, 1.0);
+
+            for dx in 0..self.width {
+                let sx = off_x + ((dx as f32 + 0.5) / dst_w) * crop_w - 0.5;
+                let x0 = (sx.floor() as i32).clamp(0, sw_max);
+                let x1 = (x0 + 1).min(sw_max);
+                let fx = (sx - x0 as f32).clamp(0.0, 1.0);
+
+                let i00 = ((y0 as u32 * src_w + x0 as u32) * 4) as usize;
+                let i10 = ((y0 as u32 * src_w + x1 as u32) * 4) as usize;
+                let i01 = ((y1 as u32 * src_w + x0 as u32) * 4) as usize;
+                let i11 = ((y1 as u32 * src_w + x1 as u32) * 4) as usize;
+
+                let w00 = (1.0 - fx) * (1.0 - fy);
+                let w10 = fx * (1.0 - fy);
+                let w01 = (1.0 - fx) * fy;
+                let w11 = fx * fy;
+
+                let r = (rgba[i00] as f32 * w00 + rgba[i10] as f32 * w10 + rgba[i01] as f32 * w01 + rgba[i11] as f32 * w11).round() as u8;
+                let g = (rgba[i00 + 1] as f32 * w00 + rgba[i10 + 1] as f32 * w10 + rgba[i01 + 1] as f32 * w01 + rgba[i11 + 1] as f32 * w11).round() as u8;
+                let b = (rgba[i00 + 2] as f32 * w00 + rgba[i10 + 2] as f32 * w10 + rgba[i01 + 2] as f32 * w01 + rgba[i11 + 2] as f32 * w11).round() as u8;
+
+                let di = ((dy * self.width + dx) * 4) as usize;
+                self.data[di] = b;
+                self.data[di + 1] = g;
+                self.data[di + 2] = r;
+                self.data[di + 3] = 255;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[inline]
 pub fn unpack_rgb(hex: u32) -> (u8, u8, u8) {
     (((hex >> 16) & 0xFF) as u8, ((hex >> 8) & 0xFF) as u8, (hex & 0xFF) as u8)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # rustx-web — Pure-Rust Browser Desktop (rustx-shell + rustx-wm) Installer
-# Works on: Debian • Ubuntu • Arch • Fedora • openSUSE • Alpine (x86_64 LXC)
+# Works on: Debian • Ubuntu • Arch • Fedora • openSUSE • Alpine (x86_64/arm64)
 # ==============================================================================
 set -e
 
@@ -34,9 +34,10 @@ HTTP_PORT="${HTTP_PORT:-8080}"
 FPS_TARGET="${FPS_TARGET:-60}"
 JPEG_QUALITY="${JPEG_QUALITY:-78}"
 DESK_USER="${DESK_USER:-desk}"
+AUTH_PASSWORD="${AUTH_PASSWORD:-}"
+ENABLE_TLS=0
 NON_INTERACTIVE=0
 
-# Parse optional CLI flags
 while [ $# -gt 0 ]; do
     case "$1" in
         --res|--resolution) RESOLUTION="$2"; shift 2 ;;
@@ -44,9 +45,11 @@ while [ $# -gt 0 ]; do
         --fps) FPS_TARGET="$2"; shift 2 ;;
         --quality) JPEG_QUALITY="$2"; shift 2 ;;
         --user) DESK_USER="$2"; shift 2 ;;
+        --password) AUTH_PASSWORD="$2"; shift 2 ;;
+        --tls) ENABLE_TLS=1; shift ;;
         -y|--yes) NON_INTERACTIVE=1; shift ;;
         -h|--help)
-            echo "Usage: $0 [--res WIDTHxHEIGHT] [--port 8080] [--fps 60] [--quality 78] [--user desk] [-y]"
+            echo "Usage: $0 [--res WIDTHxHEIGHT] [--port 8080] [--fps 60] [--quality 78] [--user desk] [--password PASS] [--tls] [-y]"
             exit 0
             ;;
         *) echo -e "${RED}[ERROR] Unknown option: $1${NC}"; exit 1 ;;
@@ -70,7 +73,6 @@ echo -e "${BLUE}==============================================================${
 echo -e "  ${DIM}Debian · Ubuntu · Arch · Fedora · openSUSE · Alpine${NC}"
 echo ""
 
-# 1. Choose Resolution (preset or custom)
 if [ -z "$RESOLUTION" ]; then
     if [ "$NON_INTERACTIVE" -eq 0 ] && [ -r /dev/tty ]; then
         echo -e "${BOLD}Choose display resolution:${NC}"
@@ -102,7 +104,6 @@ if ! [[ "$RESOLUTION" =~ ^[0-9]{3,4}x[0-9]{3,4}$ ]]; then
     exit 1
 fi
 
-# 2. Detect Distro, Package Manager & Init System
 DISTRO_ID="unknown"
 if [ -f /etc/os-release ]; then
     # shellcheck disable=SC1091
@@ -122,7 +123,7 @@ elif command -v zypper >/dev/null 2>&1; then
 elif command -v apk >/dev/null 2>&1; then
     PKG_MGR="apk"
 else
-    echo -e "${RED}[ERROR] Unsupported distribution (${DISTRO_ID}). Supported: Debian, Ubuntu, Arch, Fedora, openSUSE, Alpine.${NC}"
+    echo -e "${RED}[ERROR] Unsupported distribution (${DISTRO_ID}).${NC}"
     exit 1
 fi
 
@@ -133,9 +134,10 @@ elif command -v rc-service >/dev/null 2>&1; then
     INIT_SYS="openrc"
 fi
 
-echo -e "${CYAN}[*] Plan:${NC} ${BOLD}rustx-shell + rustx-wm${NC} @ ${BOLD}${RESOLUTION}${NC} on ${BOLD}${DISTRO_ID}${NC} (${PKG_MGR} / ${INIT_SYS}), port ${BOLD}${HTTP_PORT}${NC}"
+ARCH="$(uname -m)"
+echo -e "${CYAN}[*] Plan:${NC} ${BOLD}rustx-shell + rustx-wm${NC} @ ${BOLD}${RESOLUTION}${NC} on ${BOLD}${DISTRO_ID}/${ARCH}${NC} (${PKG_MGR} / ${INIT_SYS}), port ${BOLD}${HTTP_PORT}${NC}"
 
-# 3. Stop any previous rustx-web session
+# Stop previous session
 echo "[*] Step 1/5: Stopping existing session..."
 if [ "$INIT_SYS" = "systemd" ]; then
     systemctl stop rustx-web 2>/dev/null || true
@@ -143,51 +145,52 @@ elif [ "$INIT_SYS" = "openrc" ]; then
     rc-service rustx-web stop 2>/dev/null || true
 fi
 
-for proc in rustx-web-daemon rustx-shell rustx-terminal rustx-store Xvfb; do
+for proc in rustx-web-daemon rustx-shell rustx-terminal rustx-store Xorg Xvfb pulseaudio; do
     pkill -9 -x "$proc" 2>/dev/null || true
 done
 
-# 4. Install minimal packages for detected distro
-echo "[*] Step 2/5: Installing minimal packages (rustx-shell bundle)..."
+# Install minimal runtime packages (Xorg dummy + Xvfb fallback + PulseAudio + X11 utils)
+echo "[*] Step 2/5: Installing minimal display, audio & utility packages..."
 case "$PKG_MGR" in
     apt)
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -y
         apt-get install -y --no-install-recommends \
-            xvfb dbus-x11 x11-xserver-utils xdotool curl ca-certificates procps sudo fonts-dejavu-core
+            xserver-xorg-core xserver-xorg-video-dummy xvfb pulseaudio \
+            dbus-x11 x11-xserver-utils x11-xkb-utils xdotool curl ca-certificates openssl procps sudo fonts-dejavu-core
         apt-get clean 2>/dev/null || true
         rm -rf /var/lib/apt/lists/* 2>/dev/null || true
         ;;
-
     pacman)
         pacman -Sy --noconfirm --needed \
-            xorg-server-xvfb dbus xorg-xset xdotool curl ca-certificates procps-ng sudo ttf-dejavu
+            xorg-server xf86-video-dummy xorg-server-xvfb pulseaudio \
+            dbus xorg-xrandr xorg-xset xorg-setxkbmap xdotool curl ca-certificates openssl procps-ng sudo ttf-dejavu
         ;;
-
     dnf)
         dnf install -y --setopt=install_weak_deps=False \
-            xorg-x11-server-Xvfb dbus-x11 xset xdotool curl ca-certificates procps-ng sudo dejavu-sans-mono-fonts dejavu-sans-fonts
+            xorg-x11-server-Xorg xorg-x11-drv-dummy xorg-x11-server-Xvfb pulseaudio \
+            dbus-x11 xrandr xset setxkbmap xdotool curl ca-certificates openssl procps-ng sudo dejavu-sans-mono-fonts dejavu-sans-fonts
         dnf clean all 2>/dev/null || true
         ;;
-
     zypper)
         zypper --non-interactive refresh
         zypper --non-interactive install --no-recommends \
-            xorg-x11-server-extra dbus-1-x11 xset xdotool curl ca-certificates procps sudo dejavu-fonts
+            xorg-x11-server xf86-video-dummy xorg-x11-server-extra pulseaudio \
+            dbus-1-x11 xrandr xset setxkbmap xdotool curl ca-certificates openssl procps sudo dejavu-fonts
         zypper clean --all 2>/dev/null || true
         ;;
-
     apk)
         if [ -f /etc/apk/repositories ]; then
             sed -i 's|^#\(.*community\)|\1|' /etc/apk/repositories 2>/dev/null || true
         fi
         apk update
         apk add --no-cache \
-            bash shadow sudo curl ca-certificates procps xvfb dbus dbus-x11 xset xdotool font-dejavu
+            bash shadow sudo curl ca-certificates openssl procps xorg-server xf86-video-dummy \
+            xvfb pulseaudio xrandr xset setxkbmap dbus dbus-x11 xdotool font-dejavu
         ;;
 esac
 
-# 5. Configure user & shell directory
+# Configure user
 echo "[*] Step 3/5: Configuring user '${DESK_USER}'..."
 if ! id -u "${DESK_USER}" &>/dev/null; then
     useradd -m -s /bin/bash "${DESK_USER}"
@@ -205,48 +208,45 @@ echo "${DESK_USER} ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/${DESK_USER}"
 chmod 0440 "/etc/sudoers.d/${DESK_USER}"
 
 USER_HOME="$(getent passwd "${DESK_USER}" | cut -d: -f6)"
-mkdir -p "${USER_HOME}/.config/rustx-shell"
+mkdir -p "${USER_HOME}/.config/rustx-shell" "${USER_HOME}/Downloads" "${USER_HOME}/Pictures"
 chown -R "${DESK_USER}:${DESK_USER}" "${USER_HOME}" 2>/dev/null || true
 
-# 6. Install Rust binaries, config, and session launcher
-echo "[*] Step 4/5: Installing rustx-web binaries & session script..."
+# Install Rust binaries, Xorg dummy config, PulseAudio pipe config, icons & updater
+echo "[*] Step 4/5: Installing rustx-web binaries, icons & configs..."
 AUTH_HEADER=()
 [ -n "$GITHUB_TOKEN" ] && AUTH_HEADER=(-H "Authorization: token ${GITHUB_TOKEN}")
 
-if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/bin/rustx-web-daemon" ]; then
+if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/bin/rustx-web-daemon" ] && [ "$ARCH" = "x86_64" ]; then
     install -m 755 "${SCRIPT_DIR}/bin/rustx-web-daemon" /usr/local/bin/rustx-web-daemon
-else
-    curl -fsSL "${AUTH_HEADER[@]}" \
-        "https://raw.githubusercontent.com/${REPO}/${BRANCH}/bin/rustx-web-daemon" \
-        -o /usr/local/bin/rustx-web-daemon
-    chmod 755 /usr/local/bin/rustx-web-daemon
-fi
-
-if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/bin/rustx-shell" ]; then
     install -m 755 "${SCRIPT_DIR}/bin/rustx-shell" /usr/local/bin/rustx-shell
-else
-    curl -fsSL "${AUTH_HEADER[@]}" \
-        "https://raw.githubusercontent.com/${REPO}/${BRANCH}/bin/rustx-shell" \
-        -o /usr/local/bin/rustx-shell
-    chmod 755 /usr/local/bin/rustx-shell
-fi
-
-if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/bin/rustx-terminal" ]; then
     install -m 755 "${SCRIPT_DIR}/bin/rustx-terminal" /usr/local/bin/rustx-terminal
-else
+    install -m 755 "${SCRIPT_DIR}/bin/rustx-store" /usr/local/bin/rustx-store
+elif [ "$ARCH" = "x86_64" ]; then
+    for b in rustx-web-daemon rustx-shell rustx-terminal rustx-store; do
+        curl -fsSL "${AUTH_HEADER[@]}" \
+            "https://raw.githubusercontent.com/${REPO}/${BRANCH}/bin/${b}" \
+            -o "/usr/local/bin/${b}"
+        chmod 755 "/usr/local/bin/${b}"
+    done
+elif [ "$ARCH" = "aarch64" ]; then
     curl -fsSL "${AUTH_HEADER[@]}" \
-        "https://raw.githubusercontent.com/${REPO}/${BRANCH}/bin/rustx-terminal" \
-        -o /usr/local/bin/rustx-terminal
-    chmod 755 /usr/local/bin/rustx-terminal
+        "https://github.com/${REPO}/releases/latest/download/rustx-web-linux-aarch64-musl.tar.gz" \
+        | tar -xz -C /usr/local/bin
+    for b in rustx-web-daemon rustx-shell rustx-terminal rustx-store; do
+        chmod 755 "/usr/local/bin/${b}"
+    done
+else
+    echo -e "${RED}[ERROR] Unsupported CPU architecture '${ARCH}'. Supported: x86_64, aarch64.${NC}"
+    exit 1
 fi
 
-if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/bin/rustx-store" ]; then
-    install -m 755 "${SCRIPT_DIR}/bin/rustx-store" /usr/local/bin/rustx-store
+if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/rustx-update" ]; then
+    install -m 755 "${SCRIPT_DIR}/rustx-update" /usr/local/bin/rustx-update
 else
     curl -fsSL "${AUTH_HEADER[@]}" \
-        "https://raw.githubusercontent.com/${REPO}/${BRANCH}/bin/rustx-store" \
-        -o /usr/local/bin/rustx-store
-    chmod 755 /usr/local/bin/rustx-store
+        "https://raw.githubusercontent.com/${REPO}/${BRANCH}/rustx-update" \
+        -o /usr/local/bin/rustx-update
+    chmod 755 /usr/local/bin/rustx-update
 fi
 
 mkdir -p /usr/local/share/rustx-icons
@@ -274,7 +274,7 @@ cat << 'EOF' > /usr/share/applications/rustx-store.desktop
 [Desktop Entry]
 Type=Application
 Name=RustX Store
-Comment=Curated bulk App Store (95 apps & 1-click bundles)
+Comment=Curated bulk App Store (95 apps, 1-click bundles & updates)
 Exec=/usr/local/bin/rustx-store
 Icon=__rustx_store__
 Terminal=false
@@ -282,7 +282,83 @@ StartupWMClass=rustx-store
 Categories=System;PackageManager;
 EOF
 
-mkdir -p /etc/rustx-web
+mkdir -p /etc/X11 /etc/rustx-web
+
+cat << 'EOF' > /etc/X11/Xwrapper.config
+allowed_users=anybody
+needs_root_rights=no
+EOF
+
+cat << 'EOF' > /etc/X11/xorg-rustx-dummy.conf
+Section "ServerFlags"
+    Option "AutoAddDevices" "false"
+    Option "AutoEnableDevices" "false"
+    Option "DontZap" "true"
+    Option "BlankTime" "0"
+    Option "StandbyTime" "0"
+    Option "SuspendTime" "0"
+    Option "OffTime" "0"
+EndSection
+
+Section "Device"
+    Identifier "DummyVideo"
+    Driver "dummy"
+    VideoRam 256000
+EndSection
+
+Section "Monitor"
+    Identifier "DummyMonitor"
+    HorizSync 28.0-200.0
+    VertRefresh 24.0-120.0
+    Option "ReducedBlanking" "true"
+    Modeline "3840x2160" 262.75 3840 3888 3920 4000 2160 2163 2168 2191 +hsync -vsync
+    Modeline "2560x1440" 241.50 2560 2608 2640 2720 1440 1443 1448 1481 +hsync -vsync
+    Modeline "1920x1080" 148.50 1920 1968 2000 2080 1080 1083 1088 1111 +hsync -vsync
+    Modeline "1600x900" 101.00 1600 1648 1680 1760 900 903 908 926 +hsync -vsync
+    Modeline "1366x768" 72.00 1366 1414 1446 1526 768 771 776 790 +hsync -vsync
+    Modeline "1280x720" 64.00 1280 1328 1360 1440 720 723 728 741 +hsync -vsync
+EndSection
+
+Section "Screen"
+    Identifier "DummyScreen"
+    Device "DummyVideo"
+    Monitor "DummyMonitor"
+    DefaultDepth 24
+    SubSection "Display"
+        Depth 24
+        Virtual 3840 2160
+        Modes "3840x2160" "2560x1440" "1920x1080" "1600x900" "1366x768" "1280x720"
+    EndSubSection
+EndSection
+
+Section "ServerLayout"
+    Identifier "DummyLayout"
+    Screen 0 "DummyScreen"
+EndSection
+EOF
+
+cat << 'EOF' > /etc/rustx-web/pulse.pa
+load-module module-pipe-sink sink_name=rustx_sink file=/tmp/rustx-audio.fifo rate=48000 channels=2 format=s16le use_system_clock_for_timing=yes
+load-module module-native-protocol-unix auth-anonymous=1
+load-module module-always-sink
+set-default-sink rustx_sink
+EOF
+
+TLS_CERT=""
+TLS_KEY=""
+if [ "$ENABLE_TLS" -eq 1 ]; then
+    if [ ! -f /etc/rustx-web/tls.crt ] || [ ! -f /etc/rustx-web/tls.key ]; then
+        openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+            -subj "/CN=rustx-web" \
+            -keyout /etc/rustx-web/tls.key \
+            -out /etc/rustx-web/tls.crt >/dev/null 2>&1
+        chown "${DESK_USER}:${DESK_USER}" /etc/rustx-web/tls.key /etc/rustx-web/tls.crt 2>/dev/null || true
+        chmod 600 /etc/rustx-web/tls.key 2>/dev/null || true
+    fi
+    TLS_CERT="/etc/rustx-web/tls.crt"
+    TLS_KEY="/etc/rustx-web/tls.key"
+fi
+
 cat << EOF > /etc/rustx-web/config.conf
 # rustx-web configuration
 DESKTOP="${DESKTOP}"
@@ -291,6 +367,10 @@ DISPLAY_NUM=":0"
 HTTP_PORT=${HTTP_PORT}
 FPS_TARGET=${FPS_TARGET}
 JPEG_QUALITY=${JPEG_QUALITY}
+AUTH_PASSWORD="${AUTH_PASSWORD}"
+TLS_CERT="${TLS_CERT}"
+TLS_KEY="${TLS_KEY}"
+AUDIO_FIFO="/tmp/rustx-audio.fifo"
 EOF
 
 cat << 'EOF' > /usr/local/bin/rustx-web-session
@@ -299,6 +379,7 @@ set -e
 
 RESOLUTION="1920x1080"
 DISPLAY_NUM=":0"
+AUDIO_FIFO="/tmp/rustx-audio.fifo"
 # shellcheck disable=SC1091
 [ -f /etc/rustx-web/config.conf ] && . /etc/rustx-web/config.conf
 
@@ -324,17 +405,71 @@ if [ -n "${LC_ALL:-}" ] && { [ "${LC_ALL}" = "C" ] || [ "${LC_ALL}" = "POSIX" ];
 fi
 export LC_CTYPE="${LANG}"
 
-echo "Starting Xvfb ${DISPLAY_NUM} at ${RESOLUTION}x24 (rustx-shell + rustx-wm)..."
-Xvfb "${DISPLAY_NUM}" -screen 0 "${RESOLUTION}x24" -nolisten tcp +extension GLX +extension RANDR +extension RENDER &
+# Prepare PulseAudio pipe-sink for browser audio capture
+if command -v pulseaudio >/dev/null 2>&1 && [ -f /etc/rustx-web/pulse.pa ]; then
+    rm -f "${AUDIO_FIFO}" 2>/dev/null || true
+    mkfifo -m 0666 "${AUDIO_FIFO}" 2>/dev/null || true
+    pulseaudio --kill 2>/dev/null || true
+    pulseaudio --daemonize=no --exit-idle-time=-1 -n --file=/etc/rustx-web/pulse.pa >/tmp/rustx-pulse.log 2>&1 &
+    export PULSE_SINK="rustx_sink"
+fi
 
-for i in $(seq 1 30); do
-    [ -e "/tmp/.X11-unix/X${DISP_ID}" ] && break
-    sleep 0.1
-done
+X_STARTED=0
+if command -v Xorg >/dev/null 2>&1 && [ -f /etc/X11/xorg-rustx-dummy.conf ]; then
+    echo "Starting Xorg dummy ${DISPLAY_NUM} at ${RESOLUTION} (XRandR live resize enabled)..."
+    Xorg "${DISPLAY_NUM}" -config /etc/X11/xorg-rustx-dummy.conf -nolisten tcp -noreset -logfile /tmp/rustx-xorg.log >/tmp/rustx-xorg.out 2>&1 &
+    X_PID=$!
+    for _ in $(seq 1 30); do
+        if [ -e "/tmp/.X11-unix/X${DISP_ID}" ]; then
+            X_STARTED=1
+            break
+        fi
+        kill -0 "$X_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    if [ "$X_STARTED" -eq 0 ]; then
+        kill "$X_PID" 2>/dev/null || true
+        rm -f "/tmp/.X${DISP_ID}-lock" "/tmp/.X11-unix/X${DISP_ID}" 2>/dev/null || true
+        echo "Xorg dummy unavailable, falling back to Xvfb..."
+    fi
+fi
+
+if [ "$X_STARTED" -eq 0 ]; then
+    echo "Starting Xvfb ${DISPLAY_NUM} at ${RESOLUTION}x24 (rustx-shell + rustx-wm)..."
+    Xvfb "${DISPLAY_NUM}" -screen 0 "${RESOLUTION}x24" -nolisten tcp +extension GLX +extension RANDR +extension RENDER &
+    for _ in $(seq 1 30); do
+        [ -e "/tmp/.X11-unix/X${DISP_ID}" ] && break
+        sleep 0.1
+    done
+fi
 
 export DISPLAY="${DISPLAY_NUM}"
 export XDG_SESSION_TYPE=x11
 export XDG_CURRENT_DESKTOP=rustx-shell
+
+if [ "$X_STARTED" -eq 1 ] && command -v xrandr >/dev/null 2>&1; then
+    OUT_NAME=$(xrandr -q 2>/dev/null | awk '/ connected/{print $1; exit}')
+    [ -z "$OUT_NAME" ] && OUT_NAME="default"
+    if ! xrandr --output "$OUT_NAME" --mode "${RESOLUTION}" 2>/dev/null; then
+        W="${RESOLUTION%x*}"
+        H="${RESOLUTION#*x}"
+        MNAME="rustx_${W}x${H}"
+        HT=$((W + 160))
+        VT=$((H + (H * 32 + 500) / 1000))
+        [ "$VT" -lt $((H + 18)) ] && VT=$((H + 18))
+        HZ=60
+        PCLK_X100=$((HT * VT * HZ / 10000))
+        if [ "$PCLK_X100" -gt 29000 ]; then
+            HZ=30
+            PCLK_X100=$((HT * VT * HZ / 10000))
+        fi
+        PCLK=$(awk "BEGIN{printf \"%.2f\", ${PCLK_X100}/100}")
+        xrandr --newmode "$MNAME" "$PCLK" "$W" "$((W + 48))" "$((W + 80))" "$HT" "$H" "$((H + 3))" "$((H + 9))" "$VT" +hsync -vsync 2>/dev/null || true
+        xrandr --addmode "$OUT_NAME" "$MNAME" 2>/dev/null || true
+        xrandr --output "$OUT_NAME" --mode "$MNAME" 2>/dev/null || true
+    fi
+fi
+
 xset s off -dpms s noblank 2>/dev/null || true
 
 eval "$(dbus-launch --sh-syntax)"
@@ -346,7 +481,7 @@ exec /usr/local/bin/rustx-web-daemon
 EOF
 chmod 755 /usr/local/bin/rustx-web-session
 
-# 7. Install & start service (systemd or OpenRC)
+# Install & start service
 echo "[*] Step 5/5: Registering rustx-web service (${INIT_SYS})..."
 mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
 rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null || true
@@ -354,7 +489,7 @@ rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null || true
 if [ "$INIT_SYS" = "systemd" ]; then
     cat << EOF > /etc/systemd/system/rustx-web.service
 [Unit]
-Description=rustx-web (Xvfb + rustx-shell + rustx-wm + Rust TurboJPEG Stream)
+Description=rustx-web (Xorg/Xvfb + PulseAudio + rustx-shell + TurboJPEG Stream)
 After=network.target
 
 [Service]
@@ -388,7 +523,7 @@ elif [ "$INIT_SYS" = "openrc" ]; then
 #!/sbin/openrc-run
 
 name="rustx-web"
-description="rustx-web (Xvfb + rustx-shell + rustx-wm + Rust TurboJPEG Stream)"
+description="rustx-web (Xorg/Xvfb + PulseAudio + rustx-shell + TurboJPEG Stream)"
 command="/usr/local/bin/rustx-web-session"
 command_user="${DESK_USER}:${DESK_USER}"
 command_background=true
@@ -428,17 +563,18 @@ fi
 IP=$(ip -4 -o addr show scope global 2>/dev/null | awk '{split($4,a,"/"); print a[1]; exit}')
 [ -z "$IP" ] && IP=$(hostname -I 2>/dev/null | awk '{print $1}')
 [ -z "$IP" ] && IP="<CONTAINER_IP>"
+PROTO="http"
+[ "$ENABLE_TLS" -eq 1 ] && PROTO="https"
 
-# 8. Final Summary Report
 echo ""
 echo -e "${GREEN}==============================================================${NC}"
 echo -e "${BOLD}${GREEN}  rustx-web is ready!${NC}"
 echo -e "${GREEN}==============================================================${NC}"
-echo -e "  ${BOLD}URL:${NC}         ${CYAN}http://${IP}:${HTTP_PORT}${NC}"
-echo -e "  ${BOLD}Port:${NC}        ${HTTP_PORT}"
+echo -e "  ${BOLD}URL:${NC}         ${CYAN}${PROTO}://${IP}:${HTTP_PORT}${NC}"
 echo -e "  ${BOLD}Bundle:${NC}      rustx-shell + rustx-wm + rustx-terminal + rustx-store + rustx-web-daemon"
-echo -e "  ${BOLD}Resolution:${NC}  ${RESOLUTION} @ ${FPS_TARGET} FPS (JPEG quality ${JPEG_QUALITY})"
+echo -e "  ${BOLD}Display:${NC}     ${RESOLUTION} @ ${FPS_TARGET} FPS (live XRandR + PulseAudio stream)"
 echo -e "  ${BOLD}Login:${NC}       ${DESK_USER} / ${DESK_USER} ${DIM}(passwordless sudo)${NC}"
+echo -e "  ${BOLD}Updater:${NC}     rustx-update"
 echo -e "  ${BOLD}Config:${NC}      /etc/rustx-web/config.conf"
 echo -e "${GREEN}--------------------------------------------------------------${NC}"
 echo -e "  ${BOLD}Manage:${NC}      ${MANAGE_STATUS}"
