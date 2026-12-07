@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# rustx-update — Self-Updater for rustx-web Pure-Rust Browser Desktop
+# ==============================================================================
+set -euo pipefail
+
+REPO="${RUSTX_REPO:-maksa-git/rustx-web}"
+BRANCH="${RUSTX_BRANCH:-master}"
+VER_FILE="/etc/rustx-web/version"
+MODE="apply"
+
+case "${1:-}" in
+    --check|-c) MODE="check" ;;
+    --apply|-a|"") MODE="apply" ;;
+    -h|--help)
+        echo "Usage: rustx-update [--check | --apply]"
+        exit 0
+        ;;
+    *)
+        echo "Unknown flag: $1" >&2
+        exit 1
+        ;;
+esac
+
+fetch_remote_sha() {
+    local sha=""
+    sha=$(curl -fsSL --max-time 8 "https://api.github.com/repos/${REPO}/commits/${BRANCH}" 2>/dev/null \
+        | sed -n 's/^[[:space:]]*"sha":[[:space:]]*"\([0-9a-f]\{7,40\}\)".*/\1/p' | head -n1 || true)
+    if [ -n "$sha" ]; then
+        echo "${sha:0:12}"
+    fi
+}
+
+LOCAL_VER="$(cat "$VER_FILE" 2>/dev/null | tr -d '[:space:]' || true)"
+
+if [ "$MODE" = "check" ]; then
+    REMOTE_SHA="$(fetch_remote_sha)"
+    if [ -z "$REMOTE_SHA" ]; then
+        echo "Could not check GitHub (${REPO})" >&2
+        exit 2
+    fi
+    if [ -n "$LOCAL_VER" ] && [ "$LOCAL_VER" = "$REMOTE_SHA" ]; then
+        echo "Up to date (${REMOTE_SHA})"
+        exit 0
+    else
+        echo "Update available (${LOCAL_VER:-installed} -> ${REMOTE_SHA})"
+        exit 10
+    fi
+fi
+
+# Apply mode requires root or passwordless sudo
+if [ "$(id -u)" -ne 0 ]; then
+    exec sudo -n "$0" --apply
+fi
+
+ARCH="$(uname -m)"
+TMP_DIR="$(mktemp -d /tmp/rustx-update.XXXXXX)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+BINS=(rustx-web-daemon rustx-shell rustx-terminal rustx-store)
+
+if [ "$ARCH" = "x86_64" ]; then
+    for b in "${BINS[@]}"; do
+        curl -fsSL "https://raw.githubusercontent.com/${REPO}/${BRANCH}/bin/${b}" -o "${TMP_DIR}/${b}"
+    done
+elif [ "$ARCH" = "aarch64" ]; then
+    curl -fsSL "https://github.com/${REPO}/releases/latest/download/rustx-web-linux-aarch64-musl.tar.gz" \
+        | tar -xz -C "${TMP_DIR}"
+else
+    echo "Unsupported architecture: ${ARCH}" >&2
+    exit 1
+fi
+
+for b in "${BINS[@]}"; do
+    if [ ! -s "${TMP_DIR}/${b}" ]; then
+        echo "Downloaded empty binary: ${b}" >&2
+        exit 1
+    fi
+    MAGIC="$(head -c 4 "${TMP_DIR}/${b}" | od -An -tx1 | tr -d ' \n')"
+    if [ "$MAGIC" != "7f454c46" ]; then
+        echo "Invalid ELF binary downloaded for ${b}" >&2
+        exit 1
+    fi
+done
+
+curl -fsSL "https://raw.githubusercontent.com/${REPO}/${BRANCH}/icons.tar.gz" -o "${TMP_DIR}/icons.tar.gz"
+curl -fsSL "https://raw.githubusercontent.com/${REPO}/${BRANCH}/rustx-update" -o "${TMP_DIR}/rustx-update" || true
+
+mkdir -p /usr/local/bin /usr/local/share/rustx-icons /etc/rustx-web
+for b in "${BINS[@]}"; do
+    install -m 755 "${TMP_DIR}/${b}" "/usr/local/bin/${b}"
+done
+if [ -s "${TMP_DIR}/rustx-update" ]; then
+    install -m 755 "${TMP_DIR}/rustx-update" /usr/local/bin/rustx-update
+fi
+tar -xzf "${TMP_DIR}/icons.tar.gz" -C /usr/local/share/rustx-icons
+
+REMOTE_SHA="$(fetch_remote_sha)"
+[ -n "$REMOTE_SHA" ] && echo "$REMOTE_SHA" > "$VER_FILE"
+
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl --no-block restart rustx-web
+elif command -v rc-service >/dev/null 2>&1; then
+    rc-service rustx-web restart
+fi
+
+echo "Updated rustx-web (${REMOTE_SHA:-latest})"

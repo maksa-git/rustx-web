@@ -8,9 +8,9 @@
 </head>
 <body>
     <div id="app">
-        <!-- Floating Right-Aligned Frosted Glass Control Bar -->
+        <!-- Floating Bottom-Right Frosted Glass Control Bar -->
         <header id="control-bar" class="collapsed">
-            <button id="btn-toggle-menu" class="btn-menu-icon" title="Toggle Control Menu / Fullscreen">
+            <button id="btn-toggle-menu" class="btn-menu-icon" title="Toggle Control Menu">
                 <svg class="icon-expand" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
                 <svg class="icon-compress" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
             </button>
@@ -21,17 +21,36 @@
                     <span id="res-badge" class="badge">1920x1080</span>
                 </div>
                 <div class="bar-right">
-                    <button id="btn-paste" class="btn-pill" title="Paste text/commands to remote desktop">
+                    <button id="btn-audio" class="btn-pill" title="Enable / Mute Desktop Audio">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+                        <span class="btn-label">Muted</span>
+                    </button>
+                    <input id="audio-vol" class="vol-slider hidden" type="range" min="0" max="100" value="85" title="Volume">
+                    <button id="btn-files" class="btn-pill" title="Browse, Upload &amp; Download Container Files">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                        <span class="btn-label">Files</span>
+                    </button>
+                    <button id="btn-paste" class="btn-pill" title="Two-Way Clipboard &amp; Text Typing">
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M9 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-3"/></svg>
-                        <span class="btn-label">Paste</span>
+                        <span class="btn-label">Clipboard</span>
+                    </button>
+                    <button id="btn-autofit" class="btn-pill" title="Automatically Resize Desktop to Browser Window">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 9h8v6H8z"/></svg>
+                        <span class="btn-label">Auto-Fit</span>
+                    </button>
+                    <button id="btn-quality" class="btn-pill" title="Cycle Stream Quality Preset">
+                        <span class="btn-label">Balanced</span>
                     </button>
                     <button id="btn-mode" class="btn-pill" title="Toggle Desktop / Pointer Lock Mouse Mode">
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/></svg>
                         <span class="btn-label">Desktop</span>
                     </button>
-                    <button id="btn-fullscreen" class="btn-pill" title="Toggle Fullscreen & Keyboard Capture">
+                    <button id="btn-fullscreen" class="btn-pill" title="Toggle Fullscreen">
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
                         <span class="btn-label">Fullscreen</span>
+                    </button>
+                    <button id="btn-logout" class="btn-pill hidden" title="Lock Session / Log Out">
+                        <span class="btn-label">Lock</span>
                     </button>
                 </div>
             </div>
@@ -41,18 +60,68 @@
         <div id="viewport">
             <canvas id="screen-canvas" tabindex="0"></canvas>
             <div id="cursor"></div>
-        </div>
-
-        <!-- Paste Modal -->
-        <div id="paste-modal" class="modal hidden">
-            <div class="modal-box">
-                <h3>Send Clipboard Text</h3>
-                <textarea id="paste-input" placeholder="Paste text, URLs, shell commands, or tokens here..."></textarea>
-                <div class="modal-actions">
-                    <button id="btn-paste-cancel">Cancel</button>
-                    <button id="btn-paste-send" class="btn-primary">Send to Desktop</button>
+            <div id="drop-overlay" class="drop-overlay hidden">
+                <div class="drop-box">
+                    <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                    <p id="drop-label">Drop files to upload to ~/Downloads</p>
                 </div>
             </div>
+        </div>
+
+        <!-- Portal Status Toast -->
+        <div id="portal-toast" class="portal-toast hidden"></div>
+
+        <!-- Files Drawer -->
+        <aside id="files-drawer" class="drawer hidden">
+            <div class="drawer-head">
+                <div class="drawer-title">
+                    <strong>Container Files</strong>
+                    <span id="files-path">~/Downloads</span>
+                </div>
+                <button id="btn-files-close" class="btn-icon-sm" title="Close">✕</button>
+            </div>
+            <div class="drawer-toolbar">
+                <button id="btn-files-up">Up</button>
+                <button id="btn-files-home">Home</button>
+                <button id="btn-files-dl">Downloads</button>
+                <button id="btn-files-refresh">Refresh</button>
+                <button id="btn-files-upload" class="btn-primary">Upload</button>
+                <input id="file-upload-input" type="file" multiple class="hidden">
+            </div>
+            <div id="files-list" class="files-list"></div>
+        </aside>
+
+        <!-- Two-Way Clipboard Modal -->
+        <div id="paste-modal" class="modal hidden">
+            <div class="modal-box">
+                <h3>Two-Way Clipboard</h3>
+                <div id="remote-clip-wrap" class="clip-remote hidden">
+                    <div class="clip-remote-head">
+                        <span>Latest from Container</span>
+                        <button id="btn-clip-copy" class="btn-xs">Copy to Browser</button>
+                    </div>
+                    <pre id="remote-clip-preview"></pre>
+                </div>
+                <textarea id="paste-input" placeholder="Paste or type text to sync with container clipboard or type directly..."></textarea>
+                <div class="modal-actions">
+                    <button id="btn-paste-cancel">Cancel</button>
+                    <button id="btn-clip-sync">Sync Clipboard</button>
+                    <button id="btn-paste-send" class="btn-primary">Type into Window</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Authentication Modal -->
+        <div id="login-modal" class="modal hidden">
+            <form id="login-form" class="modal-box login-box">
+                <h3>Unlock rustx-web Desktop</h3>
+                <p class="login-sub">Enter container access password to connect.</p>
+                <input id="login-password" type="password" autocomplete="current-password" placeholder="Password" required>
+                <div id="login-error" class="login-err hidden"></div>
+                <div class="modal-actions">
+                    <button type="submit" id="btn-login-submit" class="btn-primary">Unlock</button>
+                </div>
+            </form>
         </div>
 
         <!-- Connection Overlay -->

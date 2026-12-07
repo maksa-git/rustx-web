@@ -1,5 +1,5 @@
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -61,10 +61,11 @@ pub enum Category {
     Security,
     Installed,
     AptSearch,
+    Updates,
 }
 
 impl Category {
-    pub const SIDEBAR_LIST: [Category; 12] = [
+    pub const SIDEBAR_LIST: [Category; 13] = [
         Category::All,
         Category::Browsers,
         Category::Dev,
@@ -77,6 +78,7 @@ impl Category {
         Category::Security,
         Category::Installed,
         Category::AptSearch,
+        Category::Updates,
     ];
 
     pub fn label(self) -> &'static str {
@@ -93,6 +95,7 @@ impl Category {
             Category::Security => "Security & VPN",
             Category::Installed => "Installed",
             Category::AptSearch => "APT Search",
+            Category::Updates => "Updates",
         }
     }
 
@@ -107,7 +110,7 @@ impl Category {
             Category::Office => Some("office"),
             Category::Comms => Some("comms"),
             Category::Security => Some("security"),
-            Category::All | Category::Installed | Category::AptSearch => None,
+            Category::All | Category::Installed | Category::AptSearch | Category::Updates => None,
         }
     }
 
@@ -125,8 +128,15 @@ impl Category {
             Category::Security => "cat-security",
             Category::Installed => "cat-installed",
             Category::AptSearch => "cat-apt",
+            Category::Updates => "preferences-system",
         }
     }
+}
+
+#[derive(Clone)]
+pub struct InstalledPkgMeta {
+    pub version: String,
+    pub size_kb: u64,
 }
 
 pub fn cache_catalog_path() -> PathBuf {
@@ -167,10 +177,10 @@ pub fn fetch_remote_catalog() -> Result<Catalog, String> {
     Ok(parsed)
 }
 
-pub fn installed_dpkg_set() -> HashSet<String> {
-    let mut pkgs = HashSet::new();
+pub fn installed_dpkg_meta() -> HashMap<String, InstalledPkgMeta> {
+    let mut pkgs = HashMap::new();
     let Ok(out) = Command::new("dpkg-query")
-        .args(["-W", "-f=${Package}\t${db:Status-Abbrev}\n"])
+        .args(["-W", "-f=${Package}\t${db:Status-Abbrev}\t${Version}\t${Installed-Size}\n"])
         .output()
     else {
         return pkgs;
@@ -179,13 +189,36 @@ pub fn installed_dpkg_set() -> HashSet<String> {
         return pkgs;
     }
     for line in String::from_utf8_lossy(&out.stdout).lines() {
-        if let Some((name, status)) = line.split_once('\t') {
-            if status.starts_with("ii") {
-                pkgs.insert(name.trim().to_string());
-            }
+        let mut cols = line.split('\t');
+        let (Some(name), Some(status), Some(ver), size_s) =
+            (cols.next(), cols.next(), cols.next(), cols.next().unwrap_or("0"))
+        else {
+            continue;
+        };
+        if status.starts_with("ii") {
+            let short_ver = ver
+                .split(':')
+                .last()
+                .unwrap_or(ver)
+                .split('-')
+                .next()
+                .unwrap_or(ver)
+                .to_string();
+            let size_kb = size_s.trim().parse::<u64>().unwrap_or(0);
+            pkgs.insert(
+                name.trim().to_string(),
+                InstalledPkgMeta {
+                    version: short_ver,
+                    size_kb,
+                },
+            );
         }
     }
     pkgs
+}
+
+pub fn installed_dpkg_set() -> HashSet<String> {
+    installed_dpkg_meta().into_keys().collect()
 }
 
 pub fn command_exists(cmd: &str) -> bool {

@@ -5,11 +5,11 @@ mod installer;
 mod ui;
 
 use canvas::{scale_i32, scale_u32, Canvas, FontCache};
-use catalog::{detect_installed, load_initial_catalog, Category};
+use catalog::{detect_installed, installed_dpkg_meta, load_initial_catalog, Category};
 use icons::IconCache;
 use installer::{
-    launch_app, spawn_apt_search, spawn_batch_install, spawn_catalog_refresh, spawn_remove_app,
-    PkgMgr, SelfPipe, WorkerMsg,
+    launch_app, spawn_apt_search, spawn_batch_install, spawn_catalog_refresh, spawn_check_updates,
+    spawn_remove_app, spawn_upgrade_packages, PkgMgr, SelfPipe, WorkerMsg,
 };
 use std::os::unix::io::AsRawFd;
 use std::sync::mpsc;
@@ -218,12 +218,13 @@ fn main() {
 
     let catalog = load_initial_catalog();
     let installed = detect_installed(&catalog.apps);
+    let installed_meta = installed_dpkg_meta();
     let pkg_mgr = PkgMgr::detect();
 
     let log_w = ((init_phys_w as f32) / win_scale).round() as i32;
     let log_h = ((init_phys_h as f32) / win_scale).round() as i32;
 
-    let mut state = StoreState::new(catalog, installed, pkg_mgr, log_w, log_h);
+    let mut state = StoreState::new(catalog, installed, installed_meta, pkg_mgr, log_w, log_h);
     let mut fonts = FontCache::new();
     let mut icons = IconCache::new();
     let mut canvas = Canvas::new(init_phys_w, init_phys_h);
@@ -350,8 +351,12 @@ fn main() {
                             }
                             HitZone::RefreshBtn => {
                                 refresh_requested = true;
-                                state.status_msg = Some((true, "Refreshing catalog from GitHub...".to_string()));
+                                state.status_msg = Some((true, "Refreshing catalog & updates...".to_string()));
                                 spawn_catalog_refresh(tx.clone(), pipe.clone());
+                                if !state.updates_checking {
+                                    state.updates_checking = true;
+                                    spawn_check_updates(state.pkg_mgr, tx.clone(), pipe.clone());
+                                }
                                 dirty = true;
                             }
                             HitZone::Category(idx) => {
@@ -362,6 +367,9 @@ fn main() {
                                         state.apt_searching = true;
                                         state.apt_last_query = state.query.trim().to_string();
                                         spawn_apt_search(state.query.clone(), tx.clone(), pipe.clone());
+                                    } else if cat == Category::Updates && !state.updates_checked_once && !state.updates_checking {
+                                        state.updates_checking = true;
+                                        spawn_check_updates(state.pkg_mgr, tx.clone(), pipe.clone());
                                     }
                                     dirty = true;
                                 }
@@ -377,6 +385,24 @@ fn main() {
                                         state.apt_searching = true;
                                         state.apt_last_query = state.query.trim().to_string();
                                         spawn_apt_search(state.query.clone(), tx.clone(), pipe.clone());
+                                        dirty = true;
+                                    }
+                                } else if state.category == Category::Updates {
+                                    if state.updates.is_empty() {
+                                        if !state.updates_checking {
+                                            state.updates_checking = true;
+                                            spawn_check_updates(state.pkg_mgr, tx.clone(), pipe.clone());
+                                            dirty = true;
+                                        }
+                                    } else {
+                                        let all_q = state.updates.iter().all(|u| state.updates_queued.contains(&u.pkg));
+                                        for u in &state.updates {
+                                            if all_q {
+                                                state.updates_queued.remove(&u.pkg);
+                                            } else {
+                                                state.updates_queued.insert(u.pkg.clone());
+                                            }
+                                        }
                                         dirty = true;
                                     }
                                 } else {
@@ -439,30 +465,57 @@ fn main() {
                                     dirty = true;
                                 }
                             }
+                            HitZone::UpdateToggle(idx) => {
+                                if let Some(u) = state.updates.get(idx) {
+                                    if !state.updates_queued.remove(&u.pkg) {
+                                        state.updates_queued.insert(u.pkg.clone());
+                                    }
+                                    state.status_msg = None;
+                                    dirty = true;
+                                }
+                            }
                             HitZone::FooterInstall => {
                                 if !state.busy && state.total_queued() > 0 {
-                                    let curated: Vec<_> = state
-                                        .catalog
-                                        .apps
-                                        .iter()
-                                        .filter(|a| state.queued.contains(&a.id))
-                                        .cloned()
-                                        .collect();
-                                    let raw: Vec<_> = state.apt_queued.iter().cloned().collect();
-                                    state.busy = true;
-                                    state.progress_done = 0;
-                                    state.progress_total = curated.len().max(1);
-                                    state.stage = "Preparing batch install...".to_string();
-                                    state.status_msg = None;
-                                    state.logs.clear();
-                                    spawn_batch_install(curated, raw, state.pkg_mgr, tx.clone(), pipe.clone());
-                                    dirty = true;
+                                    if !state.updates_queued.is_empty() && state.queued.is_empty() && state.apt_queued.is_empty() {
+                                        let pkgs: Vec<String> = state.updates_queued.iter().cloned().collect();
+                                        state.busy = true;
+                                        state.progress_done = 0;
+                                        state.progress_total = 1;
+                                        state.stage = format!("Upgrading {} package(s)...", pkgs.len());
+                                        state.status_msg = None;
+                                        state.logs.clear();
+                                        spawn_upgrade_packages(pkgs, state.pkg_mgr, tx.clone(), pipe.clone());
+                                        dirty = true;
+                                    } else {
+                                        let curated: Vec<_> = state
+                                            .catalog
+                                            .apps
+                                            .iter()
+                                            .filter(|a| state.queued.contains(&a.id))
+                                            .cloned()
+                                            .collect();
+                                        let mut raw: Vec<_> = state.apt_queued.iter().cloned().collect();
+                                        for u in &state.updates_queued {
+                                            if !raw.contains(u) {
+                                                raw.push(u.clone());
+                                            }
+                                        }
+                                        state.busy = true;
+                                        state.progress_done = 0;
+                                        state.progress_total = curated.len().max(1);
+                                        state.stage = "Preparing batch install...".to_string();
+                                        state.status_msg = None;
+                                        state.logs.clear();
+                                        spawn_batch_install(curated, raw, state.pkg_mgr, tx.clone(), pipe.clone());
+                                        dirty = true;
+                                    }
                                 }
                             }
                             HitZone::FooterClear => {
                                 if !state.busy {
                                     state.queued.clear();
                                     state.apt_queued.clear();
+                                    state.updates_queued.clear();
                                     state.status_msg = None;
                                     dirty = true;
                                 }
@@ -542,18 +595,31 @@ fn main() {
                 WorkerMsg::Done { ok, summary } => {
                     state.busy = false;
                     state.installed = detect_installed(&state.catalog.apps);
+                    state.installed_meta = installed_dpkg_meta();
                     if ok {
                         state.queued.retain(|id| !state.installed.contains(id));
                         state.apt_queued.clear();
+                        state.updates_queued.clear();
                     }
                     state.status_msg = Some((ok, summary));
                     if state.category == Category::AptSearch && !state.apt_last_query.is_empty() {
                         spawn_apt_search(state.apt_last_query.clone(), tx.clone(), pipe.clone());
                     }
+                    if state.category == Category::Updates && !state.updates_checking {
+                        state.updates_checking = true;
+                        spawn_check_updates(state.pkg_mgr, tx.clone(), pipe.clone());
+                    }
                 }
                 WorkerMsg::AptResults(hits) => {
                     state.apt_searching = false;
                     state.apt_results = hits;
+                    state.clamp_scroll();
+                }
+                WorkerMsg::UpdatesChecked(list) => {
+                    state.updates_checking = false;
+                    state.updates_checked_once = true;
+                    state.updates = list;
+                    state.updates_queued.retain(|p| state.updates.iter().any(|u| &u.pkg == p));
                     state.clamp_scroll();
                 }
                 WorkerMsg::CatalogRefreshed(res) => match res {

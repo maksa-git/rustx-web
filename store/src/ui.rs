@@ -1,8 +1,8 @@
 use crate::canvas::{scale_u32, FontCache, ScaledCanvas};
-use crate::catalog::{parse_hex_color, Catalog, Category, StoreApp};
+use crate::catalog::{parse_hex_color, Catalog, Category, InstalledPkgMeta, StoreApp};
 use crate::icons::IconCache;
-use crate::installer::{AptSearchHit, PkgMgr};
-use std::collections::HashSet;
+use crate::installer::{AptSearchHit, PkgMgr, UpgradablePkg};
+use std::collections::{HashMap, HashSet};
 
 pub const BASE_W: u32 = 980;
 pub const BASE_H: u32 = 612;
@@ -46,6 +46,7 @@ pub enum HitZone {
     CardLaunch(usize),
     CardRemove(usize),
     AptToggle(usize),
+    UpdateToggle(usize),
     FooterInstall,
     FooterClear,
     FooterLogs,
@@ -56,14 +57,19 @@ pub enum HitZone {
 pub struct StoreState {
     pub catalog: Catalog,
     pub installed: HashSet<String>,
+    pub installed_meta: HashMap<String, InstalledPkgMeta>,
     pub queued: HashSet<String>,
     pub apt_queued: HashSet<String>,
+    pub updates_queued: HashSet<String>,
     pub category: Category,
     pub query: String,
     pub search_focused: bool,
     pub apt_results: Vec<AptSearchHit>,
     pub apt_searching: bool,
     pub apt_last_query: String,
+    pub updates: Vec<UpgradablePkg>,
+    pub updates_checking: bool,
+    pub updates_checked_once: bool,
     pub scroll_y: i32,
     pub hover: HitZone,
     pub pkg_mgr: PkgMgr,
@@ -79,18 +85,30 @@ pub struct StoreState {
 }
 
 impl StoreState {
-    pub fn new(catalog: Catalog, installed: HashSet<String>, pkg_mgr: PkgMgr, win_w: i32, win_h: i32) -> Self {
+    pub fn new(
+        catalog: Catalog,
+        installed: HashSet<String>,
+        installed_meta: HashMap<String, InstalledPkgMeta>,
+        pkg_mgr: PkgMgr,
+        win_w: i32,
+        win_h: i32,
+    ) -> Self {
         Self {
             catalog,
             installed,
+            installed_meta,
             queued: HashSet::new(),
             apt_queued: HashSet::new(),
+            updates_queued: HashSet::new(),
             category: Category::All,
             query: String::new(),
             search_focused: true,
             apt_results: Vec::new(),
             apt_searching: false,
             apt_last_query: String::new(),
+            updates: Vec::new(),
+            updates_checking: false,
+            updates_checked_once: false,
             scroll_y: 0,
             hover: HitZone::None,
             pkg_mgr,
@@ -117,7 +135,7 @@ impl StoreState {
                         continue;
                     }
                 }
-                Category::AptSearch => return Vec::new(),
+                Category::AptSearch | Category::Updates => return Vec::new(),
                 _ => {
                     if let Some(k) = cat_key {
                         if app.category != k {
@@ -143,6 +161,7 @@ impl StoreState {
             Category::All => self.catalog.apps.len(),
             Category::Installed => self.catalog.apps.iter().filter(|a| self.installed.contains(&a.id)).count(),
             Category::AptSearch => self.apt_results.len(),
+            Category::Updates => self.updates.len(),
             _ => {
                 let k = cat.key().unwrap_or("");
                 self.catalog.apps.iter().filter(|a| a.category == k).count()
@@ -151,7 +170,7 @@ impl StoreState {
     }
 
     pub fn total_queued(&self) -> usize {
-        self.queued.len() + self.apt_queued.len()
+        self.queued.len() + self.apt_queued.len() + self.updates_queued.len()
     }
 
     pub fn is_bundle_fully_selected(&self, b_idx: usize) -> bool {
@@ -207,10 +226,10 @@ impl StoreState {
     }
 
     pub fn max_scroll(&self) -> i32 {
-        let count = if self.category == Category::AptSearch {
-            self.apt_results.len()
-        } else {
-            self.filtered_indices().len()
+        let count = match self.category {
+            Category::AptSearch => self.apt_results.len(),
+            Category::Updates => self.updates.len(),
+            _ => self.filtered_indices().len(),
         };
         let (_, content_y0, _, _, cols) = self.grid_metrics();
         let rows = count.div_ceil(cols);
@@ -239,12 +258,12 @@ fn sub_action_rect(win_w: i32) -> (i32, i32, i32, i32) {
 }
 
 fn cat_row_rect(idx: usize) -> (i32, i32, i32, i32) {
-    let extra = if idx >= 10 { 8 } else { 0 };
-    (10, 78 + (idx as i32) * 24 + extra, SIDEBAR_W - 20, 22)
+    let extra = if idx >= 10 { 6 } else { 0 };
+    (10, 74 + (idx as i32) * 21 + extra, SIDEBAR_W - 20, 20)
 }
 
 fn bundle_row_rect(idx: usize, win_h: i32) -> Option<(i32, i32, i32, i32)> {
-    let base_y = 398;
+    let base_y = 378;
     let h = 42;
     let gap = 6;
     let y = base_y + (idx as i32) * (h + gap);
@@ -348,6 +367,21 @@ pub fn hit_test(state: &StoreState, lx: i32, ly: i32) -> HitZone {
             }
             if lx >= x && lx < x + card_w && ly >= y && ly < y + CARD_H {
                 return HitZone::AptToggle(i);
+            }
+        }
+        return HitZone::None;
+    }
+    if state.category == Category::Updates {
+        for (i, _u) in state.updates.iter().enumerate() {
+            let row = (i / cols) as i32;
+            let col = (i % cols) as i32;
+            let x = cx0 + col * (card_w + CARD_GAP);
+            let y = cy0 + row * (CARD_H + CARD_GAP) - state.scroll_y;
+            if y + CARD_H <= cy0 || y >= content_bot {
+                continue;
+            }
+            if lx >= x && lx < x + card_w && ly >= y && ly < y + CARD_H {
+                return HitZone::UpdateToggle(i);
             }
         }
         return HitZone::None;
@@ -456,8 +490,26 @@ fn draw_app_card(
     let title_max = (tag_x - (x + 60) - 8).max(40);
     let disp_name = sc.truncate_text(fonts, &app.name, 13.5, title_max);
     sc.draw_text(fonts, &disp_name, x + 60, y + 28, 13.5, TEXT_PRIMARY);
-    let cat_lbl = if app.terminal { "Terminal / TUI" } else { &app.category };
-    sc.draw_text(fonts, cat_lbl, x + 60, y + 44, 10.5, TEXT_MUTED);
+    let base_cat = if app.terminal { "Terminal / TUI" } else { &app.category };
+    let meta_line = if is_inst {
+        let meta = if !app.check_pkg.is_empty() {
+            state.installed_meta.get(&app.check_pkg)
+        } else {
+            None
+        }
+        .or_else(|| app.apt.first().and_then(|p| state.installed_meta.get(p)));
+        if let Some(m) = meta {
+            let short_v: String = m.version.chars().take(12).collect();
+            let mb = (m.size_kb as f32 / 1024.0).max(0.1);
+            format!("{} · v{} · {:.1} MB", base_cat, short_v, mb)
+        } else {
+            base_cat.to_string()
+        }
+    } else {
+        base_cat.to_string()
+    };
+    let disp_cat = sc.truncate_text(fonts, &meta_line, 10.5, (w - 76).max(40));
+    sc.draw_text(fonts, &disp_cat, x + 60, y + 44, 10.5, TEXT_MUTED);
 
     let desc = sc.truncate_text(fonts, &app.desc, 11.5, w - 28);
     sc.draw_text(fonts, &desc, x + 14, y + 63, 11.5, TEXT_SECONDARY);
@@ -566,6 +618,67 @@ fn draw_apt_card(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_update_card(
+    sc: &mut ScaledCanvas,
+    fonts: &mut FontCache,
+    icons: &mut IconCache,
+    ico_px: u32,
+    state: &StoreState,
+    upd: &UpgradablePkg,
+    idx: usize,
+    x: i32,
+    y: i32,
+    w: i32,
+) {
+    let is_queued = state.updates_queued.contains(&upd.pkg);
+    let is_hover = state.hover == HitZone::UpdateToggle(idx);
+    let bg = if is_queued {
+        CARD_QUEUED
+    } else if is_hover {
+        CARD_HOVER
+    } else {
+        CARD_BG
+    };
+    let border = if is_queued { ACCENT_BLUE } else { BORDER_SUBTLE };
+
+    sc.fill_vgradient_rounded_rect(x, y, w, CARD_H, 12, bg, 0x121824, 255);
+    sc.stroke_rounded_rect(x, y, w, CARD_H, 12, border, 230);
+
+    if let Some(ico) = icons.get(&upd.pkg, ico_px) {
+        sc.blit_rgba_scaled(x + 14, y + 14, ico.width, ico.height, &ico.data);
+    } else if let Some(ico) = icons.get("preferences-system", ico_px) {
+        sc.blit_rgba_scaled(x + 14, y + 14, ico.width, ico.height, &ico.data);
+    }
+
+    let title = sc.truncate_text(fonts, &upd.pkg, 13.5, w - 144);
+    sc.draw_text(fonts, &title, x + 56, y + 29, 13.5, TEXT_PRIMARY);
+
+    let tw = sc.measure_text(fonts, "Update", 10.5) + 14;
+    sc.fill_rounded_rect(x + w - 14 - tw, y + 13, tw, 20, 10, 0x1E2F4D, 255);
+    sc.draw_text(fonts, "Update", x + w - 7 - tw, y + 27, 10.5, 0x60A5FA);
+
+    let ver_line = if upd.current_ver.is_empty() {
+        format!("Available: {}", upd.new_ver)
+    } else {
+        format!("{} -> {}", upd.current_ver, upd.new_ver)
+    };
+    let vdesc = sc.truncate_text(fonts, &ver_line, 11.5, w - 28);
+    sc.draw_text(fonts, &vdesc, x + 14, y + 58, 11.5, TEXT_SECONDARY);
+
+    let by = y + 73;
+    if is_queued {
+        sc.fill_vgradient_rounded_rect(x + 14, by, 126, 26, 8, ACCENT_BLUE, ACCENT_BLUE_DARK, 255);
+        let lw = sc.measure_text(fonts, "Queued", 11.5);
+        sc.draw_text(fonts, "Queued", x + 14 + (126 - lw) / 2, by + 17, 11.5, TEXT_PRIMARY);
+    } else {
+        sc.fill_rounded_rect(x + 14, by, 126, 26, 8, 0x1D2638, 255);
+        sc.stroke_rounded_rect(x + 14, by, 126, 26, 8, BORDER_STRONG, 200);
+        let lw = sc.measure_text(fonts, "+ Queue Update", 11.5);
+        sc.draw_text(fonts, "+ Queue Update", x + 14 + (126 - lw) / 2, by + 17, 11.5, TEXT_PRIMARY);
+    }
+}
+
 pub fn draw_ui(
     canvas: &mut crate::canvas::Canvas,
     fonts: &mut FontCache,
@@ -608,6 +721,28 @@ pub fn draw_ui(
                     continue;
                 }
                 draw_apt_card(&mut sc, fonts, icons, apt_ico_px, state, hit, i, x, y, card_w);
+            }
+        }
+    } else if state.category == Category::Updates {
+        if state.updates_checking {
+            sc.draw_text(fonts, "Checking system repositories for available updates...", cx0 + 8, cy0 + 36, 13.5, TEXT_SECONDARY);
+        } else if state.updates.is_empty() {
+            let msg = if state.updates_checked_once {
+                "All system packages are up to date!"
+            } else {
+                "Click Check Updates above to scan for upgradable packages"
+            };
+            sc.draw_text(fonts, msg, cx0 + 8, cy0 + 36, 13.5, TEXT_SECONDARY);
+        } else {
+            for (i, upd) in state.updates.iter().enumerate() {
+                let row = (i / cols) as i32;
+                let col = (i % cols) as i32;
+                let x = cx0 + col * (card_w + CARD_GAP);
+                let y = cy0 + row * (CARD_H + CARD_GAP) - state.scroll_y;
+                if y + CARD_H <= cy0 || y >= content_bot {
+                    continue;
+                }
+                draw_update_card(&mut sc, fonts, icons, apt_ico_px, state, upd, i, x, y, card_w);
             }
         }
     } else {
@@ -685,24 +820,40 @@ pub fn draw_ui(
     sc.draw_text(fonts, rtxt, rx + (rw - rtw) / 2, ry + 22, 12.0, TEXT_PRIMARY);
 
     // Sub-bar label & action
-    let sub_title = if state.category == Category::AptSearch {
-        if state.apt_last_query.is_empty() {
-            "APT Repository Search".to_string()
-        } else {
-            format!("APT: \"{}\" ({} results)", state.apt_last_query, state.apt_results.len())
+    let sub_title = match state.category {
+        Category::AptSearch => {
+            if state.apt_last_query.is_empty() {
+                "APT Repository Search".to_string()
+            } else {
+                format!("APT: \"{}\" ({} results)", state.apt_last_query, state.apt_results.len())
+            }
         }
-    } else {
-        let cnt = state.filtered_indices().len();
-        format!("{} ({})", state.category.label(), cnt)
+        Category::Updates => {
+            if state.updates_checking {
+                "Checking Updates...".to_string()
+            } else {
+                format!("System Updates ({} available)", state.updates.len())
+            }
+        }
+        _ => {
+            let cnt = state.filtered_indices().len();
+            format!("{} ({})", state.category.label(), cnt)
+        }
     };
     sc.draw_text(fonts, &sub_title, SIDEBAR_W + 18, HEADER_H + 24, 13.0, TEXT_PRIMARY);
 
     let (ax, ay, aw, ah) = sub_action_rect(w);
     let sub_hov = state.hover == HitZone::SubActionBtn;
-    let sub_btn_label = if state.category == Category::AptSearch {
-        "Search APT Index"
-    } else {
-        "Queue All Shown"
+    let sub_btn_label = match state.category {
+        Category::AptSearch => "Search APT Index",
+        Category::Updates => {
+            if state.updates.is_empty() || state.updates_checking {
+                "Check Updates"
+            } else {
+                "Queue All Updates"
+            }
+        }
+        _ => "Queue All Shown",
     };
     sc.fill_rounded_rect(ax, ay, aw, ah, 8, if sub_hov { 0x263450 } else { 0x1A2233 }, 255);
     sc.stroke_rounded_rect(ax, ay, aw, ah, 8, BORDER_STRONG, 200);
@@ -720,11 +871,11 @@ pub fn draw_ui(
     sc.draw_text(fonts, &sub_pkg, 62, 43, 10.5, TEXT_SECONDARY);
     sc.fill_rect(12, HEADER_H - 1, SIDEBAR_W - 24, 1, BORDER_SUBTLE, 255);
 
-    sc.draw_text(fonts, "CATEGORIES", 16, 72, 10.0, TEXT_MUTED);
+    sc.draw_text(fonts, "CATEGORIES", 16, 68, 10.0, TEXT_MUTED);
     for (idx, &cat) in Category::SIDEBAR_LIST.iter().enumerate() {
         let (bx, by, bw, bh) = cat_row_rect(idx);
         if idx == 10 {
-            sc.fill_rect(14, by - 5, SIDEBAR_W - 28, 1, BORDER_SUBTLE, 255);
+            sc.fill_rect(14, by - 4, SIDEBAR_W - 28, 1, BORDER_SUBTLE, 255);
         }
         let active = state.category == cat;
         let hov = state.hover == HitZone::Category(idx);
@@ -734,26 +885,26 @@ pub fn draw_ui(
             sc.fill_rounded_rect(bx, by, bw, bh, 7, 0x1E273B, 255);
         }
         if let Some(ico) = icons.get(cat.icon_name(), cat_ico_px) {
-            sc.blit_rgba_scaled(bx + 8, by + 3, ico.width, ico.height, &ico.data);
+            sc.blit_rgba_scaled(bx + 8, by + 2, ico.width, ico.height, &ico.data);
         }
         let col = if active { TEXT_PRIMARY } else { TEXT_SECONDARY };
-        sc.draw_text(fonts, cat.label(), bx + 28, by + 15, 11.5, col);
+        sc.draw_text(fonts, cat.label(), bx + 28, by + 14, 11.5, col);
         let cnt = state.category_count(cat);
-        if cnt > 0 || cat != Category::AptSearch {
+        if cnt > 0 || (cat != Category::AptSearch && cat != Category::Updates) {
             let cs = cnt.to_string();
             let cw = sc.measure_text(fonts, &cs, 10.5);
             sc.draw_text(
                 fonts,
                 &cs,
                 bx + bw - cw - 8,
-                by + 15,
+                by + 14,
                 10.5,
                 if active { 0xDBEAFE } else { TEXT_MUTED },
             );
         }
     }
 
-    sc.draw_text(fonts, "1-CLICK BUNDLES", 16, 391, 10.0, TEXT_MUTED);
+    sc.draw_text(fonts, "1-CLICK BUNDLES", 16, 370, 10.0, TEXT_MUTED);
     for (b_idx, bundle) in state.catalog.bundles.iter().enumerate() {
         let Some((bx, by, bw, bh)) = bundle_row_rect(b_idx, h) else {
             break;

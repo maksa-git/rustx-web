@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>rustx-web — Pure-Rust Browser Desktop, WM, Terminal & 95-App Store</title>
-  <meta name="description" content="Pure-Rust headless Linux desktop, custom X11 window manager, bulk 95-app Store, and 60 FPS TurboJPEG browser stream in 10.2 MB total binaries and ~98 MB container RAM." />
+  <meta name="description" content="Pure-Rust headless Linux desktop, custom X11 window manager, bulk 95-app Store, PulseAudio streaming, file transfers, and 60 FPS TurboJPEG browser stream in 13.0 MB total binaries." />
   <style>
     :root {
       --bg: #090c14;
@@ -485,12 +485,12 @@
 
 <main class="container">
   <section class="hero">
-    <div class="pill-kicker">Pure-Rust Desktop · 4 Static Musl Binaries · Zero GTK/XFCE/Openbox Bloat</div>
-    <h1>A full Linux container desktop in 10.2 MB — streamed to your browser.</h1>
+    <div class="pill-kicker">Pure-Rust Desktop · 4 Static Musl Binaries · Zero Key Combos · x86_64 &amp; ARM64</div>
+    <h1>A full Linux container desktop in 13.0 MB — streamed to your browser.</h1>
     <p>
-      Built from scratch in zero-dependency Rust: window manager, solid KDE-style taskbar, HiDPI settings,
-      pixel-exact TUI terminal, curated 95-app bulk Store, and a 60 FPS TurboJPEG WebSocket portal.
-      Boots in ~98 MB total container RAM with zero GPU passthrough required.
+      Built from scratch in zero-dependency Rust: 4-workspace window manager with quarter-screen snapping,
+      mouse-first panel, calendar &amp; toast notifications, pixel-exact TUI terminal, curated 95-app Store,
+      and a TLS-capable TurboJPEG + Stereo ADPCM audio &amp; file-transfer web portal.
     </p>
     <div class="hero-ctas">
       <a class="btn-primary" href="#quickstart">Deploy in 1 Command</a>
@@ -499,10 +499,10 @@
     </div>
 
     <div class="stats-grid">
-      <div class="stat-card"><div class="stat-val">10.2 MB</div><div class="stat-lbl">Total size of all 4 static musl binaries</div></div>
-      <div class="stat-card"><div class="stat-val">~98 MB</div><div class="stat-lbl">Idle RAM for full Debian 13 LXC desktop</div></div>
-      <div class="stat-card"><div class="stat-val">95 Apps</div><div class="stat-lbl">Bulk 1-click Store + 4 bundles + APT Search</div></div>
-      <div class="stat-card"><div class="stat-val">60 FPS</div><div class="stat-lbl">XDamage dirty-rect TurboJPEG stream (1 FPS idle)</div></div>
+      <div class="stat-card"><div class="stat-val">13.0 MB</div><div class="stat-lbl">Total size of all 4 static musl binaries</div></div>
+      <div class="stat-card"><div class="stat-val">~130 MB</div><div class="stat-lbl">Live idle RAM for full Debian 13 LXC desktop</div></div>
+      <div class="stat-card"><div class="stat-val">95 Apps</div><div class="stat-lbl">Bulk 1-click Store + Updates tab + 4 bundles</div></div>
+      <div class="stat-card"><div class="stat-val">60 FPS</div><div class="stat-lbl">XRandR live resize + ADPCM audio + TurboJPEG</div></div>
     </div>
   </section>
 
@@ -513,16 +513,16 @@
     </div>
 
     <div class="tabs" id="showcase-tabs">
-      <button class="tab-btn active" data-img="desktop-overview.jpg" data-cap="Desktop Overview — rustx-shell + rustx-wm + solid KDE-style bottom bar + rustx-terminal running fastfetch (Locale: C.UTF-8).">Desktop Overview</button>
-      <button class="tab-btn" data-img="rustx-store.jpg" data-cap="RustX Store — 95 curated apps, 4 one-click starter bundles, multi-select install queue, Launch/Remove actions &amp; APT fallback search.">RustX Store (95 Apps)</button>
-      <button class="tab-btn" data-img="terminal-btop.jpg" data-cap="rustx-terminal running btop++ — procedural pixel-exact Braille graphs, rounded box drawing, and SGR mouse tracking.">Terminal (btop++)</button>
-      <button class="tab-btn" data-img="settings-display.jpg" data-cap="RustX Settings (Display) — Live 100%-200% HiDPI scaling propagated via Xft.dpi + instant virtual resolution switching up to 4K.">Settings: Display &amp; Scaling</button>
-      <button class="tab-btn" data-img="settings-appearance.jpg" data-cap="RustX Settings (Appearance) — 6 procedural aurora radial-mesh wallpapers and zero-compositor Obsidian Glass chrome.">Settings: Wallpapers</button>
+      <button class="tab-btn active" data-img="desktop-overview.jpg" data-cap="Desktop Overview — rustx-shell + 4 workspaces + Activities switcher + solid KDE-style taskbar + rustx-terminal running fastfetch.">Desktop Overview</button>
+      <button class="tab-btn" data-img="rustx-store.jpg" data-cap="RustX Store — 95 curated apps, 4 starter bundles, installed version/MB metadata, Updates tab, and native install toast alerts.">RustX Store (95 Apps)</button>
+      <button class="tab-btn" data-img="terminal-btop.jpg" data-cap="rustx-terminal running btop++ — procedural pixel-exact Braille graphs, rounded box drawing, drag-copy, middle-click paste &amp; right-click menu.">Terminal (btop++)</button>
+      <button class="tab-btn" data-img="settings-display.jpg" data-cap="RustX Settings (Display) — Live 100%-200% HiDPI scaling via Xft.dpi + live XRandR virtual resolution switching up to 4K.">Settings: Display &amp; XRandR</button>
+      <button class="tab-btn" data-img="settings-appearance.jpg" data-cap="RustX Settings (Appearance) — 6 procedural aurora radial-mesh wallpapers + custom PNG/JPG wallpaper picker, Keyboard layouts &amp; About System updater.">Settings: Wallpapers</button>
     </div>
 
     <div class="showcase-frame">
       <img id="showcase-img" src="desktop-overview.jpg" alt="rustx-web screenshot" />
-      <div class="showcase-cap" id="showcase-cap">Desktop Overview — rustx-shell + rustx-wm + solid KDE-style bottom bar + rustx-terminal running fastfetch (Locale: C.UTF-8).</div>
+      <div class="showcase-cap" id="showcase-cap">Desktop Overview — rustx-shell + 4 workspaces + Activities switcher + solid KDE-style taskbar + rustx-terminal running fastfetch.</div>
     </div>
   </section>
 
@@ -547,13 +547,14 @@
   <section id="quickstart">
     <div class="sec-head">
       <h2>Quick Start</h2>
-      <p>Deploy either from your Proxmox VE host (creates an unprivileged LXC automatically) or inside any existing x86_64 Linux container.</p>
+      <p>Deploy from a Proxmox VE host, inside any <code>x86_64</code> / <code>aarch64</code> Linux container, or with Docker Compose.</p>
     </div>
 
     <div class="install-box">
       <div class="tabs" id="install-tabs">
         <button class="tab-btn active" data-target="pve">Proxmox VE Host (TUI Wizard)</button>
         <button class="tab-btn" data-target="ct">Existing Container (Debian / Ubuntu / Arch / Fedora / Alpine)</button>
+        <button class="tab-btn" data-target="docker">Docker Compose</button>
       </div>
 
       <div id="pane-pve">
@@ -562,16 +563,25 @@
           <code id="cmd-pve">bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/pve-install.sh)"</code>
           <button class="copy-btn" data-copy="cmd-pve">Copy</button>
         </div>
-        <p style="font-size:13px;color:var(--dim);">Enforces <code>--unprivileged 1</code> + <code>--features nesting=1</code>, installs all 4 binaries, and prints <code>http://&lt;CT_IP&gt;:8080</code> into container Notes.</p>
+        <p style="font-size:13px;color:var(--dim);">Enforces <code>--unprivileged 1</code> + <code>--features nesting=1</code>, installs all 4 binaries + <code>rustx-update</code>, and prints <code>http://&lt;CT_IP&gt;:8080</code> into container Notes.</p>
       </div>
 
       <div id="pane-ct" style="display:none;">
-        <p style="font-size:14px;color:var(--muted);">Run as <code>root</code> inside Debian, Ubuntu, Arch, Fedora, openSUSE, or Alpine:</p>
+        <p style="font-size:14px;color:var(--muted);">Run as <code>root</code> inside Debian, Ubuntu, Arch, Fedora, openSUSE, or Alpine (supports <code>--password</code> and <code>--tls</code>):</p>
         <div class="cmd-row">
           <code id="cmd-ct">curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/install.sh | bash -s -- -y --res 1920x1080 --port 8080</code>
           <button class="copy-btn" data-copy="cmd-ct">Copy</button>
         </div>
-        <p style="font-size:13px;color:var(--dim);">Default container user: <code>desk</code> / <code>desk</code> (passwordless <code>sudo</code>). Stream opens at <code>http://&lt;CONTAINER_IP&gt;:8080</code>.</p>
+        <p style="font-size:13px;color:var(--dim);">Update anytime with <code>rustx-update</code>. Stream opens at <code>http://&lt;CONTAINER_IP&gt;:8080</code>.</p>
+      </div>
+
+      <div id="pane-docker" style="display:none;">
+        <p style="font-size:14px;color:var(--muted);">Clone the repo and boot a full container desktop cleanly:</p>
+        <div class="cmd-row">
+          <code id="cmd-docker">docker compose up -d --build</code>
+          <button class="copy-btn" data-copy="cmd-docker">Copy</button>
+        </div>
+        <p style="font-size:13px;color:var(--dim);">Uses Xorg dummy + PulseAudio with configurable <code>RESOLUTION</code>, <code>AUTH_PASSWORD</code>, and persistent <code>/home/desk</code> volume.</p>
       </div>
     </div>
   </section>
@@ -579,37 +589,37 @@
   <section id="stack">
     <div class="sec-head">
       <h2>Pure-Rust Architecture &amp; Footprint</h2>
-      <p>Four self-contained static <code>x86_64-unknown-linux-musl</code> PIE binaries — zero GTK, Qt, Electron, or VNC dependencies.</p>
+      <p>Four self-contained static <code>musl</code> PIE binaries (<code>x86_64</code> &amp; <code>aarch64</code>) — zero GTK, Qt, Electron, or VNC dependencies.</p>
     </div>
 
     <div class="feat-grid" style="margin-bottom:22px;">
       <div class="feat-card">
         <div class="feat-top">
           <div class="feat-title-wrap"><img class="feat-icon" src="icons/preferences-system.svg" alt="" /><h3>rustx-shell + rustx-wm</h3></div>
-          <span class="size-badge">2.8 MB static</span>
+          <span class="size-badge">3.1 MB static</span>
         </div>
-        <p>Custom EWMH X11 WM, solid KDE-style bottom taskbar with dynamic running/pinned app grouping, real titlebar app icons, right-click context menus, searchable App Launcher, and Settings (6 wallpapers, live 100%-200% DPI scaling, 720p-4K resolution switching).</p>
+        <p>4-workspace EWMH X11 WM with 7-zone corner/edge mouse snapping, titlebar right-click menu, Activities switcher, Calendar popup, D-Bus/socket toast notifications, custom PNG/JPG wallpapers, 12 X11 keyboard layouts, and live XRandR resolution + DPI scaling.</p>
       </div>
       <div class="feat-card">
         <div class="feat-top">
           <div class="feat-title-wrap"><img class="feat-icon" src="icons/rustx-store.svg" alt="" /><h3>rustx-store</h3></div>
-          <span class="size-badge">3.2 MB static</span>
+          <span class="size-badge">3.3 MB static</span>
         </div>
-        <p>Zero-daemon bulk App Store supporting 95 curated apps with real vector/PNG icons, 4 starter bundles, batched APT transactions, upstream .deb/tarball installers, automatic LXC <code>--no-sandbox</code> patching, live log drawer, and direct APT repo search.</p>
+        <p>Zero-daemon bulk App Store supporting 95 curated apps, 4 starter bundles, Installed version/MB metadata, built-in Updates tab, APT Search, automatic LXC <code>--no-sandbox</code> patching, live log drawer, and native desktop toast alerts.</p>
       </div>
       <div class="feat-card">
         <div class="feat-top">
           <div class="feat-title-wrap"><img class="feat-icon" src="icons/rustx-terminal.svg" alt="" /><h3>rustx-terminal</h3></div>
           <span class="size-badge">1.4 MB static</span>
         </div>
-        <p>Pure-Rust PTY + VTE emulator enforcing <code>C.UTF-8</code>, TrueColor, procedural pixel-exact Braille, Block Elements, and Box Drawing glyphs, DEC synchronized output, SGR mouse tracking, double-click word select, and live DPI scaling.</p>
+        <p>Pure-Rust PTY + VTE emulator enforcing <code>C.UTF-8</code>, TrueColor, procedural Braille &amp; Box Drawing glyphs, SGR mouse tracking, auto-copy on drag/double-click, middle-click paste, and right-click Obsidian Glass context menu.</p>
       </div>
       <div class="feat-card">
         <div class="feat-top">
           <div class="feat-title-wrap"><img class="feat-icon" src="icons/cat-comms.svg" alt="" /><h3>rustx-web-daemon + portal</h3></div>
-          <span class="size-badge">2.8 MB static</span>
+          <span class="size-badge">5.2 MB static</span>
         </div>
-        <p>MIT-SHM + XDamage capture with static libturbojpeg SIMD encoding, 60/1 FPS idle power save, bottom-right non-overlapping web control pill, hardware cursor sync, paste modal, and optional FPS pointer-lock mode.</p>
+        <p>MIT-SHM + XDamage + <code>TJSAMP_444</code> crisp TurboJPEG capture, live XRandR browser auto-fit, Stereo IMA-ADPCM PulseAudio streaming, two-way X11 clipboard bridge, sandboxed file manager + drag-drop upload, SHA-256 cookie auth &amp; built-in <code>rustls</code> TLS.</p>
       </div>
     </div>
 
@@ -618,11 +628,11 @@
         <tr><th>Component</th><th>Binary</th><th>Live RSS</th><th>Notes</th></tr>
       </thead>
       <tbody>
-        <tr><td><strong>rustx-shell</strong> (DE + WM)</td><td>2.8 MB static musl</td><td>~24 MB</td><td>Replaces Openbox + XFCE + KDE Panels (embedded SVG/PNG icon engine)</td></tr>
-        <tr><td><strong>rustx-store</strong> (95-App Store)</td><td>3.2 MB static musl</td><td>0 MB closed</td><td>Self-pipe X11 event loop, 115 embedded icons, zero background daemon</td></tr>
-        <tr><td><strong>rustx-terminal</strong> (PTY + VTE)</td><td>1.4 MB static musl</td><td>~22 MB open</td><td>Embedded DejaVu Mono + procedural Braille/Box glyphs</td></tr>
-        <tr><td><strong>rustx-web-daemon</strong> (Stream + HTTP)</td><td>2.8 MB static musl</td><td>~10-17 MB</td><td>Static TurboJPEG dirty-rect encoder + embedded web UI</td></tr>
-        <tr><td><strong>Total Booted Debian 13 LXC</strong></td><td><strong>10.2 MB total</strong></td><td><strong>~98-130 MB</strong></td><td>Full 1080p/1440p desktop streamed to any browser</td></tr>
+        <tr><td><strong>rustx-shell</strong> (DE + WM)</td><td>3.1 MB static musl</td><td>~25 MB</td><td>4 workspaces, corner/edge snapping, D-Bus toasts, XRandR Settings</td></tr>
+        <tr><td><strong>rustx-store</strong> (95-App Store)</td><td>3.3 MB static musl</td><td>0 MB closed</td><td>Self-pipe X11 event loop, 115 embedded icons, Updates tab</td></tr>
+        <tr><td><strong>rustx-terminal</strong> (PTY + VTE)</td><td>1.4 MB static musl</td><td>~22 MB open</td><td>Embedded DejaVu Mono, procedural glyphs, right-click menu</td></tr>
+        <tr><td><strong>rustx-web-daemon</strong> (Portal + TLS)</td><td>5.2 MB static musl</td><td>~19 MB</td><td>TurboJPEG + TJSAMP_444, ADPCM audio, <code>/api/files*</code>, X11 clipboard, <code>rustls</code></td></tr>
+        <tr><td><strong>Total Booted Debian 13 LXC</strong></td><td><strong>13.0 MB total</strong></td><td><strong>~130 MB</strong></td><td>Full <code>2560x1440</code> Xorg + PulseAudio desktop streamed over HTTP/HTTPS</td></tr>
       </tbody>
     </table>
   </section>
@@ -663,9 +673,11 @@
     btn.addEventListener('click', () => {
       document.querySelectorAll('#install-tabs .tab-btn').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
-      const isPve = btn.dataset.target === 'pve';
-      document.getElementById('pane-pve').style.display = isPve ? 'block' : 'none';
-      document.getElementById('pane-ct').style.display = isPve ? 'none' : 'block';
+      const tgt = btn.dataset.target;
+      for (const id of ['pve', 'ct', 'docker']) {
+        const el = document.getElementById('pane-' + id);
+        if (el) el.style.display = id === tgt ? 'block' : 'none';
+      }
     });
   });
 

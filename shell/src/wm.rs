@@ -38,6 +38,10 @@ pub enum SnapZone {
     Left,
     Right,
     Maximize,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -82,24 +86,14 @@ struct ActiveDrag {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum KeyAction {
-    SuperTap,
-    ToggleLauncher,
-    CycleWindow,
-    CloseActive,
-    LaunchTerminal,
-    SnapLeft,
-    SnapRight,
-    ToggleMax,
-    Unmaximize,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WmAction {
     None,
-    ToggleLauncher,
-    LaunchTerminal,
     CloseInternalSettings,
+    OpenWindowMenu {
+        client: Window,
+        root_x: i32,
+        root_y: i32,
+    },
 }
 
 pub struct WmCursors {
@@ -157,6 +151,8 @@ pub struct WmAtoms {
     pub net_client_list: Atom,
     pub net_active_window: Atom,
     pub net_workarea: Atom,
+    pub net_number_of_desktops: Atom,
+    pub net_current_desktop: Atom,
     pub net_wm_window_type: Atom,
     pub net_wm_window_type_dock: Atom,
     pub net_wm_window_type_desktop: Atom,
@@ -199,6 +195,8 @@ impl WmAtoms {
             net_client_list: get(b"_NET_CLIENT_LIST"),
             net_active_window: get(b"_NET_ACTIVE_WINDOW"),
             net_workarea: get(b"_NET_WORKAREA"),
+            net_number_of_desktops: get(b"_NET_NUMBER_OF_DESKTOPS"),
+            net_current_desktop: get(b"_NET_CURRENT_DESKTOP"),
             net_wm_window_type: get(b"_NET_WM_WINDOW_TYPE"),
             net_wm_window_type_dock: get(b"_NET_WM_WINDOW_TYPE_DOCK"),
             net_wm_window_type_desktop: get(b"_NET_WM_WINDOW_TYPE_DESKTOP"),
@@ -248,6 +246,16 @@ pub struct ManagedClient {
     pub wm_class: Option<String>,
     pub wm_instance: Option<String>,
     pub icon_name: String,
+    pub workspace: u8,
+}
+
+pub struct SwitcherEntry {
+    pub client: Window,
+    pub title: String,
+    pub icon_name: String,
+    pub workspace: u8,
+    pub minimized: bool,
+    pub active: bool,
 }
 
 pub struct WindowManager {
@@ -275,16 +283,9 @@ pub struct WindowManager {
     last_title_click: Option<(Window, Instant)>,
     saved_sizes: HashMap<String, (i32, i32)>,
     tb_canvas: Canvas,
-    keybinds: Vec<(u8, u16, KeyAction)>,
-    super_kc: Option<u8>,
-    super_held: bool,
-    super_used_combo: bool,
-    kc_left: Option<u8>,
-    kc_right: Option<u8>,
-    kc_up: Option<u8>,
-    kc_down: Option<u8>,
     last_btn1_time: Option<(Window, u32)>,
     pub icons: IconCache,
+    pub current_workspace: u8,
 }
 
 impl WindowManager {
@@ -379,6 +380,8 @@ impl WindowManager {
             atoms.net_client_list,
             atoms.net_active_window,
             atoms.net_workarea,
+            atoms.net_number_of_desktops,
+            atoms.net_current_desktop,
             atoms.net_wm_window_type,
             atoms.net_wm_window_type_dock,
             atoms.net_wm_window_type_dialog,
@@ -408,6 +411,20 @@ impl WindowManager {
             AtomEnum::CARDINAL,
             &[0, top_bar_h as u32, sw as u32, work_h],
         );
+        let _ = conn.change_property32(
+            PropMode::REPLACE,
+            root,
+            atoms.net_number_of_desktops,
+            AtomEnum::CARDINAL,
+            &[4],
+        );
+        let _ = conn.change_property32(
+            PropMode::REPLACE,
+            root,
+            atoms.net_current_desktop,
+            AtomEnum::CARDINAL,
+            &[0],
+        );
 
         // 4 override_redirect bars forming the live snap-zone preview outline
         let mut snap_bars = [0u32; 4];
@@ -431,7 +448,7 @@ impl WindowManager {
             *slot = wid;
         }
 
-        let mut wm = Self {
+        let wm = Self {
             root,
             depth,
             visual,
@@ -456,18 +473,10 @@ impl WindowManager {
             last_title_click: None,
             saved_sizes: load_saved_sizes(),
             tb_canvas: Canvas::new(1, title_h as u32),
-            keybinds: Vec::new(),
-            super_kc: None,
-            super_held: false,
-            super_used_combo: false,
-            kc_left: None,
-            kc_right: None,
-            kc_up: None,
-            kc_down: None,
             last_btn1_time: None,
             icons: IconCache::new(),
+            current_workspace: 0,
         };
-        wm.grab_global_keys(conn);
         let _ = conn.flush();
         Ok(wm)
     }
@@ -498,6 +507,34 @@ impl WindowManager {
         let cw = (c.w - b * 2).max(1);
         let ch = (c.h - tp - b).max(1);
         (b, tp, cw, ch)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_screen_size(
+        &mut self,
+        conn: &RustConnection,
+        fonts: &mut FontCache,
+        new_sw: i32,
+        new_sh: i32,
+        top_bar_h: i32,
+        dock_reserve_h: i32,
+        settings_win: Window,
+        settings_cw: i32,
+        settings_ch: i32,
+    ) {
+        self.sw = new_sw;
+        self.sh = new_sh;
+        let cur_scale = self.scale;
+        self.set_scale(
+            conn,
+            fonts,
+            cur_scale,
+            top_bar_h,
+            dock_reserve_h,
+            settings_win,
+            settings_cw,
+            settings_ch,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -652,17 +689,31 @@ impl WindowManager {
     }
 
     pub fn minimized_count(&self) -> usize {
-        self.clients.iter().filter(|c| c.minimized && !c.hidden).count()
+        self.clients
+            .iter()
+            .filter(|c| c.workspace == self.current_workspace && c.minimized && !c.hidden)
+            .count()
     }
 
     pub fn restore_last_minimized(&mut self, conn: &RustConnection, fonts: &mut FontCache) {
-        if let Some(pos) = self.clients.iter().rposition(|c| c.minimized && !c.hidden) {
+        if let Some(pos) = self
+            .clients
+            .iter()
+            .rposition(|c| c.workspace == self.current_workspace && c.minimized && !c.hidden)
+        {
             let client = self.clients[pos].client;
             self.unminimize_and_focus(conn, fonts, client);
         }
     }
 
     pub fn unminimize_and_focus(&mut self, conn: &RustConnection, fonts: &mut FontCache, client: Window) {
+        let Some(idx) = self.clients.iter().position(|c| c.client == client) else {
+            return;
+        };
+        let target_ws = self.clients[idx].workspace;
+        if target_ws != self.current_workspace {
+            self.switch_workspace(conn, fonts, target_ws);
+        }
         let Some(idx) = self.clients.iter().position(|c| c.client == client) else {
             return;
         };
@@ -675,6 +726,94 @@ impl WindowManager {
             let _ = conn.map_window(client);
         }
         self.focus_client(conn, fonts, client);
+    }
+
+    pub fn switch_workspace(&mut self, conn: &RustConnection, fonts: &mut FontCache, ws: u8) {
+        if ws >= 4 || ws == self.current_workspace {
+            return;
+        }
+        let old_ws = self.current_workspace;
+        self.current_workspace = ws;
+        let _ = conn.change_property32(
+            PropMode::REPLACE,
+            self.root,
+            self.atoms.net_current_desktop,
+            AtomEnum::CARDINAL,
+            &[ws as u32],
+        );
+
+        for c in &self.clients {
+            if c.hidden {
+                continue;
+            }
+            if c.workspace == old_ws {
+                let _ = conn.unmap_window(c.frame);
+            } else if c.workspace == ws && !c.minimized {
+                let _ = conn.map_window(c.frame);
+                let _ = conn.map_window(c.client);
+            }
+        }
+        self.focus_top_remaining(conn, fonts);
+        self.raise_shell_overlays(conn);
+        let _ = conn.flush();
+    }
+
+    pub fn move_client_to_workspace(
+        &mut self,
+        conn: &RustConnection,
+        fonts: &mut FontCache,
+        client: Window,
+        ws: u8,
+    ) {
+        if ws >= 4 {
+            return;
+        }
+        let Some(idx) = self.clients.iter().position(|c| c.client == client) else {
+            return;
+        };
+        if self.clients[idx].workspace == ws {
+            return;
+        }
+        self.clients[idx].workspace = ws;
+        let frame = self.clients[idx].frame;
+        if ws != self.current_workspace {
+            let _ = conn.unmap_window(frame);
+            if self.active == Some(client) {
+                self.active = None;
+                self.focus_top_remaining(conn, fonts);
+            }
+        } else if !self.clients[idx].minimized && !self.clients[idx].hidden {
+            let _ = conn.map_window(frame);
+            let _ = conn.map_window(client);
+            self.focus_client(conn, fonts, client);
+        }
+        let _ = conn.flush();
+    }
+
+    pub fn workspace_occupied(&self) -> [bool; 4] {
+        let mut occ = [false; 4];
+        for c in &self.clients {
+            if !c.hidden && (c.workspace as usize) < 4 {
+                occ[c.workspace as usize] = true;
+            }
+        }
+        occ
+    }
+
+    pub fn switcher_entries(&self) -> Vec<SwitcherEntry> {
+        self.clients
+            .iter()
+            .rev()
+            .filter(|c| !c.hidden)
+            .map(|c| SwitcherEntry {
+                client: c.client,
+                title: c.title.clone(),
+                icon_name: c.icon_name.clone(),
+                workspace: c.workspace,
+                minimized: c.minimized,
+                active: self.active == Some(c.client) && c.workspace == self.current_workspace,
+            })
+            .collect()
     }
 
     pub fn minimize_client_by_win(&mut self, conn: &RustConnection, fonts: &mut FontCache, client: Window) {
@@ -698,6 +837,7 @@ impl WindowManager {
             let was_minimized = self.clients[idx].minimized;
             self.clients[idx].minimized = false;
             self.clients[idx].hidden = false;
+            self.clients[idx].workspace = self.current_workspace;
             if was_minimized {
                 self.set_client_wm_state(conn, win, 1);
                 self.sync_net_wm_state(conn, idx);
@@ -737,69 +877,6 @@ impl WindowManager {
                 self.focus_top_remaining(conn, fonts);
             }
             let _ = conn.flush();
-        }
-    }
-
-    fn resolve_keycode(conn: &RustConnection, keysym: u32) -> Option<u8> {
-        let min_kc = conn.setup().min_keycode;
-        let max_kc = conn.setup().max_keycode;
-        let count = max_kc.saturating_sub(min_kc).saturating_add(1);
-        let reply = conn.get_keyboard_mapping(min_kc, count).ok()?.reply().ok()?;
-        let per = reply.keysyms_per_keycode as usize;
-        if per == 0 {
-            return None;
-        }
-        for i in 0..count as usize {
-            let base = i * per;
-            if reply.keysyms.get(base).copied() == Some(keysym)
-                || (per > 1 && reply.keysyms.get(base + 1).copied() == Some(keysym))
-            {
-                return Some(min_kc + i as u8);
-            }
-        }
-        None
-    }
-
-    fn grab_global_keys(&mut self, conn: &RustConnection) {
-        let mod_m1 = u16::from(ModMask::M1);
-        let mod_m4 = u16::from(ModMask::M4);
-        let mod_ctrl = u16::from(ModMask::CONTROL);
-        let mod_lock = u16::from(ModMask::LOCK);
-        let mod_m2 = u16::from(ModMask::M2);
-
-        self.super_kc = Self::resolve_keycode(conn, 0xFFEB);
-        self.kc_left = Self::resolve_keycode(conn, 0xFF51);
-        self.kc_up = Self::resolve_keycode(conn, 0xFF52);
-        self.kc_right = Self::resolve_keycode(conn, 0xFF53);
-        self.kc_down = Self::resolve_keycode(conn, 0xFF54);
-
-        let specs: &[(u32, u16, KeyAction)] = &[
-            (0xFFEB, 0, KeyAction::SuperTap),
-            (0x0020, mod_m1, KeyAction::ToggleLauncher),
-            (0xFF09, mod_m1, KeyAction::CycleWindow),
-            (0xFFC1, mod_m1, KeyAction::CloseActive),
-            (0x0074, mod_ctrl | mod_m1, KeyAction::LaunchTerminal),
-            (0xFF51, mod_m4, KeyAction::SnapLeft),
-            (0xFF53, mod_m4, KeyAction::SnapRight),
-            (0xFF52, mod_m4, KeyAction::ToggleMax),
-            (0xFF54, mod_m4, KeyAction::Unmaximize),
-        ];
-
-        let ignore_masks = [0u16, mod_lock, mod_m2, mod_lock | mod_m2];
-        for &(sym, base_mod, action) in specs {
-            if let Some(kc) = Self::resolve_keycode(conn, sym) {
-                self.keybinds.push((kc, base_mod, action));
-                for &extra in &ignore_masks {
-                    let _ = conn.grab_key(
-                        true,
-                        self.root,
-                        ModMask::from(base_mod | extra),
-                        kc,
-                        GrabMode::ASYNC,
-                        GrabMode::ASYNC,
-                    );
-                }
-            }
         }
     }
 
@@ -1057,35 +1134,6 @@ impl WindowManager {
             );
         }
 
-        // Alt+Left Move and Alt+Right Resize directly on client window
-        let mod_m1 = u16::from(ModMask::M1);
-        let mod_lock = u16::from(ModMask::LOCK);
-        let mod_m2 = u16::from(ModMask::M2);
-        for extra in [0u16, mod_lock, mod_m2, mod_lock | mod_m2] {
-            let _ = conn.grab_button(
-                true,
-                client,
-                EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION,
-                GrabMode::ASYNC,
-                GrabMode::ASYNC,
-                x11rb::NONE,
-                x11rb::NONE,
-                ButtonIndex::M1,
-                ModMask::from(mod_m1 | extra),
-            );
-            let _ = conn.grab_button(
-                true,
-                client,
-                EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION,
-                GrabMode::ASYNC,
-                GrabMode::ASYNC,
-                x11rb::NONE,
-                x11rb::NONE,
-                ButtonIndex::M3,
-                ModMask::from(mod_m1 | extra),
-            );
-        }
-
         // Check if already mapped (e.g., adopted or reparenting emits synthetic UnmapNotify)
         let was_mapped = geom.is_some()
             && conn
@@ -1147,6 +1195,7 @@ impl WindowManager {
             wm_class,
             wm_instance,
             icon_name,
+            workspace: self.current_workspace,
         };
         self.clients.push(managed);
         let new_idx = self.clients.len() - 1;
@@ -1301,7 +1350,11 @@ impl WindowManager {
     }
 
     fn focus_top_remaining(&mut self, conn: &RustConnection, fonts: &mut FontCache) {
-        if let Some(pos) = self.clients.iter().rposition(|c| !c.minimized && !c.hidden) {
+        if let Some(pos) = self
+            .clients
+            .iter()
+            .rposition(|c| c.workspace == self.current_workspace && !c.minimized && !c.hidden)
+        {
             let client = self.clients[pos].client;
             self.focus_client(conn, fonts, client);
         } else {
@@ -1637,36 +1690,46 @@ impl WindowManager {
         let _ = conn.flush();
     }
 
-    pub fn apply_snap(&mut self, conn: &RustConnection, fonts: &mut FontCache, idx: usize, zone: SnapZone) {
-        if zone == SnapZone::None {
-            return;
-        }
+    fn snap_bounds(&self, zone: SnapZone) -> Option<(i32, i32, i32, i32)> {
         let work_h = (self.sh - self.top_bar_h - self.dock_reserve_h).max(200);
+        let hw = self.sw / 2;
+        let rw = self.sw - hw;
+        let hh = work_h / 2;
+        let bh = work_h - hh;
+        match zone {
+            SnapZone::Left => Some((0, self.top_bar_h, hw, work_h)),
+            SnapZone::Right => Some((hw, self.top_bar_h, rw, work_h)),
+            SnapZone::Maximize => Some((0, self.top_bar_h, self.sw, work_h)),
+            SnapZone::TopLeft => Some((0, self.top_bar_h, hw, hh)),
+            SnapZone::TopRight => Some((hw, self.top_bar_h, rw, hh)),
+            SnapZone::BottomLeft => Some((0, self.top_bar_h + hh, hw, bh)),
+            SnapZone::BottomRight => Some((hw, self.top_bar_h + hh, rw, bh)),
+            SnapZone::None => None,
+        }
+    }
+
+    pub fn apply_snap(&mut self, conn: &RustConnection, fonts: &mut FontCache, idx: usize, zone: SnapZone) {
+        let Some((nx, ny, nw, nh)) = self.snap_bounds(zone) else {
+            return;
+        };
         if self.clients[idx].saved_geom.is_none() {
             let c = &self.clients[idx];
             self.clients[idx].saved_geom = Some((c.x, c.y, c.w, c.h));
         }
-
-        let (nx, ny, nw, nh) = match zone {
-            SnapZone::Left => {
-                self.clients[idx].maximized = false;
-                self.clients[idx].snapped = SnapZone::Left;
-                (0, self.top_bar_h, self.sw / 2, work_h)
-            }
-            SnapZone::Right => {
-                self.clients[idx].maximized = false;
-                self.clients[idx].snapped = SnapZone::Right;
-                (self.sw / 2, self.top_bar_h, self.sw - self.sw / 2, work_h)
-            }
-            SnapZone::Maximize => {
-                self.clients[idx].maximized = true;
-                self.clients[idx].snapped = SnapZone::Maximize;
-                (0, self.top_bar_h, self.sw, work_h)
-            }
-            SnapZone::None => return,
-        };
+        self.clients[idx].maximized = zone == SnapZone::Maximize;
+        self.clients[idx].snapped = zone;
         self.sync_net_wm_state(conn, idx);
         self.set_geometry(conn, fonts, idx, nx, ny, nw, nh);
+    }
+
+    pub fn apply_snap_by_win(&mut self, conn: &RustConnection, fonts: &mut FontCache, client: Window, zone: SnapZone) {
+        if let Some(idx) = self.clients.iter().position(|c| c.client == client) {
+            if zone == SnapZone::None {
+                self.unmaximize(conn, fonts, idx);
+            } else {
+                self.apply_snap(conn, fonts, idx, zone);
+            }
+        }
     }
 
     fn toggle_maximize(&mut self, conn: &RustConnection, fonts: &mut FontCache, idx: usize) {
@@ -1786,17 +1849,11 @@ impl WindowManager {
     }
 
     fn show_snap_preview(&mut self, conn: &RustConnection, zone: SnapZone) {
-        if zone == SnapZone::None {
+        let Some((bx, by, bw, bh)) = self.snap_bounds(zone) else {
             self.hide_snap_preview(conn);
             return;
-        }
-        let work_h = (self.sh - self.top_bar_h - self.dock_reserve_h).max(200);
-        let (x, y, w, h) = match zone {
-            SnapZone::Left => (6, self.top_bar_h + 6, self.sw / 2 - 12, work_h - 12),
-            SnapZone::Right => (self.sw / 2 + 6, self.top_bar_h + 6, self.sw - self.sw / 2 - 12, work_h - 12),
-            SnapZone::Maximize => (6, self.top_bar_h + 6, self.sw - 12, work_h - 12),
-            SnapZone::None => return,
         };
+        let (x, y, w, h) = (bx + 6, by + 6, (bw - 12).max(40), (bh - 12).max(40));
         let t = 3i32;
         let coords = [
             (x, y, w, t),                // Top
@@ -1870,70 +1927,6 @@ impl WindowManager {
             armed_snap: SnapZone::None,
             unmaxed_on_drag: false,
         });
-    }
-
-    fn execute_key_action(&mut self, conn: &RustConnection, fonts: &mut FontCache, action: KeyAction) -> WmAction {
-        match action {
-            KeyAction::SuperTap | KeyAction::ToggleLauncher => WmAction::ToggleLauncher,
-            KeyAction::LaunchTerminal => WmAction::LaunchTerminal,
-            KeyAction::CycleWindow => {
-                if let Some(pos) = self.clients.iter().position(|c| !c.hidden) {
-                    let target = self.clients[pos].client;
-                    if self.clients[pos].minimized {
-                        self.clients[pos].minimized = false;
-                        let frame = self.clients[pos].frame;
-                        let _ = conn.map_window(frame);
-                        let _ = conn.map_window(target);
-                    }
-                    self.focus_client(conn, fonts, target);
-                }
-                WmAction::None
-            }
-            KeyAction::CloseActive => {
-                if let Some(active) = self.active {
-                    if let Some(idx) = self.clients.iter().position(|c| c.client == active) {
-                        return self.close_client(conn, fonts, idx);
-                    }
-                }
-                WmAction::None
-            }
-            KeyAction::SnapLeft => {
-                if let Some(active) = self.active {
-                    if let Some(idx) = self.clients.iter().position(|c| c.client == active) {
-                        self.apply_snap(conn, fonts, idx, SnapZone::Left);
-                    }
-                }
-                WmAction::None
-            }
-            KeyAction::SnapRight => {
-                if let Some(active) = self.active {
-                    if let Some(idx) = self.clients.iter().position(|c| c.client == active) {
-                        self.apply_snap(conn, fonts, idx, SnapZone::Right);
-                    }
-                }
-                WmAction::None
-            }
-            KeyAction::ToggleMax => {
-                if let Some(active) = self.active {
-                    if let Some(idx) = self.clients.iter().position(|c| c.client == active) {
-                        self.toggle_maximize(conn, fonts, idx);
-                    }
-                }
-                WmAction::None
-            }
-            KeyAction::Unmaximize => {
-                if let Some(active) = self.active {
-                    if let Some(idx) = self.clients.iter().position(|c| c.client == active) {
-                        if self.clients[idx].maximized || self.clients[idx].snapped != SnapZone::None {
-                            self.unmaximize(conn, fonts, idx);
-                        } else {
-                            self.minimize_client(conn, fonts, idx);
-                        }
-                    }
-                }
-                WmAction::None
-            }
-        }
     }
 
     /// Process an X11 event for managed windows / WM grabs.
@@ -2169,59 +2162,6 @@ impl WindowManager {
                 }
                 (false, WmAction::None)
             }
-            Event::KeyPress(e) => {
-                // Handle Super_L + Arrow key combos while Super is held
-                if self.super_held {
-                    let act = if Some(e.detail) == self.kc_left {
-                        self.super_used_combo = true;
-                        Some(KeyAction::SnapLeft)
-                    } else if Some(e.detail) == self.kc_right {
-                        self.super_used_combo = true;
-                        Some(KeyAction::SnapRight)
-                    } else if Some(e.detail) == self.kc_up {
-                        self.super_used_combo = true;
-                        Some(KeyAction::ToggleMax)
-                    } else if Some(e.detail) == self.kc_down {
-                        self.super_used_combo = true;
-                        Some(KeyAction::Unmaximize)
-                    } else {
-                        None
-                    };
-                    if let Some(a) = act {
-                        let res = self.execute_key_action(conn, fonts, a);
-                        return (true, res);
-                    }
-                }
-
-                if Some(e.detail) == self.super_kc {
-                    self.super_held = true;
-                    self.super_used_combo = false;
-                    return (true, WmAction::None);
-                }
-
-                let clean_state = u16::from(e.state)
-                    & !(u16::from(KeyButMask::LOCK) | u16::from(KeyButMask::MOD2));
-                if let Some(&(_, _, action)) = self
-                    .keybinds
-                    .iter()
-                    .find(|&&(kc, m, _)| kc == e.detail && m == clean_state)
-                {
-                    let res = self.execute_key_action(conn, fonts, action);
-                    return (true, res);
-                }
-                (false, WmAction::None)
-            }
-            Event::KeyRelease(e) => {
-                if Some(e.detail) == self.super_kc && self.super_held {
-                    self.super_held = false;
-                    if !self.super_used_combo {
-                        return (true, WmAction::ToggleLauncher);
-                    }
-                    self.super_used_combo = false;
-                    return (true, WmAction::None);
-                }
-                (false, WmAction::None)
-            }
             Event::ButtonPress(e) => {
                 // Click on one of our managed frames
                 if let Some(idx) = self.clients.iter().position(|c| c.frame == e.event) {
@@ -2230,6 +2170,16 @@ impl WindowManager {
                     let idx = self.clients.iter().position(|c| c.client == client).unwrap();
                     let hit = self.frame_hit(&self.clients[idx], e.event_x as i32, e.event_y as i32);
 
+                    if e.detail == 3 && hit == FrameHit::Titlebar && !self.clients[idx].is_internal_settings {
+                        return (
+                            true,
+                            WmAction::OpenWindowMenu {
+                                client,
+                                root_x: e.root_x as i32,
+                                root_y: e.root_y as i32,
+                            },
+                        );
+                    }
                     if e.detail == 1 {
                         match hit {
                             FrameHit::BtnClose => {
@@ -2284,35 +2234,15 @@ impl WindowManager {
                     return (true, WmAction::None);
                 }
 
-                // Click on a managed client window (either passive focus grab or Alt+Drag)
+                // Click on a managed client window (click-to-focus passthrough)
                 if let Some(idx) = self.clients.iter().position(|c| c.client == e.event) {
                     let client = self.clients[idx].client;
                     let is_internal = self.clients[idx].is_internal_settings;
                     if is_internal && e.detail == 1 && self.last_btn1_time == Some((client, e.time)) {
                         return (true, WmAction::None);
                     }
-                    let mod1 = u16::from(e.state) & u16::from(KeyButMask::MOD1) != 0;
                     let was_focused = self.active == Some(client);
                     self.focus_client(conn, fonts, client);
-                    let idx = self.clients.iter().position(|c| c.client == client).unwrap();
-
-                    if mod1 && e.detail == 1 {
-                        let _ = conn.allow_events(Allow::ASYNC_POINTER, e.time);
-                        self.start_drag(conn, idx, DragKind::Move, e.root_x as i32, e.root_y as i32, e.time);
-                        return (true, WmAction::None);
-                    }
-                    if mod1 && e.detail == 3 && !is_internal {
-                        let _ = conn.allow_events(Allow::ASYNC_POINTER, e.time);
-                        self.start_drag(
-                            conn,
-                            idx,
-                            DragKind::Resize(ResizeEdge::BottomRight),
-                            e.root_x as i32,
-                            e.root_y as i32,
-                            e.time,
-                        );
-                        return (true, WmAction::None);
-                    }
 
                     // Normal click-to-focus replay so app receives the click
                     if e.detail == 1 && !was_focused {
@@ -2375,8 +2305,17 @@ impl WindowManager {
                                 }
 
                                 let is_internal = self.clients[idx].is_internal_settings;
+                                let cm = scale_i32(48, self.scale);
                                 let new_snap = if !is_internal && (dx.abs() > 6 || dy.abs() > 6) {
-                                    if ry <= self.top_bar_h + 6 {
+                                    if rx <= cm && ry <= self.top_bar_h + cm {
+                                        SnapZone::TopLeft
+                                    } else if rx >= self.sw - cm && ry <= self.top_bar_h + cm {
+                                        SnapZone::TopRight
+                                    } else if rx <= cm && ry >= self.sh - self.dock_reserve_h - cm {
+                                        SnapZone::BottomLeft
+                                    } else if rx >= self.sw - cm && ry >= self.sh - self.dock_reserve_h - cm {
+                                        SnapZone::BottomRight
+                                    } else if ry <= self.top_bar_h + 6 {
                                         SnapZone::Maximize
                                     } else if rx <= 10 {
                                         SnapZone::Left
