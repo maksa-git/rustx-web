@@ -1,6 +1,7 @@
 use crate::apps::IconCache;
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 pub use rustx_common::notify::NOTIFY_SOCK_PATH;
+use rustx_common::theme::{self as th, AccentPalette};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::io::AsRawFd;
@@ -667,16 +668,18 @@ pub fn draw_toast(
     fonts: &mut FontCache,
     icons: &mut IconCache,
     scale: f32,
+    accent: AccentPalette,
 ) {
     let w = toast.canvas.width as i32;
     let h = toast.canvas.height as i32;
     let b = scale_i32(1, scale).max(1);
-    toast.canvas.fill_vgradient_rect(0, 0, w, h, 0x1E2536, 0x131823, 255);
-    toast.canvas.fill_rect(0, 0, w, b, 0x3A4766, 255);
-    toast.canvas.fill_rect(0, h - b, w, b, 0x3A4766, 255);
-    toast.canvas.fill_rect(0, 0, b, h, 0x3A4766, 255);
-    toast.canvas.fill_rect(w - b, 0, b, h, 0x3A4766, 255);
-    toast.canvas.fill_rect(b, b, scale_i32(4, scale).max(2), h - b * 2, 0x3B82F6, 255);
+    toast.canvas.fill_vgradient_rect(0, 0, w, h, th::SURFACE_ELEVATED, th::BG_SIDEBAR, 255);
+    toast.canvas.fill_rect(0, 0, w, b, th::BORDER_STRONG, 255);
+    toast.canvas.fill_rect(0, h - b, w, b, th::BORDER_STRONG, 255);
+    toast.canvas.fill_rect(0, 0, b, h, th::BORDER_STRONG, 255);
+    toast.canvas.fill_rect(w - b, 0, b, h, th::BORDER_STRONG, 255);
+    toast.canvas.fill_rect(b, b, (w - b * 2).max(0), 1, 0xFFFFFF, 20);
+    toast.canvas.fill_rect(b, b, scale_i32(3, scale).max(2), h - b * 2, accent.primary, 255);
 
     let ico_px = scale_u32(34, scale);
     let mut sc = ScaledCanvas::new(&mut toast.canvas, scale);
@@ -687,15 +690,15 @@ pub fn draw_toast(
     }
 
     let sum = truncate_chars(&toast.summary, 30);
-    sc.draw_text(fonts, &sum, 58, 30, 13.0, 0xF8FAFC);
+    sc.draw_text_bold(fonts, &sum, 58, 30, 13.0, th::TEXT_PRIMARY);
 
     let body = truncate_chars(&toast.body, 40);
-    sc.draw_text(fonts, &body, 58, 52, 11.5, 0x94A3B8);
+    sc.draw_text(fonts, &body, 58, 52, 11.5, th::TEXT_SECONDARY);
 
     // Close button
     let cx = TOAST_W - 20;
     let cy = 18;
-    let col = if toast.close_hover { 0xFB7185 } else { 0x94A3B8 };
+    let col = if toast.close_hover { th::DANGER_SOFT } else { th::TEXT_MUTED };
     for d in -4i32..=4 {
         sc.draw_stroke_dot(cx + d, cy + d, col, 255);
         sc.draw_stroke_dot(cx + d, cy - d, col, 255);

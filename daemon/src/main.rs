@@ -424,6 +424,7 @@ async fn main() -> Result<()> {
 
     let app = Router::new()
         .route("/", get(serve_index))
+        .route("/favicon.svg", get(serve_favicon))
         .route("/player.js", get(serve_js))
         .route("/style.css", get(serve_css))
         .route("/api/status", get(api_status))
@@ -475,6 +476,14 @@ async fn main() -> Result<()> {
 
 async fn serve_index() -> Html<&'static str> {
     Html(include_str!("../../web-client/index.html"))
+}
+
+async fn serve_favicon() -> Response {
+    (
+        [("content-type", "image/svg+xml")],
+        include_str!("../../web-client/favicon.svg"),
+    )
+        .into_response()
 }
 
 async fn serve_js() -> Response {

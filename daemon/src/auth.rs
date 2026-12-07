@@ -320,6 +320,7 @@ pub async fn require_auth(
     }
     let path = req.uri().path();
     if path == "/"
+        || path == "/favicon.svg"
         || path == "/player.js"
         || path == "/style.css"
         || path.starts_with("/api/auth/")

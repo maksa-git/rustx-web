@@ -4,11 +4,13 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt, Drawable, Gcontext, ImageFormat};
 use x11rb::rust_connection::RustConnection;
 
-const FONT_BYTES: &[u8] = include_bytes!("../../shell/assets/font.ttf");
+const FONT_REG_BYTES: &[u8] = include_bytes!("../../shell/assets/font-regular.ttf");
+const FONT_BOLD_BYTES: &[u8] = include_bytes!("../../shell/assets/font-semibold.ttf");
 
 pub struct FontCache {
-    font: Font,
-    glyphs: HashMap<(char, u32), (fontdue::Metrics, Vec<u8>)>,
+    reg: Font,
+    bold: Font,
+    glyphs: HashMap<(char, u32, bool), (fontdue::Metrics, Vec<u8>)>,
 }
 
 impl Default for FontCache {
@@ -19,28 +21,44 @@ impl Default for FontCache {
 
 impl FontCache {
     pub fn new() -> Self {
-        let font = Font::from_bytes(FONT_BYTES, FontSettings::default())
-            .expect("Failed to load embedded font");
+        let reg = Font::from_bytes(FONT_REG_BYTES, FontSettings::default())
+            .expect("Failed to load embedded regular font");
+        let bold = Font::from_bytes(FONT_BOLD_BYTES, FontSettings::default())
+            .expect("Failed to load embedded semibold font");
         Self {
-            font,
+            reg,
+            bold,
             glyphs: HashMap::new(),
         }
     }
 
-    pub fn rasterize(&mut self, ch: char, px: f32) -> &(fontdue::Metrics, Vec<u8>) {
-        let key = (ch, (px * 10.0) as u32);
+    pub fn rasterize_w(&mut self, ch: char, px: f32, bold: bool) -> &(fontdue::Metrics, Vec<u8>) {
+        let key = (ch, (px * 10.0) as u32, bold);
+        let font = if bold { &self.bold } else { &self.reg };
         self.glyphs
             .entry(key)
-            .or_insert_with(|| self.font.rasterize(ch, px))
+            .or_insert_with(|| font.rasterize(ch, px))
     }
 
-    pub fn measure_text(&mut self, text: &str, px: f32) -> i32 {
+    pub fn rasterize(&mut self, ch: char, px: f32) -> &(fontdue::Metrics, Vec<u8>) {
+        self.rasterize_w(ch, px, false)
+    }
+
+    pub fn measure_text_w(&mut self, text: &str, px: f32, bold: bool) -> i32 {
         let mut w = 0.0f32;
         for ch in text.chars() {
-            let (m, _) = self.rasterize(ch, px);
+            let (m, _) = self.rasterize_w(ch, px, bold);
             w += m.advance_width;
         }
         w.ceil() as i32
+    }
+
+    pub fn measure_text_bold(&mut self, text: &str, px: f32) -> i32 {
+        self.measure_text_w(text, px, true)
+    }
+
+    pub fn measure_text(&mut self, text: &str, px: f32) -> i32 {
+        self.measure_text_w(text, px, false)
     }
 }
 
@@ -301,7 +319,7 @@ impl Canvas {
         }
     }
 
-    pub fn draw_text(
+    pub fn draw_text_w(
         &mut self,
         fonts: &mut FontCache,
         text: &str,
@@ -309,12 +327,13 @@ impl Canvas {
         baseline_y: i32,
         px: f32,
         color: u32,
+        bold: bool,
     ) {
         let (r, g, b) = unpack_rgb(color);
         let mut cursor_x = x as f32;
         for ch in text.chars() {
             let (metrics, bitmap) = {
-                let entry = fonts.rasterize(ch, px);
+                let entry = fonts.rasterize_w(ch, px, bold);
                 (entry.0, entry.1.clone())
             };
             let gx = cursor_x.round() as i32 + metrics.xmin;
@@ -329,6 +348,30 @@ impl Canvas {
             }
             cursor_x += metrics.advance_width;
         }
+    }
+
+    pub fn draw_text_bold(
+        &mut self,
+        fonts: &mut FontCache,
+        text: &str,
+        x: i32,
+        baseline_y: i32,
+        px: f32,
+        color: u32,
+    ) {
+        self.draw_text_w(fonts, text, x, baseline_y, px, color, true);
+    }
+
+    pub fn draw_text(
+        &mut self,
+        fonts: &mut FontCache,
+        text: &str,
+        x: i32,
+        baseline_y: i32,
+        px: f32,
+        color: u32,
+    ) {
+        self.draw_text_w(fonts, text, x, baseline_y, px, color, false);
     }
 
     /// Alpha-blends a straight RGBA8888 bitmap onto the canvas.
@@ -517,6 +560,32 @@ impl<'a> ScaledCanvas<'a> {
             .fill_circle(self.s(cx), self.s(cy), radius * self.scale, color, alpha);
     }
 
+    pub fn draw_text_w(
+        &mut self,
+        fonts: &mut FontCache,
+        text: &str,
+        x: i32,
+        baseline_y: i32,
+        px: f32,
+        color: u32,
+        bold: bool,
+    ) {
+        self.inner
+            .draw_text_w(fonts, text, self.s(x), self.s(baseline_y), px * self.scale, color, bold);
+    }
+
+    pub fn draw_text_bold(
+        &mut self,
+        fonts: &mut FontCache,
+        text: &str,
+        x: i32,
+        baseline_y: i32,
+        px: f32,
+        color: u32,
+    ) {
+        self.draw_text_w(fonts, text, x, baseline_y, px, color, true);
+    }
+
     pub fn draw_text(
         &mut self,
         fonts: &mut FontCache,
@@ -526,16 +595,23 @@ impl<'a> ScaledCanvas<'a> {
         px: f32,
         color: u32,
     ) {
-        self.inner
-            .draw_text(fonts, text, self.s(x), self.s(baseline_y), px * self.scale, color);
+        self.draw_text_w(fonts, text, x, baseline_y, px, color, false);
+    }
+
+    pub fn measure_text_w(&self, fonts: &mut FontCache, text: &str, px: f32, bold: bool) -> i32 {
+        ((fonts.measure_text_w(text, px * self.scale, bold) as f32) / self.scale).ceil() as i32
+    }
+
+    pub fn measure_text_bold(&self, fonts: &mut FontCache, text: &str, px: f32) -> i32 {
+        self.measure_text_w(fonts, text, px, true)
     }
 
     pub fn measure_text(&self, fonts: &mut FontCache, text: &str, px: f32) -> i32 {
-        ((fonts.measure_text(text, px * self.scale) as f32) / self.scale).ceil() as i32
+        self.measure_text_w(fonts, text, px, false)
     }
 
-    pub fn truncate_text(&self, fonts: &mut FontCache, text: &str, px: f32, max_w: i32) -> String {
-        if self.measure_text(fonts, text, px) <= max_w {
+    pub fn truncate_text_w(&self, fonts: &mut FontCache, text: &str, px: f32, max_w: i32, bold: bool) -> String {
+        if self.measure_text_w(fonts, text, px, bold) <= max_w {
             return text.to_string();
         }
         let mut out = String::new();
@@ -543,7 +619,7 @@ impl<'a> ScaledCanvas<'a> {
             let mut cand = out.clone();
             cand.push(ch);
             cand.push('…');
-            if self.measure_text(fonts, &cand, px) > max_w {
+            if self.measure_text_w(fonts, &cand, px, bold) > max_w {
                 break;
             }
             out.push(ch);
@@ -554,6 +630,14 @@ impl<'a> ScaledCanvas<'a> {
             out.push('…');
             out
         }
+    }
+
+    pub fn truncate_text_bold(&self, fonts: &mut FontCache, text: &str, px: f32, max_w: i32) -> String {
+        self.truncate_text_w(fonts, text, px, max_w, true)
+    }
+
+    pub fn truncate_text(&self, fonts: &mut FontCache, text: &str, px: f32, max_w: i32) -> String {
+        self.truncate_text_w(fonts, text, px, max_w, false)
     }
 
     pub fn draw_stroke_dot(&mut self, x: i32, y: i32, color: u32, alpha: u8) {

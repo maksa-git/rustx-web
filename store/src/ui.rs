@@ -1,4 +1,5 @@
 use rustx_common::gfx::{scale_u32, Canvas, FontCache, ScaledCanvas};
+use rustx_common::theme::{self as th, AccentPalette};
 use crate::catalog::{parse_hex_color, Catalog, Category, InstalledPkgMeta, StoreApp};
 use crate::icons::IconCache;
 use crate::installer::{AptSearchHit, PkgMgr, UpgradablePkg};
@@ -7,23 +8,20 @@ use std::collections::{HashMap, HashSet};
 pub const BASE_W: u32 = 980;
 pub const BASE_H: u32 = 612;
 
-const BG_BASE: u32 = 0x0D1119;
-const SIDEBAR_BG: u32 = 0x111623;
-const HEADER_BG: u32 = 0x121826;
-const CARD_BG: u32 = 0x161D2C;
-const CARD_HOVER: u32 = 0x1E273B;
-const CARD_QUEUED: u32 = 0x1A2947;
-const BORDER_SUBTLE: u32 = 0x253048;
-const BORDER_STRONG: u32 = 0x384664;
-const INPUT_BG: u32 = 0x0A0E16;
-const TEXT_PRIMARY: u32 = 0xF1F5F9;
-const TEXT_SECONDARY: u32 = 0x94A3B8;
-const TEXT_MUTED: u32 = 0x64748B;
-const ACCENT_BLUE: u32 = 0x3B82F6;
-const ACCENT_BLUE_DARK: u32 = 0x2563EB;
-const DANGER_BG: u32 = 0x351B27;
-const DANGER_HOVER: u32 = 0xE11D48;
-const DANGER_TEXT: u32 = 0xFDA4AF;
+const BG_BASE: u32 = th::BG_BASE;
+const SIDEBAR_BG: u32 = th::BG_SIDEBAR;
+const HEADER_BG: u32 = th::BG_HEADER;
+const CARD_BG: u32 = th::SURFACE;
+const CARD_HOVER: u32 = th::SURFACE_ELEVATED;
+const BORDER_SUBTLE: u32 = th::BORDER_HAIRLINE;
+const BORDER_STRONG: u32 = th::BORDER_STRONG;
+const INPUT_BG: u32 = th::INPUT_BG;
+const TEXT_PRIMARY: u32 = th::TEXT_PRIMARY;
+const TEXT_SECONDARY: u32 = th::TEXT_SECONDARY;
+const TEXT_MUTED: u32 = th::TEXT_MUTED;
+const DANGER_BG: u32 = th::DANGER_BG;
+const DANGER_HOVER: u32 = th::DANGER;
+const DANGER_TEXT: u32 = th::DANGER_TEXT;
 
 const HEADER_H: i32 = 58;
 const SUBBAR_H: i32 = 38;
@@ -80,6 +78,7 @@ pub struct StoreState {
     pub status_msg: Option<(bool, String)>,
     pub logs: Vec<String>,
     pub show_logs: bool,
+    pub accent: AccentPalette,
     pub win_w: i32,
     pub win_h: i32,
 }
@@ -119,6 +118,7 @@ impl StoreState {
             status_msg: None,
             logs: Vec::new(),
             show_logs: false,
+            accent: th::accent_by_idx(th::load_saved_accent()),
             win_w,
             win_h,
         }
@@ -430,6 +430,7 @@ fn draw_app_card(
     y: i32,
     w: i32,
 ) {
+    let accent = state.accent;
     let is_inst = state.installed.contains(&app.id);
     let is_queued = state.queued.contains(&app.id);
     let card_hover = state.hover == HitZone::CardToggle(app_idx)
@@ -437,16 +438,16 @@ fn draw_app_card(
         || state.hover == HitZone::CardRemove(app_idx);
 
     let (bg, border) = if is_queued {
-        (CARD_QUEUED, ACCENT_BLUE)
+        (accent.soft_bg, accent.primary)
     } else if card_hover {
         (CARD_HOVER, BORDER_STRONG)
     } else {
         (CARD_BG, BORDER_SUBTLE)
     };
 
-    sc.fill_vgradient_rounded_rect(x, y, w, CARD_H, 12, bg, 0x121824, 255);
-    sc.stroke_rounded_rect(x, y, w, CARD_H, 12, border, 230);
-    sc.draw_top_specular(x, y + 1, w, 12, 0xFFFFFF, if is_queued { 44 } else { 20 });
+    sc.fill_vgradient_rounded_rect(x, y, w, CARD_H, 11, bg, SIDEBAR_BG, 255);
+    sc.stroke_rounded_rect(x, y, w, CARD_H, 11, border, 230);
+    sc.draw_top_specular(x, y + 1, w, 11, 0xFFFFFF, if is_queued { 34 } else { 18 });
 
     // Real SVG/PNG app icon
     let icon_key = if !app.icon.is_empty() {
@@ -458,10 +459,10 @@ fn draw_app_card(
         sc.blit_rgba_scaled(x + 14, y + 14, ico.width, ico.height, &ico.data);
     } else {
         let badge_col = parse_hex_color(&app.color);
-        sc.fill_vgradient_rounded_rect(x + 14, y + 14, 36, 36, 10, badge_col, 0x182030, 255);
-        sc.draw_top_specular(x + 14, y + 15, 36, 10, 0xFFFFFF, 34);
-        let bw = sc.measure_text(fonts, &app.badge, 12.5);
-        sc.draw_text(
+        sc.fill_vgradient_rounded_rect(x + 14, y + 14, 36, 36, 10, badge_col, HEADER_BG, 255);
+        sc.draw_top_specular(x + 14, y + 15, 36, 10, 0xFFFFFF, 28);
+        let bw = sc.measure_text_bold(fonts, &app.badge, 12.5);
+        sc.draw_text_bold(
             fonts,
             &app.badge,
             x + 14 + (36 - bw) / 2,
@@ -471,25 +472,30 @@ fn draw_app_card(
         );
     }
 
-    // Status tag (top-right)
-    let (tag_txt, tag_bg, tag_fg) = if is_inst {
-        ("Installed", 0x12382B, 0x34D399)
+    // Subtle status pill (top-right)
+    let (tag_txt, tag_bg, tag_fg, tag_brd, dot_col) = if is_inst {
+        ("Installed", th::SUCCESS_BG, th::SUCCESS_SOFT, 0x1D4A3A, Some(th::SUCCESS_SOFT))
     } else if is_queued {
-        ("Queued", 0x1E3A6E, 0x93C5FD)
+        ("Queued", accent.soft_bg, accent.soft_fg, accent.primary, Some(accent.soft_fg))
     } else if app.source == "upstream" {
-        ("UPSTREAM", 0x26213B, 0xC4B5FD)
+        ("UPSTREAM", th::UPSTREAM_BG, th::UPSTREAM_FG, 0x372B54, None)
     } else {
-        ("APT", 0x1D2536, TEXT_SECONDARY)
+        ("APT", CARD_HOVER, TEXT_SECONDARY, BORDER_SUBTLE, None)
     };
-    let tag_w = sc.measure_text(fonts, tag_txt, 10.5) + 14;
+    let dot_pad = if dot_col.is_some() { 9 } else { 0 };
+    let tag_w = sc.measure_text(fonts, tag_txt, 10.0) + 14 + dot_pad;
     let tag_x = x + w - 12 - tag_w;
     sc.fill_rounded_rect(tag_x, y + 14, tag_w, 20, 10, tag_bg, 255);
-    sc.draw_text(fonts, tag_txt, tag_x + 7, y + 28, 10.5, tag_fg);
+    sc.stroke_rounded_rect(tag_x, y + 14, tag_w, 20, 10, tag_brd, 190);
+    if let Some(dcol) = dot_col {
+        sc.fill_circle(tag_x + 9, y + 24, 2.6, dcol, 255);
+    }
+    sc.draw_text(fonts, tag_txt, tag_x + 7 + dot_pad, y + 28, 10.0, tag_fg);
 
     // Name + description
     let title_max = (tag_x - (x + 60) - 8).max(40);
-    let disp_name = sc.truncate_text(fonts, &app.name, 13.5, title_max);
-    sc.draw_text(fonts, &disp_name, x + 60, y + 28, 13.5, TEXT_PRIMARY);
+    let disp_name = sc.truncate_text_bold(fonts, &app.name, 13.5, title_max);
+    sc.draw_text_bold(fonts, &disp_name, x + 60, y + 28, 13.5, TEXT_PRIMARY);
     let base_cat = if app.terminal { "Terminal / TUI" } else { &app.category };
     let meta_line = if is_inst {
         let meta = if !app.check_pkg.is_empty() {
@@ -518,27 +524,29 @@ fn draw_app_card(
     let by = y + 73;
     if is_inst {
         let l_hover = state.hover == HitZone::CardLaunch(app_idx);
-        let l_bg = if l_hover { 0x4F90FA } else { ACCENT_BLUE };
-        sc.fill_vgradient_rounded_rect(x + 14, by, 78, 26, 8, l_bg, ACCENT_BLUE_DARK, 255);
-        let lw = sc.measure_text(fonts, "Launch", 11.5);
-        sc.draw_text(fonts, "Launch", x + 14 + (78 - lw) / 2, by + 17, 11.5, TEXT_PRIMARY);
+        let l_bg = if l_hover { accent.hover } else { accent.primary };
+        sc.fill_vgradient_rounded_rect(x + 14, by, 78, 26, 8, l_bg, accent.dark, 255);
+        sc.draw_top_specular(x + 14, by + 1, 78, 8, 0xFFFFFF, 28);
+        let lw = sc.measure_text_bold(fonts, "Launch", 11.5);
+        sc.draw_text_bold(fonts, "Launch", x + 14 + (78 - lw) / 2, by + 17, 11.5, 0xFFFFFF);
 
         let r_hover = state.hover == HitZone::CardRemove(app_idx);
         let (r_bg, r_fg) = if r_hover {
-            (DANGER_HOVER, TEXT_PRIMARY)
+            (DANGER_HOVER, 0xFFFFFF)
         } else {
             (DANGER_BG, DANGER_TEXT)
         };
         sc.fill_rounded_rect(x + w - 86, by, 72, 26, 8, r_bg, 255);
-        sc.stroke_rounded_rect(x + w - 86, by, 72, 26, 8, 0x7F2B3F, 180);
+        sc.stroke_rounded_rect(x + w - 86, by, 72, 26, 8, th::DANGER_BORDER, 190);
         let rw = sc.measure_text(fonts, "Remove", 11.5);
         sc.draw_text(fonts, "Remove", x + w - 86 + (72 - rw) / 2, by + 17, 11.5, r_fg);
     } else if is_queued {
-        sc.fill_vgradient_rounded_rect(x + 14, by, 114, 26, 8, ACCENT_BLUE, ACCENT_BLUE_DARK, 255);
-        let tw = sc.measure_text(fonts, "Selected", 11.5);
-        sc.draw_text(fonts, "Selected", x + 14 + (114 - tw) / 2, by + 17, 11.5, TEXT_PRIMARY);
+        sc.fill_vgradient_rounded_rect(x + 14, by, 114, 26, 8, accent.primary, accent.dark, 255);
+        sc.draw_top_specular(x + 14, by + 1, 114, 8, 0xFFFFFF, 28);
+        let tw = sc.measure_text_bold(fonts, "Selected", 11.5);
+        sc.draw_text_bold(fonts, "Selected", x + 14 + (114 - tw) / 2, by + 17, 11.5, 0xFFFFFF);
     } else {
-        let t_bg = if card_hover { 0x26324B } else { 0x1D2638 };
+        let t_bg = if card_hover { th::SURFACE_ACTIVE } else { CARD_HOVER };
         sc.fill_rounded_rect(x + 14, by, 114, 26, 8, t_bg, 255);
         sc.stroke_rounded_rect(x + 14, by, 114, 26, 8, BORDER_STRONG, 200);
         let tw = sc.measure_text(fonts, "+ Add to Queue", 11.5);
@@ -565,19 +573,21 @@ fn draw_apt_card(
     y: i32,
     w: i32,
 ) {
+    let accent = state.accent;
     let is_queued = state.apt_queued.contains(&hit.pkg);
     let is_hover = state.hover == HitZone::AptToggle(idx);
     let bg = if is_queued {
-        CARD_QUEUED
+        accent.soft_bg
     } else if is_hover {
         CARD_HOVER
     } else {
         CARD_BG
     };
-    let border = if is_queued { ACCENT_BLUE } else { BORDER_SUBTLE };
+    let border = if is_queued { accent.primary } else { BORDER_SUBTLE };
 
-    sc.fill_vgradient_rounded_rect(x, y, w, CARD_H, 12, bg, 0x121824, 255);
-    sc.stroke_rounded_rect(x, y, w, CARD_H, 12, border, 230);
+    sc.fill_vgradient_rounded_rect(x, y, w, CARD_H, 11, bg, SIDEBAR_BG, 255);
+    sc.stroke_rounded_rect(x, y, w, CARD_H, 11, border, 230);
+    sc.draw_top_specular(x, y + 1, w, 11, 0xFFFFFF, 16);
 
     if let Some(ico) = icons.get(&hit.pkg, ico_px) {
         sc.blit_rgba_scaled(x + 14, y + 14, ico.width, ico.height, &ico.data);
@@ -585,14 +595,17 @@ fn draw_apt_card(
         sc.blit_rgba_scaled(x + 14, y + 14, ico.width, ico.height, &ico.data);
     }
 
-    let title = sc.truncate_text(fonts, &hit.pkg, 13.5, w - 144);
-    sc.draw_text(fonts, &title, x + 56, y + 29, 13.5, TEXT_PRIMARY);
+    let title = sc.truncate_text_bold(fonts, &hit.pkg, 13.5, w - 144);
+    sc.draw_text_bold(fonts, &title, x + 56, y + 29, 13.5, TEXT_PRIMARY);
 
     let is_inst = hit.desc.starts_with("[Installed]");
     if is_inst {
-        let tw = sc.measure_text(fonts, "Installed", 10.5) + 14;
-        sc.fill_rounded_rect(x + w - 14 - tw, y + 13, tw, 20, 10, 0x12382B, 255);
-        sc.draw_text(fonts, "Installed", x + w - 7 - tw, y + 27, 10.5, 0x34D399);
+        let tw = sc.measure_text(fonts, "Installed", 10.0) + 23;
+        let tx = x + w - 14 - tw;
+        sc.fill_rounded_rect(tx, y + 13, tw, 20, 10, th::SUCCESS_BG, 255);
+        sc.stroke_rounded_rect(tx, y + 13, tw, 20, 10, 0x1D4A3A, 190);
+        sc.fill_circle(tx + 9, y + 23, 2.6, th::SUCCESS_SOFT, 255);
+        sc.draw_text(fonts, "Installed", tx + 16, y + 27, 10.0, th::SUCCESS_SOFT);
     }
 
     let desc = sc.truncate_text(fonts, &hit.desc, 11.5, w - 28);
@@ -600,11 +613,11 @@ fn draw_apt_card(
 
     let by = y + 73;
     if is_queued {
-        sc.fill_vgradient_rounded_rect(x + 14, by, 114, 26, 8, ACCENT_BLUE, ACCENT_BLUE_DARK, 255);
-        let lw = sc.measure_text(fonts, "Selected", 11.5);
-        sc.draw_text(fonts, "Selected", x + 14 + (114 - lw) / 2, by + 17, 11.5, TEXT_PRIMARY);
+        sc.fill_vgradient_rounded_rect(x + 14, by, 114, 26, 8, accent.primary, accent.dark, 255);
+        let lw = sc.measure_text_bold(fonts, "Selected", 11.5);
+        sc.draw_text_bold(fonts, "Selected", x + 14 + (114 - lw) / 2, by + 17, 11.5, 0xFFFFFF);
     } else {
-        sc.fill_rounded_rect(x + 14, by, 114, 26, 8, 0x1D2638, 255);
+        sc.fill_rounded_rect(x + 14, by, 114, 26, 8, CARD_HOVER, 255);
         sc.stroke_rounded_rect(x + 14, by, 114, 26, 8, BORDER_STRONG, 200);
         let lw = sc.measure_text(fonts, "+ Add Package", 11.5);
         sc.draw_text(
@@ -631,19 +644,21 @@ fn draw_update_card(
     y: i32,
     w: i32,
 ) {
+    let accent = state.accent;
     let is_queued = state.updates_queued.contains(&upd.pkg);
     let is_hover = state.hover == HitZone::UpdateToggle(idx);
     let bg = if is_queued {
-        CARD_QUEUED
+        accent.soft_bg
     } else if is_hover {
         CARD_HOVER
     } else {
         CARD_BG
     };
-    let border = if is_queued { ACCENT_BLUE } else { BORDER_SUBTLE };
+    let border = if is_queued { accent.primary } else { BORDER_SUBTLE };
 
-    sc.fill_vgradient_rounded_rect(x, y, w, CARD_H, 12, bg, 0x121824, 255);
-    sc.stroke_rounded_rect(x, y, w, CARD_H, 12, border, 230);
+    sc.fill_vgradient_rounded_rect(x, y, w, CARD_H, 11, bg, SIDEBAR_BG, 255);
+    sc.stroke_rounded_rect(x, y, w, CARD_H, 11, border, 230);
+    sc.draw_top_specular(x, y + 1, w, 11, 0xFFFFFF, 16);
 
     if let Some(ico) = icons.get(&upd.pkg, ico_px) {
         sc.blit_rgba_scaled(x + 14, y + 14, ico.width, ico.height, &ico.data);
@@ -651,12 +666,13 @@ fn draw_update_card(
         sc.blit_rgba_scaled(x + 14, y + 14, ico.width, ico.height, &ico.data);
     }
 
-    let title = sc.truncate_text(fonts, &upd.pkg, 13.5, w - 144);
-    sc.draw_text(fonts, &title, x + 56, y + 29, 13.5, TEXT_PRIMARY);
+    let title = sc.truncate_text_bold(fonts, &upd.pkg, 13.5, w - 144);
+    sc.draw_text_bold(fonts, &title, x + 56, y + 29, 13.5, TEXT_PRIMARY);
 
-    let tw = sc.measure_text(fonts, "Update", 10.5) + 14;
-    sc.fill_rounded_rect(x + w - 14 - tw, y + 13, tw, 20, 10, 0x1E2F4D, 255);
-    sc.draw_text(fonts, "Update", x + w - 7 - tw, y + 27, 10.5, 0x60A5FA);
+    let tw = sc.measure_text(fonts, "Update", 10.0) + 14;
+    sc.fill_rounded_rect(x + w - 14 - tw, y + 13, tw, 20, 10, accent.soft_bg, 255);
+    sc.stroke_rounded_rect(x + w - 14 - tw, y + 13, tw, 20, 10, accent.primary, 180);
+    sc.draw_text(fonts, "Update", x + w - 7 - tw, y + 27, 10.0, accent.soft_fg);
 
     let ver_line = if upd.current_ver.is_empty() {
         format!("Available: {}", upd.new_ver)
@@ -668,11 +684,11 @@ fn draw_update_card(
 
     let by = y + 73;
     if is_queued {
-        sc.fill_vgradient_rounded_rect(x + 14, by, 126, 26, 8, ACCENT_BLUE, ACCENT_BLUE_DARK, 255);
-        let lw = sc.measure_text(fonts, "Queued", 11.5);
-        sc.draw_text(fonts, "Queued", x + 14 + (126 - lw) / 2, by + 17, 11.5, TEXT_PRIMARY);
+        sc.fill_vgradient_rounded_rect(x + 14, by, 126, 26, 8, accent.primary, accent.dark, 255);
+        let lw = sc.measure_text_bold(fonts, "Queued", 11.5);
+        sc.draw_text_bold(fonts, "Queued", x + 14 + (126 - lw) / 2, by + 17, 11.5, 0xFFFFFF);
     } else {
-        sc.fill_rounded_rect(x + 14, by, 126, 26, 8, 0x1D2638, 255);
+        sc.fill_rounded_rect(x + 14, by, 126, 26, 8, CARD_HOVER, 255);
         sc.stroke_rounded_rect(x + 14, by, 126, 26, 8, BORDER_STRONG, 200);
         let lw = sc.measure_text(fonts, "+ Queue Update", 11.5);
         sc.draw_text(fonts, "+ Queue Update", x + 14 + (126 - lw) / 2, by + 17, 11.5, TEXT_PRIMARY);
@@ -686,6 +702,7 @@ pub fn draw_ui(
     state: &StoreState,
     scale: f32,
 ) {
+    let accent = state.accent;
     let w = state.win_w;
     let h = state.win_h;
     let content_bot = state.content_bottom();
@@ -764,7 +781,7 @@ pub fn draw_ui(
         }
     }
 
-    // Scrollbar
+    // Slim 4px Scrollbar
     let max_sc = state.max_scroll();
     if max_sc > 0 {
         let track_h = (content_bot - cy0 - 16).max(32);
@@ -772,8 +789,13 @@ pub fn draw_ui(
             .max(28.0)
             .min(track_h as f32) as i32;
         let thumb_y = cy0 + 8 + ((track_h - thumb_h) as f32 * (state.scroll_y as f32 / max_sc as f32)) as i32;
-        sc.fill_rounded_rect(w - 11, cy0 + 8, 5, track_h, 2, 0x1B2334, 255);
-        sc.fill_rounded_rect(w - 11, thumb_y, 5, thumb_h, 2, ACCENT_BLUE, 220);
+        sc.fill_rounded_rect(w - 10, cy0 + 8, 4, track_h, 2, SIDEBAR_BG, 255);
+        let thumb_col = if state.hover == HitZone::ScrollbarTrack {
+            accent.primary
+        } else {
+            th::BORDER_SUBTLE
+        };
+        sc.fill_rounded_rect(w - 10, thumb_y, 4, thumb_h, 2, thumb_col, 235);
     }
 
     // 3. Header + Sub-bar (drawn over scrolled grid overflow)
@@ -790,7 +812,7 @@ pub fn draw_ui(
         sw,
         sh,
         10,
-        if state.search_focused { ACCENT_BLUE } else { BORDER_STRONG },
+        if state.search_focused { accent.primary } else { BORDER_STRONG },
         220,
     );
     sc.fill_circle(sx + 16, sy + 17, 5.0, TEXT_SECONDARY, 255);
@@ -813,7 +835,7 @@ pub fn draw_ui(
     // Refresh button
     let (rx, ry, rw, rh) = refresh_btn_rect(w);
     let r_hov = state.hover == HitZone::RefreshBtn;
-    sc.fill_rounded_rect(rx, ry, rw, rh, 10, if r_hov { 0x28344E } else { 0x1C2436 }, 255);
+    sc.fill_rounded_rect(rx, ry, rw, rh, 10, if r_hov { th::SURFACE_ACTIVE } else { CARD_HOVER }, 255);
     sc.stroke_rounded_rect(rx, ry, rw, rh, 10, BORDER_STRONG, 210);
     let rtxt = "Refresh";
     let rtw = sc.measure_text(fonts, rtxt, 12.0);
@@ -840,7 +862,7 @@ pub fn draw_ui(
             format!("{} ({})", state.category.label(), cnt)
         }
     };
-    sc.draw_text(fonts, &sub_title, SIDEBAR_W + 18, HEADER_H + 24, 13.0, TEXT_PRIMARY);
+    sc.draw_text_bold(fonts, &sub_title, SIDEBAR_W + 18, HEADER_H + 24, 13.0, TEXT_PRIMARY);
 
     let (ax, ay, aw, ah) = sub_action_rect(w);
     let sub_hov = state.hover == HitZone::SubActionBtn;
@@ -855,10 +877,10 @@ pub fn draw_ui(
         }
         _ => "Queue All Shown",
     };
-    sc.fill_rounded_rect(ax, ay, aw, ah, 8, if sub_hov { 0x263450 } else { 0x1A2233 }, 255);
+    sc.fill_rounded_rect(ax, ay, aw, ah, 8, if sub_hov { th::SURFACE_ACTIVE } else { CARD_BG }, 255);
     sc.stroke_rounded_rect(ax, ay, aw, ah, 8, BORDER_STRONG, 200);
     let alw = sc.measure_text(fonts, sub_btn_label, 11.5);
-    sc.draw_text(fonts, sub_btn_label, ax + (aw - alw) / 2, ay + 17, 11.5, 0x93C5FD);
+    sc.draw_text(fonts, sub_btn_label, ax + (aw - alw) / 2, ay + 17, 11.5, accent.soft_fg);
 
     // 4. Sidebar
     sc.fill_rect(0, 0, SIDEBAR_W, h, SIDEBAR_BG, 255);
@@ -866,7 +888,7 @@ pub fn draw_ui(
     if let Some(ico) = icons.get("rustx-store", card_ico_px) {
         sc.blit_rgba_scaled(16, 11, ico.width, ico.height, &ico.data);
     }
-    sc.draw_text(fonts, "RustX Store", 62, 27, 15.0, TEXT_PRIMARY);
+    sc.draw_text_bold(fonts, "RustX Store", 62, 27, 15.0, TEXT_PRIMARY);
     let sub_pkg = format!("{} · {} apps", state.pkg_mgr.name().split(' ').next().unwrap_or("Linux"), state.catalog.apps.len());
     sc.draw_text(fonts, &sub_pkg, 62, 43, 10.5, TEXT_SECONDARY);
     sc.fill_rect(12, HEADER_H - 1, SIDEBAR_W - 24, 1, BORDER_SUBTLE, 255);
@@ -880,26 +902,27 @@ pub fn draw_ui(
         let active = state.category == cat;
         let hov = state.hover == HitZone::Category(idx);
         if active {
-            sc.fill_vgradient_rounded_rect(bx, by, bw, bh, 7, ACCENT_BLUE, ACCENT_BLUE_DARK, 235);
+            sc.fill_vgradient_rounded_rect(bx, by, bw, bh, 7, accent.primary, accent.dark, 238);
         } else if hov {
-            sc.fill_rounded_rect(bx, by, bw, bh, 7, 0x1E273B, 255);
+            sc.fill_rounded_rect(bx, by, bw, bh, 7, CARD_HOVER, 255);
         }
         if let Some(ico) = icons.get(cat.icon_name(), cat_ico_px) {
             sc.blit_rgba_scaled(bx + 8, by + 2, ico.width, ico.height, &ico.data);
         }
-        let col = if active { TEXT_PRIMARY } else { TEXT_SECONDARY };
-        sc.draw_text(fonts, cat.label(), bx + 28, by + 14, 11.5, col);
+        let col = if active { 0xFFFFFF } else { TEXT_SECONDARY };
+        sc.draw_text_w(fonts, cat.label(), bx + 28, by + 14, 11.5, col, active);
         let cnt = state.category_count(cat);
         if cnt > 0 || (cat != Category::AptSearch && cat != Category::Updates) {
             let cs = cnt.to_string();
-            let cw = sc.measure_text(fonts, &cs, 10.5);
-            sc.draw_text(
+            let cw = sc.measure_text_w(fonts, &cs, 10.5, active);
+            sc.draw_text_w(
                 fonts,
                 &cs,
                 bx + bw - cw - 8,
                 by + 14,
                 10.5,
-                if active { 0xDBEAFE } else { TEXT_MUTED },
+                if active { 0xE5E7EB } else { TEXT_MUTED },
+                active,
             );
         }
     }
@@ -912,18 +935,18 @@ pub fn draw_ui(
         let active = state.is_bundle_fully_selected(b_idx);
         let hov = state.hover == HitZone::Bundle(b_idx);
         let (bg, brd) = if active {
-            (0x1D3359, ACCENT_BLUE)
+            (accent.soft_bg, accent.primary)
         } else if hov {
-            (0x1E2638, BORDER_STRONG)
+            (CARD_HOVER, BORDER_STRONG)
         } else {
-            (0x151B29, BORDER_SUBTLE)
+            (CARD_BG, BORDER_SUBTLE)
         };
         sc.fill_rounded_rect(bx, by, bw, bh, 8, bg, 255);
         sc.stroke_rounded_rect(bx, by, bw, bh, 8, brd, 200);
         let bcol = parse_hex_color(&bundle.color);
         sc.fill_circle(bx + 12, by + 15, 3.5, bcol, 255);
-        let bname = sc.truncate_text(fonts, &bundle.name, 11.5, bw - 50);
-        sc.draw_text(fonts, &bname, bx + 22, by + 18, 11.5, TEXT_PRIMARY);
+        let bname = sc.truncate_text_bold(fonts, &bundle.name, 11.5, bw - 30);
+        sc.draw_text_bold(fonts, &bname, bx + 22, by + 18, 11.5, TEXT_PRIMARY);
         let bsub = sc.truncate_text(fonts, &format!("{} apps · {}", bundle.apps.len(), bundle.desc), 10.0, bw - 28);
         sc.draw_text(fonts, &bsub, bx + 22, by + 34, 10.0, TEXT_MUTED);
     }
@@ -931,11 +954,11 @@ pub fn draw_ui(
     // 5. Log drawer (above footer if expanded)
     if state.show_logs {
         let dy = content_bot;
-        sc.fill_rect(SIDEBAR_W, dy, w - SIDEBAR_W, LOG_DRAWER_H, 0x090C12, 255);
+        sc.fill_rect(SIDEBAR_W, dy, w - SIDEBAR_W, LOG_DRAWER_H, th::BG_DEEP, 255);
         sc.fill_rect(SIDEBAR_W, dy, w - SIDEBAR_W, 1, BORDER_STRONG, 255);
-        sc.draw_text(fonts, "Install / System Output Log", SIDEBAR_W + 16, dy + 22, 11.5, TEXT_SECONDARY);
+        sc.draw_text_bold(fonts, "Install / System Output Log", SIDEBAR_W + 16, dy + 22, 11.5, TEXT_SECONDARY);
         let close_hov = state.hover == HitZone::LogClose;
-        sc.fill_rounded_rect(w - 82, dy + 8, 66, 22, 6, if close_hov { 0x2E3B56 } else { 0x1B2334 }, 255);
+        sc.fill_rounded_rect(w - 82, dy + 8, 66, 22, 6, if close_hov { th::SURFACE_ACTIVE } else { CARD_HOVER }, 255);
         let clw = sc.measure_text(fonts, "Hide", 11.0);
         sc.draw_text(fonts, "Hide", w - 82 + (66 - clw) / 2, dy + 23, 11.0, TEXT_PRIMARY);
 
@@ -944,7 +967,7 @@ pub fn draw_ui(
         for (i, line) in state.logs.iter().skip(skip).enumerate() {
             let ly = dy + 44 + (i as i32) * 16;
             let disp = sc.truncate_text(fonts, line, 11.0, w - SIDEBAR_W - 32);
-            sc.draw_text(fonts, &disp, SIDEBAR_W + 16, ly, 11.0, 0xCBD5E1);
+            sc.draw_text(fonts, &disp, SIDEBAR_W + 16, ly, 11.0, TEXT_PRIMARY);
         }
     }
 
@@ -957,21 +980,21 @@ pub fn draw_ui(
         let total = state.progress_total.max(1);
         let frac = (state.progress_done as f32 / total as f32).clamp(0.05, 1.0);
         let bar_w = (w - SIDEBAR_W - 140).max(120);
-        let stage = sc.truncate_text(fonts, &state.stage, 12.0, bar_w);
-        sc.draw_text(fonts, &stage, SIDEBAR_W + 16, fy + 22, 12.0, TEXT_PRIMARY);
-        sc.fill_rounded_rect(SIDEBAR_W + 16, fy + 33, bar_w, 8, 4, 0x1D2536, 255);
+        let stage = sc.truncate_text_bold(fonts, &state.stage, 12.0, bar_w);
+        sc.draw_text_bold(fonts, &stage, SIDEBAR_W + 16, fy + 22, 12.0, TEXT_PRIMARY);
+        sc.fill_rounded_rect(SIDEBAR_W + 16, fy + 33, bar_w, 8, 4, CARD_HOVER, 255);
         sc.fill_rounded_rect(
             SIDEBAR_W + 16,
             fy + 33,
             ((bar_w as f32) * frac).round() as i32,
             8,
             4,
-            ACCENT_BLUE,
+            accent.primary,
             255,
         );
 
         let lhov = state.hover == HitZone::FooterLogs;
-        sc.fill_rounded_rect(w - 96, fy + 10, 76, 36, 10, if lhov { 0x2B3854 } else { 0x1D2638 }, 255);
+        sc.fill_rounded_rect(w - 96, fy + 10, 76, 36, 10, if lhov { th::SURFACE_ACTIVE } else { CARD_HOVER }, 255);
         sc.stroke_rounded_rect(w - 96, fy + 10, 76, 36, 10, BORDER_STRONG, 210);
         let ltxt = if state.show_logs { "Logs v" } else { "Logs ^" };
         let ltw = sc.measure_text(fonts, ltxt, 12.0);
@@ -979,9 +1002,9 @@ pub fn draw_ui(
     } else {
         let q_cnt = state.total_queued();
         let (msg, msg_col) = if let Some((ok, ref s)) = state.status_msg {
-            (s.clone(), if ok { 0x34D399 } else { DANGER_TEXT })
+            (s.clone(), if ok { th::SUCCESS_SOFT } else { DANGER_TEXT })
         } else if q_cnt > 0 {
-            (format!("{} app(s) queued for batch install", q_cnt), 0x93C5FD)
+            (format!("{} app(s) queued for batch install", q_cnt), accent.soft_fg)
         } else {
             (
                 format!("{} of {} curated apps installed", state.installed.len(), state.catalog.apps.len()),
@@ -994,14 +1017,14 @@ pub fn draw_ui(
 
         let log_x0 = if q_cnt > 0 { w - 356 } else { w - 280 };
         let lhov = state.hover == HitZone::FooterLogs;
-        sc.fill_rounded_rect(log_x0, fy + 10, 76, 36, 10, if lhov { 0x2B3854 } else { 0x1B2334 }, 255);
+        sc.fill_rounded_rect(log_x0, fy + 10, 76, 36, 10, if lhov { th::SURFACE_ACTIVE } else { CARD_BG }, 255);
         sc.stroke_rounded_rect(log_x0, fy + 10, 76, 36, 10, BORDER_SUBTLE, 200);
         let ltw = sc.measure_text(fonts, "Logs", 12.0);
         sc.draw_text(fonts, "Logs", log_x0 + (76 - ltw) / 2, fy + 32, 12.0, TEXT_SECONDARY);
 
         if q_cnt > 0 {
             let chov = state.hover == HitZone::FooterClear;
-            sc.fill_rounded_rect(w - 270, fy + 10, 70, 36, 10, if chov { 0x2B3854 } else { 0x1D2638 }, 255);
+            sc.fill_rounded_rect(w - 270, fy + 10, 70, 36, 10, if chov { th::SURFACE_ACTIVE } else { CARD_HOVER }, 255);
             sc.stroke_rounded_rect(w - 270, fy + 10, 70, 36, 10, BORDER_STRONG, 200);
             let ctw = sc.measure_text(fonts, "Clear", 12.0);
             sc.draw_text(fonts, "Clear", w - 270 + (70 - ctw) / 2, fy + 32, 12.0, TEXT_PRIMARY);
@@ -1010,25 +1033,28 @@ pub fn draw_ui(
         let ihov = state.hover == HitZone::FooterInstall;
         let (itop, ibot, icap) = if q_cnt > 0 {
             (
-                if ihov { 0x4F90FA } else { ACCENT_BLUE },
-                ACCENT_BLUE_DARK,
+                if ihov { accent.hover } else { accent.primary },
+                accent.dark,
                 format!("Install Selected ({})", q_cnt),
             )
         } else {
-            (0x1D2536, 0x161D2B, "Select Apps to Install".to_string())
+            (CARD_BG, SIDEBAR_BG, "Select Apps to Install".to_string())
         };
         sc.fill_vgradient_rounded_rect(w - 190, fy + 10, 174, 36, 10, itop, ibot, 255);
-        if q_cnt == 0 {
+        if q_cnt > 0 {
+            sc.draw_top_specular(w - 190, fy + 11, 174, 10, 0xFFFFFF, 30);
+        } else {
             sc.stroke_rounded_rect(w - 190, fy + 10, 174, 36, 10, BORDER_SUBTLE, 200);
         }
-        let itw = sc.measure_text(fonts, &icap, 12.5);
-        sc.draw_text(
+        let itw = sc.measure_text_w(fonts, &icap, 12.5, q_cnt > 0);
+        sc.draw_text_w(
             fonts,
             &icap,
             w - 190 + (174 - itw) / 2,
             fy + 32,
             12.5,
-            if q_cnt > 0 { TEXT_PRIMARY } else { TEXT_MUTED },
+            if q_cnt > 0 { 0xFFFFFF } else { TEXT_MUTED },
+            q_cnt > 0,
         );
     }
 }

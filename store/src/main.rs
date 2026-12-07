@@ -349,6 +349,7 @@ fn main() {
                                 dirty = true;
                             }
                             HitZone::RefreshBtn => {
+                                state.accent = rustx_common::theme::accent_by_idx(rustx_common::theme::load_saved_accent());
                                 refresh_requested = true;
                                 state.status_msg = Some((true, "Refreshing catalog & updates...".to_string()));
                                 spawn_catalog_refresh(tx.clone(), pipe.clone());

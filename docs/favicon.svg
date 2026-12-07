@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171B22"/>
+      <stop offset="100%" stop-color="#0B0D11"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="16" y1="14" x2="48" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="52%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="glow" x1="36" y1="26" x2="50" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#bg)" stroke="#2A303D" stroke-width="1.8"/>
+  <path d="M16 4.2 H48" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.2" stroke-linecap="round"/>
+  <rect x="13" y="14" width="38" height="36" rx="7" fill="#0E1014" stroke="#3A4252" stroke-width="1.5"/>
+  <path d="M13 22 C13 17.5 16.5 14 21 14 H43 C47.5 14 51 17.5 51 22 V23 H13 V22 Z" fill="#1C2029"/>
+  <circle cx="19" cy="18.5" r="1.6" fill="#6B7280"/>
+  <circle cx="25" cy="18.5" r="1.6" fill="#6B7280"/>
+  <rect x="18" y="28" width="12" height="16" rx="3" fill="url(#accent)"/>
+  <rect x="34" y="28" width="12" height="7" rx="2.5" fill="url(#glow)" fill-opacity="0.92"/>
+  <rect x="34" y="38.5" width="12" height="5.5" rx="2.2" fill="#3B82F6" fill-opacity="0.45" stroke="#60A5FA" stroke-width="0.9"/>
+</svg>

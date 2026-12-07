@@ -4,30 +4,29 @@ use crate::apps::{
 };
 use crate::wm::WindowManager;
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
+use rustx_common::theme::{self as th, AccentPalette};
 use x11rb::protocol::xproto::Window;
 
-pub const TOP_BAR_TOP: u32 = 0x131722;
-pub const TOP_BAR_BOT: u32 = 0x0D1017;
-pub const TOP_BAR_BORDER: u32 = 0x242B3D;
-pub const PILL_BG: u32 = 0x1A202E;
-pub const PILL_HOVER: u32 = 0x273045;
-pub const PILL_ACTIVE: u32 = 0x3B82F6;
-pub const PILL_BORDER: u32 = 0x2A344B;
-pub const SURFACE_TOP: u32 = 0x1B202E;
-pub const SURFACE_BOT: u32 = 0x121620;
-pub const SURFACE_BORDER: u32 = 0x35405A;
-pub const INPUT_BG: u32 = 0x0E121A;
-pub const TEXT_PRIMARY: u32 = 0xF1F5F9;
-pub const TEXT_SECONDARY: u32 = 0x94A3B8;
-pub const ACCENT_BLUE: u32 = 0x3B82F6;
-pub const ACCENT_GREEN: u32 = 0x10B981;
-pub const DANGER_RED: u32 = 0xE11D48;
+pub const TOP_BAR_TOP: u32 = th::BG_HEADER;
+pub const TOP_BAR_BOT: u32 = th::BG_DEEP;
+pub const TOP_BAR_BORDER: u32 = th::BORDER_HAIRLINE;
+pub const PILL_BG: u32 = th::SURFACE;
+pub const PILL_HOVER: u32 = th::SURFACE_ACTIVE;
+pub const PILL_BORDER: u32 = th::BORDER_SUBTLE;
+pub const SURFACE_TOP: u32 = th::SURFACE_ELEVATED;
+pub const SURFACE_BOT: u32 = th::BG_SIDEBAR;
+pub const SURFACE_BORDER: u32 = th::BORDER_STRONG;
+pub const INPUT_BG: u32 = th::INPUT_BG;
+pub const TEXT_PRIMARY: u32 = th::TEXT_PRIMARY;
+pub const TEXT_SECONDARY: u32 = th::TEXT_SECONDARY;
+pub const ACCENT_GREEN: u32 = th::SUCCESS;
+pub const DANGER_RED: u32 = th::DANGER;
 
 pub const TOP_BAR_H: u32 = 34;
-pub const TOP_POW_W: i32 = 28;
-pub const TOP_APPS_W: i32 = 56;
-pub const TOP_TERM_W: i32 = 76;
-pub const DOCK_H: u32 = 54;
+pub const TOP_POW_W: i32 = 30;
+pub const TOP_APPS_W: i32 = 34;
+pub const TOP_TERM_W: i32 = 34;
+pub const DOCK_H: u32 = 56;
 pub const DOCK_TILE: i32 = 38;
 pub const DOCK_PAD_X: i32 = 12;
 pub const DOCK_GAP: i32 = 8;
@@ -348,8 +347,8 @@ pub fn hit_dock_slot(layout: &DockLayout, mx: i32) -> Option<usize> {
 }
 
 fn top_bar_act_w(fonts: &mut FontCache, scale: f32) -> i32 {
-    let tw = ((fonts.measure_text("Activities", 13.0 * scale) as f32) / scale).round() as i32;
-    (25 + tw + 13).clamp(90, 114)
+    let tw = ((fonts.measure_text_bold("Activities", 12.5 * scale) as f32) / scale).round() as i32;
+    (25 + tw + 13).clamp(88, 114)
 }
 
 pub fn top_bar_hit(
@@ -366,12 +365,12 @@ pub fn top_bar_hit(
     }
     let ws_x0 = 8 + act_w + 8;
     for ws in 0..4u8 {
-        let wx = ws_x0 + (ws as i32) * 26;
-        if (wx..wx + 22).contains(&lx) {
+        let wx = ws_x0 + 3 + (ws as i32) * 24;
+        if (wx..wx + 24).contains(&lx) {
             return BarHit::Workspace(ws);
         }
     }
-    let ws_end = ws_x0 + 4 * 26;
+    let ws_end = ws_x0 + 102;
     if min_count > 0 {
         let lbl = format!("Restore ({})", min_count);
         let rw = ((fonts.measure_text(&lbl, 12.0 * scale) as f32) / scale).round() as i32 + 18;
@@ -380,7 +379,7 @@ pub fn top_bar_hit(
         }
     }
 
-    let cw = ((fonts.measure_text(clock_str, 13.0 * scale) as f32) / scale).round() as i32;
+    let cw = ((fonts.measure_text_bold(clock_str, 13.0 * scale) as f32) / scale).round() as i32;
     let clock_pill_w = cw + 26;
     let clock_pill_x = (log_sw - clock_pill_w) / 2;
     if (clock_pill_x..clock_pill_x + clock_pill_w).contains(&lx) {
@@ -420,6 +419,7 @@ pub fn draw_top_bar(
     active_title: Option<&str>,
     active_icon: Option<&str>,
     minimized_count: usize,
+    accent: AccentPalette,
 ) {
     let phys_w = canvas.width as i32;
     let phys_h = canvas.height as i32;
@@ -432,103 +432,130 @@ pub fn draw_top_bar(
     let mut sc = ScaledCanvas::new(canvas, scale);
 
     let (act_top, act_bot, act_border) = if switcher_open {
-        (PILL_ACTIVE, 0x2563EB, 0x60A5FA)
+        (accent.primary, accent.dark, accent.border)
     } else if hover == BarHit::Activities {
-        (PILL_HOVER, 0x1E2536, PILL_BORDER)
+        (PILL_HOVER, th::SURFACE_ELEVATED, th::BORDER_STRONG)
     } else {
-        (PILL_BG, 0x141924, PILL_BORDER)
+        (PILL_BG, th::BG_HEADER, PILL_BORDER)
     };
     sc.fill_vgradient_rounded_rect(8, 5, act_w, 24, 12, act_top, act_bot, 255);
     sc.stroke_rounded_rect(8, 5, act_w, 24, 12, act_border, 200);
-    sc.fill_circle(21, 17, 3.6, if switcher_open { TEXT_PRIMARY } else { ACCENT_BLUE }, 255);
-    sc.draw_text(fonts, "Activities", 32, 22, 13.0, TEXT_PRIMARY);
+    sc.fill_circle(21, 17, 3.4, if switcher_open { 0xFFFFFF } else { accent.primary }, 255);
+    sc.draw_text_bold(fonts, "Activities", 31, 21, 12.5, if switcher_open { 0xFFFFFF } else { TEXT_PRIMARY });
 
+    // Segmented Workspace Capsule (Workspaces 1-4)
     let ws_x0 = 8 + act_w + 8;
+    let ws_group_w = 102;
+    sc.fill_rounded_rect(ws_x0, 5, ws_group_w, 24, 12, INPUT_BG, 255);
+    sc.stroke_rounded_rect(ws_x0, 5, ws_group_w, 24, 12, TOP_BAR_BORDER, 220);
     for ws in 0..4u8 {
-        let wx = ws_x0 + (ws as i32) * 26;
+        let wx = ws_x0 + 3 + (ws as i32) * 24;
         let is_cur = ws == cur_ws;
         if is_cur {
-            sc.fill_vgradient_rounded_rect(wx, 5, 22, 24, 8, ACCENT_BLUE, 0x2563EB, 255);
-            sc.stroke_rounded_rect(wx, 5, 22, 24, 8, 0x60A5FA, 210);
+            sc.fill_vgradient_rounded_rect(wx + 1, 7, 22, 20, 9, accent.primary, accent.dark, 255);
+            sc.draw_top_specular(wx + 1, 8, 22, 9, 0xFFFFFF, 34);
         } else {
-            let bg = if hover == BarHit::Workspace(ws) { PILL_HOVER } else { PILL_BG };
-            sc.fill_rounded_rect(wx, 5, 22, 24, 8, bg, 255);
-            sc.stroke_rounded_rect(wx, 5, 22, 24, 8, PILL_BORDER, 180);
+            if hover == BarHit::Workspace(ws) {
+                sc.fill_rounded_rect(wx + 1, 7, 22, 20, 9, PILL_HOVER, 255);
+            }
             if ws_occ[ws as usize] {
-                sc.fill_circle(wx + 17, 9, 2.0, ACCENT_GREEN, 255);
+                sc.fill_circle(wx + 19, 10, 2.0, ACCENT_GREEN, 255);
             }
         }
         let num = (ws + 1).to_string();
-        let nw = sc.measure_text(fonts, &num, 11.5);
-        sc.draw_text(fonts, &num, wx + (22 - nw) / 2, 21, 11.5, if is_cur { 0xFFFFFF } else { TEXT_SECONDARY });
+        let nw = sc.measure_text_w(fonts, &num, 11.5, is_cur);
+        sc.draw_text_w(
+            fonts,
+            &num,
+            wx + 1 + (22 - nw) / 2,
+            21,
+            11.5,
+            if is_cur { 0xFFFFFF } else { TEXT_SECONDARY },
+            is_cur,
+        );
     }
 
-    let mut left_x = ws_x0 + 4 * 26 + 6;
+    let mut left_x = ws_x0 + ws_group_w + 8;
     if minimized_count > 0 {
         let label = format!("Restore ({})", minimized_count);
         let bw = sc.measure_text(fonts, &label, 12.0) + 18;
         let bg = if hover == BarHit::Restore { PILL_HOVER } else { PILL_BG };
         sc.fill_rounded_rect(left_x, 5, bw, 24, 12, bg, 255);
         sc.stroke_rounded_rect(left_x, 5, bw, 24, 12, PILL_BORDER, 200);
-        sc.draw_text(fonts, &label, left_x + 9, 21, 12.0, 0x60A5FA);
+        sc.draw_text(fonts, &label, left_x + 9, 21, 12.0, accent.soft_fg);
         left_x += bw + 8;
     }
 
-    let cw = sc.measure_text(fonts, clock_str, 13.0);
+    let cw = sc.measure_text_bold(fonts, clock_str, 13.0);
     let clock_pill_w = cw + 26;
     let clock_pill_x = (w - clock_pill_w) / 2;
-    let clk_bg = if cal_open { 0x213254 } else if hover == BarHit::Clock { PILL_HOVER } else { 0x171C28 };
+    let clk_bg = if cal_open { accent.soft_bg } else if hover == BarHit::Clock { PILL_HOVER } else { th::BG_HEADER };
     sc.fill_rounded_rect(clock_pill_x, 5, clock_pill_w, 24, 12, clk_bg, 255);
-    sc.stroke_rounded_rect(clock_pill_x, 5, clock_pill_w, 24, 12, if cal_open { ACCENT_BLUE } else { 0x262F44 }, 210);
-    sc.draw_text(fonts, clock_str, clock_pill_x + 13, 22, 13.0, TEXT_PRIMARY);
+    sc.stroke_rounded_rect(clock_pill_x, 5, clock_pill_w, 24, 12, if cal_open { accent.primary } else { TOP_BAR_BORDER }, 210);
+    sc.draw_text_bold(fonts, clock_str, clock_pill_x + 13, 21, 13.0, TEXT_PRIMARY);
 
     if let Some(title) = active_title {
         let avail = clock_pill_x - left_x - 16;
         if avail > 72 {
             let disp = sc.truncate_text(fonts, title, 12.0, avail - 34);
             let tw = (sc.measure_text(fonts, &disp, 12.0) + 34).min(avail);
-            sc.fill_rounded_rect(left_x, 5, tw, 24, 12, 0x161B26, 255);
-            sc.stroke_rounded_rect(left_x, 5, tw, 24, 12, 0x252D40, 180);
+            sc.fill_rounded_rect(left_x, 5, tw, 24, 12, th::SURFACE, 255);
+            sc.stroke_rounded_rect(left_x, 5, tw, 24, 12, TOP_BAR_BORDER, 190);
             let top_ico_px = scale_u32(15, scale);
             let ikey = active_icon.filter(|s| !s.is_empty()).unwrap_or("application-x-executable");
             if let Some(ico) = icons.get(ikey, top_ico_px) {
                 sc.blit_rgba_scaled(left_x + 7, 9, ico.width, ico.height, &ico.data);
             } else {
-                sc.fill_circle(left_x + 11, 17, 2.5, ACCENT_BLUE, 255);
+                sc.fill_circle(left_x + 11, 17, 2.5, accent.primary, 255);
             }
-            sc.draw_text(fonts, &disp, left_x + 26, 21, 12.0, 0xCBD5E1);
+            sc.draw_text(fonts, &disp, left_x + 26, 21, 12.0, TEXT_PRIMARY);
         }
     }
 
+    // Power Icon Pill
     let mut rx = w - 8 - TOP_POW_W;
-    let pow_bg = if power_open { PILL_ACTIVE } else if hover == BarHit::Power { PILL_HOVER } else { PILL_BG };
+    let pow_bg = if power_open { accent.primary } else if hover == BarHit::Power { PILL_HOVER } else { PILL_BG };
     sc.fill_rounded_rect(rx, 5, TOP_POW_W, 24, 12, pow_bg, 255);
-    sc.stroke_rounded_rect(rx, 5, TOP_POW_W, 24, 12, if power_open { 0x60A5FA } else { PILL_BORDER }, 200);
+    sc.stroke_rounded_rect(rx, 5, TOP_POW_W, 24, 12, if power_open { accent.border } else { PILL_BORDER }, 200);
     let (pcx, pcy) = (rx + TOP_POW_W / 2, 17);
-    sc.fill_circle(pcx, pcy, 5.2, 0xE2E8F0, 255);
+    let p_fg = if power_open { 0xFFFFFF } else { TEXT_PRIMARY };
+    sc.fill_circle(pcx, pcy, 5.2, p_fg, 255);
     sc.fill_circle(pcx, pcy, 3.2, pow_bg, 255);
     sc.fill_rect(pcx - 2, pcy - 6, 4, 4, pow_bg, 255);
-    sc.fill_rect(pcx - 1, pcy - 6, 2, 6, 0xF8FAFC, 255);
+    sc.fill_rect(pcx - 1, pcy - 6, 2, 6, p_fg, 255);
 
+    // App Launcher Grid Icon Pill (3x3 dots)
     rx -= 6 + TOP_APPS_W;
-    let apps_bg = if launcher_open { PILL_ACTIVE } else if hover == BarHit::Apps { PILL_HOVER } else { PILL_BG };
+    let apps_bg = if launcher_open { accent.primary } else if hover == BarHit::Apps { PILL_HOVER } else { PILL_BG };
     sc.fill_rounded_rect(rx, 5, TOP_APPS_W, 24, 12, apps_bg, 255);
-    sc.stroke_rounded_rect(rx, 5, TOP_APPS_W, 24, 12, if launcher_open { 0x60A5FA } else { PILL_BORDER }, 200);
-    let aw = sc.measure_text(fonts, "Apps", 12.5);
-    sc.draw_text(fonts, "Apps", rx + (TOP_APPS_W - aw) / 2, 21, 12.5, TEXT_PRIMARY);
+    sc.stroke_rounded_rect(rx, 5, TOP_APPS_W, 24, 12, if launcher_open { accent.border } else { PILL_BORDER }, 200);
+    let a_fg = if launcher_open { 0xFFFFFF } else { TEXT_PRIMARY };
+    let acx = rx + TOP_APPS_W / 2;
+    for gy in -1i32..=1 {
+        for gx in -1i32..=1 {
+            sc.fill_circle(acx + gx * 4, 17 + gy * 4, 1.35, a_fg, 255);
+        }
+    }
 
+    // Terminal Icon Pill (`>_` vector emblem)
     rx -= 6 + TOP_TERM_W;
-    sc.fill_rounded_rect(rx, 5, TOP_TERM_W, 24, 12, if hover == BarHit::Term { PILL_HOVER } else { PILL_BG }, 255);
-    sc.stroke_rounded_rect(rx, 5, TOP_TERM_W, 24, 12, PILL_BORDER, 200);
-    let tw = sc.measure_text(fonts, ">_ Term", 12.5);
-    sc.draw_text(fonts, ">_ Term", rx + (TOP_TERM_W - tw) / 2, 21, 12.5, TEXT_PRIMARY);
+    let term_bg = if hover == BarHit::Term { PILL_HOVER } else { PILL_BG };
+    sc.fill_rounded_rect(rx, 5, TOP_TERM_W, 24, 12, term_bg, 255);
+    sc.stroke_rounded_rect(rx, 5, TOP_TERM_W, 24, 12, if hover == BarHit::Term { th::BORDER_STRONG } else { PILL_BORDER }, 200);
+    let tcx = rx + 11;
+    for d in 0i32..=3 {
+        sc.draw_stroke_dot(tcx + d, 14 + d, TEXT_PRIMARY, 255);
+        sc.draw_stroke_dot(tcx + d, 20 - d, TEXT_PRIMARY, 255);
+    }
+    sc.fill_rect(tcx + 6, 19, 6, 2, accent.soft_fg, 255);
 
+    // RAM Telemetry Pill
     if !ram_str.is_empty() {
         let rw = sc.measure_text(fonts, ram_str, 12.0) + 26;
         rx -= 8 + rw;
-        sc.fill_rounded_rect(rx, 5, rw, 24, 12, 0x161B26, 255);
-        sc.stroke_rounded_rect(rx, 5, rw, 24, 12, 0x252D40, 180);
-        sc.fill_circle(rx + 11, 17, 3.0, ACCENT_GREEN, 255);
+        sc.fill_rounded_rect(rx, 5, rw, 24, 12, th::SURFACE, 255);
+        sc.stroke_rounded_rect(rx, 5, rw, 24, 12, TOP_BAR_BORDER, 190);
+        sc.fill_circle(rx + 11, 17, 2.8, ACCENT_GREEN, 255);
         sc.draw_text(fonts, ram_str, rx + 19, 21, 12.0, TEXT_SECONDARY);
     }
 }
@@ -543,23 +570,25 @@ pub fn draw_dock(
     scale: f32,
     hover_idx: Option<usize>,
     launcher_open: bool,
+    accent: AccentPalette,
 ) {
     let w = canvas.width as i32;
     let h = canvas.height as i32;
     let border_h = scale_i32(1, scale).max(1);
     canvas.fill_rect(0, 0, w, border_h, TOP_BAR_BORDER, 255);
     canvas.fill_vgradient_rect(0, border_h, w, h - border_h, TOP_BAR_TOP, TOP_BAR_BOT, 255);
+    canvas.fill_rect(0, border_h, w, border_h, 0xFFFFFF, 14);
 
     let ico_px = scale_u32(34, scale);
     let launch_ico_px = scale_u32(30, scale);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
     for &div_x in &layout.dividers {
-        sc.fill_rect(div_x, 13, 1, 28, PILL_BORDER, 220);
+        sc.fill_rect(div_x, 14, 1, 28, PILL_BORDER, 210);
     }
 
     let tile = DOCK_TILE;
-    let ty = 6i32;
+    let ty = 7i32;
 
     for (idx, slot) in slots.iter().enumerate() {
         let Some(x) = layout.item_xs.get(idx).copied().flatten() else {
@@ -568,20 +597,24 @@ pub fn draw_dock(
         let is_hover = hover_idx == Some(idx);
 
         if slot.has_focused || (slot.kind == DockSlotKind::Launcher && launcher_open) {
-            let (bg, border) = if is_hover { (0x2D3C5C, 0x60A5FA) } else { (0x24314B, ACCENT_BLUE) };
-            sc.fill_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 10, bg, 225);
-            sc.stroke_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 10, border, 165);
+            let (bg, border) = if is_hover {
+                (th::SURFACE_ACTIVE, accent.border)
+            } else {
+                (accent.soft_bg, accent.primary)
+            };
+            sc.fill_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 11, bg, 228);
+            sc.stroke_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 11, border, 175);
         } else if is_hover {
-            sc.fill_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 10, 0x2D364D, 215);
-            sc.stroke_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 10, 0x475569, 180);
+            sc.fill_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 11, th::SURFACE_ACTIVE, 215);
+            sc.stroke_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 11, th::BORDER_STRONG, 180);
         } else if !slot.windows.is_empty() && !slot.all_minimized {
-            sc.fill_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 10, 0x1E2536, 135);
+            sc.fill_rounded_rect(x - 4, ty - 2, tile + 8, tile + 4, 11, th::SURFACE, 150);
         }
 
         if slot.kind == DockSlotKind::Launcher {
-            sc.fill_vgradient_rounded_rect(x, ty, tile, tile, 10, 0x1E2942, 0x131B2E, 255);
-            sc.stroke_rounded_rect(x, ty, tile, tile, 10, 0x35476B, 210);
-            sc.draw_top_specular(x, ty + 1, tile, 10, 0xFFFFFF, 32);
+            sc.fill_vgradient_rounded_rect(x, ty, tile, tile, 11, th::SURFACE_ELEVATED, th::BG_SIDEBAR, 255);
+            sc.stroke_rounded_rect(x, ty, tile, tile, 11, th::BORDER_STRONG, 210);
+            sc.draw_top_specular(x, ty + 1, tile, 11, 0xFFFFFF, 26);
             if let Some(ico) = icons.get("rustx-launcher", launch_ico_px) {
                 sc.blit_rgba_scaled(x + 4, ty + 4, ico.width, ico.height, &ico.data);
             } else {
@@ -594,11 +627,11 @@ pub fn draw_dock(
         } else if let Some(ico) = icons.get_first(&[&slot.icon_name, &slot.id, "application-x-executable"], ico_px) {
             sc.blit_rgba_scaled(x + 2, ty + 2, ico.width, ico.height, &ico.data);
         } else {
-            sc.fill_vgradient_rounded_rect(x, ty, tile, tile, 10, slot.color, 0x1E293B, 255);
-            sc.stroke_rounded_rect(x, ty, tile, tile, 10, 0x475569, 140);
-            sc.draw_top_specular(x, ty + 1, tile, 10, 0xFFFFFF, 26);
-            let gw = sc.measure_text(fonts, &slot.glyph, 15.0);
-            sc.draw_text(fonts, &slot.glyph, x + (tile - gw) / 2, ty + 25, 15.0, TEXT_PRIMARY);
+            sc.fill_vgradient_rounded_rect(x, ty, tile, tile, 11, slot.color, th::BG_HEADER, 255);
+            sc.stroke_rounded_rect(x, ty, tile, tile, 11, th::BORDER_STRONG, 150);
+            sc.draw_top_specular(x, ty + 1, tile, 11, 0xFFFFFF, 24);
+            let gw = sc.measure_text_bold(fonts, &slot.glyph, 15.0);
+            sc.draw_text_bold(fonts, &slot.glyph, x + (tile - gw) / 2, ty + 25, 15.0, TEXT_PRIMARY);
         }
 
         let iy = DOCK_H as i32 - 5;
@@ -607,26 +640,26 @@ pub fn draw_dock(
             let count = slot.windows.len();
             if slot.has_focused {
                 if count >= 2 {
-                    sc.fill_rounded_rect(cx - 10, iy, 14, 3, 1, ACCENT_BLUE, 255);
-                    sc.fill_rounded_rect(cx + 7, iy, 4, 3, 1, 0x93C5FD, 255);
+                    sc.fill_rounded_rect(cx - 10, iy, 14, 3, 1, accent.primary, 255);
+                    sc.fill_rounded_rect(cx + 7, iy, 4, 3, 1, accent.soft_fg, 255);
                 } else {
-                    sc.fill_rounded_rect(cx - 9, iy, 18, 3, 1, ACCENT_BLUE, 255);
+                    sc.fill_rounded_rect(cx - 9, iy, 18, 3, 1, accent.primary, 255);
                 }
             } else if !slot.all_minimized {
                 if count >= 2 {
-                    sc.fill_rounded_rect(cx - 6, iy, 5, 3, 1, 0xCBD5E1, 240);
-                    sc.fill_rounded_rect(cx + 2, iy, 5, 3, 1, 0xCBD5E1, 240);
+                    sc.fill_rounded_rect(cx - 6, iy, 5, 3, 1, 0xD1D5DB, 240);
+                    sc.fill_rounded_rect(cx + 2, iy, 5, 3, 1, 0xD1D5DB, 240);
                 } else {
-                    sc.fill_rounded_rect(cx - 5, iy, 10, 3, 1, 0xCBD5E1, 235);
+                    sc.fill_rounded_rect(cx - 5, iy, 10, 3, 1, 0xD1D5DB, 235);
                 }
             } else {
-                sc.fill_rounded_rect(cx - 3, iy, 6, 3, 1, 0x64748B, 220);
+                sc.fill_rounded_rect(cx - 3, iy, 6, 3, 1, th::TEXT_MUTED, 220);
             }
         }
     }
 }
 
-pub fn draw_ctx_menu(canvas: &mut Canvas, fonts: &mut FontCache, state: &CtxMenuState) {
+pub fn draw_ctx_menu(canvas: &mut Canvas, fonts: &mut FontCache, state: &CtxMenuState, accent: AccentPalette) {
     let scale = state.scale;
     let phys_w = canvas.width as i32;
     let phys_h = canvas.height as i32;
@@ -636,26 +669,30 @@ pub fn draw_ctx_menu(canvas: &mut Canvas, fonts: &mut FontCache, state: &CtxMenu
     canvas.fill_rect(0, phys_h - b, phys_w, b, SURFACE_BORDER, 255);
     canvas.fill_rect(0, 0, b, phys_h, SURFACE_BORDER, 255);
     canvas.fill_rect(phys_w - b, 0, b, phys_h, SURFACE_BORDER, 255);
-    canvas.fill_rect(b, b, (phys_w - b * 2).max(0), 1, 0xFFFFFF, 26);
+    canvas.fill_rect(b, b, (phys_w - b * 2).max(0), 1, 0xFFFFFF, 22);
 
     let mut sc = ScaledCanvas::new(canvas, scale);
     let w = CTX_W;
 
-    let title = sc.truncate_text(fonts, &state.slot.name, 11.5, w - 28);
-    sc.draw_text(fonts, &title, 14, 21, 11.5, TEXT_SECONDARY);
-    sc.fill_rect(10, CTX_HEADER_H - 1, w - 20, 1, 0x263046, 255);
+    let title = sc.truncate_text_bold(fonts, &state.slot.name, 11.5, w - 28);
+    sc.draw_text_bold(fonts, &title, 14, 21, 11.5, TEXT_SECONDARY);
+    sc.fill_rect(10, CTX_HEADER_H - 1, w - 20, 1, th::BORDER_HAIRLINE, 255);
 
     for (idx, item) in state.items.iter().enumerate() {
         let ry = CTX_HEADER_H + 4 + (idx as i32) * CTX_ROW_H;
         let is_hover = state.hover == Some(idx);
         if is_hover {
-            let (bg, border) = if item.danger { (DANGER_RED, 0xFB7185) } else { (0x2A3650, 0x475569) };
+            let (bg, border) = if item.danger {
+                (DANGER_RED, th::DANGER_SOFT)
+            } else {
+                (th::SURFACE_ACTIVE, th::BORDER_STRONG)
+            };
             sc.fill_rounded_rect(6, ry + 1, w - 12, 30, 8, bg, 232);
             sc.stroke_rounded_rect(6, ry + 1, w - 12, 30, 8, border, 175);
         }
 
         let icon_col = if item.danger {
-            if is_hover { TEXT_PRIMARY } else { 0xFB7185 }
+            if is_hover { 0xFFFFFF } else { th::DANGER_SOFT }
         } else if is_hover {
             TEXT_PRIMARY
         } else {
@@ -666,8 +703,8 @@ pub fn draw_ctx_menu(canvas: &mut Canvas, fonts: &mut FontCache, state: &CtxMenu
         match &item.action {
             CtxAction::TogglePin => {
                 if state.slot.pinned {
-                    sc.fill_circle(icx, icy, 4.0, ACCENT_BLUE, 255);
-                    sc.fill_circle(icx, icy, 2.0, 0x93C5FD, 255);
+                    sc.fill_circle(icx, icy, 4.0, accent.primary, 255);
+                    sc.fill_circle(icx, icy, 2.0, accent.soft_fg, 255);
                 } else {
                     sc.fill_circle(icx, icy, 4.0, icon_col, 255);
                     sc.fill_circle(icx, icy, 2.0, SURFACE_BOT, 255);
@@ -676,7 +713,7 @@ pub fn draw_ctx_menu(canvas: &mut Canvas, fonts: &mut FontCache, state: &CtxMenu
             CtxAction::Minimize(_) => sc.fill_rect(icx - 4, icy + 1, 9, 2, icon_col, 255),
             CtxAction::FocusOrRestore(_) => {
                 sc.fill_rect(icx - 4, icy - 4, 8, 8, icon_col, 255);
-                sc.fill_rect(icx - 2, icy - 2, 4, 4, if is_hover { 0x2A3650 } else { SURFACE_BOT }, 255);
+                sc.fill_rect(icx - 2, icy - 2, 4, 4, if is_hover { th::SURFACE_ACTIVE } else { SURFACE_BOT }, 255);
             }
             CtxAction::NewWindow => {
                 sc.fill_rect(icx - 4, icy - 1, 9, 2, icon_col, 255);
@@ -690,7 +727,7 @@ pub fn draw_ctx_menu(canvas: &mut Canvas, fonts: &mut FontCache, state: &CtxMenu
             }
         }
 
-        let label_col = if item.danger && !is_hover { 0xFDA4AF } else { TEXT_PRIMARY };
+        let label_col = if item.danger && !is_hover { th::DANGER_TEXT } else { TEXT_PRIMARY };
         sc.draw_text(fonts, &item.label, 34, ry + 20, 13.0, label_col);
     }
 }
