@@ -461,55 +461,6 @@ fn hit_dock_slot(layout: &DockLayout, mx: i32) -> Option<usize> {
     None
 }
 
-fn draw_settings_tile(sc: &mut ScaledCanvas, x: i32, y: i32, size: i32, bg_top: u32) {
-    let rad = if size >= 36 { 10 } else { 9 };
-    sc.fill_vgradient_rounded_rect(x, y, size, size, rad, bg_top, 0x334155, 255);
-    sc.draw_top_specular(x, y + 1, size, rad, 0xFFFFFF, 30);
-    let pad = (size * 22) / 100;
-    let track_w = size - pad * 2;
-    let r = if size >= 36 { 3.5 } else { 3.0 };
-    let y1 = y + (size * 36) / 100;
-    let y2 = y + (size * 66) / 100;
-    sc.fill_rect(x + pad, y1 - 1, track_w, 2, 0xCBD5E1, 255);
-    sc.fill_circle(x + pad + track_w / 3, y1, r, TEXT_PRIMARY, 255);
-    sc.fill_rect(x + pad, y2 - 1, track_w, 2, 0xCBD5E1, 255);
-    sc.fill_circle(x + pad + (track_w * 2) / 3, y2, r, ACCENT_BLUE, 255);
-}
-
-fn draw_terminal_tile(sc: &mut ScaledCanvas, x: i32, y: i32, size: i32) {
-    let rad = if size >= 36 { 10 } else { 9 };
-    sc.fill_vgradient_rounded_rect(x, y, size, size, rad, 0x182133, 0x0C111C, 255);
-    sc.stroke_rounded_rect(x, y, size, size, rad, 0x364460, 225);
-    sc.draw_top_specular(x, y + 1, size, rad, 0xFFFFFF, 28);
-    let cy = y + size / 2 - 1;
-    let arm = ((size * 15) / 100).max(4);
-    let lx = x + (size * 24) / 100;
-    for d in 0..=arm {
-        sc.fill_rect(lx + d, cy - arm + d, 2, 2, 0x60A5FA, 255);
-        sc.fill_rect(lx + d, cy + arm - d, 2, 2, 0x60A5FA, 255);
-    }
-    let uw = ((size * 24) / 100).max(6);
-    sc.fill_rect(lx + arm + 5, cy + arm, uw, 2, TEXT_PRIMARY, 255);
-}
-
-fn draw_store_tile(sc: &mut ScaledCanvas, x: i32, y: i32, size: i32) {
-    let rad = if size >= 36 { 10 } else { 9 };
-    sc.fill_vgradient_rounded_rect(x, y, size, size, rad, ACCENT_GREEN, 0x059669, 255);
-    sc.draw_top_specular(x, y + 1, size, rad, 0xFFFFFF, 42);
-    let pad = (size * 23) / 100;
-    let bx = x + pad;
-    let bw = (size - pad * 2).max(12);
-    let by = y + (size * 38) / 100;
-    let bh = (size - pad - (size * 38) / 100).max(10);
-    // Handle arc + bag body
-    sc.fill_rounded_rect(bx + 4, y + (size * 22) / 100, (bw - 8).max(6), (size * 20) / 100, 3, TEXT_PRIMARY, 245);
-    sc.fill_rounded_rect(bx + 6, y + (size * 27) / 100, (bw - 12).max(2), (size * 12) / 100, 2, 0x059669, 255);
-    sc.fill_rounded_rect(bx, by, bw, bh, 3, TEXT_PRIMARY, 248);
-    // Subtle smile/slot accent inside bag
-    let cx = bx + bw / 2;
-    sc.fill_rect(cx - 4, by + (bh * 34) / 100, 8, 2, 0x059669, 255);
-}
-
 fn top_bar_act_w(fonts: &mut FontCache, scale: f32) -> i32 {
     let tw = ((fonts.measure_text("Activities", 13.0 * scale) as f32) / scale).round() as i32;
     (25 + tw + 13).clamp(90, 114)
@@ -519,12 +470,14 @@ fn top_bar_act_w(fonts: &mut FontCache, scale: f32) -> i32 {
 fn draw_top_bar(
     canvas: &mut Canvas,
     fonts: &mut FontCache,
+    icons: &mut IconCache,
     scale: f32,
     hover_zone: u8,
     launcher_open: bool,
     clock_str: &str,
     ram_str: &str,
     active_title: Option<&str>,
+    active_icon: Option<&str>,
     minimized_count: usize,
 ) {
     let phys_w = canvas.width as i32;
@@ -581,7 +534,7 @@ fn draw_top_bar(
     if let Some(title) = active_title {
         let avail = clock_pill_x - left_x - 16;
         if avail > 72 {
-            let max_chars = ((avail - 26) / 7).max(6) as usize;
+            let max_chars = ((avail - 34) / 7).max(6) as usize;
             let disp: String = if title.chars().count() > max_chars {
                 let mut s: String = title.chars().take(max_chars.saturating_sub(1)).collect();
                 s.push('…');
@@ -589,11 +542,19 @@ fn draw_top_bar(
             } else {
                 title.to_string()
             };
-            let tw = sc.measure_text(fonts, &disp, 12.0) + 26;
-            sc.fill_rounded_rect(left_x, 5, tw.min(avail), 24, 12, 0x161B26, 255);
-            sc.stroke_rounded_rect(left_x, 5, tw.min(avail), 24, 12, 0x252D40, 180);
-            sc.fill_circle(left_x + 11, 17, 2.5, ACCENT_BLUE, 255);
-            sc.draw_text(fonts, &disp, left_x + 19, 21, 12.0, 0xCBD5E1);
+            let tw = (sc.measure_text(fonts, &disp, 12.0) + 34).min(avail);
+            sc.fill_rounded_rect(left_x, 5, tw, 24, 12, 0x161B26, 255);
+            sc.stroke_rounded_rect(left_x, 5, tw, 24, 12, 0x252D40, 180);
+            let top_ico_px = scale_u32(15, scale);
+            let ikey = active_icon
+                .filter(|s| !s.is_empty())
+                .unwrap_or("application-x-executable");
+            if let Some(ico) = icons.get(ikey, top_ico_px) {
+                sc.blit_rgba_scaled(left_x + 7, 9, ico.width, ico.height, &ico.data);
+            } else {
+                sc.fill_circle(left_x + 11, 17, 2.5, ACCENT_BLUE, 255);
+            }
+            sc.draw_text(fonts, &disp, left_x + 26, 21, 12.0, 0xCBD5E1);
         }
     }
 
@@ -657,7 +618,8 @@ fn draw_dock(
     canvas.fill_rect(0, 0, w, border_h, TOP_BAR_BORDER, 255);
     canvas.fill_vgradient_rect(0, border_h, w, h - border_h, TOP_BAR_TOP, TOP_BAR_BOT, 255);
 
-    let ico_px = scale_u32(30, scale);
+    let ico_px = scale_u32(34, scale);
+    let launch_ico_px = scale_u32(30, scale);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
     for &div_x in &layout.dividers {
@@ -689,25 +651,24 @@ fn draw_dock(
         }
 
         if slot.kind == DockSlotKind::Launcher {
-            sc.fill_vgradient_rounded_rect(x, ty, tile, tile, 10, slot.color, 0x2563EB, 255);
-            sc.draw_top_specular(x, ty + 1, tile, 10, 0xFFFFFF, 40);
-            for gy in 0..3 {
-                for gx in 0..3 {
-                    sc.fill_circle(x + 11 + gx * 8, ty + 11 + gy * 8, 2.0, TEXT_PRIMARY, 255);
-                }
-            }
-        } else if slot.id == "__rustx_settings__" {
-            if let Some(ico) = icons.get(&slot.icon_name, ico_px) {
+            sc.fill_vgradient_rounded_rect(x, ty, tile, tile, 10, 0x1E2942, 0x131B2E, 255);
+            sc.stroke_rounded_rect(x, ty, tile, tile, 10, 0x35476B, 210);
+            sc.draw_top_specular(x, ty + 1, tile, 10, 0xFFFFFF, 32);
+            if let Some(ico) = icons.get("rustx-launcher", launch_ico_px) {
                 sc.blit_rgba_scaled(x + 4, ty + 4, ico.width, ico.height, &ico.data);
             } else {
-                draw_settings_tile(&mut sc, x, ty, tile, slot.color);
+                for gy in 0..3 {
+                    for gx in 0..3 {
+                        sc.fill_circle(x + 11 + gx * 8, ty + 11 + gy * 8, 2.0, TEXT_PRIMARY, 255);
+                    }
+                }
             }
-        } else if slot.icon_name == "__rustx_terminal__" {
-            draw_terminal_tile(&mut sc, x, ty, tile);
-        } else if slot.icon_name == "__rustx_store__" {
-            draw_store_tile(&mut sc, x, ty, tile);
         } else if let Some(ico) = icons.get(&slot.icon_name, ico_px) {
-            sc.blit_rgba_scaled(x + 4, ty + 4, ico.width, ico.height, &ico.data);
+            sc.blit_rgba_scaled(x + 2, ty + 2, ico.width, ico.height, &ico.data);
+        } else if let Some(ico) = icons.get(&slot.id, ico_px) {
+            sc.blit_rgba_scaled(x + 2, ty + 2, ico.width, ico.height, &ico.data);
+        } else if let Some(ico) = icons.get("application-x-executable", ico_px) {
+            sc.blit_rgba_scaled(x + 2, ty + 2, ico.width, ico.height, &ico.data);
         } else {
             sc.fill_vgradient_rounded_rect(x, ty, tile, tile, 10, slot.color, 0x1E293B, 255);
             sc.stroke_rounded_rect(x, ty, tile, tile, 10, 0x475569, 140);
@@ -917,17 +878,11 @@ fn draw_launcher(
                 sc.draw_top_specular(18, ry + 1, w - 36, 12, 0xFFFFFF, 40);
             }
 
-            if app.icon_name == "__rustx_terminal__" {
-                draw_terminal_tile(&mut sc, 28, ry + 6, 32);
-            } else if app.icon_name == "__rustx_store__" {
-                draw_store_tile(&mut sc, 28, ry + 6, 32);
-            } else if app.exec == "__rustx_settings__" {
-                if let Some(ico) = icons.get(&app.icon_name, ico_px) {
-                    sc.blit_rgba_scaled(28, ry + 6, ico.width, ico.height, &ico.data);
-                } else {
-                    draw_settings_tile(&mut sc, 28, ry + 6, 32, app.color);
-                }
-            } else if let Some(ico) = icons.get(&app.icon_name, ico_px) {
+            if let Some(ico) = icons.get(&app.icon_name, ico_px) {
+                sc.blit_rgba_scaled(28, ry + 6, ico.width, ico.height, &ico.data);
+            } else if let Some(ico) = icons.get(&app.app_id(), ico_px) {
+                sc.blit_rgba_scaled(28, ry + 6, ico.width, ico.height, &ico.data);
+            } else if let Some(ico) = icons.get("application-x-executable", ico_px) {
                 sc.blit_rgba_scaled(28, ry + 6, ico.width, ico.height, &ico.data);
             } else {
                 let initial = glyph_for_name(&app.name, &app.icon_name);
@@ -1275,6 +1230,7 @@ fn main() {
     let dock_win = conn.generate_id().unwrap();
     wm.set_shell_windows(&[bar_win, dock_win, launch_win, ctx_win]);
     wm.adopt_existing_windows(&conn, &mut fonts);
+    wm.sync_client_icons(&conn, &mut fonts, &all_apps);
 
     let mut dock_slots = build_dock_slots(&pinned_apps, &all_apps, &wm);
     let mut dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
@@ -1342,6 +1298,7 @@ fn main() {
     let mut ram_str = read_ram_usage_mb();
     let mut last_ram_tick = Instant::now();
     let mut last_active_title: Option<String> = None;
+    let mut last_active_icon: Option<String> = None;
     let mut last_min_count: usize = 0;
 
     let mut bar_dirty = true;
@@ -2275,6 +2232,7 @@ fn main() {
                                     draw_settings(
                                         sc,
                                         &mut fonts,
+                                        &mut icons,
                                         wt,
                                         settings_tab,
                                         active_wp,
@@ -2481,11 +2439,17 @@ fn main() {
             }
         }
 
-        // Sync top bar title / minimized count if WM state changed
+        // Sync client icons, top bar title & minimized count
+        wm.sync_client_icons(&conn, &mut fonts, &all_apps);
         let cur_title = wm.active_title().map(|s| s.to_string());
+        let cur_icon = wm.active_icon().map(|s| s.to_string());
         let cur_min = wm.minimized_count();
-        if cur_title != last_active_title || cur_min != last_min_count {
+        if cur_title != last_active_title
+            || cur_icon != last_active_icon
+            || cur_min != last_min_count
+        {
             last_active_title = cur_title;
+            last_active_icon = cur_icon;
             last_min_count = cur_min;
             bar_dirty = true;
         }
@@ -2525,12 +2489,14 @@ fn main() {
             draw_top_bar(
                 &mut bar_canvas,
                 &mut fonts,
+                &mut icons,
                 ui_scale,
                 bar_hover,
                 launcher_open,
                 &last_clock,
                 &ram_str,
                 last_active_title.as_deref(),
+                last_active_icon.as_deref(),
                 last_min_count,
             );
             bar_canvas.put_to_x11(&conn, bar_win, gc, depth);
@@ -2594,6 +2560,7 @@ fn main() {
             draw_settings(
                 sc,
                 &mut fonts,
+                &mut icons,
                 wt,
                 settings_tab,
                 active_wp,

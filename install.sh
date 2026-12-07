@@ -249,6 +249,15 @@ else
     chmod 755 /usr/local/bin/rustx-store
 fi
 
+mkdir -p /usr/local/share/rustx-icons
+if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/icons.tar.gz" ]; then
+    tar -xzf "${SCRIPT_DIR}/icons.tar.gz" -C /usr/local/share/rustx-icons
+else
+    curl -fsSL "${AUTH_HEADER[@]}" \
+        "https://raw.githubusercontent.com/${REPO}/${BRANCH}/icons.tar.gz" \
+        | tar -xz -C /usr/local/share/rustx-icons
+fi
+
 mkdir -p /usr/share/applications
 cat << 'EOF' > /usr/share/applications/rustx-terminal.desktop
 [Desktop Entry]

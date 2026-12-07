@@ -94,7 +94,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "firefox-esr.svg"
     },
     {
       "id": "chromium",
@@ -126,7 +127,8 @@
         "chromium"
       ],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "chromium.svg"
     },
     {
       "id": "google-chrome",
@@ -153,7 +155,8 @@
         "google-chrome"
       ],
       "upstream_cmd": "curl -fsSL -o /tmp/rx_chrome.deb \"https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb\" && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/rx_chrome.deb && rm -f /tmp/rx_chrome.deb",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "google-chrome.svg"
     },
     {
       "id": "brave",
@@ -181,7 +184,8 @@
         "brave-browser"
       ],
       "upstream_cmd": "curl -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg \"https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg\" && echo \"deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main\" > /etc/apt/sources.list.d/brave-browser-release.list && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y brave-browser",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "brave.svg"
     },
     {
       "id": "vivaldi",
@@ -210,7 +214,8 @@
         "vivaldi"
       ],
       "upstream_cmd": "command -v gpg >/dev/null || (apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gpg) && curl -fsSL \"https://repo.vivaldi.com/archive/linux_signing_key.pub\" | gpg --dearmor --yes -o /usr/share/keyrings/vivaldi-browser.gpg && echo \"deb [signed-by=/usr/share/keyrings/vivaldi-browser.gpg arch=amd64] https://repo.vivaldi.com/archive/deb/ stable main\" > /etc/apt/sources.list.d/vivaldi-archive.list && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y vivaldi-stable",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "vivaldi.svg"
     },
     {
       "id": "librewolf",
@@ -236,7 +241,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends extrepo && extrepo enable librewolf && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y librewolf",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "librewolf.svg"
     },
     {
       "id": "zen-browser",
@@ -260,7 +266,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "URL=$(curl -fsSL \"https://api.github.com/repos/zen-browser/desktop/releases/latest\" | grep -oE \"https://[^\\\"]*zen\\.linux-x86_64\\.tar\\.xz\" | head -n1) && [ -n \"$URL\" ] && curl -fsSL -o /tmp/rx_zen.tar.xz \"$URL\" && rm -rf /opt/zen && mkdir -p /opt/zen && tar -xJf /tmp/rx_zen.tar.xz --strip-components=1 -C /opt/zen && rm -f /tmp/rx_zen.tar.xz && ln -sf /opt/zen/zen /usr/local/bin/zen-browser && printf \"[Desktop Entry]\\nType=Application\\nName=Zen Browser\\nComment=Modern Firefox browser\\nExec=/usr/local/bin/zen-browser %%u\\nIcon=/opt/zen/browser/chrome/icons/default/default128.png\\nTerminal=false\\nCategories=Network;WebBrowser;\\n\" > /usr/share/applications/zen-browser.desktop",
-      "remove_cmd": "rm -rf /opt/zen /usr/local/bin/zen-browser /usr/share/applications/zen-browser.desktop"
+      "remove_cmd": "rm -rf /opt/zen /usr/local/bin/zen-browser /usr/share/applications/zen-browser.desktop",
+      "icon": "zen-browser.svg"
     },
     {
       "id": "vscode",
@@ -288,7 +295,8 @@
         "code"
       ],
       "upstream_cmd": "curl -fsSL -o /tmp/rx_vscode.deb \"https://code.visualstudio.com/sha/download?build=stable&os=linux-deb-x64\" && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/rx_vscode.deb && rm -f /tmp/rx_vscode.deb",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "vscode.svg"
     },
     {
       "id": "vscodium",
@@ -316,7 +324,8 @@
         "codium"
       ],
       "upstream_cmd": "command -v gpg >/dev/null || (apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gpg) && curl -fsSL \"https://gitlab.com/paulcarroty/vscodium-deb-rpm-repo/raw/master/pub.gpg\" | gpg --dearmor --yes -o /usr/share/keyrings/vscodium-archive-keyring.gpg && echo \"deb [signed-by=/usr/share/keyrings/vscodium-archive-keyring.gpg] https://paulcarroty.gitlab.io/vscodium-deb-rpm-repo/debs vscodium main\" > /etc/apt/sources.list.d/vscodium.list && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y codium",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "vscodium.svg"
     },
     {
       "id": "sublime-text",
@@ -342,7 +351,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "command -v gpg >/dev/null || (apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gpg) && curl -fsSL \"https://download.sublimetext.com/sublimehq-pub.gpg\" | gpg --dearmor --yes -o /usr/share/keyrings/sublimehq-pub.gpg && echo \"deb [signed-by=/usr/share/keyrings/sublimehq-pub.gpg] https://download.sublimetext.com/ apt/stable/\" > /etc/apt/sources.list.d/sublime-text.list && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y sublime-text",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "sublime-text.svg"
     },
     {
       "id": "geany",
@@ -372,7 +382,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "geany.svg"
     },
     {
       "id": "mousepad",
@@ -402,7 +413,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "mousepad.svg"
     },
     {
       "id": "featherpad",
@@ -432,7 +444,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "featherpad.svg"
     },
     {
       "id": "kate",
@@ -462,7 +475,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "kate.svg"
     },
     {
       "id": "neovim",
@@ -492,7 +506,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "neovim.svg"
     },
     {
       "id": "vim",
@@ -522,7 +537,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "vim.svg"
     },
     {
       "id": "micro",
@@ -552,7 +568,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "micro.svg"
     },
     {
       "id": "meld",
@@ -582,7 +599,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "meld.svg"
     },
     {
       "id": "sqlitebrowser",
@@ -612,7 +630,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "sqlitebrowser.svg"
     },
     {
       "id": "dbeaver",
@@ -639,7 +658,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "curl -fsSL -o /tmp/rx_dbeaver.deb \"https://dbeaver.io/files/dbeaver-ce_latest_amd64.deb\" && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/rx_dbeaver.deb && rm -f /tmp/rx_dbeaver.deb",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "dbeaver.svg"
     },
     {
       "id": "bruno",
@@ -667,7 +687,8 @@
         "bruno"
       ],
       "upstream_cmd": "URL=$(curl -fsSL \"https://api.github.com/repos/usebruno/bruno/releases/latest\" | grep -oE \"https://[^\\\"]*bruno_[^/]*amd64[^/]*\\.deb\" | head -n1) && [ -n \"$URL\" ] && curl -fsSL -o /tmp/rx_bruno.deb \"$URL\" && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/rx_bruno.deb && rm -f /tmp/rx_bruno.deb",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "bruno.png"
     },
     {
       "id": "git-gh",
@@ -701,7 +722,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "git-gh.svg"
     },
     {
       "id": "build-essential",
@@ -737,7 +759,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "build-essential.svg"
     },
     {
       "id": "python3",
@@ -770,7 +793,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "python3.svg"
     },
     {
       "id": "nodejs",
@@ -803,7 +827,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "nodejs.svg"
     },
     {
       "id": "golang",
@@ -833,7 +858,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "golang.svg"
     },
     {
       "id": "rust",
@@ -866,7 +892,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "rust.svg"
     },
     {
       "id": "lazygit",
@@ -890,7 +917,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "URL=$(curl -fsSL \"https://api.github.com/repos/jesseduffield/lazygit/releases/latest\" | grep -oE \"https://[^\\\"]*Linux_x86_64\\.tar\\.gz\" | head -n1) && [ -n \"$URL\" ] && curl -fsSL -o /tmp/rx_lg.tar.gz \"$URL\" && tar -xzf /tmp/rx_lg.tar.gz -C /usr/local/bin lazygit && chmod 755 /usr/local/bin/lazygit && rm -f /tmp/rx_lg.tar.gz && printf \"[Desktop Entry]\\nType=Application\\nName=Lazygit\\nComment=Terminal UI for git\\nExec=lazygit\\nIcon=git\\nTerminal=true\\nCategories=Development;\\n\" > /usr/share/applications/lazygit.desktop",
-      "remove_cmd": "rm -f /usr/local/bin/lazygit /usr/share/applications/lazygit.desktop"
+      "remove_cmd": "rm -f /usr/local/bin/lazygit /usr/share/applications/lazygit.desktop",
+      "icon": "lazygit.svg"
     },
     {
       "id": "docker",
@@ -920,7 +948,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "docker.svg"
     },
     {
       "id": "podman",
@@ -950,7 +979,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "podman.svg"
     },
     {
       "id": "pcmanfm",
@@ -980,7 +1010,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "pcmanfm.svg"
     },
     {
       "id": "thunar",
@@ -1010,7 +1041,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "thunar.svg"
     },
     {
       "id": "nemo",
@@ -1040,7 +1072,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "nemo.svg"
     },
     {
       "id": "xarchiver",
@@ -1070,7 +1103,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "xarchiver.svg"
     },
     {
       "id": "galculator",
@@ -1100,7 +1134,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "galculator.svg"
     },
     {
       "id": "flameshot",
@@ -1130,7 +1165,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "flameshot.svg"
     },
     {
       "id": "copyq",
@@ -1160,7 +1196,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "copyq.svg"
     },
     {
       "id": "viewnior",
@@ -1190,7 +1227,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "viewnior.svg"
     },
     {
       "id": "gthumb",
@@ -1220,7 +1258,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "gthumb.svg"
     },
     {
       "id": "bleachbit",
@@ -1250,7 +1289,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "bleachbit.svg"
     },
     {
       "id": "baobab",
@@ -1280,7 +1320,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "baobab.svg"
     },
     {
       "id": "cpu-x",
@@ -1310,7 +1351,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "cpu-x.svg"
     },
     {
       "id": "btop",
@@ -1340,7 +1382,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "btop.svg"
     },
     {
       "id": "htop",
@@ -1370,7 +1413,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "htop.svg"
     },
     {
       "id": "nvtop",
@@ -1400,7 +1444,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "nvtop.svg"
     },
     {
       "id": "fastfetch",
@@ -1430,7 +1475,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "fastfetch.svg"
     },
     {
       "id": "tmux",
@@ -1460,7 +1506,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "tmux.svg"
     },
     {
       "id": "mc",
@@ -1490,7 +1537,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "mc.svg"
     },
     {
       "id": "ranger",
@@ -1520,7 +1568,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "ranger.svg"
     },
     {
       "id": "yazi",
@@ -1544,7 +1593,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends unzip && URL=$(curl -fsSL \"https://api.github.com/repos/sxyazi/yazi/releases/latest\" | grep -oE \"https://[^\\\"]*yazi-x86_64-unknown-linux-gnu\\.zip\" | head -n1) && [ -n \"$URL\" ] && curl -fsSL -o /tmp/rx_yazi.zip \"$URL\" && unzip -oq /tmp/rx_yazi.zip -d /tmp/rx_yazi && install -m 755 /tmp/rx_yazi/yazi-x86_64-unknown-linux-gnu/yazi /usr/local/bin/yazi && install -m 755 /tmp/rx_yazi/yazi-x86_64-unknown-linux-gnu/ya /usr/local/bin/ya && rm -rf /tmp/rx_yazi /tmp/rx_yazi.zip && printf \"[Desktop Entry]\\nType=Application\\nName=Yazi\\nComment=Rust TUI file manager\\nExec=yazi\\nIcon=system-file-manager\\nTerminal=true\\nCategories=System;FileManager;\\n\" > /usr/share/applications/yazi.desktop",
-      "remove_cmd": "rm -f /usr/local/bin/yazi /usr/local/bin/ya /usr/share/applications/yazi.desktop"
+      "remove_cmd": "rm -f /usr/local/bin/yazi /usr/local/bin/ya /usr/share/applications/yazi.desktop",
+      "icon": "yazi.svg"
     },
     {
       "id": "ncdu",
@@ -1574,7 +1624,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "ncdu.svg"
     },
     {
       "id": "modern-cli",
@@ -1619,7 +1670,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "modern-cli.svg"
     },
     {
       "id": "zsh-starship",
@@ -1655,7 +1707,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "zsh-starship.svg"
     },
     {
       "id": "fish",
@@ -1685,7 +1738,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "fish.svg"
     },
     {
       "id": "archive-cli",
@@ -1725,7 +1779,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "archive-cli.svg"
     },
     {
       "id": "vlc",
@@ -1755,7 +1810,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "vlc.svg"
     },
     {
       "id": "mpv",
@@ -1785,7 +1841,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "mpv.svg"
     },
     {
       "id": "smplayer",
@@ -1815,7 +1872,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "smplayer.svg"
     },
     {
       "id": "audacious",
@@ -1845,7 +1903,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "audacious.svg"
     },
     {
       "id": "audacity",
@@ -1875,7 +1934,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "audacity.svg"
     },
     {
       "id": "obs-studio",
@@ -1905,7 +1965,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "obs-studio.svg"
     },
     {
       "id": "kdenlive",
@@ -1935,7 +1996,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "kdenlive.svg"
     },
     {
       "id": "shotcut",
@@ -1965,7 +2027,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "shotcut.svg"
     },
     {
       "id": "handbrake",
@@ -1995,7 +2058,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "handbrake.svg"
     },
     {
       "id": "ffmpeg-ytdlp",
@@ -2028,7 +2092,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "ffmpeg-ytdlp.svg"
     },
     {
       "id": "gimp",
@@ -2058,7 +2123,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "gimp.svg"
     },
     {
       "id": "inkscape",
@@ -2088,7 +2154,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "inkscape.svg"
     },
     {
       "id": "krita",
@@ -2118,7 +2185,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "krita.svg"
     },
     {
       "id": "blender",
@@ -2148,7 +2216,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "blender.svg"
     },
     {
       "id": "darktable",
@@ -2178,7 +2247,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "darktable.svg"
     },
     {
       "id": "kolourpaint",
@@ -2208,7 +2278,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "kolourpaint.svg"
     },
     {
       "id": "freecad",
@@ -2238,7 +2309,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "freecad.svg"
     },
     {
       "id": "kicad",
@@ -2268,7 +2340,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "kicad.svg"
     },
     {
       "id": "godot",
@@ -2299,7 +2372,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "godot.svg"
     },
     {
       "id": "libreoffice",
@@ -2329,7 +2403,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "libreoffice.svg"
     },
     {
       "id": "obsidian",
@@ -2357,7 +2432,8 @@
         "obsidian"
       ],
       "upstream_cmd": "URL=$(curl -fsSL \"https://api.github.com/repos/obsidianmd/obsidian-releases/releases/latest\" | grep -oE \"https://[^\\\"]*obsidian_[^/]*amd64\\.deb\" | head -n1) && [ -n \"$URL\" ] && curl -fsSL -o /tmp/rx_obsidian.deb \"$URL\" && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/rx_obsidian.deb && rm -f /tmp/rx_obsidian.deb",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "obsidian.svg"
     },
     {
       "id": "evince",
@@ -2387,7 +2463,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "evince.svg"
     },
     {
       "id": "okular",
@@ -2417,7 +2494,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "okular.svg"
     },
     {
       "id": "zathura",
@@ -2447,7 +2525,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "zathura.svg"
     },
     {
       "id": "xournalpp",
@@ -2477,7 +2556,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "xournalpp.svg"
     },
     {
       "id": "calibre",
@@ -2507,7 +2587,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "calibre.svg"
     },
     {
       "id": "discord",
@@ -2536,7 +2617,8 @@
         "discord"
       ],
       "upstream_cmd": "curl -fsSL -o /tmp/rx_discord.deb \"https://discord.com/api/download?platform=linux&format=deb\" && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/rx_discord.deb && rm -f /tmp/rx_discord.deb",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "discord.svg"
     },
     {
       "id": "telegram",
@@ -2560,7 +2642,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "curl -fsSL -o /tmp/rx_tg.tar.xz \"https://telegram.org/dl/desktop/linux\" && rm -rf /opt/telegram && mkdir -p /opt/telegram && tar -xJf /tmp/rx_tg.tar.xz --strip-components=1 -C /opt/telegram && rm -f /tmp/rx_tg.tar.xz && ln -sf /opt/telegram/Telegram /usr/local/bin/telegram-desktop && printf \"[Desktop Entry]\\nType=Application\\nName=Telegram Desktop\\nComment=Official desktop version of Telegram\\nExec=/usr/local/bin/telegram-desktop -- %%u\\nIcon=telegram\\nTerminal=false\\nCategories=Network;InstantMessaging;\\n\" > /usr/share/applications/telegram-desktop.desktop",
-      "remove_cmd": "rm -rf /opt/telegram /usr/local/bin/telegram-desktop /usr/share/applications/telegram-desktop.desktop"
+      "remove_cmd": "rm -rf /opt/telegram /usr/local/bin/telegram-desktop /usr/share/applications/telegram-desktop.desktop",
+      "icon": "telegram.svg"
     },
     {
       "id": "thunderbird",
@@ -2590,7 +2673,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "thunderbird.svg"
     },
     {
       "id": "localsend",
@@ -2616,7 +2700,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "URL=$(curl -fsSL \"https://api.github.com/repos/localsend/localsend/releases/latest\" | grep -oE \"https://[^\\\"]*LocalSend-[^/]*linux-x86-64\\.deb\" | head -n1) && [ -n \"$URL\" ] && curl -fsSL -o /tmp/rx_localsend.deb \"$URL\" && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/rx_localsend.deb && rm -f /tmp/rx_localsend.deb",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "localsend.svg"
     },
     {
       "id": "qbittorrent",
@@ -2646,7 +2731,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "qbittorrent.svg"
     },
     {
       "id": "transmission",
@@ -2676,7 +2762,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "transmission.svg"
     },
     {
       "id": "filezilla",
@@ -2706,7 +2793,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "filezilla.svg"
     },
     {
       "id": "remmina",
@@ -2736,7 +2824,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "remmina.svg"
     },
     {
       "id": "rustdesk",
@@ -2762,7 +2851,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "URL=$(curl -fsSL \"https://api.github.com/repos/rustdesk/rustdesk/releases/latest\" | grep -oE \"https://[^\\\"]*rustdesk-[^/]*x86_64\\.deb\" | head -n1) && [ -n \"$URL\" ] && curl -fsSL -o /tmp/rx_rustdesk.deb \"$URL\" && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/rx_rustdesk.deb && rm -f /tmp/rx_rustdesk.deb",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "rustdesk.svg"
     },
     {
       "id": "putty",
@@ -2792,7 +2882,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "putty.svg"
     },
     {
       "id": "wireshark-nmap",
@@ -2825,7 +2916,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "wireshark-nmap.svg"
     },
     {
       "id": "keepassxc",
@@ -2855,7 +2947,8 @@
       "terminal": false,
       "desktop_fix": [],
       "upstream_cmd": "",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "keepassxc.svg"
     },
     {
       "id": "bitwarden",
@@ -2883,7 +2976,8 @@
         "bitwarden"
       ],
       "upstream_cmd": "curl -fsSL -o /tmp/rx_bw.deb \"https://vault.bitwarden.com/download/?app=desktop&platform=linux&variant=deb\" && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/rx_bw.deb && rm -f /tmp/rx_bw.deb",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "bitwarden.svg"
     },
     {
       "id": "tailscale",
@@ -2909,7 +3003,8 @@
       "terminal": true,
       "desktop_fix": [],
       "upstream_cmd": "curl -fsSL https://tailscale.com/install.sh | sh",
-      "remove_cmd": ""
+      "remove_cmd": "",
+      "icon": "tailscale.svg"
     }
   ]
 }

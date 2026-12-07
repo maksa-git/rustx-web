@@ -4,6 +4,8 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+include!(concat!(env!("OUT_DIR"), "/embedded_shell_icons.rs"));
+
 #[derive(Clone)]
 pub struct RgbaIcon {
     pub width: u32,
@@ -177,56 +179,197 @@ impl IconCache {
     }
 
     pub fn get(&mut self, icon_name: &str, size: u32) -> Option<&RgbaIcon> {
-        if icon_name.is_empty() {
+        if icon_name.is_empty() || size == 0 {
             return None;
         }
         let key = (icon_name.to_string(), size);
         if !self.entries.contains_key(&key) {
-            let loaded = resolve_icon_png(icon_name).and_then(|p| load_and_scale_png(&p, size));
+            let loaded = match resolve_icon_source(icon_name) {
+                Some(IconSource::EmbeddedSvg(bytes)) => rasterize_svg_bytes(bytes, size),
+                Some(IconSource::FileSvg(path)) => fs::read(&path)
+                    .ok()
+                    .and_then(|b| rasterize_svg_bytes(&b, size)),
+                Some(IconSource::FilePng(path)) => load_and_scale_png(&path, size),
+                None => None,
+            };
             self.entries.insert(key.clone(), loaded);
         }
         self.entries.get(&key).and_then(|v| v.as_ref())
     }
 }
 
-fn resolve_icon_png(icon_name: &str) -> Option<PathBuf> {
+enum IconSource {
+    EmbeddedSvg(&'static [u8]),
+    FileSvg(PathBuf),
+    FilePng(PathBuf),
+}
+
+fn canonical_icon_aliases(icon_name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let trimmed = icon_name.trim();
+    let mapped = match trimmed {
+        "__rustx_terminal__" | "utilities-terminal" => Some("rustx-terminal"),
+        "__rustx_store__" | "system-software-install" => Some("rustx-store"),
+        "__rustx_settings__" => Some("preferences-system"),
+        "__rustx_launcher__" | "view-app-grid" | "applications-all" => Some("rustx-launcher"),
+        "gvim" => Some("vim"),
+        "firefox" => Some("firefox-esr"),
+        "code" | "visual-studio-code" => Some("vscode"),
+        "codium" => Some("vscodium"),
+        "obs" | "com.obsproject.Studio" => Some("obs-studio"),
+        "nvim" => Some("neovim"),
+        "ghb" | "fr.handbrake.ghb" => Some("handbrake"),
+        "google-chrome-stable" => Some("google-chrome"),
+        "brave-browser" => Some("brave"),
+        "vivaldi-stable" => Some("vivaldi"),
+        "zen" => Some("zen-browser"),
+        "dbeaver-ce" => Some("dbeaver"),
+        "transmission-gtk" | "transmission-qt" => Some("transmission"),
+        "telegram-desktop" => Some("telegram"),
+        "localsend_app" => Some("localsend"),
+        "calibre-gui" => Some("calibre"),
+        "godot3" => Some("godot"),
+        "wireshark" | "nmap" => Some("wireshark-nmap"),
+        "pcmanfm-qt" => Some("pcmanfm"),
+        "org.xfce.thunar" => Some("thunar"),
+        "org.xfce.mousepad" => Some("mousepad"),
+        "org.gnome.meld" => Some("meld"),
+        "org.gnome.Evince" => Some("evince"),
+        "org.gnome.baobab" => Some("baobab"),
+        "org.gnome.gThumb" => Some("gthumb"),
+        "org.remmina.Remmina" => Some("remmina"),
+        "org.flameshot.Flameshot" => Some("flameshot"),
+        "chromium-browser" => Some("chromium"),
+        _ => None,
+    };
+    if let Some(m) = mapped {
+        out.push(m.to_string());
+    }
+    if !trimmed.is_empty() {
+        out.push(trimmed.to_string());
+        let low = sanitize_id(trimmed);
+        if !low.is_empty() && !out.contains(&low) {
+            out.push(low.clone());
+        }
+        if low.starts_with("python3") && !out.iter().any(|s| s == "python3") {
+            out.push("python3".to_string());
+        }
+        if let Some(short) = low.strip_suffix(".desktop") {
+            if !short.is_empty() && !out.iter().any(|s| s == short) {
+                out.push(short.to_string());
+            }
+        }
+        if let Some((_, tail)) = trimmed.rsplit_once('.') {
+            let tail_low = sanitize_id(tail);
+            if !tail_low.is_empty() && !out.contains(&tail_low) {
+                out.push(tail_low);
+            }
+        }
+    }
+    out
+}
+
+fn check_icon_pair(dir: &str, stem: &str) -> Option<IconSource> {
+    let svg = PathBuf::from(format!("{}/{}.svg", dir, stem));
+    if svg.is_file() {
+        return Some(IconSource::FileSvg(svg));
+    }
+    let png = PathBuf::from(format!("{}/{}.png", dir, stem));
+    if png.is_file() {
+        return Some(IconSource::FilePng(png));
+    }
+    None
+}
+
+fn resolve_icon_source(icon_name: &str) -> Option<IconSource> {
     let direct = Path::new(icon_name);
     if direct.is_absolute() && direct.is_file() {
-        if direct.extension().and_then(|e| e.to_str()) == Some("png") {
-            return Some(direct.to_path_buf());
-        }
-        return None;
+        return match direct.extension().and_then(|e| e.to_str()) {
+            Some("svg") => Some(IconSource::FileSvg(direct.to_path_buf())),
+            Some("png") => Some(IconSource::FilePng(direct.to_path_buf())),
+            _ => None,
+        };
     }
 
-    let themes = ["Papirus-Dark", "Papirus", "hicolor"];
-    let sizes = ["48x48", "64x64", "32x32", "128x128", "256x256", "24x24", "48", "64", "32"];
+    let aliases = canonical_icon_aliases(icon_name);
+
+    // 1. Embedded core desktop icons + /usr/local/share/rustx-icons (95 apps + system SVGs)
+    for alias in &aliases {
+        if let Some(bytes) = get_embedded_shell_icon(alias) {
+            return Some(IconSource::EmbeddedSvg(bytes));
+        }
+        if let Some(found) = check_icon_pair("/usr/local/share/rustx-icons", alias) {
+            return Some(found);
+        }
+    }
+
+    // 2. Standard Linux icon themes (~/.local/share/icons + /usr/share/icons)
+    let mut bases = vec!["/usr/share/icons".to_string()];
+    if let Ok(home) = std::env::var("HOME") {
+        bases.insert(0, format!("{}/.local/share/icons", home));
+    }
+    let themes = ["Papirus-Dark", "Papirus", "hicolor", "Adwaita", "breeze-dark", "breeze", "gnome"];
+    let sizes = ["scalable", "64x64", "48x48", "128x128", "256x256", "32x32", "24x24", "48", "64", "32"];
     let cats = ["apps", "categories", "places", "utilities", "devices", "actions", "status"];
 
-    for theme in themes {
-        for size in sizes {
-            for cat in cats {
-                let p1 = PathBuf::from(format!("/usr/share/icons/{}/{}/{}/{}.png", theme, size, cat, icon_name));
-                if p1.is_file() {
-                    return Some(p1);
+    for alias in &aliases {
+        for base in &bases {
+            for theme in themes {
+                for size in sizes {
+                    for cat in cats {
+                        if let Some(found) = check_icon_pair(&format!("{}/{}/{}/{}", base, theme, size, cat), alias) {
+                            return Some(found);
+                        }
+                        if let Some(found) = check_icon_pair(&format!("{}/{}/{}/{}", base, theme, cat, size), alias) {
+                            return Some(found);
+                        }
+                    }
                 }
-                let p2 = PathBuf::from(format!("/usr/share/icons/{}/{}/{}/{}.png", theme, cat, size, icon_name));
-                if p2.is_file() {
-                    return Some(p2);
-                }
+            }
+        }
+        if let Some(found) = check_icon_pair("/usr/share/pixmaps", alias) {
+            return Some(found);
+        }
+        let raw_pix = PathBuf::from(format!("/usr/share/pixmaps/{}", alias));
+        if raw_pix.is_file() {
+            match raw_pix.extension().and_then(|e| e.to_str()) {
+                Some("svg") => return Some(IconSource::FileSvg(raw_pix)),
+                Some("png") => return Some(IconSource::FilePng(raw_pix)),
+                _ => {}
             }
         }
     }
 
-    let pixmap = PathBuf::from(format!("/usr/share/pixmaps/{}.png", icon_name));
-    if pixmap.is_file() {
-        return Some(pixmap);
-    }
-    let pixmap_raw = PathBuf::from(format!("/usr/share/pixmaps/{}", icon_name));
-    if pixmap_raw.is_file() && pixmap_raw.extension().and_then(|e| e.to_str()) == Some("png") {
-        return Some(pixmap_raw);
-    }
-
     None
+}
+
+fn rasterize_svg_bytes(bytes: &[u8], target: u32) -> Option<RgbaIcon> {
+    let opt = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(bytes, &opt).ok()?;
+    let sz = tree.size();
+    let w = sz.width().max(1.0);
+    let h = sz.height().max(1.0);
+    let scale = (target as f32 / w).min(target as f32 / h);
+    let dx = (target as f32 - w * scale) * 0.5;
+    let dy = (target as f32 - h * scale) * 0.5;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(target, target)?;
+    let xf = resvg::tiny_skia::Transform::from_scale(scale, scale).post_translate(dx, dy);
+    resvg::render(&tree, xf, &mut pixmap.as_mut());
+    let mut data = pixmap.take();
+    // Un-premultiply RGBA for Canvas straight-alpha blending
+    for px in data.chunks_exact_mut(4) {
+        let a = px[3] as u32;
+        if a > 0 && a < 255 {
+            px[0] = ((px[0] as u32 * 255 + a / 2) / a).min(255) as u8;
+            px[1] = ((px[1] as u32 * 255 + a / 2) / a).min(255) as u8;
+            px[2] = ((px[2] as u32 * 255 + a / 2) / a).min(255) as u8;
+        }
+    }
+    Some(RgbaIcon {
+        width: target,
+        height: target,
+        data,
+    })
 }
 
 fn load_and_scale_png(path: &Path, target: u32) -> Option<RgbaIcon> {
@@ -414,6 +557,16 @@ fn parse_desktop_file(path: &Path) -> Option<AppEntry> {
     let exec = exec?;
     if exec.is_empty() {
         return None;
+    }
+
+    if icon_name.is_empty() || icon_name.ends_with(".xpm") {
+        icon_name = if !wm_class.is_empty() {
+            wm_class.clone()
+        } else if !desktop_id.is_empty() {
+            desktop_id.clone()
+        } else {
+            exec_binary_name(&exec)
+        };
     }
 
     let color = color_for_name(&name);

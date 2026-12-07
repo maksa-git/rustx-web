@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>rustx-web — Pure-Rust Browser Desktop, WM, Terminal & 95-App Store</title>
-  <meta name="description" content="Pure-Rust headless Linux desktop, custom X11 window manager, bulk 95-app Store, and 60 FPS TurboJPEG browser stream in 7.8 MB total binaries and ~98 MB container RAM." />
+  <meta name="description" content="Pure-Rust headless Linux desktop, custom X11 window manager, bulk 95-app Store, and 60 FPS TurboJPEG browser stream in 10.2 MB total binaries and ~98 MB container RAM." />
   <style>
     :root {
       --bg: #090c14;
@@ -377,6 +377,23 @@
     }
     .app-card:hover { background: var(--card-hover); border-color: rgba(148, 163, 184, 0.3); }
     .app-head { display: flex; align-items: center; gap: 10px; }
+    .app-icon {
+      width: 34px;
+      height: 34px;
+      object-fit: contain;
+      flex-shrink: 0;
+    }
+    .feat-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .feat-icon {
+      width: 24px;
+      height: 24px;
+      object-fit: contain;
+      flex-shrink: 0;
+    }
     .app-badge {
       width: 32px;
       height: 32px;
@@ -469,7 +486,7 @@
 <main class="container">
   <section class="hero">
     <div class="pill-kicker">Pure-Rust Desktop · 4 Static Musl Binaries · Zero GTK/XFCE/Openbox Bloat</div>
-    <h1>A full Linux container desktop in 7.8 MB — streamed to your browser.</h1>
+    <h1>A full Linux container desktop in 10.2 MB — streamed to your browser.</h1>
     <p>
       Built from scratch in zero-dependency Rust: window manager, solid KDE-style taskbar, HiDPI settings,
       pixel-exact TUI terminal, curated 95-app bulk Store, and a 60 FPS TurboJPEG WebSocket portal.
@@ -482,7 +499,7 @@
     </div>
 
     <div class="stats-grid">
-      <div class="stat-card"><div class="stat-val">7.8 MB</div><div class="stat-lbl">Total size of all 4 static musl binaries</div></div>
+      <div class="stat-card"><div class="stat-val">10.2 MB</div><div class="stat-lbl">Total size of all 4 static musl binaries</div></div>
       <div class="stat-card"><div class="stat-val">~98 MB</div><div class="stat-lbl">Idle RAM for full Debian 13 LXC desktop</div></div>
       <div class="stat-card"><div class="stat-val">95 Apps</div><div class="stat-lbl">Bulk 1-click Store + 4 bundles + APT Search</div></div>
       <div class="stat-card"><div class="stat-val">60 FPS</div><div class="stat-lbl">XDamage dirty-rect TurboJPEG stream (1 FPS idle)</div></div>
@@ -567,19 +584,31 @@
 
     <div class="feat-grid" style="margin-bottom:22px;">
       <div class="feat-card">
-        <div class="feat-top"><h3>rustx-shell + rustx-wm</h3><span class="size-badge">2.0 MB static</span></div>
-        <p>Custom EWMH X11 WM, solid KDE-style bottom taskbar with dynamic running/pinned app grouping, right-click context menus, searchable App Launcher, and Settings (6 wallpapers, live 100%-200% DPI scaling, 720p-4K resolution switching).</p>
+        <div class="feat-top">
+          <div class="feat-title-wrap"><img class="feat-icon" src="icons/preferences-system.svg" alt="" /><h3>rustx-shell + rustx-wm</h3></div>
+          <span class="size-badge">2.8 MB static</span>
+        </div>
+        <p>Custom EWMH X11 WM, solid KDE-style bottom taskbar with dynamic running/pinned app grouping, real titlebar app icons, right-click context menus, searchable App Launcher, and Settings (6 wallpapers, live 100%-200% DPI scaling, 720p-4K resolution switching).</p>
       </div>
       <div class="feat-card">
-        <div class="feat-top"><h3>rustx-store</h3><span class="size-badge">1.8 MB static</span></div>
-        <p>Zero-daemon bulk App Store supporting 95 curated apps, 4 starter bundles, batched APT transactions, upstream .deb/tarball installers, automatic LXC <code>--no-sandbox</code> patching, live log drawer, and direct APT repo search.</p>
+        <div class="feat-top">
+          <div class="feat-title-wrap"><img class="feat-icon" src="icons/rustx-store.svg" alt="" /><h3>rustx-store</h3></div>
+          <span class="size-badge">3.2 MB static</span>
+        </div>
+        <p>Zero-daemon bulk App Store supporting 95 curated apps with real vector/PNG icons, 4 starter bundles, batched APT transactions, upstream .deb/tarball installers, automatic LXC <code>--no-sandbox</code> patching, live log drawer, and direct APT repo search.</p>
       </div>
       <div class="feat-card">
-        <div class="feat-top"><h3>rustx-terminal</h3><span class="size-badge">1.4 MB static</span></div>
+        <div class="feat-top">
+          <div class="feat-title-wrap"><img class="feat-icon" src="icons/rustx-terminal.svg" alt="" /><h3>rustx-terminal</h3></div>
+          <span class="size-badge">1.4 MB static</span>
+        </div>
         <p>Pure-Rust PTY + VTE emulator enforcing <code>C.UTF-8</code>, TrueColor, procedural pixel-exact Braille, Block Elements, and Box Drawing glyphs, DEC synchronized output, SGR mouse tracking, double-click word select, and live DPI scaling.</p>
       </div>
       <div class="feat-card">
-        <div class="feat-top"><h3>rustx-web-daemon + portal</h3><span class="size-badge">2.8 MB static</span></div>
+        <div class="feat-top">
+          <div class="feat-title-wrap"><img class="feat-icon" src="icons/cat-comms.svg" alt="" /><h3>rustx-web-daemon + portal</h3></div>
+          <span class="size-badge">2.8 MB static</span>
+        </div>
         <p>MIT-SHM + XDamage capture with static libturbojpeg SIMD encoding, 60/1 FPS idle power save, bottom-right non-overlapping web control pill, hardware cursor sync, paste modal, and optional FPS pointer-lock mode.</p>
       </div>
     </div>
@@ -589,11 +618,11 @@
         <tr><th>Component</th><th>Binary</th><th>Live RSS</th><th>Notes</th></tr>
       </thead>
       <tbody>
-        <tr><td><strong>rustx-shell</strong> (DE + WM)</td><td>2.0 MB static musl</td><td>~24 MB</td><td>Replaces Openbox + XFCE + KDE Panels</td></tr>
-        <tr><td><strong>rustx-store</strong> (95-App Store)</td><td>1.8 MB static musl</td><td>0 MB closed</td><td>Self-pipe X11 event loop, zero background daemon</td></tr>
+        <tr><td><strong>rustx-shell</strong> (DE + WM)</td><td>2.8 MB static musl</td><td>~24 MB</td><td>Replaces Openbox + XFCE + KDE Panels (embedded SVG/PNG icon engine)</td></tr>
+        <tr><td><strong>rustx-store</strong> (95-App Store)</td><td>3.2 MB static musl</td><td>0 MB closed</td><td>Self-pipe X11 event loop, 115 embedded icons, zero background daemon</td></tr>
         <tr><td><strong>rustx-terminal</strong> (PTY + VTE)</td><td>1.4 MB static musl</td><td>~22 MB open</td><td>Embedded DejaVu Mono + procedural Braille/Box glyphs</td></tr>
         <tr><td><strong>rustx-web-daemon</strong> (Stream + HTTP)</td><td>2.8 MB static musl</td><td>~10-17 MB</td><td>Static TurboJPEG dirty-rect encoder + embedded web UI</td></tr>
-        <tr><td><strong>Total Booted Debian 13 LXC</strong></td><td><strong>7.8 MB total</strong></td><td><strong>~98-130 MB</strong></td><td>Full 1080p/1440p desktop streamed to any browser</td></tr>
+        <tr><td><strong>Total Booted Debian 13 LXC</strong></td><td><strong>10.2 MB total</strong></td><td><strong>~98-130 MB</strong></td><td>Full 1080p/1440p desktop streamed to any browser</td></tr>
       </tbody>
     </table>
   </section>
@@ -696,16 +725,19 @@
     });
 
     countEl.textContent = `Showing ${list.length} of ${catalog.apps.length} apps`;
-    gridEl.innerHTML = list.map((a) => `
+    gridEl.innerHTML = list.map((a) => {
+      const ico = a.icon ? `icons/${escHtml(a.icon)}` : `icons/${escHtml(a.id)}.svg`;
+      return `
       <div class="app-card">
         <div class="app-head">
-          <div class="app-badge" style="background:${escHtml(a.color)}">${escHtml(a.badge)}</div>
+          <img class="app-icon" src="${ico}" alt="${escHtml(a.name)}" loading="lazy" />
           <div class="app-title" title="${escHtml(a.name)}">${escHtml(a.name)}</div>
           <span class="src-tag ${a.source === 'upstream' ? 'src-upstream' : 'src-apt'}">${escHtml(a.source)}</span>
         </div>
         <div class="app-desc">${escHtml(a.desc)}</div>
       </div>
-    `).join('');
+    `;
+    }).join('');
   }
 
   function buildControls() {

@@ -4,7 +4,7 @@
 
 **Pure-Rust Linux desktop, custom X11 window manager (`rustx-wm`), bulk 95-app Store (`rustx-store`), lightweight terminal (`rustx-terminal`), and TurboJPEG web portal streamed straight to your browser.**
 
-Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Electron · 4 Static `musl` Binaries (`7.8 MB` Total) · Proxmox VE Host & Container Installers
+Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Electron · 4 Static `musl` Binaries (`10.2 MB` Total) · Proxmox VE Host & Container Installers
 
 [![Website](https://img.shields.io/badge/Website-GitHub%20Pages-3B82F6?style=flat-square)](https://maksa-git.github.io/rustx-web/)
 [![Distros](https://img.shields.io/badge/Debian%20%7C%20Ubuntu%20%7C%20Arch%20%7C%20Fedora%20%7C%20openSUSE%20%7C%20Alpine-Supported-0F172A?style=flat-square)](#quick-start)
@@ -46,13 +46,13 @@ Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Electron · 4 Static `musl` Bina
 
 ## Highlights
 
-- **RustX Store (`rustx-store`, 1.8 MB, 0 MB idle RAM)** — Standalone pure-Rust X11 bulk App Store backed by a GitHub-syncable [`catalog.json`](catalog.json):
+- **RustX Store (`rustx-store`, 3.2 MB, 0 MB idle RAM)** — Standalone pure-Rust X11 bulk App Store backed by a GitHub-syncable [`catalog.json`](catalog.json) with embedded SVG/PNG app icons rendered cleanly via pure-Rust `resvg` + `png`:
   - **95 curated apps across 9 categories** (`Browsers`, `Dev & IDEs`, `Files & Utils`, `System & TUI`, `Media`, `Graphics & 3D`, `Office & Docs`, `Comms & Net`, `Security & VPN`) — zero bloat, zero Snap wrappers.
   - **4 one-click starter bundles** (`Daily Essentials`, `Dev Workstation`, `Sysadmin Pack`, `Creative Studio`) plus **Queue All Shown** and multi-select batch execution.
   - Combines native repo installs (`apt`, `pacman`, `dnf`, `apk`) in a single batched transaction with official upstream `.deb`/tarball/repo recipes (`Chrome`, `Brave`, `Vivaldi`, `LibreWolf`, `Zen Browser`, `VS Code`, `VSCodium`, `Sublime Text`, `DBeaver`, `Bruno`, `Obsidian`, `Discord`, `Telegram`, `LocalSend`, `RustDesk`, `Bitwarden`, `Tailscale`, `Yazi`, `Lazygit`).
   - Automatically patches Chromium/Electron `.desktop` launchers with `--no-sandbox --disable-dev-shm-usage` so GUI apps work cleanly inside unprivileged Proxmox LXCs.
   - Built-in **APT Search** tab (`apt-cache search`) for installing any Debian package, plus live progress bar, toggleable output log drawer, **Launch**, and **Remove** buttons.
-- **Built-in `rustx-wm` & Obsidian Aurora Desktop (`rustx-shell`, 2.0 MB)** — Pure-Rust X11 window manager and desktop shell replacing Openbox, XFCE, and KDE Panels:
+- **Built-in `rustx-wm` & Obsidian Aurora Desktop (`rustx-shell`, 2.8 MB)** — Pure-Rust X11 window manager and desktop shell replacing Openbox, XFCE, and KDE Panels with real SVG/PNG app icons across dock, launcher, top bar, window titlebars, and Settings (`resvg`):
   - Full-width solid KDE-style bottom taskbar with dynamic running-app grouping, focus/multi-window/minimized pills, persistent pinning (`~/.config/rustx-shell/pinned.conf`), and right-click context menus.
   - Centered spawns, edge snapping, 8-edge resize, CSD `_NET_WM_MOVERESIZE` / `WM_CHANGE_STATE`, work-area clamping below/above bars, searchable App Launcher with 1-click pinning, and **RustX Settings** (procedural backdrops, live `100%`–`200%` scaling, resolution switching `1280x720`–`3840x2160`).
 - **Custom `rustx-terminal` (1.4 MB)** — Pure-Rust `/dev/ptmx` + `vte` X11 terminal:
@@ -124,8 +124,8 @@ http://<CONTAINER_IP>:8080
 
 | Component | Binary Size | Idle / Live RSS | Notes |
 |---|---:|---:|---|
-| `bin/rustx-shell` *(DE + `rustx-wm`)* | 2.0 MB | ~24 MB | Static `musl` PIE binary, 0 external WM/panel deps |
-| `bin/rustx-store` *(95-App Store)* | 1.8 MB | 0 MB closed | Event-driven X11 + self-pipe worker, zero daemons |
+| `bin/rustx-shell` *(DE + `rustx-wm`)* | 2.8 MB | ~24 MB | Static `musl` PIE binary (`resvg` icons, 0 external WM/panel deps) |
+| `bin/rustx-store` *(95-App Store)* | 3.2 MB | 0 MB closed | Event-driven X11 + self-pipe worker + 115 embedded SVG/PNG icons |
 | `bin/rustx-terminal` *(PTY + VTE)* | 1.4 MB | ~22 MB | Static `musl` PIE binary, 0 GTK/VTE deps |
 | `bin/rustx-web-daemon` *(Stream + Input)* | 2.8 MB | ~10–17 MB | Static `musl` PIE + static `libturbojpeg` |
 | `Xvfb :0` + `systemd` base | System | ~55 MB | Total idle container RAM **~98–130 MB** |
@@ -190,12 +190,14 @@ rustx-web/
 │   ├── rustx-terminal       # Static x86_64 musl X11/PTY/VTE terminal w/ procedural glyphs
 │   └── rustx-web-daemon     # Static x86_64 musl XShm + XDamage + SIMD TurboJPEG server
 ├── catalog.json             # 95-app + 4-bundle curated registry synced by rustx-store
+├── icons/                   # 115 curated SVG/PNG app & system icons (see icons/ATTRIBUTION.md)
+├── icons.tar.gz             # Compressed icon pack deployed to /usr/local/share/rustx-icons/
 ├── daemon/                  # Axum WebSocket server, XDamage capture & binary XTest input
 ├── shell/                   # Desktop shell, HiDPI canvas renderer, Settings & rustx-wm
 ├── store/                   # Pure-Rust RustX Store application
 ├── terminal/                # Pure-Rust X11 terminal emulator (/dev/ptmx + vte + fontdue)
 ├── web-client/              # Zero-dependency HTML/CSS/JS browser portal
-├── docs/                    # GitHub Pages site (index.html, catalog.json) & screenshots
+├── docs/                    # GitHub Pages site (index.html, catalog.json, icons/) & screenshots
 ├── install.sh               # Existing container installer (apt, pacman, dnf, zypper, apk)
 ├── pve-install.sh           # Proxmox VE host TUI LXC provisioner
 └── LICENSE

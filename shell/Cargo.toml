@@ -16,3 +16,4 @@ fontdue = "0.9"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 signal-hook = "0.3"
 png = "0.17"
+resvg = { version = "0.45", default-features = false }
