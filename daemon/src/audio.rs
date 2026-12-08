@@ -155,7 +155,8 @@ pub fn spawn_audio_capture(fifo_path: String, audio_tx: broadcast::Sender<Bytes>
                     events: libc::POLLIN,
                     revents: 0,
                 };
-                let prc = unsafe { libc::poll(&mut pfd, 1, 250) };
+                let poll_ms = if audio_tx.receiver_count() > 0 { 250 } else { 2000 };
+                let prc = unsafe { libc::poll(&mut pfd, 1, poll_ms) };
                 if prc < 0 {
                     let err = std::io::Error::last_os_error();
                     if err.kind() == std::io::ErrorKind::Interrupted {

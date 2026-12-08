@@ -438,6 +438,95 @@ impl Canvas {
         self.put_to_x11_at(conn, drawable, gc, depth, 0, 0);
     }
 
+    /// Blits a clamped sub-rectangle `(rx, ry, rw, rh)` of the canvas to an X11 drawable in <= 128 KB strips.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_subrect_to_x11(
+        &self,
+        conn: &RustConnection,
+        drawable: Drawable,
+        gc: Gcontext,
+        depth: u8,
+        rx: i32,
+        ry: i32,
+        rw: i32,
+        rh: i32,
+    ) {
+        if rw <= 0 || rh <= 0 || self.width == 0 || self.height == 0 {
+            return;
+        }
+        let x0 = rx.clamp(0, self.width as i32);
+        let y0 = ry.clamp(0, self.height as i32);
+        let x1 = rx.saturating_add(rw).clamp(0, self.width as i32);
+        let y1 = ry.saturating_add(rh).clamp(0, self.height as i32);
+        let w = (x1 - x0) as usize;
+        let h = (y1 - y0) as usize;
+        if w == 0 || h == 0 {
+            return;
+        }
+
+        let full_row_bytes = (self.width as usize) * 4;
+        let sub_row_bytes = w * 4;
+        let max_rows = (131_072 / sub_row_bytes).max(1);
+
+        if x0 == 0 && w == self.width as usize {
+            let mut dy = 0usize;
+            while dy < h {
+                let chunk_h = (h - dy).min(max_rows);
+                let start = (y0 as usize + dy) * full_row_bytes;
+                let end = start + chunk_h * full_row_bytes;
+                if end > self.data.len() {
+                    break;
+                }
+                let _ = conn.put_image(
+                    ImageFormat::Z_PIXMAP,
+                    drawable,
+                    gc,
+                    w as u16,
+                    chunk_h as u16,
+                    0,
+                    (y0 as usize + dy) as i16,
+                    0,
+                    depth,
+                    &self.data[start..end],
+                );
+                dy += chunk_h;
+            }
+        } else {
+            let max_chunk_rows = h.min(max_rows);
+            let mut chunk_buf = vec![0u8; max_chunk_rows * sub_row_bytes];
+            let x_off = (x0 as usize) * 4;
+            let mut dy = 0usize;
+            while dy < h {
+                let chunk_h = (h - dy).min(max_chunk_rows);
+                for r in 0..chunk_h {
+                    let src_start = (y0 as usize + dy + r) * full_row_bytes + x_off;
+                    let src_end = src_start + sub_row_bytes;
+                    if src_end > self.data.len() {
+                        break;
+                    }
+                    let dst_start = r * sub_row_bytes;
+                    chunk_buf[dst_start..dst_start + sub_row_bytes]
+                        .copy_from_slice(&self.data[src_start..src_end]);
+                }
+                let chunk_len = chunk_h * sub_row_bytes;
+                let _ = conn.put_image(
+                    ImageFormat::Z_PIXMAP,
+                    drawable,
+                    gc,
+                    w as u16,
+                    chunk_h as u16,
+                    x0 as i16,
+                    (y0 as usize + dy) as i16,
+                    0,
+                    depth,
+                    &chunk_buf[..chunk_len],
+                );
+                dy += chunk_h;
+            }
+        }
+        let _ = conn.flush();
+    }
+
     /// Blits canvas to X11 drawable at `(dst_x, dst_y)` in <= 128 KB strips to respect max request size limits.
     pub fn put_to_x11_at(
         &self,
@@ -732,4 +821,44 @@ impl<'a> ScaledCanvas<'a> {
 #[inline]
 pub fn unpack_rgb(hex: u32) -> (u8, u8, u8) {
     (((hex >> 16) & 0xFF) as u8, ((hex >> 8) & 0xFF) as u8, (hex & 0xFF) as u8)
+}
+
+/// Unions two optional `(x, y, w, h)` pixel rectangles, ignoring non-positive sizes.
+pub fn union_expose_rect(
+    cur: Option<(i32, i32, i32, i32)>,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) -> Option<(i32, i32, i32, i32)> {
+    if w <= 0 || h <= 0 {
+        return cur;
+    }
+    match cur {
+        None => Some((x, y, w, h)),
+        Some((cx, cy, cw, ch)) => {
+            let nx0 = cx.min(x);
+            let ny0 = cy.min(y);
+            let nx1 = cx.saturating_add(cw).max(x.saturating_add(w));
+            let ny1 = cy.saturating_add(ch).max(y.saturating_add(h));
+            Some((nx0, ny0, nx1 - nx0, ny1 - ny0))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn union_expose_rect_merges_and_ignores_empty() {
+        assert_eq!(union_expose_rect(None, 10, 20, 0, 30), None);
+        assert_eq!(union_expose_rect(None, 10, 20, 50, -5), None);
+        let r1 = union_expose_rect(None, 10, 20, 50, 40);
+        assert_eq!(r1, Some((10, 20, 50, 40)));
+        let r2 = union_expose_rect(r1, 0, 0, 0, 0);
+        assert_eq!(r2, Some((10, 20, 50, 40)));
+        let r3 = union_expose_rect(r2, 40, 10, 30, 80);
+        assert_eq!(r3, Some((10, 10, 60, 80)));
+    }
 }

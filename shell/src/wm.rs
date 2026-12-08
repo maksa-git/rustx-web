@@ -254,6 +254,7 @@ pub struct ManagedClient {
     pub icon_name: String,
     pub workspace: u8,
     pub last_cursor: Cursor,
+    pub expose_flags: u8,
 }
 
 pub struct SwitcherEntry {
@@ -295,6 +296,7 @@ pub struct WindowManager {
     pub icons: IconCache,
     pub accent: AccentPalette,
     pub current_workspace: u8,
+    meta_dirty: bool,
 }
 
 impl WindowManager {
@@ -488,6 +490,7 @@ impl WindowManager {
             icons: IconCache::new(),
             accent: init_accent,
             current_workspace: 0,
+            meta_dirty: true,
         };
         let _ = conn.flush();
         Ok(wm)
@@ -656,6 +659,43 @@ impl WindowManager {
         let _ = conn.flush();
     }
 
+    pub fn take_meta_dirty(&mut self) -> bool {
+        let d = self.meta_dirty;
+        self.meta_dirty = false;
+        d
+    }
+
+    pub fn has_pending_drag(&self) -> bool {
+        self.drag
+            .as_ref()
+            .is_some_and(|d| d.pending_pos.is_some() || d.pending_geom.is_some())
+    }
+
+    pub fn flush_pending_drag(&mut self, conn: &RustConnection, fonts: &mut FontCache) {
+        let Some(mut d) = self.drag.take() else {
+            return;
+        };
+        if d.last_move_at.elapsed() >= Duration::from_millis(16) {
+            if let Some(idx) = self.clients.iter().position(|c| c.client == d.client) {
+                if let Some((nx, ny)) = d.pending_pos.take() {
+                    self.clients[idx].x = nx;
+                    self.clients[idx].y = ny;
+                    let frame = self.clients[idx].frame;
+                    let _ = conn.configure_window(
+                        frame,
+                        &ConfigureWindowAux::new().x(nx).y(ny),
+                    );
+                    let _ = conn.flush();
+                    d.last_move_at = Instant::now();
+                } else if let Some((nx, ny, nw, nh)) = d.pending_geom.take() {
+                    self.set_geometry(conn, fonts, idx, nx, ny, nw, nh);
+                    d.last_move_at = Instant::now();
+                }
+            }
+        }
+        self.drag = Some(d);
+    }
+
     pub fn set_shell_windows(&mut self, wins: &[Window]) {
         self.shell_wins = wins.to_vec();
     }
@@ -763,6 +803,7 @@ impl WindowManager {
             let frame = self.clients[idx].frame;
             let _ = conn.map_window(frame);
             let _ = conn.map_window(client);
+            self.meta_dirty = true;
         }
         self.focus_client(conn, fonts, client);
     }
@@ -773,6 +814,7 @@ impl WindowManager {
         }
         let old_ws = self.current_workspace;
         self.current_workspace = ws;
+        self.meta_dirty = true;
         let _ = conn.change_property32(
             PropMode::REPLACE,
             self.root,
@@ -819,6 +861,7 @@ impl WindowManager {
             return;
         }
         self.clients[idx].workspace = ws;
+        self.meta_dirty = true;
         let frame = self.clients[idx].frame;
         if ws != self.current_workspace {
             let _ = conn.unmap_window(frame);
@@ -885,6 +928,7 @@ impl WindowManager {
             self.clients[idx].minimized = false;
             self.clients[idx].hidden = false;
             self.clients[idx].workspace = self.current_workspace;
+            self.meta_dirty = true;
             if was_minimized {
                 self.set_client_wm_state(conn, win, 1);
                 self.sync_net_wm_state(conn, idx);
@@ -917,6 +961,7 @@ impl WindowManager {
             self.clients[idx].hidden = true;
             self.clients[idx].minimized = false;
             self.clients[idx].ignore_unmap += 1;
+            self.meta_dirty = true;
             let _ = conn.unmap_window(self.clients[idx].frame);
             let _ = conn.unmap_window(win);
             if self.active == Some(win) {
@@ -1156,6 +1201,7 @@ impl WindowManager {
                 self.visual,
                 &CreateWindowAux::new()
                     .background_pixel(FRAME_BG_ACTIVE)
+                    .bit_gravity(Gravity::NORTH_WEST)
                     .event_mask(
                         EventMask::SUBSTRUCTURE_REDIRECT
                             | EventMask::SUBSTRUCTURE_NOTIFY
@@ -1244,8 +1290,10 @@ impl WindowManager {
             icon_name,
             workspace: self.current_workspace,
             last_cursor: self.cursors.default,
+            expose_flags: 0,
         };
         self.clients.push(managed);
+        self.meta_dirty = true;
         let new_idx = self.clients.len() - 1;
         self.apply_client_shape(conn, new_idx);
         self.sync_net_wm_state(conn, new_idx);
@@ -1365,6 +1413,7 @@ impl WindowManager {
 
         let prev_active = self.active;
         self.active = Some(client);
+        self.meta_dirty = true;
 
         let _ = conn.configure_window(frame, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
         if !is_fs {
@@ -1408,6 +1457,7 @@ impl WindowManager {
             self.focus_client(conn, fonts, client);
         } else {
             self.active = None;
+            self.meta_dirty = true;
             let _ = conn.set_input_focus(InputFocus::POINTER_ROOT, self.root, x11rb::CURRENT_TIME);
             let _ = conn.change_property32(
                 PropMode::REPLACE,
@@ -1420,6 +1470,17 @@ impl WindowManager {
     }
 
     pub fn draw_frame(&mut self, conn: &RustConnection, fonts: &mut FontCache, idx: usize) {
+        self.draw_frame_region(conn, fonts, idx, true, true);
+    }
+
+    fn draw_frame_region(
+        &mut self,
+        conn: &RustConnection,
+        fonts: &mut FontCache,
+        idx: usize,
+        draw_title: bool,
+        draw_bottom: bool,
+    ) {
         let s = |v: i32| scale_i32(v, self.scale);
         let step_char = s(8).max(1);
         let (frame, client, cw, ch, decorated, maximized, snapped, border_i32, hover_btn, is_internal_settings, title_disp, icon_name) = {
@@ -1479,35 +1540,68 @@ impl WindowManager {
             FRAME_TITLE_BOT_INACTIVE
         };
 
-        // Draw crisp side & bottom cavity + 3-layer rim (dark outer contour + metallic rim)
+        // Draw crisp side & bottom cavity + 3-layer rim (dark outer contour + metallic rim),
+        // skipping top/bottom corner bands unless those regions are actually being repainted.
         let _ = conn.change_gc(self.gc, &ChangeGCAux::new().foreground(bg_col));
         let b = border_i32 as u16;
         let w = cw as u16;
-        let h = ch as u16;
-        let rects = [
-            Rectangle { x: 0, y: 0, width: b, height: h },
-            Rectangle { x: (cw - border_i32) as i16, y: 0, width: b, height: h },
-            Rectangle { x: 0, y: (ch - border_i32) as i16, width: w, height: b },
-        ];
-        let _ = conn.poly_fill_rectangle(frame, self.gc, &rects);
+        let th = self.title_h;
+        let side_top = if decorated && !draw_title { th.min(ch) } else { 0 };
+        let side_bot = if decorated && rounded && win_r > 0 && !draw_bottom {
+            (ch - win_r).max(side_top)
+        } else {
+            ch
+        };
+        let side_h = (side_bot - side_top).max(0) as u16;
+        let draw_bot_edge = !decorated || !(rounded && win_r > 0) || draw_bottom;
+        let draw_top_edge = !decorated || draw_title;
+
+        let mut rects = Vec::with_capacity(3);
+        if side_h > 0 {
+            rects.push(Rectangle { x: 0, y: side_top as i16, width: b, height: side_h });
+            rects.push(Rectangle { x: (cw - border_i32) as i16, y: side_top as i16, width: b, height: side_h });
+        }
+        if draw_bot_edge {
+            rects.push(Rectangle { x: 0, y: (ch - border_i32) as i16, width: w, height: b });
+        }
+        if !rects.is_empty() {
+            let _ = conn.poly_fill_rectangle(frame, self.gc, &rects);
+        }
 
         let _ = conn.change_gc(self.gc, &ChangeGCAux::new().foreground(border_col));
-        let inner_rim = [
-            Rectangle { x: 1, y: 1, width: 1, height: h.saturating_sub(2) },
-            Rectangle { x: (cw - 2).max(0) as i16, y: 1, width: 1, height: h.saturating_sub(2) },
-            Rectangle { x: 1, y: (ch - 2).max(0) as i16, width: w.saturating_sub(2), height: 1 },
-            Rectangle { x: 1, y: 1, width: w.saturating_sub(2), height: 1 },
-        ];
-        let _ = conn.poly_fill_rectangle(frame, self.gc, &inner_rim);
+        let rim_top = side_top.max(1);
+        let rim_bot = side_bot.min(ch.saturating_sub(1));
+        let rim_h = (rim_bot - rim_top).max(0) as u16;
+        let mut inner_rim = Vec::with_capacity(4);
+        if rim_h > 0 {
+            inner_rim.push(Rectangle { x: 1, y: rim_top as i16, width: 1, height: rim_h });
+            inner_rim.push(Rectangle { x: (cw - 2).max(0) as i16, y: rim_top as i16, width: 1, height: rim_h });
+        }
+        if draw_bot_edge {
+            inner_rim.push(Rectangle { x: 1, y: (ch - 2).max(0) as i16, width: w.saturating_sub(2), height: 1 });
+        }
+        if draw_top_edge {
+            inner_rim.push(Rectangle { x: 1, y: 1, width: w.saturating_sub(2), height: 1 });
+        }
+        if !inner_rim.is_empty() {
+            let _ = conn.poly_fill_rectangle(frame, self.gc, &inner_rim);
+        }
 
         let _ = conn.change_gc(self.gc, &ChangeGCAux::new().foreground(FRAME_OUTER_CONTOUR));
-        let outer = [
-            Rectangle { x: 0, y: 0, width: 1, height: h },
-            Rectangle { x: (cw - 1) as i16, y: 0, width: 1, height: h },
-            Rectangle { x: 0, y: (ch - 1) as i16, width: w, height: 1 },
-            Rectangle { x: 0, y: 0, width: w, height: 1 },
-        ];
-        let _ = conn.poly_fill_rectangle(frame, self.gc, &outer);
+        let mut outer = Vec::with_capacity(4);
+        if side_h > 0 {
+            outer.push(Rectangle { x: 0, y: side_top as i16, width: 1, height: side_h });
+            outer.push(Rectangle { x: (cw - 1) as i16, y: side_top as i16, width: 1, height: side_h });
+        }
+        if draw_bot_edge {
+            outer.push(Rectangle { x: 0, y: (ch - 1) as i16, width: w, height: 1 });
+        }
+        if draw_top_edge {
+            outer.push(Rectangle { x: 0, y: 0, width: w, height: 1 });
+        }
+        if !outer.is_empty() {
+            let _ = conn.poly_fill_rectangle(frame, self.gc, &outer);
+        }
 
         if !decorated {
             let _ = conn.flush();
@@ -1517,8 +1611,7 @@ impl WindowManager {
         // Reuse persistent titlebar buffer with optional rounded top mask, rim & specular highlight
         let gc = self.gc;
         let depth = self.depth;
-        let th = self.title_h;
-        if rounded && win_r > 0 && ch > th + win_r && cw > 6 {
+        if draw_bottom && rounded && win_r > 0 && ch > th + win_r && cw > 6 {
             let bot = &mut self.bot_canvas;
             bot.resize(cw as u32, win_r as u32);
             bot.clear(bg_col);
@@ -1533,6 +1626,11 @@ impl WindowManager {
                 255,
             );
             bot.put_to_x11_at(conn, frame, gc, depth, 0, (ch - win_r) as i16);
+        }
+
+        if !draw_title {
+            let _ = conn.flush();
+            return;
         }
 
         let tw = fonts.measure_text_w(&title_disp, 13.0 * self.scale, is_active);
@@ -1848,6 +1946,7 @@ impl WindowManager {
         let c = &mut self.clients[idx];
         c.minimized = true;
         c.ignore_unmap += 1;
+        self.meta_dirty = true;
         let frame = c.frame;
         let client = c.client;
         let _ = conn.unmap_window(frame);
@@ -1928,6 +2027,7 @@ impl WindowManager {
             return;
         };
         let c = self.clients.remove(pos);
+        self.meta_dirty = true;
         if self.drag.as_ref().map(|d| d.client) == Some(client) {
             self.drag = None;
             self.hide_snap_preview(conn);
@@ -2119,8 +2219,21 @@ impl WindowManager {
             }
             Event::Expose(e) => {
                 if let Some(idx) = self.clients.iter().position(|c| c.frame == e.window) {
+                    let win_r = scale_i32(WIN_RADIUS, self.scale).max(self.border_w);
+                    let ey0 = e.y as i32;
+                    let ey1 = ey0 + e.height as i32;
+                    let ch = self.clients[idx].h;
+                    let mut flags = self.clients[idx].expose_flags | 1;
+                    if ey0 < self.title_h {
+                        flags |= 2;
+                    }
+                    if ey1 > ch - win_r {
+                        flags |= 4;
+                    }
+                    self.clients[idx].expose_flags = flags;
                     if e.count == 0 {
-                        self.draw_frame(conn, fonts, idx);
+                        self.clients[idx].expose_flags = 0;
+                        self.draw_frame_region(conn, fonts, idx, (flags & 2) != 0, (flags & 4) != 0);
                     }
                     return (true, WmAction::None);
                 }
@@ -2130,12 +2243,14 @@ impl WindowManager {
                 if let Some(idx) = self.clients.iter().position(|c| c.client == e.window) {
                     if e.atom == self.atoms.net_wm_name || e.atom == AtomEnum::WM_NAME.into() {
                         self.clients[idx].title = self.read_window_title(conn, e.window);
+                        self.meta_dirty = true;
                         self.draw_frame(conn, fonts, idx);
                         let _ = conn.flush();
                     } else if e.atom == AtomEnum::WM_CLASS.into() && !self.clients[idx].is_internal_settings {
                         let (cls, inst) = self.read_window_class_pair(conn, e.window);
                         self.clients[idx].wm_class = cls.clone();
                         self.clients[idx].wm_instance = inst.clone();
+                        self.meta_dirty = true;
                         if self.clients[idx].icon_name.is_empty() {
                             if let Some(ic) = cls.or(inst) {
                                 self.clients[idx].icon_name = ic;
@@ -2152,6 +2267,7 @@ impl WindowManager {
                 if let Some(idx) = self.clients.iter().position(|c| c.client == e.window) {
                     if e.type_ == self.atoms.net_active_window {
                         self.clients[idx].minimized = false;
+                        self.meta_dirty = true;
                         let frame = self.clients[idx].frame;
                         let client = self.clients[idx].client;
                         let _ = conn.map_window(frame);
@@ -2394,7 +2510,7 @@ impl WindowManager {
                                     let nx = d.orig_x + dx;
                                     let ny = (d.orig_y + dy).max(self.top_bar_h);
                                     if (nx, ny) != (self.clients[idx].x, self.clients[idx].y) {
-                                        if d.last_move_at.elapsed() >= Duration::from_millis(12) {
+                                        if d.last_move_at.elapsed() >= Duration::from_millis(16) {
                                             self.clients[idx].x = nx;
                                             self.clients[idx].y = ny;
                                             let frame = self.clients[idx].frame;
