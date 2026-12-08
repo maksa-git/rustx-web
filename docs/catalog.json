@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "bundles": [
     {
       "id": "daily",
@@ -62,6 +62,20 @@
         "obs-studio",
         "kdenlive",
         "vlc"
+      ]
+    },
+    {
+      "id": "ai-coding",
+      "name": "AI Coding Suite",
+      "desc": "Codex, Claude & Antigravity (CLI + GUI)",
+      "color": "#06B6D4",
+      "apps": [
+        "codex-cli",
+        "codex-gui",
+        "claude-cli",
+        "claude-gui",
+        "antigravity-cli",
+        "antigravity-gui"
       ]
     }
   ],
@@ -268,6 +282,155 @@
       "upstream_cmd": "URL=$(curl -fsSL \"https://api.github.com/repos/zen-browser/desktop/releases/latest\" | grep -oE \"https://[^\\\"]*zen\\.linux-x86_64\\.tar\\.xz\" | head -n1) && [ -n \"$URL\" ] && curl -fsSL -o /tmp/rx_zen.tar.xz \"$URL\" && rm -rf /opt/zen && mkdir -p /opt/zen && tar -xJf /tmp/rx_zen.tar.xz --strip-components=1 -C /opt/zen && rm -f /tmp/rx_zen.tar.xz && ln -sf /opt/zen/zen /usr/local/bin/zen-browser && printf \"[Desktop Entry]\\nType=Application\\nName=Zen Browser\\nComment=Modern Firefox browser\\nExec=/usr/local/bin/zen-browser %%u\\nIcon=/opt/zen/browser/chrome/icons/default/default128.png\\nTerminal=false\\nCategories=Network;WebBrowser;\\n\" > /usr/share/applications/zen-browser.desktop",
       "remove_cmd": "rm -rf /opt/zen /usr/local/bin/zen-browser /usr/share/applications/zen-browser.desktop",
       "icon": "zen-browser.svg"
+    },
+    {
+      "id": "codex-cli",
+      "name": "Codex CLI",
+      "category": "dev",
+      "desc": "OpenAI Codex agentic coding CLI for terminal workflows",
+      "badge": "CX",
+      "color": "#10A37F",
+      "source": "upstream",
+      "apt": [],
+      "pacman": [],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "codex"
+      ],
+      "check_pkg": "",
+      "launch": "codex",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "U=\"${SUDO_USER:-desk}\"; id \"$U\" >/dev/null 2>&1 || U=\"root\"; H=\"$(getent passwd \"$U\" | cut -d: -f6)\"; [ -n \"$H\" ] || H=\"/root\"; if [ \"$U\" != \"root\" ]; then su - \"$U\" -c 'curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh'; else curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh; fi && ln -sf \"$H/.local/bin/codex\" /usr/local/bin/codex && printf '[Desktop Entry]\\nType=Application\\nName=Codex CLI\\nComment=OpenAI Codex coding agent CLI\\nExec=/usr/local/bin/rustx-terminal -T \"Codex CLI\" -e bash -lc codex\\nIcon=codex-cli\\nTerminal=false\\nCategories=Development;ConsoleOnly;\\n' > /usr/share/applications/codex-cli.desktop",
+      "remove_cmd": "U=\"${SUDO_USER:-desk}\"; id \"$U\" >/dev/null 2>&1 || U=\"root\"; H=\"$(getent passwd \"$U\" | cut -d: -f6)\"; [ -n \"$H\" ] || H=\"/root\"; rm -rf /usr/local/bin/codex /usr/share/applications/codex-cli.desktop \"$H/.local/bin/codex\" \"$H/.local/bin/codex-code-mode-host\" \"$H/.codex/packages\"",
+      "icon": "codex-cli.svg"
+    },
+    {
+      "id": "codex-gui",
+      "name": "Codex Desktop",
+      "category": "dev",
+      "desc": "OpenAI Codex & ChatGPT desktop workspace (.deb)",
+      "badge": "CG",
+      "color": "#0D9488",
+      "source": "upstream",
+      "apt": [
+        "chatgpt"
+      ],
+      "pacman": [],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "chatgpt"
+      ],
+      "check_pkg": "chatgpt",
+      "launch": "chatgpt",
+      "terminal": false,
+      "desktop_fix": [
+        "chatgpt"
+      ],
+      "upstream_cmd": "ARCH=\"$(dpkg --print-architecture)\"; [ \"$ARCH\" = \"amd64\" -o \"$ARCH\" = \"arm64\" ] || { echo \"Unsupported arch: $ARCH\" >&2; exit 1; }; echo \"Downloading OpenAI Codex Desktop (${ARCH})...\" && curl -fsSL -o /tmp/rx_codex_gui.deb \"https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_${ARCH}.deb\" && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/rx_codex_gui.deb && rm -f /tmp/rx_codex_gui.deb",
+      "remove_cmd": "",
+      "icon": "codex-gui.svg"
+    },
+    {
+      "id": "claude-cli",
+      "name": "Claude Code CLI",
+      "category": "dev",
+      "desc": "Anthropic Claude Code agentic terminal assistant",
+      "badge": "CC",
+      "color": "#D97757",
+      "source": "upstream",
+      "apt": [],
+      "pacman": [],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "claude"
+      ],
+      "check_pkg": "",
+      "launch": "claude",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "U=\"${SUDO_USER:-desk}\"; id \"$U\" >/dev/null 2>&1 || U=\"root\"; H=\"$(getent passwd \"$U\" | cut -d: -f6)\"; [ -n \"$H\" ] || H=\"/root\"; if [ \"$U\" != \"root\" ]; then su - \"$U\" -c 'unset SUDO_USER; curl -fsSL https://claude.ai/install.sh | bash'; else CLAUDE_INSTALL_ALLOW_SUDO=1 curl -fsSL https://claude.ai/install.sh | CLAUDE_INSTALL_ALLOW_SUDO=1 bash; fi && ln -sf \"$H/.local/bin/claude\" /usr/local/bin/claude && printf '[Desktop Entry]\\nType=Application\\nName=Claude Code CLI\\nComment=Anthropic Claude Code terminal assistant\\nExec=/usr/local/bin/rustx-terminal -T \"Claude Code CLI\" -e bash -lc claude\\nIcon=claude-cli\\nTerminal=false\\nCategories=Development;ConsoleOnly;\\n' > /usr/share/applications/claude-cli.desktop",
+      "remove_cmd": "U=\"${SUDO_USER:-desk}\"; id \"$U\" >/dev/null 2>&1 || U=\"root\"; H=\"$(getent passwd \"$U\" | cut -d: -f6)\"; [ -n \"$H\" ] || H=\"/root\"; rm -rf /usr/local/bin/claude /usr/share/applications/claude-cli.desktop \"$H/.local/bin/claude\" \"$H/.local/share/claude\" \"$H/.claude/downloads\"",
+      "icon": "claude-cli.svg"
+    },
+    {
+      "id": "claude-gui",
+      "name": "Claude Desktop",
+      "category": "dev",
+      "desc": "Official Anthropic Claude Desktop app (signed APT repo)",
+      "badge": "CD",
+      "color": "#C2623D",
+      "source": "upstream",
+      "apt": [
+        "claude-desktop"
+      ],
+      "pacman": [],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "claude-desktop"
+      ],
+      "check_pkg": "claude-desktop",
+      "launch": "claude-desktop",
+      "terminal": false,
+      "desktop_fix": [
+        "claude-desktop",
+        "claude"
+      ],
+      "upstream_cmd": "DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl gnupg && install -d -m 0755 /usr/share/keyrings && curl -fsSL -o /usr/share/keyrings/claude-desktop-archive-keyring.asc https://downloads.claude.ai/claude-desktop/key.asc && echo \"deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main\" > /etc/apt/sources.list.d/claude-desktop.list && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y claude-desktop",
+      "remove_cmd": "DEBIAN_FRONTEND=noninteractive apt-get remove -y claude-desktop && DEBIAN_FRONTEND=noninteractive apt-get autoremove -y && rm -f /etc/apt/sources.list.d/claude-desktop.list /usr/share/keyrings/claude-desktop-archive-keyring.asc",
+      "icon": "claude-gui.svg"
+    },
+    {
+      "id": "antigravity-cli",
+      "name": "Antigravity CLI",
+      "category": "dev",
+      "desc": "Google Antigravity agentic CLI (agy) for terminal coding",
+      "badge": "AG",
+      "color": "#4285F4",
+      "source": "upstream",
+      "apt": [],
+      "pacman": [],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "agy"
+      ],
+      "check_pkg": "",
+      "launch": "agy",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "U=\"${SUDO_USER:-desk}\"; id \"$U\" >/dev/null 2>&1 || U=\"root\"; H=\"$(getent passwd \"$U\" | cut -d: -f6)\"; [ -n \"$H\" ] || H=\"/root\"; if [ \"$U\" != \"root\" ]; then su - \"$U\" -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash'; else curl -fsSL https://antigravity.google/cli/install.sh | bash; fi && ln -sf \"$H/.local/bin/agy\" /usr/local/bin/agy && printf '[Desktop Entry]\\nType=Application\\nName=Antigravity CLI\\nComment=Google Antigravity CLI (agy)\\nExec=/usr/local/bin/rustx-terminal -T \"Antigravity CLI\" -e bash -lc agy\\nIcon=antigravity-cli\\nTerminal=false\\nCategories=Development;ConsoleOnly;\\n' > /usr/share/applications/antigravity-cli.desktop",
+      "remove_cmd": "U=\"${SUDO_USER:-desk}\"; id \"$U\" >/dev/null 2>&1 || U=\"root\"; H=\"$(getent passwd \"$U\" | cut -d: -f6)\"; [ -n \"$H\" ] || H=\"/root\"; rm -rf /usr/local/bin/agy /usr/share/applications/antigravity-cli.desktop \"$H/.local/bin/agy\" \"$H/.cache/antigravity\"",
+      "icon": "antigravity-cli.svg"
+    },
+    {
+      "id": "antigravity-gui",
+      "name": "Antigravity",
+      "category": "dev",
+      "desc": "Google Antigravity 2.0 agentic desktop app (official tarball)",
+      "badge": "A2",
+      "color": "#6366F1",
+      "source": "upstream",
+      "apt": [],
+      "pacman": [],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "antigravity"
+      ],
+      "check_pkg": "",
+      "launch": "antigravity",
+      "terminal": false,
+      "desktop_fix": [
+        "antigravity"
+      ],
+      "upstream_cmd": "ARCH_TAG=\"linux-x64\"; case \"$(uname -m)\" in aarch64|arm64) ARCH_TAG=\"linux-arm\" ;; esac; URL=\"$(curl -fsSL \"https://antigravity.google/download\" | grep -oE \"https://storage\\.googleapis\\.com/antigravity-public/antigravity-hub/[^\\\"'<> ]+/${ARCH_TAG}/Antigravity\\.tar\\.gz\" | head -n1)\"; [ -n \"$URL\" ] || URL=\"$(curl -fsSL \"https://antigravity.google/docs/getting-started.md\" | grep -oE \"https://storage\\.googleapis\\.com/antigravity-public/antigravity-hub/[^\\\"'<> )]+/${ARCH_TAG}/Antigravity\\.tar\\.gz\" | head -n1)\"; [ -n \"$URL\" ] || { echo \"Failed to resolve Antigravity tarball URL\" >&2; exit 1; }; echo \"Downloading $URL...\" && curl -fsSL -o /tmp/rx_antigravity.tar.gz \"$URL\" && rm -rf /opt/antigravity && mkdir -p /opt/antigravity && tar -xzf /tmp/rx_antigravity.tar.gz --strip-components=1 -C /opt/antigravity && rm -f /tmp/rx_antigravity.tar.gz && BIN=\"/opt/antigravity/Antigravity\"; [ -x \"$BIN\" ] || BIN=\"/opt/antigravity/antigravity\"; chmod +x \"$BIN\" && ln -sf \"$BIN\" /usr/local/bin/antigravity && (DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y libgtk-3-0 libnss3 libgbm1 libatk-bridge2.0-0 libdrm2 libxkbcommon0 libxtst6 >/dev/null 2>&1 || true) && printf '[Desktop Entry]\\nType=Application\\nName=Google Antigravity\\nComment=Google Antigravity 2.0 agentic desktop workspace\\nExec=/usr/local/bin/antigravity --no-sandbox --disable-dev-shm-usage %%U\\nIcon=antigravity-gui\\nTerminal=false\\nCategories=Development;IDE;\\n' > /usr/share/applications/antigravity.desktop",
+      "remove_cmd": "rm -rf /opt/antigravity /usr/local/bin/antigravity /usr/share/applications/antigravity.desktop",
+      "icon": "antigravity-gui.svg"
     },
     {
       "id": "vscode",

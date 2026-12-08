@@ -4,14 +4,14 @@
 
 # rustx-web
 
-**Pure-Rust Linux desktop, X11 `SHAPE` rounded window manager (`rustx-wm`), frosted wallpaper glass shell (`rustx-shell`), bulk 95-app Store (`rustx-store`), lightweight terminal (`rustx-terminal`), and TurboJPEG web portal streamed straight to your browser.**
+**Pure-Rust Linux desktop, X11 `SHAPE` rounded window manager (`rustx-wm`), frosted wallpaper glass shell (`rustx-shell`), bulk 101-app Store (`rustx-store`), lightweight terminal (`rustx-terminal`), and TurboJPEG web portal streamed straight to your browser.**
 
 Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Picom · 3.7 ms Wakeup Stream · WebGL1 Deband Filter + Lossless PNG Tiles · 4 Static `musl` Binaries (`13.3 MB` Total, `x86_64` + `aarch64`) · `137 MB` Live LXC RAM
 
 [![CI](https://github.com/maksa-git/rustx-web/actions/workflows/ci.yml/badge.svg)](https://github.com/maksa-git/rustx-web/actions/workflows/ci.yml)
 [![Release](https://github.com/maksa-git/rustx-web/actions/workflows/release.yml/badge.svg)](https://github.com/maksa-git/rustx-web/actions/workflows/release.yml)
 [![Website](https://img.shields.io/badge/Website-GitHub%20Pages-3B82F6?style=flat-square)](https://maksa-git.github.io/rustx-web/)
-[![RustX Store](https://img.shields.io/badge/RustX%20Store-95%20Apps%20%C2%B7%204%20Bundles-10B981?style=flat-square)](#highlights)
+[![RustX Store](https://img.shields.io/badge/RustX%20Store-101%20Apps%20%C2%B7%205%20Bundles-10B981?style=flat-square)](#highlights)
 [![Arch](https://img.shields.io/badge/Arch-x86__64%20%7C%20aarch64-1F242E?style=flat-square)](#architecture)
 [![License: MIT](https://img.shields.io/badge/License-MIT-334155?style=flat-square)](LICENSE)
 
@@ -27,10 +27,10 @@ Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Picom · 3.7 ms Wakeup Stream ·
 
 ## Showcase
 
-| RustX Store (95 Apps · 4 Bundles) | `rustx-terminal` (`btop++`) |
+| RustX Store (101 Apps · 5 Bundles) | `rustx-terminal` (`btop++`) |
 | :---: | :---: |
 | ![RustX Store](docs/rustx-store.jpg) | ![rustx-terminal running btop](docs/terminal-btop.jpg) |
-| **Bordered `Installed` dot-pills, real SVG icons, `Updates` tab & APT search** | **Rounded X11 `SHAPE` frame, Braille graphs, Box Drawing & right-click menu** |
+| **Codex / Claude / Antigravity (CLI & GUI), real SVG icons & `Updates` tab** | **Rounded X11 `SHAPE` frame, Braille graphs, Box Drawing & right-click menu** |
 
 | Settings — Appearance & Silk Ribbons | Settings — Display & Live XRandR |
 | :---: | :---: |
@@ -42,9 +42,9 @@ Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Picom · 3.7 ms Wakeup Stream ·
 ## Highlights
 
 - **Pure Mouse-First Frosted Glass & X11 `SHAPE` UI (`Zero Key Combos`, Zero Touch Mode)** — Built on shared `common/src/theme.rs` tokens with **dual-weight Inter v4.0** (`Regular` + `SemiBold`). Every window manager, shell, terminal, and web-portal control works directly via clicks, edge/corner dragging, and context menus — zero compositor bloat and zero global hotkeys intercepting your browser or remote apps.
-- **RustX Store (`rustx-store`, 3.4 MB, 0 MB closed / ~29 MB open RSS)** — Standalone pure-Rust X11 bulk App Store backed by [`catalog.json`](catalog.json) with 115 embedded SVG/PNG app icons rendered via pure-Rust `resvg` + `png`:
-  - **95 curated apps across 9 app categories** + **Installed** (exact package version & MB footprint), **APT Search**, and **System Updates** (`apt list --upgradable`, **Check Updates**, **Queue All Updates**).
-  - **4 one-click starter bundles** (`Daily Essentials`, `Dev Workstation`, `Sysadmin Pack`, `Creative Studio`), batched multi-app installs, automatic `--no-sandbox` LXC wrapper patching, live log drawer, **Launch** / **Remove** actions, and desktop toast notifications.
+- **RustX Store (`rustx-store`, 3.4 MB, 0 MB closed / ~29 MB open RSS)** — Standalone pure-Rust X11 bulk App Store backed by [`catalog.json`](catalog.json) with 121 embedded SVG/PNG app icons rendered via pure-Rust `resvg` + `png`:
+  - **101 curated apps across 9 app categories** (including **Codex CLI & Desktop**, **Claude Code CLI & Claude Desktop**, and **Antigravity CLI & Desktop**) + **Installed** (exact package version & MB footprint), **APT Search**, and **System Updates** (`apt list --upgradable`, **Check Updates**, **Queue All Updates**).
+  - **5 one-click starter bundles** (`Daily Essentials`, `Dev Workstation`, `Sysadmin Pack`, `Creative Studio`, `AI Coding Suite`), batched multi-app installs, automatic `--no-sandbox` LXC wrapper patching, live log drawer, **Launch** / **Remove** actions, and desktop toast notifications.
 - **Built-in `rustx-wm`, Frosted Shell, Notifications & Settings (`rustx-shell`, 3.2 MB, ~25 MB RSS)** — Pure-Rust X11 window manager and desktop environment:
   - **True X11 `SHAPE` Rounded Windows** (`WIN_RADIUS = 10` outer frame + curved top titlebar and bottom corner rims with metallic highlights — zero GPU or compositing daemon required).
   - **Precomputed Frosted Wallpaper Glass (`BackdropBlur`)** — 1/4-res 3-pass Gaussian blur of the active wallpaper computed once on wallpaper/resize change for zero per-frame blur cost across the top panel, floating pill dock, hover tooltips, Spotlight launcher (`600x476`), popups, context menus, and notification toasts.
@@ -132,7 +132,7 @@ http://<CONTAINER_IP>:8080
 | Component | Static Binary (`musl`) | Measured RSS | Notes |
 |---|---:|---:|---|
 | `bin/rustx-shell` *(DE + `rustx-wm`)* | 3.2 MB | ~25 MB | `25,940 KB` RSS · X11 `SHAPE` frames, `BackdropBlur` frosted glass, floating pill dock & tooltips, 5 accents |
-| `bin/rustx-store` *(95-App Store)* | 3.4 MB | 0 MB closed (~29 MB open) | `29,280 KB` RSS open · 115 SVG/PNG icons, `Updates` tab & APT search |
+| `bin/rustx-store` *(101-App Store)* | 3.4 MB | 0 MB closed (~29 MB open) | `29,280 KB` RSS open · 121 SVG/PNG icons, AI Coding Suite, `Updates` & APT search |
 | `bin/rustx-terminal` *(PTY + VTE)* | 1.4 MB | ~22 MB open | `22,192 KB` RSS open · 0 GTK/VTE deps, procedural Braille/Box glyphs |
 | `bin/rustx-web-daemon` *(Stream + Portal)* | 5.3 MB | ~19 MB stream | `19,252 KB` RSS · X11 `poll()`, strip TurboJPEG, PNG tiles, WebGL1 shader portal, `rustls` |
 | `Xorg dummy` + `pulseaudio` + `systemd` | System | ~120 MB shared/sys | `Xorg` `116,024 KB` live · **Total booted live container RAM: `137 MB`** (`free -m`) |
@@ -198,13 +198,13 @@ rustx-web/
 ├── Cargo.toml                  # Unified Rust workspace & release LTO profile
 ├── bin/
 │   ├── rustx-shell             # Static x86_64 musl pure-Rust DE + rustx-wm + Settings
-│   ├── rustx-store             # Static x86_64 musl bulk 95-app Store & APT Search UI
+│   ├── rustx-store             # Static x86_64 musl bulk 101-app Store & APT Search UI
 │   ├── rustx-terminal          # Static x86_64 musl X11/PTY/VTE terminal w/ procedural glyphs
 │   └── rustx-web-daemon        # Static musl TurboJPEG + ADPCM audio + Files + TLS + Clipboard
-├── catalog.json                # 95-app + 4-bundle curated registry synced by rustx-store
+├── catalog.json                # 101-app + 5-bundle curated registry synced by rustx-store
 ├── common/                     # Shared rustx-common crate
 │   └── src/{theme,gfx,icons,notify,xrandr}.rs
-├── icons/                      # 115 curated SVG/PNG app & system icons (see icons/ATTRIBUTION.md)
+├── icons/                      # 121 curated SVG/PNG app & system icons (see icons/ATTRIBUTION.md)
 ├── icons.tar.gz                # Compressed icon pack deployed to /usr/local/share/rustx-icons/
 ├── daemon/                     # Axum HTTP/HTTPS+WS portal, XRandR capture, audio, files & clipboard
 ├── shell/                      # Desktop shell (panel, launcher, popups, wallpaper, toasts, Settings, WM)

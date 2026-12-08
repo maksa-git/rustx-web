@@ -169,6 +169,11 @@ pub fn fetch_remote_catalog() -> Result<Catalog, String> {
     let raw = String::from_utf8(out.stdout).map_err(|_| "Invalid UTF-8 catalog".to_string())?;
     let parsed: Catalog =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid catalog JSON: {}", e))?;
+    let embedded: Catalog =
+        serde_json::from_str(EMBEDDED_CATALOG).expect("Embedded catalog.json invalid");
+    if parsed.apps.is_empty() || parsed.version < embedded.version {
+        return Ok(embedded);
+    }
     let path = cache_catalog_path();
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -234,6 +239,11 @@ pub fn command_exists(cmd: &str) -> bool {
     }
     for extra in ["/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin"] {
         if Path::new(extra).join(cmd).is_file() {
+            return true;
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if Path::new(&home).join(".local/bin").join(cmd).is_file() {
             return true;
         }
     }

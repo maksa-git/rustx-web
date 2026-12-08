@@ -247,6 +247,9 @@ fn canonical_icon_aliases(icon_name: &str) -> Vec<String> {
         "org.remmina.Remmina" => Some("remmina"),
         "org.flameshot.Flameshot" => Some("flameshot"),
         "chromium-browser" => Some("chromium"),
+        "chatgpt" | "ChatGPT" => Some("codex-gui"),
+        "claude-desktop" | "claude" => Some("claude-gui"),
+        "antigravity" | "Antigravity" => Some("antigravity-gui"),
         _ => None,
     };
     if let Some(m) = mapped {
@@ -300,7 +303,7 @@ fn resolve_icon_source(icon_name: &str) -> Option<IconSource> {
 
     let aliases = canonical_icon_aliases(icon_name);
 
-    // 1. Embedded core desktop icons + /usr/local/share/rustx-icons (95 apps + system SVGs)
+    // 1. Embedded core desktop icons + /usr/local/share/rustx-icons (101 apps + system SVGs)
     for alias in &aliases {
         if let Some(bytes) = get_embedded_shell_icon(alias) {
             return Some(IconSource::EmbeddedSvg(bytes));

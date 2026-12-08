@@ -2,6 +2,11 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## v1.3.0 — AI Coding Suite & 101-App RustX Store
+
+- **Codex, Claude & Antigravity (CLI + GUI) in RustX Store ([`catalog.json`](catalog.json)):** Added **Codex CLI**, **Codex Desktop** (`chatgpt_amd64/arm64.deb`), **Claude Code CLI**, **Claude Desktop** (official Anthropic APT repository + GPG key), **Antigravity CLI** (`agy`), and **Antigravity** desktop (`Antigravity.tar.gz` x64/arm64) with clean unprivileged user CLI wrappers (`/usr/local/bin/` + `.desktop` launchers), LXC `--no-sandbox` GUI patches, and full uninstallation recipes.
+- **1-Click `AI Coding Suite` Bundle & 121 Embedded SVG/PNG Icons ([`icons/`](icons/), [`store/src/ui.rs`](store/src/ui.rs)):** Added a 5th starter bundle (**AI Coding Suite**), 6 custom crisp SVG vector icons, `$HOME/.local/bin` fallback detection in `store/src/catalog.rs`, `canonical_icon_aliases` mappings in `shell/src/apps.rs`, dynamic catalog-count search hints, and a remote catalog version check preventing stale remote `catalog.json` downgrades.
+
 ## v1.2.0 — Event-Driven Low-Latency Streaming, Hybrid Lossless PNG Tiles & WebGL1 Deband Filter
 
 - **Sub-4 ms Event-Driven Capture & Low-Latency Input (`daemon/`):** Replaced idle poll sleeps with `libc::poll()` across the X11 socket FD and a non-blocking wakeup pipe (`3.66 ms` measured idle-wakeup RTT over LAN), switched cursors to event-driven `XFixesSelectCursorInput`, enabled `TCP_NODELAY` on all HTTP/HTTPS sockets, lifted `FPS_TARGET` cap to `120`, and added atomic XTest scroll wheel packets (`[4, dir]`).

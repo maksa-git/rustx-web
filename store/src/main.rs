@@ -624,13 +624,14 @@ fn main() {
                 }
                 WorkerMsg::CatalogRefreshed(res) => match res {
                     Ok(new_cat) => {
-                        state.installed = detect_installed(&new_cat.apps);
-                        let cnt = new_cat.apps.len();
-                        state.catalog = new_cat;
-                        state.clamp_scroll();
+                        if new_cat.version >= state.catalog.version && !new_cat.apps.is_empty() {
+                            state.installed = detect_installed(&new_cat.apps);
+                            state.catalog = new_cat;
+                            state.clamp_scroll();
+                        }
                         if refresh_requested {
                             refresh_requested = false;
-                            state.status_msg = Some((true, format!("Catalog synced ({} apps)", cnt)));
+                            state.status_msg = Some((true, format!("Catalog synced ({} apps)", state.catalog.apps.len())));
                         }
                     }
                     Err(e) => {

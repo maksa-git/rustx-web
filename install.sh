@@ -274,7 +274,7 @@ cat << 'EOF' > /usr/share/applications/rustx-store.desktop
 [Desktop Entry]
 Type=Application
 Name=RustX Store
-Comment=Curated bulk App Store (95 apps, 1-click bundles & updates)
+Comment=Curated bulk App Store (101 apps, 1-click bundles & updates)
 Exec=/usr/local/bin/rustx-store
 Icon=__rustx_store__
 Terminal=false

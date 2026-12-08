@@ -252,7 +252,7 @@ run_wizard() {
     CURRENT_STEP="Interactive configuration"
 
     if ! wt_box --title "rustx-web · Proxmox VE Setup" --yesno \
-        "This wizard creates a clean, isolated Debian LXC container running the pure-Rust browser desktop:\n\n  • Window Manager & DE:  rustx-wm + rustx-shell (Obsidian Glass)\n  • Built-in Apps:        rustx-terminal + rustx-store (95-app bulk store)\n  • Streaming Portal:     rustx-web-daemon (60/1 FPS TurboJPEG)\n  • Footprint:            ~98 MB container RAM, zero Openbox/XFCE bloat\n\nAutomatically enforced (no manual PVE edits needed):\n  • Unprivileged Container: Yes (--unprivileged 1)\n  • Nested Features:        Enabled (--features nesting=1)\n\nNo host files or existing CTs/VMs are touched.\nProceed?" 20 74; then
+        "This wizard creates a clean, isolated Debian LXC container running the pure-Rust browser desktop:\n\n  • Window Manager & DE:  rustx-wm + rustx-shell (Obsidian Glass)\n  • Built-in Apps:        rustx-terminal + rustx-store (101-app bulk store)\n  • Streaming Portal:     rustx-web-daemon (60/1 FPS TurboJPEG)\n  • Footprint:            ~98 MB container RAM, zero Openbox/XFCE bloat\n\nAutomatically enforced (no manual PVE edits needed):\n  • Unprivileged Container: Yes (--unprivileged 1)\n  • Nested Features:        Enabled (--features nesting=1)\n\nNo host files or existing CTs/VMs are touched.\nProceed?" 20 74; then
         abort_cancel
     fi
 
