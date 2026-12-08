@@ -1,26 +1,103 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <linearGradient id="bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#171B22"/>
-      <stop offset="100%" stop-color="#0B0D11"/>
+    
+    <radialGradient id="canvasBg" cx="50%" cy="48%" r="68%">
+      <stop offset="0%" stop-color="#111420" />
+      <stop offset="100%" stop-color="#090b12" />
+    </radialGradient>
+
+    
+    <linearGradient id="shellFill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22283a" />
+      <stop offset="50%" stop-color="#171b28" />
+      <stop offset="100%" stop-color="#202638" />
     </linearGradient>
-    <linearGradient id="accent" x1="16" y1="14" x2="48" y2="50" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="52%" stop-color="#3B82F6"/>
-      <stop offset="100%" stop-color="#2563EB"/>
+
+    <linearGradient id="outerRimStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7686ad" />
+      <stop offset="30%" stop-color="#5a678a" />
+      <stop offset="55%" stop-color="#485370" />
+      <stop offset="82%" stop-color="#606e94" />
+      <stop offset="100%" stop-color="#7c8cb5" />
     </linearGradient>
-    <linearGradient id="glow" x1="36" y1="26" x2="50" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#60A5FA"/>
-      <stop offset="100%" stop-color="#38BDF8"/>
+
+    
+    <linearGradient id="innerRimStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#586585" />
+      <stop offset="50%" stop-color="#3e4761" />
+      <stop offset="100%" stop-color="#5a6787" />
+    </linearGradient>
+
+    
+    <linearGradient id="topBarFill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#151926" />
+      <stop offset="100%" stop-color="#10141f" />
+    </linearGradient>
+
+    <linearGradient id="contentFill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0f131e" />
+      <stop offset="100%" stop-color="#121623" />
+    </linearGradient>
+
+    
+    <linearGradient id="mutedDotGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3d465c" />
+      <stop offset="100%" stop-color="#293042" />
+    </linearGradient>
+
+    <linearGradient id="closeDotGrad" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#ff5a14" />
+      <stop offset="100%" stop-color="#ea3500" />
+    </linearGradient>
+
+    
+    <linearGradient id="leftCardGrad" x1="10%" y1="0%" x2="90%" y2="100%">
+      <stop offset="0%" stop-color="#266dff" />
+      <stop offset="55%" stop-color="#215ef7" />
+      <stop offset="100%" stop-color="#1a4eed" />
+    </linearGradient>
+
+    <linearGradient id="orangeCardGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ff590a" />
+      <stop offset="100%" stop-color="#f23600" />
+    </linearGradient>
+
+    <linearGradient id="bottomRightCardGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1674ff" />
+      <stop offset="55%" stop-color="#1454e8" />
+      <stop offset="100%" stop-color="#0f34c9" />
     </linearGradient>
   </defs>
-  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#bg)" stroke="#2A303D" stroke-width="1.8"/>
-  <path d="M16 4.2 H48" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.2" stroke-linecap="round"/>
-  <rect x="13" y="14" width="38" height="36" rx="7" fill="#0E1014" stroke="#3A4252" stroke-width="1.5"/>
-  <path d="M13 22 C13 17.5 16.5 14 21 14 H43 C47.5 14 51 17.5 51 22 V23 H13 V22 Z" fill="#1C2029"/>
-  <circle cx="19" cy="18.5" r="1.6" fill="#6B7280"/>
-  <circle cx="25" cy="18.5" r="1.6" fill="#6B7280"/>
-  <rect x="18" y="28" width="12" height="16" rx="3" fill="url(#accent)"/>
-  <rect x="34" y="28" width="12" height="7" rx="2.5" fill="url(#glow)" fill-opacity="0.92"/>
-  <rect x="34" y="38.5" width="12" height="5.5" rx="2.2" fill="#3B82F6" fill-opacity="0.45" stroke="#60A5FA" stroke-width="0.9"/>
+
+  
+  <rect width="1024" height="1024" fill="url(#canvasBg)" />
+
+  
+  <rect x="244" y="244" width="536" height="502" rx="104" fill="url(#shellFill)" stroke="url(#outerRimStroke)" stroke-width="6" />
+
+  
+  <path d="M 348 266 H 676 A 82 82 0 0 1 758 348 A 16 16 0 0 1 742 364 H 282 A 16 16 0 0 1 266 348 A 82 82 0 0 1 348 266 Z" fill="url(#topBarFill)" stroke="url(#innerRimStroke)" stroke-width="4.5" />
+
+  
+  <path d="M 282 384 H 742 A 16 16 0 0 1 758 400 V 642 A 82 82 0 0 1 676 724 H 348 A 82 82 0 0 1 266 642 V 400 A 16 16 0 0 1 282 384 Z" fill="url(#contentFill)" stroke="url(#innerRimStroke)" stroke-width="4.5" />
+
+  
+  <text x="316" y="337" fill="#f5f8fc" font-family="Inter, -apple-system, BlinkMacSystemFont, &#39;Segoe UI&#39;, Roboto, Helvetica, Arial, sans-serif" font-size="64" font-weight="600" letter-spacing="0.5">rustx</text>
+
+  
+  <circle cx="608" cy="316" r="24.5" fill="url(#mutedDotGrad)" />
+  <g>
+    <circle cx="686" cy="316" r="24.5" fill="url(#closeDotGrad)" />
+    <path d="M 676.5 306.5 L 695.5 325.5 M 695.5 306.5 L 676.5 325.5" fill="none" stroke="#1a1112" stroke-width="6.5" stroke-linecap="round" />
+  </g>
+
+  
+  
+  <rect x="312" y="433" width="180" height="232" rx="36" fill="url(#leftCardGrad)" />
+
+  
+  <rect x="526" y="433" width="186" height="108" rx="32" fill="url(#orangeCardGrad)" />
+
+  
+  <rect x="526" y="569" width="186" height="96" rx="26" fill="url(#bottomRightCardGrad)" />
 </svg>
