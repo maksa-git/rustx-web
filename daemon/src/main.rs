@@ -329,13 +329,14 @@ async fn main() -> Result<()> {
         let mut quality_penalty: u8 = 0;
         let mut last_lag_time = Instant::now();
         let mut motion_streak: u32 = 0;
+        let mut ewma_cpu_us: u64 = 0;
 
         loop {
             state_clone.wake_pipe.drain();
 
             if state_clone.frame_tx.receiver_count() == 0 {
                 let _ = capture.poll_damage_rects();
-                if let Ok(Some((nw, nh))) = capture.check_screen_resize(true) {
+                if let Ok(Some((nw, nh))) = capture.check_screen_resize(false) {
                     state_clone.width.store(nw, Ordering::Relaxed);
                     state_clone.height.store(nh, Ordering::Relaxed);
                     if let Some(ref mut p) = pool {
@@ -345,6 +346,7 @@ async fn main() -> Result<()> {
                 refine_dirty = None;
                 quality_penalty = 0;
                 motion_streak = 0;
+                ewma_cpu_us = 0;
                 state_clone.has_acked_any.store(false, Ordering::Release);
                 state_clone.last_acked_seq.store(frame_seq, Ordering::Release);
                 last_lag_seen = state_clone.lag_events.load(Ordering::Relaxed);
@@ -358,7 +360,8 @@ async fn main() -> Result<()> {
                         *v = Vec::new();
                     }
                 }
-                capture.wait_for_x11_or_wake(state_clone.wake_pipe.rd, 250);
+                let idle_poll_ms = if pool.is_none() { 2000 } else { 500 };
+                capture.wait_for_x11_or_wake(state_clone.wake_pipe.rd, idle_poll_ms);
                 next_deadline = Instant::now();
                 continue;
             }
@@ -534,14 +537,16 @@ async fn main() -> Result<()> {
                     frame_seq = frame_seq.wrapping_add(1);
                     let dirty_sum: u64 = rects.iter().map(|r| r.area() as u64).sum();
                     let is_motion = (total_pixels > 0 && dirty_sum * 100 > total_pixels * 18)
-                        || (motion_streak >= 2 && dirty_sum > 120_000);
+                        || (motion_streak >= 2 && dirty_sum > 40_000);
+                    let no_png_motion = is_motion || motion_streak >= 2;
                     let flags = if is_motion { FLAG_MOTION } else { 0 };
 
+                    let enc_t0 = Instant::now();
                     let pkt_res = if rects.len() == 1 {
                         let r = rects[0];
                         let is_large = total_pixels > 0 && (r.area() as u64) * 100 > total_pixels * 35;
                         let is_small = total_pixels > 0 && (r.area() as u64) * 100 <= total_pixels * 12;
-                        let try_png = should_use_lossless_png(r.w, r.h, preset, is_motion, quality_penalty);
+                        let try_png = should_use_lossless_png(r.w, r.h, preset, no_png_motion, quality_penalty);
                         let (q, subsamp, acc_dct) = if try_png {
                             (crisp_q, TJSAMP_444, true)
                         } else if is_large || is_motion {
@@ -588,7 +593,7 @@ async fn main() -> Result<()> {
                             }
                             let is_large = total_pixels > 0 && (r.area() as u64) * 100 > total_pixels * 35;
                             let is_small = total_pixels > 0 && (r.area() as u64) * 100 <= total_pixels * 12;
-                            let try_png = should_use_lossless_png(r.w, r.h, preset, is_motion, quality_penalty);
+                            let try_png = should_use_lossless_png(r.w, r.h, preset, no_png_motion, quality_penalty);
                             let (q, subsamp, acc_dct) = if try_png {
                                 (crisp_q, TJSAMP_444, true)
                             } else if is_large || is_motion {
@@ -631,6 +636,7 @@ async fn main() -> Result<()> {
                             Err(e) => Err(e),
                         }
                     };
+                    let enc_us = enc_t0.elapsed().as_micros() as u64;
 
                     match pkt_res {
                         Ok(packet) => {
@@ -644,14 +650,36 @@ async fn main() -> Result<()> {
                         }
                     }
 
-                    next_deadline += active_interval;
+                    let workers_used = pool.as_ref().map(|p| p.last_workers_used()).unwrap_or(1) as u64;
+                    let cpu_us = enc_us.saturating_mul(workers_used);
+                    if is_motion {
+                        ewma_cpu_us = if ewma_cpu_us == 0 {
+                            cpu_us
+                        } else {
+                            (ewma_cpu_us * 3 + cpu_us) / 4
+                        };
+                    } else {
+                        ewma_cpu_us = 0;
+                    }
+
+                    let pace_interval = if is_motion {
+                        // Target <= ~35% of 1 core (2.8x summed worker CPU time) during heavy continuous motion,
+                        // clamped between target FPS (16.6ms @ 60Hz) and 33ms (30 FPS smooth floor on Celerons).
+                        let budget_us = (ewma_cpu_us.saturating_mul(14)) / 5;
+                        let max_pace = active_interval.max(Duration::from_millis(33));
+                        Duration::from_micros(budget_us).clamp(active_interval, max_pace)
+                    } else {
+                        active_interval
+                    };
+
+                    next_deadline += pace_interval;
                     let now = Instant::now();
                     if next_deadline > now {
                         let wait_ms = (next_deadline - now).as_millis() as i32;
                         if wait_ms > 0 {
                             std::thread::sleep(next_deadline - now);
                         }
-                    } else if now.duration_since(next_deadline) > active_interval * 2 {
+                    } else if now.duration_since(next_deadline) > pace_interval * 2 {
                         next_deadline = now;
                     }
                 }

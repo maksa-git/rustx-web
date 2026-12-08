@@ -1148,6 +1148,7 @@ fn main() {
         screen.root_visual,
         &CreateWindowAux::new()
             .background_pixel(DEFAULT_BG)
+            .bit_gravity(Gravity::NORTH_WEST)
             .cursor(ibeam_cur)
             .event_mask(
                 EventMask::EXPOSURE
@@ -1197,6 +1198,7 @@ fn main() {
     let mut paste_fallback_pending = false;
     let mut pty_buf = [0u8; 65536];
     let mut carry_over: Option<Event> = None;
+    let mut expose_bg_rects: Vec<Rectangle> = Vec::new();
 
     loop {
         // 1. Drain X11 events
@@ -1216,8 +1218,49 @@ fn main() {
             };
             let Some(event) = ev else { break };
             match event {
-                Event::Expose(e) if e.count == 0 => {
-                    grid.mark_all_dirty();
+                Event::Expose(e) => {
+                    let ch = atlas.cell_h.max(1);
+                    let ey0 = e.y as i32;
+                    let ey1 = ey0 + e.height as i32;
+                    let grid_top = PAD_Y;
+                    let grid_bot = PAD_Y + (grid.rows as i32) * ch;
+                    if ey0 < grid_top && e.width > 0 {
+                        let th = (grid_top - ey0).min(e.height as i32).max(0) as u16;
+                        if th > 0 {
+                            expose_bg_rects.push(Rectangle {
+                                x: e.x as i16,
+                                y: e.y as i16,
+                                width: e.width,
+                                height: th,
+                            });
+                        }
+                    }
+                    if ey1 > grid_bot && e.width > 0 {
+                        let by = ey0.max(grid_bot);
+                        let bh = (ey1 - by).max(0) as u16;
+                        if bh > 0 {
+                            expose_bg_rects.push(Rectangle {
+                                x: e.x as i16,
+                                y: by as i16,
+                                width: e.width,
+                                height: bh,
+                            });
+                        }
+                    }
+                    if ey1 > grid_top && ey0 < grid_bot && grid.rows > 0 {
+                        let r0 = ((ey0 - grid_top).max(0) / ch) as usize;
+                        let r1 = (((ey1 - 1 - grid_top).max(0)) / ch) as usize;
+                        for r in r0..=r1.min(grid.rows - 1) {
+                            grid.dirty_rows[r] = true;
+                        }
+                    }
+                    if let Some(ref menu) = term_menu {
+                        let ex0 = e.x as i32;
+                        let ex1 = ex0 + e.width as i32;
+                        if ex1 > menu.x && ex0 < menu.x + menu.w && ey1 > menu.y && ey0 < menu.y + menu.h {
+                            menu_dirty = true;
+                        }
+                    }
                 }
                 Event::ConfigureNotify(e) => {
                     let nw = e.width as i32;
@@ -1580,6 +1623,13 @@ fn main() {
             true
         };
         if should_render {
+            if !expose_bg_rects.is_empty() {
+                if !grid.full_redraw {
+                    let _ = conn.change_gc(gc, &ChangeGCAux::new().foreground(DEFAULT_BG));
+                    let _ = conn.poly_fill_rectangle(win, gc, &expose_bg_rects);
+                }
+                expose_bg_rects.clear();
+            }
             let sel = match (sel_start, sel_end) {
                 (Some(a), Some(b)) if a != b => Some((a, b)),
                 _ => None,

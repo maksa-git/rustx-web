@@ -2,6 +2,13 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## v1.4.2 — Celeron-Class Idle & Window-Drag CPU Optimizations
+
+- **Zero-Redraw `Expose` Blitting (`common/src/gfx.rs`, `store/src/main.rs`, `shell/src/main.rs`):** Added `Canvas::put_subrect_to_x11`, `union_expose_rect`, and `Gravity::NORTH_WEST` bit gravity across `rustx-store`, `rustx-terminal`, `rustx-shell` overlays, and `rustx-wm` frames so window exposes blit only uncovered rectangles directly from the cached framebuffer instead of re-rasterizing full UIs (`rustx-store` drag CPU: `28.0%` -> **`0.0%`**).
+- **Partial-Row `Expose` in `rustx-terminal` (`terminal/src/main.rs`):** Marked and repainted only grid rows and padding strips actually uncovered by X11 `Expose` events (plus intersecting context menus) instead of calling `mark_all_dirty()`.
+- **Region-Aware WM Frames & Gated Shell/Idle Wakeups (`shell/src/wm.rs`, `shell/src/main.rs`):** Restricted vertical border/rim `Expose` repaints to skip redundant titlebar and rounded-corner redraws, gated per-frame icon/dock sync behind `wm.take_meta_dirty()`, aligned WM drag moves to `16 ms` (`60 Hz`) with `flush_pending_drag`, and replaced fixed `1s` shell polling with event-driven minute/10s wakeups (`0.0%` idle CPU).
+- **Persistent `EncoderPool` Workers & CPU-Budget Motion Pacing (`daemon/src/turbo.rs`, `daemon/src/main.rs`, `daemon/src/audio.rs`):** Replaced per-frame `std::thread::scope` thread spawns with persistent background worker threads, disabled heavy lossless PNG compression during active window motion (while keeping crisp `4:4:4`/PNG `180 ms` idle refine), added worker-aware CPU-budget adaptive motion pacing (`30–60 FPS`, cutting total `2560x1440` Store drag CPU from `102.8%` to **`36.7%`** of 1 core and `rustx-web-daemon` from `51.6%` to **`27.3%`**), and lengthened zero-client audio/capture idle timeouts (`2000 ms`, `0.0%` idle total CPU).
+
 ## v1.4.1 — Zero-Spin RustX Store, Glitch-Free WebGL1, Smooth Dragging & ACK Backpressure
 
 - **Fix `rustx-store` 100% Core CPU Spin ([store/src/installer.rs](store/src/installer.rs), [store/src/main.rs](store/src/main.rs)):** Ref-counted `SelfPipe` with `Arc<SelfPipeInner>` so worker thread exit no longer closes the main `poll()` FD (`POLLNVAL` spin eliminated: `50.5%` -> `0.0%` idle CPU), and expanded hot icon LRU capacity to `48`.

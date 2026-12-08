@@ -9,7 +9,7 @@ use installer::{
     launch_app, spawn_apt_search, spawn_batch_install, spawn_catalog_refresh, spawn_check_updates,
     spawn_remove_app, spawn_upgrade_packages, PkgMgr, SelfPipe, WorkerMsg,
 };
-use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache};
+use rustx_common::gfx::{scale_i32, scale_u32, union_expose_rect, Canvas, FontCache};
 use std::os::unix::io::AsRawFd;
 use std::sync::mpsc;
 use ui::{draw_ui, hit_test, HitZone, StoreState, BASE_H, BASE_W};
@@ -187,6 +187,7 @@ fn main() {
         screen.root_visual,
         &CreateWindowAux::new()
             .background_pixel(0x0D1119)
+            .bit_gravity(Gravity::NORTH_WEST)
             .cursor(cur_default)
             .event_mask(
                 EventMask::EXPOSURE
@@ -228,6 +229,7 @@ fn main() {
     let mut icons = IconCache::new();
     let mut canvas = Canvas::new(init_phys_w, init_phys_h);
     let mut dirty = true;
+    let mut expose_rect: Option<(i32, i32, i32, i32)> = None;
 
     let (tx, rx) = mpsc::channel::<WorkerMsg>();
     let pipe = SelfPipe::new().expect("self-pipe init failed");
@@ -257,8 +259,14 @@ fn main() {
             };
             let Some(event) = ev else { break };
             match event {
-                Event::Expose(e) if e.count == 0 => {
-                    dirty = true;
+                Event::Expose(e) => {
+                    expose_rect = union_expose_rect(
+                        expose_rect,
+                        e.x as i32,
+                        e.y as i32,
+                        e.width as i32,
+                        e.height as i32,
+                    );
                 }
                 Event::ConfigureNotify(e) => {
                     let nw = e.width as u32;
@@ -648,6 +656,9 @@ fn main() {
             draw_ui(&mut canvas, &mut fonts, &mut icons, &state, win_scale);
             canvas.put_to_x11(&conn, win, gc, depth);
             dirty = false;
+            expose_rect = None;
+        } else if let Some((rx, ry, rw, rh)) = expose_rect.take() {
+            canvas.put_subrect_to_x11(&conn, win, gc, depth, rx, ry, rw, rh);
         }
 
         match conn.poll_for_event() {

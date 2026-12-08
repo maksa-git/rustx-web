@@ -12,7 +12,7 @@ use apps::{
     detect_terminal_cmd, ids_match, launch_command, load_pinned_apps, read_ram_usage_mb,
     save_pinned_apps, scan_applications, AppEntry, IconCache, PinnedApp,
 };
-use chrono::{Datelike, Local};
+use chrono::{Datelike, Local, Timelike};
 use glass::{apply_rounded_shape, BackdropBlur};
 use launcher::{draw_launcher, LAUNCHER_H, LAUNCHER_RADIUS, LAUNCHER_W, PIN_BTN_W, PIN_BTN_X};
 use notify::{draw_toast, LiveToast, NotifyServer, ToastEvent, TOAST_H, TOAST_RADIUS, TOAST_W};
@@ -28,7 +28,7 @@ use popups::{
     POW_ROW_H, POW_W, POWER_ITEMS, SW_FOOT_H, SW_HEAD_H, SW_ROW_H, SW_W, WINMENU_HEAD_H,
     WINMENU_ITEMS, WINMENU_ROW_H,
 };
-use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache};
+use rustx_common::gfx::{scale_i32, scale_u32, union_expose_rect, Canvas, FontCache};
 use rustx_common::theme as th;
 use settings::{
     apply_display_resolution, apply_keyboard_layout, discover_custom_wallpapers, draw_settings,
@@ -411,6 +411,7 @@ fn push_toast(
             screen.root_visual,
             &CreateWindowAux::new()
                 .background_pixel(th::BG_SIDEBAR)
+                .bit_gravity(Gravity::NORTH_WEST)
                 .override_redirect(1)
                 .event_mask(EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION),
         )
@@ -607,6 +608,7 @@ fn main() {
         screen.root_visual,
         &CreateWindowAux::new()
             .background_pixel(TOP_BAR_BOT)
+            .bit_gravity(Gravity::NORTH_WEST)
             .override_redirect(1)
             .event_mask(
                 EventMask::EXPOSURE
@@ -634,6 +636,7 @@ fn main() {
         screen.root_visual,
         &CreateWindowAux::new()
             .background_pixel(SURFACE_BOT)
+            .bit_gravity(Gravity::NORTH_WEST)
             .override_redirect(1)
             .event_mask(
                 EventMask::EXPOSURE
@@ -658,6 +661,7 @@ fn main() {
         screen.root_visual,
         &CreateWindowAux::new()
             .background_pixel(SURFACE_BOT)
+            .bit_gravity(Gravity::NORTH_WEST)
             .override_redirect(1)
             .event_mask(
                 EventMask::EXPOSURE
@@ -682,6 +686,7 @@ fn main() {
         screen.root_visual,
         &CreateWindowAux::new()
             .background_pixel(SURFACE_BOT)
+            .bit_gravity(Gravity::NORTH_WEST)
             .override_redirect(1)
             .event_mask(
                 EventMask::EXPOSURE
@@ -709,6 +714,7 @@ fn main() {
         screen.root_visual,
         &CreateWindowAux::new()
             .background_pixel(th::BG_BASE)
+            .bit_gravity(Gravity::NORTH_WEST)
             .event_mask(
                 EventMask::EXPOSURE
                     | EventMask::BUTTON_PRESS
@@ -751,6 +757,7 @@ fn main() {
         screen.root_visual,
         &CreateWindowAux::new()
             .background_pixel(TOP_BAR_BOT)
+            .bit_gravity(Gravity::NORTH_WEST)
             .override_redirect(1)
             .event_mask(
                 EventMask::EXPOSURE
@@ -776,6 +783,7 @@ fn main() {
         screen.root_visual,
         &CreateWindowAux::new()
             .background_pixel(TOP_BAR_BOT)
+            .bit_gravity(Gravity::NORTH_WEST)
             .override_redirect(1)
             .event_mask(EventMask::EXPOSURE),
     )
@@ -856,6 +864,13 @@ fn main() {
     let mut ctx_dirty = false;
     let mut popup_dirty = false;
     let mut settings_dirty = false;
+    let mut bar_expose: Option<(i32, i32, i32, i32)> = None;
+    let mut dock_expose: Option<(i32, i32, i32, i32)> = None;
+    let mut tooltip_expose: Option<(i32, i32, i32, i32)> = None;
+    let mut launch_expose: Option<(i32, i32, i32, i32)> = None;
+    let mut ctx_expose: Option<(i32, i32, i32, i32)> = None;
+    let mut popup_expose: Option<(i32, i32, i32, i32)> = None;
+    let mut settings_expose: Option<(i32, i32, i32, i32)> = None;
     let mut force_dock_sync = false;
 
     let hide_tooltip = |conn: &RustConnection,
@@ -884,11 +899,13 @@ fn main() {
                          selected: &mut usize,
                          bar_dirty: &mut bool,
                          dock_dirty: &mut bool,
-                         launch_dirty: &mut bool| {
+                         launch_dirty: &mut bool,
+                         force_dock_sync: &mut bool| {
         let cur_mtime = apps_dirs_mtime();
         if cur_mtime != *apps_mtime {
             *all_apps = load_all_apps();
             *apps_mtime = cur_mtime;
+            *force_dock_sync = true;
         }
         query.clear();
         *selected = 0;
@@ -1226,6 +1243,7 @@ fn main() {
                     &mut bar_dirty,
                     &mut dock_dirty,
                     &mut launch_dirty,
+                    &mut force_dock_sync,
                 );
             }
         }
@@ -1448,23 +1466,26 @@ fn main() {
 
             match event {
                 x11rb::protocol::Event::Expose(e) => {
+                    let rx = e.x as i32;
+                    let ry = e.y as i32;
+                    let rw = e.width as i32;
+                    let rh = e.height as i32;
                     if e.window == bar_win {
-                        bar_dirty = true;
+                        bar_expose = union_expose_rect(bar_expose, rx, ry, rw, rh);
                     } else if e.window == dock_win {
-                        dock_dirty = true;
+                        dock_expose = union_expose_rect(dock_expose, rx, ry, rw, rh);
                     } else if e.window == tooltip_win && tooltip_slot.is_some() {
-                        tooltip_dirty = true;
+                        tooltip_expose = union_expose_rect(tooltip_expose, rx, ry, rw, rh);
                     } else if e.window == launch_win && launcher_open {
-                        launch_dirty = true;
+                        launch_expose = union_expose_rect(launch_expose, rx, ry, rw, rh);
                     } else if e.window == ctx_win && ctx_menu.is_some() {
-                        ctx_dirty = true;
+                        ctx_expose = union_expose_rect(ctx_expose, rx, ry, rw, rh);
                     } else if e.window == popup_win && !matches!(active_popup, TopPopup::None) {
-                        popup_dirty = true;
+                        popup_expose = union_expose_rect(popup_expose, rx, ry, rw, rh);
                     } else if e.window == settings_win && settings_open {
-                        settings_dirty = true;
-                    } else if let Some(t) = live_toasts.iter_mut().find(|t| t.win == e.window) {
-                        draw_toast(t, &mut fonts, &mut icons, &backdrop, ui_scale, th::accent_by_idx(active_accent));
-                        t.canvas.put_to_x11(&conn, t.win, gc, depth);
+                        settings_expose = union_expose_rect(settings_expose, rx, ry, rw, rh);
+                    } else if let Some(t) = live_toasts.iter().find(|t| t.win == e.window) {
+                        t.canvas.put_subrect_to_x11(&conn, t.win, gc, depth, rx, ry, rw, rh);
                     }
                 }
                 x11rb::protocol::Event::MotionNotify(e) => {
@@ -1873,6 +1894,7 @@ fn main() {
                                     &mut bar_dirty,
                                     &mut dock_dirty,
                                     &mut launch_dirty,
+                                    &mut force_dock_sync,
                                 );
                             }
                             PopExec::PowerRow(row) => match row {
@@ -2222,6 +2244,7 @@ fn main() {
                                         &mut bar_dirty,
                                         &mut dock_dirty,
                                         &mut launch_dirty,
+                                        &mut force_dock_sync,
                                     );
                                 }
                             }
@@ -2275,6 +2298,7 @@ fn main() {
                                                 &mut bar_dirty,
                                                 &mut dock_dirty,
                                                 &mut launch_dirty,
+                                                &mut force_dock_sync,
                                             );
                                         }
                                     }
@@ -2780,50 +2804,52 @@ fn main() {
             );
         }
 
-        wm.sync_client_icons(&conn, &mut fonts, &all_apps);
-        let cur_title = wm.active_title().map(|s| s.to_string());
-        let cur_icon = wm.active_icon().map(|s| s.to_string());
-        let cur_min = wm.minimized_count();
-        let cur_ws_occ = wm.workspace_occupied();
-        let cur_ws_id = wm.current_workspace;
-        if cur_title != last_active_title
-            || cur_icon != last_active_icon
-            || cur_min != last_min_count
-            || cur_ws_occ != last_ws_occ
-            || cur_ws_id != last_cur_ws
-        {
-            last_active_title = cur_title;
-            last_active_icon = cur_icon;
-            last_min_count = cur_min;
-            last_ws_occ = cur_ws_occ;
-            last_cur_ws = cur_ws_id;
-            bar_dirty = true;
-        }
-
-        let new_slots = build_dock_slots(&pinned_apps, &all_apps, &wm);
-        if force_dock_sync || new_slots != dock_slots {
-            force_dock_sync = false;
-            dock_slots = new_slots;
-            dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
-            sync_dock_window(
-                &conn,
-                dock_win,
-                &dock_layout,
-                &mut dock_canvas,
-                sw,
-                sh,
-                dock_h,
-                ui_scale,
-                &mut dock_x,
-                &mut dock_y,
-                &mut phys_dock_w,
-                false,
-            );
-            if dock_hover.is_some_and(|i| i >= dock_slots.len()) {
-                dock_hover = None;
-                hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
+        if wm.take_meta_dirty() || force_dock_sync {
+            wm.sync_client_icons(&conn, &mut fonts, &all_apps);
+            let cur_title = wm.active_title().map(|s| s.to_string());
+            let cur_icon = wm.active_icon().map(|s| s.to_string());
+            let cur_min = wm.minimized_count();
+            let cur_ws_occ = wm.workspace_occupied();
+            let cur_ws_id = wm.current_workspace;
+            if cur_title != last_active_title
+                || cur_icon != last_active_icon
+                || cur_min != last_min_count
+                || cur_ws_occ != last_ws_occ
+                || cur_ws_id != last_cur_ws
+            {
+                last_active_title = cur_title;
+                last_active_icon = cur_icon;
+                last_min_count = cur_min;
+                last_ws_occ = cur_ws_occ;
+                last_cur_ws = cur_ws_id;
+                bar_dirty = true;
             }
-            dock_dirty = true;
+
+            let new_slots = build_dock_slots(&pinned_apps, &all_apps, &wm);
+            if force_dock_sync || new_slots != dock_slots {
+                force_dock_sync = false;
+                dock_slots = new_slots;
+                dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
+                sync_dock_window(
+                    &conn,
+                    dock_win,
+                    &dock_layout,
+                    &mut dock_canvas,
+                    sw,
+                    sh,
+                    dock_h,
+                    ui_scale,
+                    &mut dock_x,
+                    &mut dock_y,
+                    &mut phys_dock_w,
+                    false,
+                );
+                if dock_hover.is_some_and(|i| i >= dock_slots.len()) {
+                    dock_hover = None;
+                    hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
+                }
+                dock_dirty = true;
+            }
         }
 
         if last_clock_tick.elapsed() >= Duration::from_secs(1) {
@@ -2869,7 +2895,11 @@ fn main() {
             );
             bar_canvas.put_to_x11(&conn, bar_win, gc, depth);
             bar_dirty = false;
+            bar_expose = None;
+        } else if let Some((rx, ry, rw, rh)) = bar_expose.take() {
+            bar_canvas.put_subrect_to_x11(&conn, bar_win, gc, depth, rx, ry, rw, rh);
         }
+
         if dock_dirty {
             draw_dock(
                 &mut dock_canvas,
@@ -2887,115 +2917,167 @@ fn main() {
             );
             dock_canvas.put_to_x11(&conn, dock_win, gc, depth);
             dock_dirty = false;
+            dock_expose = None;
+        } else if let Some((rx, ry, rw, rh)) = dock_expose.take() {
+            dock_canvas.put_subrect_to_x11(&conn, dock_win, gc, depth, rx, ry, rw, rh);
         }
-        if tooltip_slot.is_some() && tooltip_dirty {
-            let tc = tooltip_canvas.get_or_insert_with(|| Canvas::new(tooltip_w, tooltip_h));
-            tc.resize(tooltip_w, tooltip_h);
-            draw_dock_tooltip(
-                tc,
-                &mut fonts,
-                &backdrop,
-                tooltip_x,
-                tooltip_y,
-                &tooltip_label,
-                ui_scale,
-            );
-            tc.put_to_x11(&conn, tooltip_win, gc, depth);
-            tooltip_dirty = false;
-        }
-        if launcher_open && launch_dirty {
-            let q = query.to_lowercase();
-            let filtered: Vec<&AppEntry> = all_apps
-                .iter()
-                .filter(|a| {
-                    q.is_empty()
-                        || a.name.to_lowercase().contains(&q)
-                        || a.comment.to_lowercase().contains(&q)
-                })
-                .collect();
-            let lc = launch_canvas.get_or_insert_with(|| Canvas::new(phys_launch_w, phys_launch_h));
-            lc.resize(phys_launch_w, phys_launch_h);
-            draw_launcher(
-                lc,
-                &mut fonts,
-                &mut icons,
-                &backdrop,
-                lx as i32,
-                ly as i32,
-                launch_scale,
-                &query,
-                &filtered,
-                selected,
-                &pinned_apps,
-                launcher_pin_hover,
-                accent,
-            );
-            lc.put_to_x11(&conn, launch_win, gc, depth);
-            launch_dirty = false;
-        }
-        if ctx_dirty {
-            if let Some(menu) = &ctx_menu {
-                let cc = ctx_canvas.get_or_insert_with(|| Canvas::new(menu.w, menu.h));
-                cc.resize(menu.w, menu.h);
-                draw_ctx_menu(cc, &mut fonts, &backdrop, ctx_x, ctx_y, menu, accent);
-                cc.put_to_x11(&conn, ctx_win, gc, depth);
+
+        if tooltip_slot.is_some() {
+            if tooltip_dirty || (tooltip_expose.is_some() && tooltip_canvas.is_none()) {
+                let tc = tooltip_canvas.get_or_insert_with(|| Canvas::new(tooltip_w, tooltip_h));
+                tc.resize(tooltip_w, tooltip_h);
+                draw_dock_tooltip(
+                    tc,
+                    &mut fonts,
+                    &backdrop,
+                    tooltip_x,
+                    tooltip_y,
+                    &tooltip_label,
+                    ui_scale,
+                );
+                tc.put_to_x11(&conn, tooltip_win, gc, depth);
+                tooltip_dirty = false;
+                tooltip_expose = None;
+            } else if let Some((rx, ry, rw, rh)) = tooltip_expose.take() {
+                if let Some(ref tc) = tooltip_canvas {
+                    tc.put_subrect_to_x11(&conn, tooltip_win, gc, depth, rx, ry, rw, rh);
+                }
             }
+        }
+
+        if launcher_open {
+            if launch_dirty || (launch_expose.is_some() && launch_canvas.is_none()) {
+                let q = query.to_lowercase();
+                let filtered: Vec<&AppEntry> = all_apps
+                    .iter()
+                    .filter(|a| {
+                        q.is_empty()
+                            || a.name.to_lowercase().contains(&q)
+                            || a.comment.to_lowercase().contains(&q)
+                    })
+                    .collect();
+                let lc = launch_canvas.get_or_insert_with(|| Canvas::new(phys_launch_w, phys_launch_h));
+                lc.resize(phys_launch_w, phys_launch_h);
+                draw_launcher(
+                    lc,
+                    &mut fonts,
+                    &mut icons,
+                    &backdrop,
+                    lx as i32,
+                    ly as i32,
+                    launch_scale,
+                    &query,
+                    &filtered,
+                    selected,
+                    &pinned_apps,
+                    launcher_pin_hover,
+                    accent,
+                );
+                lc.put_to_x11(&conn, launch_win, gc, depth);
+                launch_dirty = false;
+                launch_expose = None;
+            } else if let Some((rx, ry, rw, rh)) = launch_expose.take() {
+                if let Some(ref lc) = launch_canvas {
+                    lc.put_subrect_to_x11(&conn, launch_win, gc, depth, rx, ry, rw, rh);
+                }
+            }
+        }
+
+        if ctx_menu.is_some() {
+            if ctx_dirty || (ctx_expose.is_some() && ctx_canvas.is_none()) {
+                if let Some(menu) = &ctx_menu {
+                    let cc = ctx_canvas.get_or_insert_with(|| Canvas::new(menu.w, menu.h));
+                    cc.resize(menu.w, menu.h);
+                    draw_ctx_menu(cc, &mut fonts, &backdrop, ctx_x, ctx_y, menu, accent);
+                    cc.put_to_x11(&conn, ctx_win, gc, depth);
+                }
+                ctx_dirty = false;
+                ctx_expose = None;
+            } else if let Some((rx, ry, rw, rh)) = ctx_expose.take() {
+                if let Some(ref cc) = ctx_canvas {
+                    cc.put_subrect_to_x11(&conn, ctx_win, gc, depth, rx, ry, rw, rh);
+                }
+            }
+        } else {
             ctx_dirty = false;
         }
-        if popup_dirty && !matches!(active_popup, TopPopup::None) {
-            let pc = popup_canvas.get_or_insert_with(|| Canvas::new(popup_w, popup_h));
-            pc.resize(popup_w, popup_h);
-            draw_popup(pc, &mut fonts, &mut icons, &backdrop, popup_x, popup_y, &active_popup, popup_scale, accent);
-            pc.put_to_x11(&conn, popup_win, gc, depth);
-            popup_dirty = false;
+
+        if !matches!(active_popup, TopPopup::None) {
+            if popup_dirty || (popup_expose.is_some() && popup_canvas.is_none()) {
+                let pc = popup_canvas.get_or_insert_with(|| Canvas::new(popup_w, popup_h));
+                pc.resize(popup_w, popup_h);
+                draw_popup(pc, &mut fonts, &mut icons, &backdrop, popup_x, popup_y, &active_popup, popup_scale, accent);
+                pc.put_to_x11(&conn, popup_win, gc, depth);
+                popup_dirty = false;
+                popup_expose = None;
+            } else if let Some((rx, ry, rw, rh)) = popup_expose.take() {
+                if let Some(ref pc) = popup_canvas {
+                    pc.put_subrect_to_x11(&conn, popup_win, gc, depth, rx, ry, rw, rh);
+                }
+            }
         }
-        if settings_open && settings_dirty {
-            let sc = settings_canvas.get_or_insert_with(|| Canvas::new(phys_settings_w, phys_settings_h));
-            sc.resize(phys_settings_w, phys_settings_h);
-            let wt = wp_thumbs.get_or_insert_with(|| WallpaperThumbs::new(settings_scale));
-            draw_settings(
-                sc,
-                &mut fonts,
-                &mut icons,
-                wt,
-                settings_tab,
-                active_wp,
-                active_accent,
-                custom_wp.as_deref(),
-                &custom_wps,
-                settings_scale,
-                ui_scale,
-                cur_res,
-                selected_res,
-                applying_res,
-                live_randr,
-                &active_kbd,
-                &update_status,
-                update_ready,
-                res_error.as_deref(),
-                settings_hover,
-                &sys_info,
-            );
-            sc.put_to_x11(&conn, settings_win, gc, depth);
-            settings_dirty = false;
+
+        if settings_open {
+            if settings_dirty || (settings_expose.is_some() && settings_canvas.is_none()) {
+                let sc = settings_canvas.get_or_insert_with(|| Canvas::new(phys_settings_w, phys_settings_h));
+                sc.resize(phys_settings_w, phys_settings_h);
+                let wt = wp_thumbs.get_or_insert_with(|| WallpaperThumbs::new(settings_scale));
+                draw_settings(
+                    sc,
+                    &mut fonts,
+                    &mut icons,
+                    wt,
+                    settings_tab,
+                    active_wp,
+                    active_accent,
+                    custom_wp.as_deref(),
+                    &custom_wps,
+                    settings_scale,
+                    ui_scale,
+                    cur_res,
+                    selected_res,
+                    applying_res,
+                    live_randr,
+                    &active_kbd,
+                    &update_status,
+                    update_ready,
+                    res_error.as_deref(),
+                    settings_hover,
+                    &sys_info,
+                );
+                sc.put_to_x11(&conn, settings_win, gc, depth);
+                settings_dirty = false;
+                settings_expose = None;
+            } else if let Some((rx, ry, rw, rh)) = settings_expose.take() {
+                if let Some(ref sc) = settings_canvas {
+                    sc.put_subrect_to_x11(&conn, settings_win, gc, depth, rx, ry, rw, rh);
+                }
+            }
         }
+
         if tooltip_slot.is_none() {
             tooltip_canvas = None;
+            tooltip_expose = None;
         }
         if !launcher_open {
             launch_canvas = None;
+            launch_expose = None;
         }
         if ctx_menu.is_none() {
             ctx_canvas = None;
+            ctx_expose = None;
         }
         if matches!(active_popup, TopPopup::None) {
             popup_canvas = None;
+            popup_expose = None;
         }
         if !settings_open {
             settings_canvas = None;
             wp_thumbs = None;
+            settings_expose = None;
         }
 
+        wm.flush_pending_drag(&conn, &mut fonts);
         let _ = conn.flush();
         match conn.poll_for_event() {
             Ok(Some(ev)) => {
@@ -3006,7 +3088,16 @@ fn main() {
             Err(_) => break,
         }
 
-        let mut timeout_ms = 1000i32;
+        let sec = Local::now().second();
+        let next_min_ms = ((60 - sec.min(59)) * 1000).max(500) as i32;
+        let next_ram_ms = Duration::from_secs(10)
+            .saturating_sub(last_ram_tick.elapsed())
+            .as_millis()
+            .max(250) as i32;
+        let mut timeout_ms = next_min_ms.min(next_ram_ms).clamp(250, 10_000);
+        if wm.has_pending_drag() {
+            timeout_ms = timeout_ms.min(16);
+        }
         if let Some(min_exp) = live_toasts.iter().map(|t| t.expires_at).min() {
             let rem = min_exp.saturating_duration_since(Instant::now()).as_millis() as i32;
             timeout_ms = timeout_ms.min(rem.max(20));

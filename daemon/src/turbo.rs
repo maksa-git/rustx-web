@@ -1,6 +1,8 @@
 use anyhow::{anyhow, Result};
 use bytes::{BufMut, Bytes, BytesMut};
 use std::os::raw::{c_int, c_uchar, c_ulong, c_void};
+use std::sync::mpsc;
+use std::thread::JoinHandle;
 
 pub const TJPF_BGRX: c_int = 3;
 pub const TJSAMP_444: c_int = 0;
@@ -164,17 +166,11 @@ pub fn should_use_lossless_png(
     is_motion: bool,
     lag_penalty: u8,
 ) -> bool {
-    if preset == 2 || lag_penalty > 0 {
+    if preset == 2 || lag_penalty > 0 || is_motion {
         return false;
     }
     let area = (w as u32) * (h as u32);
-    let max_area = if preset == 1 {
-        240_000
-    } else if is_motion {
-        48_000
-    } else {
-        160_000
-    };
+    let max_area = if preset == 1 { 240_000 } else { 160_000 };
     area > 0 && area <= max_area
 }
 
@@ -243,8 +239,51 @@ struct WorkerScratch {
     rgb: Vec<u8>,
 }
 
+struct RawTask {
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    src_ptr: *const u8,
+    src_len: usize,
+    pitch: usize,
+    quality: u8,
+    subsamp: c_int,
+    accurate_dct: bool,
+    try_lossless_png: bool,
+}
+
+unsafe impl Send for RawTask {}
+
+enum BgMsg {
+    Run(Vec<RawTask>),
+    Resize(u16, u16),
+    Shutdown,
+}
+
+struct BgWorker {
+    tx: mpsc::SyncSender<BgMsg>,
+    rx: mpsc::Receiver<Result<Vec<EncodedChunk>>>,
+    handle: Option<JoinHandle<()>>,
+}
+
 pub struct EncoderPool {
-    workers: Vec<WorkerScratch>,
+    main_worker: WorkerScratch,
+    bg_workers: Vec<BgWorker>,
+    last_workers: usize,
+}
+
+impl Drop for EncoderPool {
+    fn drop(&mut self) {
+        for w in &self.bg_workers {
+            let _ = w.tx.send(BgMsg::Shutdown);
+        }
+        for w in &mut self.bg_workers {
+            if let Some(h) = w.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
 }
 
 impl EncoderPool {
@@ -253,36 +292,127 @@ impl EncoderPool {
             .map(|p| p.get())
             .unwrap_or(2)
             .clamp(2, 4);
-        let mut workers = Vec::with_capacity(n);
-        for _ in 0..n {
-            workers.push(WorkerScratch {
-                tj: TurboJpegCompressor::new(width, height)?,
-                rgb: Vec::with_capacity(256 * 1024),
+        let main_worker = WorkerScratch {
+            tj: TurboJpegCompressor::new(width, height)?,
+            rgb: Vec::with_capacity(256 * 1024),
+        };
+        let mut bg_workers = Vec::with_capacity(n.saturating_sub(1));
+        for i in 1..n {
+            let (cmd_tx, cmd_rx) = mpsc::sync_channel::<BgMsg>(1);
+            let (res_tx, res_rx) = mpsc::sync_channel::<Result<Vec<EncodedChunk>>>(1);
+            let handle = std::thread::Builder::new()
+                .name(format!("rustx-enc-{}", i))
+                .spawn(move || {
+                    let mut scratch = match TurboJpegCompressor::new(width, height) {
+                        Ok(tj) => {
+                            let _ = res_tx.send(Ok(Vec::new()));
+                            WorkerScratch {
+                                tj,
+                                rgb: Vec::with_capacity(256 * 1024),
+                            }
+                        }
+                        Err(e) => {
+                            let _ = res_tx.send(Err(e));
+                            return;
+                        }
+                    };
+                    while let Ok(msg) = cmd_rx.recv() {
+                        match msg {
+                            BgMsg::Run(raw_tasks) => {
+                                let mut out = Vec::with_capacity(raw_tasks.len());
+                                let mut err_res = None;
+                                for rt in raw_tasks {
+                                    let src = unsafe { std::slice::from_raw_parts(rt.src_ptr, rt.src_len) };
+                                    let task = EncodeTask {
+                                        x: rt.x,
+                                        y: rt.y,
+                                        w: rt.w,
+                                        h: rt.h,
+                                        src,
+                                        pitch: rt.pitch,
+                                        quality: rt.quality,
+                                        subsamp: rt.subsamp,
+                                        accurate_dct: rt.accurate_dct,
+                                        try_lossless_png: rt.try_lossless_png,
+                                    };
+                                    match run_encode_task(&mut scratch, task) {
+                                        Ok(c) => out.push(c),
+                                        Err(e) => {
+                                            err_res = Some(Err(e));
+                                            break;
+                                        }
+                                    }
+                                }
+                                let _ = res_tx.send(err_res.unwrap_or(Ok(out)));
+                            }
+                            BgMsg::Resize(w, h) => {
+                                match TurboJpegCompressor::new(w, h) {
+                                    Ok(tj) => {
+                                        scratch.tj = tj;
+                                        let _ = res_tx.send(Ok(Vec::new()));
+                                    }
+                                    Err(e) => {
+                                        let _ = res_tx.send(Err(e));
+                                    }
+                                }
+                            }
+                            BgMsg::Shutdown => break,
+                        }
+                    }
+                })
+                .map_err(|e| anyhow!("Failed to spawn encoder worker: {}", e))?;
+
+            bg_workers.push(BgWorker {
+                tx: cmd_tx,
+                rx: res_rx,
+                handle: Some(handle),
             });
         }
-        Ok(Self { workers })
+
+        for w in &bg_workers {
+            match w.rx.recv() {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => return Err(e),
+                Err(_) => return Err(anyhow!("Encoder worker terminated during initialization")),
+            }
+        }
+
+        Ok(Self {
+            main_worker,
+            bg_workers,
+            last_workers: 1,
+        })
+    }
+
+    pub fn last_workers_used(&self) -> usize {
+        self.last_workers
     }
 
     pub fn resize_hint(&mut self, width: u16, height: u16) -> Result<()> {
-        let n = self.workers.len();
-        self.workers.clear();
-        for _ in 0..n {
-            self.workers.push(WorkerScratch {
-                tj: TurboJpegCompressor::new(width, height)?,
-                rgb: Vec::with_capacity(256 * 1024),
-            });
+        self.main_worker.tj = TurboJpegCompressor::new(width, height)?;
+        for w in &self.bg_workers {
+            w.tx
+                .send(BgMsg::Resize(width, height))
+                .map_err(|_| anyhow!("Encoder worker channel closed on resize"))?;
+        }
+        for w in &self.bg_workers {
+            match w.rx.recv() {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => return Err(e),
+                Err(_) => return Err(anyhow!("Encoder worker terminated during resize")),
+            }
         }
         Ok(())
     }
 
-    /// Encodes all rects in parallel (splitting large JPEG regions into MCU strips) into one atomic v2 packet.
+    /// Encodes all rects in parallel (using persistent workers & MCU strips) into one atomic v2 packet.
     pub fn encode_frame(&mut self, frame_id: u32, flags: u8, rects: &[RectInput<'_>]) -> Result<Bytes> {
-        let n_workers = self.workers.len().max(1);
+        let n_workers = 1 + self.bg_workers.len();
         let mut tasks: Vec<EncodeTask<'_>> = Vec::with_capacity(rects.len() * 2);
 
         for r in rects {
             let area = (r.w as u32) * (r.h as u32);
-            if !r.try_lossless_png && r.h >= 384 && area >= 300_000 {
+            if !r.try_lossless_png && r.h >= 384 && area >= 360_000 {
                 for (sx, sy, sw, sh) in split_strips(r.x, r.y, r.w, r.h, n_workers) {
                     let row_off = (sy - r.y) as usize * r.pitch;
                     tasks.push(EncodeTask {
@@ -314,45 +444,95 @@ impl EncoderPool {
             }
         }
 
-        let encoded: Vec<EncodedChunk> = if tasks.len() <= 1 {
+        let encoded: Vec<EncodedChunk> = if tasks.len() <= 1 || self.bg_workers.is_empty() {
+            self.last_workers = 1;
             let mut out = Vec::with_capacity(tasks.len());
-            if let Some(t) = tasks.pop() {
-                out.push(run_encode_task(&mut self.workers[0], t)?);
+            for t in tasks {
+                out.push(run_encode_task(&mut self.main_worker, t)?);
             }
             out
         } else {
             let use_workers = n_workers.min(tasks.len());
+            self.last_workers = use_workers;
             let mut buckets: Vec<Vec<EncodeTask<'_>>> = (0..use_workers).map(|_| Vec::new()).collect();
             for (idx, task) in tasks.into_iter().enumerate() {
                 buckets[idx % use_workers].push(task);
             }
 
-            let worker_slice = &mut self.workers[..use_workers];
-            let mut bucket_results: Vec<Result<Vec<EncodedChunk>>> = Vec::with_capacity(use_workers);
-            std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(use_workers);
-                for (worker, bucket) in worker_slice.iter_mut().zip(buckets.into_iter()) {
-                    handles.push(scope.spawn(move || -> Result<Vec<EncodedChunk>> {
-                        let mut out = Vec::with_capacity(bucket.len());
-                        for t in bucket {
-                            out.push(run_encode_task(worker, t)?);
-                        }
-                        Ok(out)
-                    }));
+            let mut bucket_iter = buckets.into_iter();
+            let main_bucket = bucket_iter.next().unwrap_or_default();
+
+            let mut dispatched = 0usize;
+            let mut send_err: Option<anyhow::Error> = None;
+            for (w_idx, bucket) in bucket_iter.enumerate() {
+                let raw_bucket: Vec<RawTask> = bucket
+                    .into_iter()
+                    .map(|t| RawTask {
+                        x: t.x,
+                        y: t.y,
+                        w: t.w,
+                        h: t.h,
+                        src_ptr: t.src.as_ptr(),
+                        src_len: t.src.len(),
+                        pitch: t.pitch,
+                        quality: t.quality,
+                        subsamp: t.subsamp,
+                        accurate_dct: t.accurate_dct,
+                        try_lossless_png: t.try_lossless_png,
+                    })
+                    .collect();
+                if self.bg_workers[w_idx].tx.send(BgMsg::Run(raw_bucket)).is_err() {
+                    send_err = Some(anyhow!("Encoder worker {} channel closed", w_idx + 1));
+                    break;
                 }
-                for h in handles {
-                    bucket_results.push(
-                        h.join()
-                            .map_err(|_| anyhow!("Encoder worker thread panicked"))?,
-                    );
-                }
-                Ok::<(), anyhow::Error>(())
-            })?;
+                dispatched += 1;
+            }
+
+            let main_res = if send_err.is_none() {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Vec<EncodedChunk>> {
+                    let mut out = Vec::with_capacity(main_bucket.len());
+                    for t in main_bucket {
+                        out.push(run_encode_task(&mut self.main_worker, t)?);
+                    }
+                    Ok(out)
+                }))
+            } else {
+                Ok(Ok(Vec::new()))
+            };
 
             let mut all = Vec::new();
-            for res in bucket_results {
-                all.extend(res?);
+            let mut first_err = send_err;
+            for w_idx in 0..dispatched {
+                match self.bg_workers[w_idx].rx.recv() {
+                    Ok(Ok(chunks)) => {
+                        if first_err.is_none() {
+                            all.extend(chunks);
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
+                    Err(_) => {
+                        if first_err.is_none() {
+                            first_err = Some(anyhow!("Encoder worker {} terminated", w_idx + 1));
+                        }
+                    }
+                }
             }
+
+            match main_res {
+                Ok(Ok(chunks)) => {
+                    if let Some(e) = first_err {
+                        return Err(e);
+                    }
+                    all.extend(chunks);
+                }
+                Ok(Err(e)) => return Err(first_err.unwrap_or(e)),
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+
             all.sort_unstable_by_key(|c| (c.y, c.x));
             all
         };
@@ -514,5 +694,39 @@ mod tests {
         assert_eq!(u32::from_be_bytes([pkt[2], pkt[3], pkt[4], pkt[5]]), 42);
         assert_eq!(pkt[6], FLAG_KEYFRAME);
         assert_eq!(pkt[7], 2);
+    }
+
+    #[test]
+    fn encoder_pool_persistent_strips_and_resize() {
+        let mut pool = EncoderPool::new(1024, 512).unwrap();
+        let bgrx = vec![42u8; 1024 * 512 * 4];
+        let rects = [RectInput {
+            x: 0,
+            y: 0,
+            w: 1024,
+            h: 512,
+            bgrx: &bgrx,
+            pitch: 1024 * 4,
+            quality: 75,
+            subsamp: TJSAMP_420,
+            accurate_dct: false,
+            try_lossless_png: false,
+        }];
+        let pkt = pool.encode_frame(7, FLAG_MOTION, &rects).unwrap();
+        assert_eq!(pkt[0], FRAME_MAGIC_HI);
+        assert_eq!(pkt[1], FRAME_MAGIC_LO);
+        assert_eq!(pkt[6], FLAG_MOTION);
+        assert!(pkt[7] >= 2);
+        assert!(pool.last_workers_used() >= 2);
+        pool.resize_hint(1280, 720).unwrap();
+        let pkt2 = pool.encode_frame(8, 0, &rects).unwrap();
+        assert_eq!(u32::from_be_bytes([pkt2[2], pkt2[3], pkt2[4], pkt2[5]]), 8);
+    }
+
+    #[test]
+    fn lossless_png_disabled_during_motion() {
+        assert!(!should_use_lossless_png(200, 200, 0, true, 0));
+        assert!(!should_use_lossless_png(200, 200, 1, true, 0));
+        assert!(should_use_lossless_png(200, 200, 0, false, 0));
     }
 }
