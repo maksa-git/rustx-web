@@ -218,14 +218,152 @@ impl Pty {
             }
         }
     }
+
+    /// Returns the name of a foreground or child process running inside the PTY, if any.
+    /// Returns `None` when only an idle interactive shell prompt is active.
+    pub fn active_child_process(&self) -> Option<String> {
+        if self.child_pid <= 1 {
+            return None;
+        }
+        let mut status: libc::c_int = 0;
+        let wp = unsafe { libc::waitpid(self.child_pid, &mut status, libc::WNOHANG) };
+        if wp != 0 {
+            return None;
+        }
+
+        let child_comm = read_proc_comm(self.child_pid).unwrap_or_else(|| "process".to_string());
+        if !is_shell_comm(&child_comm) {
+            return Some(child_comm);
+        }
+
+        let fg_pgid = unsafe { libc::tcgetpgrp(self.master_fd) };
+        if fg_pgid > 1 && fg_pgid != self.child_pid {
+            if let Some(name) = read_proc_comm(fg_pgid).or_else(|| find_pgid_comm(fg_pgid)) {
+                return Some(name);
+            }
+            return Some("process".to_string());
+        }
+
+        if let Some(bg_pid) = find_first_child_pid(self.child_pid) {
+            return Some(read_proc_comm(bg_pid).unwrap_or_else(|| "background job".to_string()));
+        }
+
+        None
+    }
+
+    /// Forcefully terminates the PTY session leader, foreground process group, and any descendants.
+    pub fn terminate_all(&self) {
+        if self.child_pid <= 1 {
+            return;
+        }
+        let fg_pgid = unsafe { libc::tcgetpgrp(self.master_fd) };
+        unsafe {
+            if fg_pgid > 1 && fg_pgid != self.child_pid {
+                libc::kill(-fg_pgid, libc::SIGHUP);
+                libc::kill(-fg_pgid, libc::SIGTERM);
+            }
+            libc::kill(-self.child_pid, libc::SIGHUP);
+            libc::kill(self.child_pid, libc::SIGHUP);
+            libc::kill(-self.child_pid, libc::SIGTERM);
+            libc::kill(self.child_pid, libc::SIGTERM);
+        }
+
+        let mut exited = false;
+        for _ in 0..5 {
+            let mut st: libc::c_int = 0;
+            let rc = unsafe { libc::waitpid(self.child_pid, &mut st, libc::WNOHANG) };
+            if rc != 0 {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        unsafe {
+            if fg_pgid > 1 && fg_pgid != self.child_pid {
+                libc::kill(-fg_pgid, libc::SIGKILL);
+            }
+            if !exited {
+                libc::kill(-self.child_pid, libc::SIGKILL);
+                libc::kill(self.child_pid, libc::SIGKILL);
+                libc::waitpid(self.child_pid, ptr::null_mut(), libc::WNOHANG);
+            }
+        }
+    }
+}
+
+fn is_shell_comm(comm: &str) -> bool {
+    matches!(comm, "bash" | "sh" | "zsh" | "fish" | "dash" | "ash" | "ksh" | "csh" | "tcsh")
+}
+
+fn read_proc_comm(pid: libc::pid_t) -> Option<String> {
+    let raw = std::fs::read_to_string(format!("/proc/{}/comm", pid)).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn find_first_child_pid(pid: libc::pid_t) -> Option<libc::pid_t> {
+    let entries = std::fs::read_dir(format!("/proc/{}/task", pid)).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path().join("children");
+        if let Ok(text) = std::fs::read_to_string(path) {
+            for tok in text.split_whitespace() {
+                if let Ok(cpid) = tok.parse::<libc::pid_t>() {
+                    if cpid > 1 {
+                        return Some(cpid);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_pgid_comm(pgid: libc::pid_t) -> Option<String> {
+    let entries = std::fs::read_dir("/proc").ok()?;
+    for entry in entries.flatten() {
+        let fname = entry.file_name();
+        let Ok(pid) = fname.to_string_lossy().parse::<libc::pid_t>() else {
+            continue;
+        };
+        if let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) {
+            if let Some(rp) = stat.rfind(')') {
+                let mut fields = stat[rp + 2..].split_whitespace();
+                let _state = fields.next();
+                let _ppid = fields.next();
+                if let Some(pgrp) = fields.next().and_then(|s| s.parse::<libc::pid_t>().ok()) {
+                    if pgrp == pgid {
+                        return read_proc_comm(pid);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 impl Drop for Pty {
     fn drop(&mut self) {
+        self.terminate_all();
         unsafe {
-            libc::kill(self.child_pid, libc::SIGHUP);
             libc::close(self.master_fd);
-            libc::waitpid(self.child_pid, ptr::null_mut(), libc::WNOHANG);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_shell_comm;
+
+    #[test]
+    fn recognizes_standard_shells() {
+        assert!(is_shell_comm("bash"));
+        assert!(is_shell_comm("zsh"));
+        assert!(!is_shell_comm("btop"));
+        assert!(!is_shell_comm("vim"));
     }
 }

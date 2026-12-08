@@ -2,6 +2,11 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## v1.4.3 — Terminal Arrow-Key Navigation (`evdev` XKB), Close Confirmation & Orphan Process Cleanup
+
+- **Fix Browser Arrow / Nav Keys Across X11 Apps ([shell/src/settings.rs](shell/src/settings.rs)):** Updated `apply_keyboard_layout` to invoke `setxkbmap -rules evdev -model pc105 -layout <code>` so Xorg dummy's keymap matches `web-client/player.js`'s evdev keycodes (`Up`/`Down` history in `bash`, `Left`/`Right`, `Home`/`End`, `PageUp`/`PageDown`, `Insert`/`Delete`).
+- **Terminal Close Confirmation Modal & Process-Group Cleanup ([terminal/src/pty.rs](terminal/src/pty.rs), [terminal/src/main.rs](terminal/src/main.rs)):** Added `Pty::active_child_process` (`tcgetpgrp` + `/proc` child inspection) and `Pty::terminate_all` (`SIGHUP`/`SIGTERM` + `SIGKILL` fallback across the session and foreground process groups + `Drop` cleanup) paired with an Obsidian Glass **"Close Terminal?"** dialog (`Cancel` / `Exit`) whenever closing a terminal with an active foreground or background job (e.g., `btop`).
+
 ## v1.4.2 — Celeron-Class Idle & Window-Drag CPU Optimizations
 
 - **Zero-Redraw `Expose` Blitting (`common/src/gfx.rs`, `store/src/main.rs`, `shell/src/main.rs`):** Added `Canvas::put_subrect_to_x11`, `union_expose_rect`, and `Gravity::NORTH_WEST` bit gravity across `rustx-store`, `rustx-terminal`, `rustx-shell` overlays, and `rustx-wm` frames so window exposes blit only uncovered rectangles directly from the cached framebuffer instead of re-rasterizing full UIs (`rustx-store` drag CPU: `28.0%` -> **`0.0%`**).
