@@ -1,7 +1,5 @@
-use crate::turbo::TurboJpegCompressor;
 use anyhow::{anyhow, Result};
-use bytes::Bytes;
-use std::os::raw::c_int;
+use std::os::unix::io::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tracing::{info, warn};
@@ -9,10 +7,167 @@ use x11rb::connection::Connection;
 use x11rb::protocol::damage::{ConnectionExt as DamageExt, Damage, ReportLevel};
 use x11rb::protocol::randr::{ConnectionExt as RandrExt, NotifyMask};
 use x11rb::protocol::shm::{ConnectionExt as ShmExt, Seg};
-use x11rb::protocol::xfixes::ConnectionExt as XFixesExt;
+use x11rb::protocol::xfixes::{ConnectionExt as XFixesExt, CursorNotifyMask};
 use x11rb::protocol::xproto::{ConnectionExt as XProtoExt, ImageFormat};
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
+
+const MAX_DIRTY_RECTS: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirtyRect {
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+}
+
+impl DirtyRect {
+    #[inline]
+    pub fn area(self) -> u32 {
+        (self.w as u32) * (self.h as u32)
+    }
+
+    #[inline]
+    pub fn union(self, other: Self) -> Self {
+        let x0 = self.x.min(other.x);
+        let y0 = self.y.min(other.y);
+        let x1 = self.x.saturating_add(self.w).max(other.x.saturating_add(other.w));
+        let y1 = self.y.saturating_add(self.h).max(other.y.saturating_add(other.h));
+        Self {
+            x: x0,
+            y: y0,
+            w: x1.saturating_sub(x0),
+            h: y1.saturating_sub(y0),
+        }
+    }
+
+    #[inline]
+    pub fn intersects_expanded(self, other: Self, pad: u16) -> bool {
+        let ax0 = self.x.saturating_sub(pad);
+        let ay0 = self.y.saturating_sub(pad);
+        let ax1 = self.x.saturating_add(self.w).saturating_add(pad);
+        let ay1 = self.y.saturating_add(self.h).saturating_add(pad);
+
+        let bx0 = other.x;
+        let by0 = other.y;
+        let bx1 = other.x.saturating_add(other.w);
+        let by1 = other.y.saturating_add(other.h);
+
+        ax0 < bx1 && ax1 > bx0 && ay0 < by1 && ay1 > by0
+    }
+
+    #[inline]
+    pub fn clamp(self, max_w: u16, max_h: u16) -> Option<Self> {
+        let x0 = self.x.min(max_w);
+        let y0 = self.y.min(max_h);
+        let x1 = self.x.saturating_add(self.w).min(max_w);
+        let y1 = self.y.saturating_add(self.h).min(max_h);
+        let w = x1.saturating_sub(x0);
+        let h = y1.saturating_sub(y0);
+        if w == 0 || h == 0 {
+            None
+        } else {
+            Some(Self { x: x0, y: y0, w, h })
+        }
+    }
+}
+
+/// Aligns raw XDamage boxes to 16 px JPEG MCUs and merges nearby rects into `<= 8` disjoint/compact regions.
+pub fn merge_dirty_rects(raw: &[(u16, u16, u16, u16)], sw: u16, sh: u16) -> Vec<DirtyRect> {
+    if sw == 0 || sh == 0 || raw.is_empty() {
+        return Vec::new();
+    }
+
+    let mut rects: Vec<DirtyRect> = Vec::with_capacity(raw.len().min(32));
+    for &(rx, ry, rw, rh) in raw {
+        if rw == 0 || rh == 0 {
+            continue;
+        }
+        let x0 = rx.min(sw);
+        let y0 = ry.min(sh);
+        let x1 = rx.saturating_add(rw).min(sw);
+        let y1 = ry.saturating_add(rh).min(sh);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let ax0 = x0 & !15;
+        let ay0 = y0 & !15;
+        let ax1 = x1.saturating_add(15).min(u16::MAX) & !15;
+        let ay1 = y1.saturating_add(15).min(u16::MAX) & !15;
+        let ax1 = ax1.min(sw);
+        let ay1 = ay1.min(sh);
+        let w = ax1.saturating_sub(ax0);
+        let h = ay1.saturating_sub(ay0);
+        if w > 0 && h > 0 {
+            rects.push(DirtyRect { x: ax0, y: ay0, w, h });
+        }
+    }
+
+    if rects.is_empty() {
+        return rects;
+    }
+
+    // Greedily merge overlapping / nearby rects (< 32 px gap) or low-waste unions (< 25% overhead)
+    loop {
+        let mut merged_any = false;
+        'outer: for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                let a = rects[i];
+                let b = rects[j];
+                let u = a.union(b);
+                let sum_area = a.area().saturating_add(b.area());
+                let waste = u.area().saturating_sub(sum_area);
+                if a.intersects_expanded(b, 32) || waste * 4 < sum_area {
+                    rects[i] = u;
+                    rects.swap_remove(j);
+                    merged_any = true;
+                    break 'outer;
+                }
+            }
+        }
+        if !merged_any {
+            break;
+        }
+    }
+
+    // Cap to MAX_DIRTY_RECTS by merging the pair with minimum wasted extra pixels
+    while rects.len() > MAX_DIRTY_RECTS {
+        let mut best_i = 0usize;
+        let mut best_j = 1usize;
+        let mut best_waste = u64::MAX;
+        for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                let a = rects[i];
+                let b = rects[j];
+                let u = a.union(b);
+                let sum_area = a.area() as u64 + b.area() as u64;
+                let waste = (u.area() as u64).saturating_sub(sum_area);
+                if waste < best_waste {
+                    best_waste = waste;
+                    best_i = i;
+                    best_j = j;
+                }
+            }
+        }
+        rects[best_i] = rects[best_i].union(rects[best_j]);
+        rects.swap_remove(best_j);
+    }
+
+    let total_pixels = (sw as u64) * (sh as u64);
+    let covered: u64 = rects.iter().map(|r| r.area() as u64).sum();
+    if covered * 100 > total_pixels * 65 {
+        return vec![DirtyRect {
+            x: 0,
+            y: 0,
+            w: sw,
+            h: sh,
+        }];
+    }
+
+    rects.sort_unstable_by_key(|r| (r.y, r.x));
+    rects
+}
 
 struct ShmContext {
     seg: Seg,
@@ -35,13 +190,14 @@ impl Drop for ShmContext {
 
 pub struct ScreenCapture {
     conn: Mutex<RustConnection>,
+    x11_fd: i32,
     root: u32,
     pub width: u16,
     pub height: u16,
     shm: Option<ShmContext>,
     damage: Option<Damage>,
-    compressor: Mutex<TurboJpegCompressor>,
     screen_changed: AtomicBool,
+    cursor_dirty: AtomicBool,
 }
 
 impl ScreenCapture {
@@ -49,21 +205,22 @@ impl ScreenCapture {
         let (conn, screen_num) = x11rb::connect(Some(display_name))
             .map_err(|e| anyhow!("Failed to connect to display {}: {}", display_name, e))?;
 
+        let x11_fd = conn.stream().as_raw_fd();
         let setup = conn.setup();
         let screen = &setup.roots[screen_num];
         let root = screen.root;
         let width = screen.width_in_pixels;
         let height = screen.height_in_pixels;
 
-        let compressor = TurboJpegCompressor::new(width, height)?;
         let shm = Self::try_init_shm(&conn, width, height);
         let _ = conn.xfixes_query_version(4, 0);
+        let _ = conn.xfixes_select_cursor_input(root, CursorNotifyMask::DISPLAY_CURSOR);
         let _ = conn.randr_select_input(root, NotifyMask::SCREEN_CHANGE);
         let _ = conn.flush();
         let damage = Self::try_init_damage(&conn, root);
 
         info!(
-            "Connected to X11 '{}' ({}x{}) - SHM: {}, XDamage: {}",
+            "Connected to X11 '{}' ({}x{}) - SHM: {}, XDamage: {}, XFixesCursorEvents: ON",
             display_name,
             width,
             height,
@@ -73,13 +230,14 @@ impl ScreenCapture {
 
         Ok(Self {
             conn: Mutex::new(conn),
+            x11_fd,
             root,
             width,
             height,
             shm,
             damage,
-            compressor: Mutex::new(compressor),
             screen_changed: AtomicBool::new(false),
+            cursor_dirty: AtomicBool::new(true),
         })
     }
 
@@ -88,13 +246,7 @@ impl ScreenCapture {
         info!("X11 MIT-SHM Version: {}.{}", ver.major_version, ver.minor_version);
 
         let size = (width as usize) * (height as usize) * 4;
-        let shmid = unsafe {
-            libc::shmget(
-                libc::IPC_PRIVATE,
-                size,
-                libc::IPC_CREAT | 0o600,
-            )
-        };
+        let shmid = unsafe { libc::shmget(libc::IPC_PRIVATE, size, libc::IPC_CREAT | 0o600) };
         if shmid < 0 {
             warn!("shmget failed, falling back to X11 GetImage");
             return None;
@@ -130,64 +282,70 @@ impl ScreenCapture {
         Some(dmg)
     }
 
-    /// Drains all pending XDamage events and returns the unioned dirty rectangle (aligned to 16px MCU).
-    /// Returns Ok(None) if nothing on screen changed since the last check (0 bytes copied!).
-    pub fn poll_damage(&self) -> Result<Option<(u16, u16, u16, u16)>> {
+    /// Blocks until X11 socket events arrive, wake_rd_fd is signaled, or timeout_ms expires.
+    pub fn wait_for_x11_or_wake(&self, wake_rd_fd: i32, timeout_ms: i32) {
+        let mut fds = [
+            libc::pollfd {
+                fd: self.x11_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: wake_rd_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let nfds = if wake_rd_fd >= 0 { 2 } else { 1 };
+        unsafe {
+            libc::poll(fds.as_mut_ptr(), nfds, timeout_ms);
+        }
+    }
+
+    /// Drains all pending X11 events (Damage, RandR resize, XFixes cursor) and returns clustered dirty rects.
+    pub fn poll_damage_rects(&self) -> Result<Vec<DirtyRect>> {
         let Some(dmg) = self.damage else {
-            return Ok(Some((0, 0, self.width, self.height)));
+            return Ok(vec![DirtyRect {
+                x: 0,
+                y: 0,
+                w: self.width,
+                h: self.height,
+            }]);
         };
 
         let conn = self.conn.lock().unwrap();
-        let mut min_x = u16::MAX;
-        let mut min_y = u16::MAX;
-        let mut max_x = 0u16;
-        let mut max_y = 0u16;
-        let mut any = false;
+        let mut raw = Vec::with_capacity(16);
 
         while let Some(ev) = conn.poll_for_event()? {
             match ev {
                 Event::DamageNotify(d) => {
                     let x0 = d.area.x.max(0) as u16;
                     let y0 = d.area.y.max(0) as u16;
-                    let x1 = x0.saturating_add(d.area.width).min(self.width);
-                    let y1 = y0.saturating_add(d.area.height).min(self.height);
-                    if x1 > x0 && y1 > y0 {
-                        min_x = min_x.min(x0);
-                        min_y = min_y.min(y0);
-                        max_x = max_x.max(x1);
-                        max_y = max_y.max(y1);
-                        any = true;
+                    if d.area.width > 0 && d.area.height > 0 {
+                        raw.push((x0, y0, d.area.width, d.area.height));
                     }
                 }
                 Event::RandrScreenChangeNotify(_) => {
                     self.screen_changed.store(true, Ordering::Relaxed);
                 }
+                Event::XfixesCursorNotify(_) => {
+                    self.cursor_dirty.store(true, Ordering::Relaxed);
+                }
                 _ => {}
             }
         }
 
-        if !any {
-            return Ok(None);
+        if raw.is_empty() {
+            return Ok(Vec::new());
         }
 
         let _ = conn.damage_subtract(dmg, 0u32, 0u32);
         let _ = conn.flush();
 
-        // Align to 16px JPEG MCU grid for zero edge artifacts & faster SIMD encoding
-        let ax0 = min_x & !15;
-        let ay0 = min_y & !15;
-        let ax1 = ((max_x + 15) & !15).min(self.width);
-        let ay1 = ((max_y + 15) & !15).min(self.height);
-
-        let w = ax1.saturating_sub(ax0);
-        let h = ay1.saturating_sub(ay0);
-        if w == 0 || h == 0 {
-            return Ok(None);
-        }
-        Ok(Some((ax0, ay0, w, h)))
+        Ok(merge_dirty_rects(&raw, self.width, self.height))
     }
 
-    /// Re-initializes SHM and compressor when XRandR screen geometry changes live.
+    /// Re-initializes MIT-SHM context when XRandR screen geometry changes live.
     pub fn check_screen_resize(&mut self, force_poll: bool) -> Result<Option<(u16, u16)>> {
         if !self.screen_changed.swap(false, Ordering::Relaxed) && !force_poll {
             return Ok(None);
@@ -218,28 +376,30 @@ impl ScreenCapture {
             let conn = self.conn.lock().unwrap();
             Self::try_init_shm(&conn, new_w, new_h)
         };
-        let new_comp = TurboJpegCompressor::new(new_w, new_h)?;
 
         self.shm = new_shm;
-        *self.compressor.lock().unwrap() = new_comp;
         self.width = new_w;
         self.height = new_h;
+        self.cursor_dirty.store(true, Ordering::Relaxed);
         info!("Screen capture dynamically resized to {}x{}", new_w, new_h);
         Ok(Some((new_w, new_h)))
     }
 
-    /// Captures and TurboJPEG-compresses ONLY the requested rectangle (x, y, w, h).
-    pub fn capture_rect(&self, x: u16, y: u16, w: u16, h: u16, quality: u8, subsamp: c_int) -> Result<Bytes> {
+    /// Grabs a sub-rectangle directly in MIT-SHM (zero copy) and invokes closure `f` with the immutable BGRX slice.
+    pub fn with_rect_bgrx<F, R>(&self, rect: DirtyRect, f: F) -> Result<R>
+    where
+        F: FnOnce(&[u8]) -> Result<R>,
+    {
         let conn = self.conn.lock().unwrap();
-        let rect_bytes = (w as usize) * (h as usize) * 4;
+        let rect_bytes = (rect.w as usize) * (rect.h as usize) * 4;
 
-        let (raw_slice, fallback_data) = if let Some(ref shm) = self.shm {
+        if let Some(ref shm) = self.shm {
             let cookie = conn.shm_get_image(
                 self.root,
-                x as i16,
-                y as i16,
-                w,
-                h,
+                rect.x as i16,
+                rect.y as i16,
+                rect.w,
+                rect.h,
                 !0,
                 ImageFormat::Z_PIXMAP.into(),
                 shm.seg,
@@ -247,43 +407,36 @@ impl ScreenCapture {
             )?;
             let _ = cookie.reply()?;
             let slice = unsafe { std::slice::from_raw_parts(shm.addr, rect_bytes.min(shm.size)) };
-            (slice, None)
+            f(slice)
         } else {
             let cookie = conn.get_image(
                 ImageFormat::Z_PIXMAP,
                 self.root,
-                x as i16,
-                y as i16,
-                w,
-                h,
+                rect.x as i16,
+                rect.y as i16,
+                rect.w,
+                rect.h,
                 !0,
             )?;
             let reply = cookie.reply()?;
-            let data = reply.data;
-            (unsafe { &*(&data[..] as *const [u8]) }, Some(data))
-        };
-
-        let mut compressor = self.compressor.lock().unwrap();
-        let jpeg_packet = compressor.compress_rect_bgrx(
-            raw_slice,
-            (w as usize) * 4,
-            x,
-            y,
-            w,
-            h,
-            quality,
-            subsamp,
-        )?;
-        drop(fallback_data);
-        Ok(jpeg_packet)
+            f(&reply.data)
+        }
     }
 
-    pub fn capture_full(&self, quality: u8, subsamp: c_int) -> Result<Bytes> {
-        self.capture_rect(0, 0, self.width, self.height, quality, subsamp)
+    /// Grabs a sub-rectangle into `dst` (used when batching multiple disjoint dirty rects per frame).
+    pub fn grab_rect_bgrx(&self, rect: DirtyRect, dst: &mut Vec<u8>) -> Result<()> {
+        self.with_rect_bgrx(rect, |slice| {
+            dst.clear();
+            dst.extend_from_slice(slice);
+            Ok(())
+        })
     }
 
-    /// Poll X11 XFixes cursor shape & map to CSS cursor string (returns Some only on change)
+    /// Reads cursor shape from X11 only when an XFixes CursorNotify event signaled a cursor change.
     pub fn poll_cursor_css(&self, last_serial: &mut u32) -> Option<&'static str> {
+        if !self.cursor_dirty.swap(false, Ordering::Relaxed) {
+            return None;
+        }
         let conn = self.conn.lock().unwrap();
         let reply = conn.xfixes_get_cursor_image_and_name().ok()?.reply().ok()?;
         if reply.cursor_serial == *last_serial {
@@ -325,4 +478,44 @@ fn map_x11_cursor_to_css(name: &str) -> &'static str {
 pub fn apply_xrandr_resize(display: &str, req_w: u16, req_h: u16) -> Result<()> {
     rustx_common::xrandr::apply_mode(Some(display), req_w as u32, req_h as u32)
         .map_err(|e| anyhow!(e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disjoint_top_and_bottom_rects_stay_separate() {
+        let raw = [(1200, 4, 80, 22), (1120, 1360, 120, 48)];
+        let merged = merge_dirty_rects(&raw, 2560, 1440);
+        assert_eq!(merged.len(), 2);
+        assert!(merged[0].y < merged[1].y);
+    }
+
+    #[test]
+    fn nearby_rects_merge_into_single_union() {
+        let raw = [(100, 100, 30, 30), (140, 105, 40, 35)];
+        let merged = merge_dirty_rects(&raw, 1920, 1080);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].x, 96);
+        assert_eq!(merged[0].y, 96);
+    }
+
+    #[test]
+    fn many_rects_cap_cleanly_at_eight() {
+        let mut raw = Vec::new();
+        for i in 0..14u16 {
+            raw.push((i * 170, (i % 3) * 420, 40, 40));
+        }
+        let merged = merge_dirty_rects(&raw, 2560, 1440);
+        assert!(!merged.is_empty() && merged.len() <= MAX_DIRTY_RECTS);
+        for &(rx, ry, rw, rh) in &raw {
+            assert!(merged.iter().any(|m| {
+                m.x <= rx
+                    && m.y <= ry
+                    && m.x + m.w >= rx + rw
+                    && m.y + m.h >= ry + rh
+            }));
+        }
+    }
 }

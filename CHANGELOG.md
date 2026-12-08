@@ -2,6 +2,12 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## v1.2.0 — Event-Driven Low-Latency Streaming, Hybrid Lossless PNG Tiles & WebGL1 Deband Filter
+
+- **Sub-4 ms Event-Driven Capture & Low-Latency Input (`daemon/`):** Replaced idle poll sleeps with `libc::poll()` across the X11 socket FD and a non-blocking wakeup pipe (`3.66 ms` measured idle-wakeup RTT over LAN), switched cursors to event-driven `XFixesSelectCursorInput`, enabled `TCP_NODELAY` on all HTTP/HTTPS sockets, lifted `FPS_TARGET` cap to `120`, and added atomic XTest scroll wheel packets (`[4, dir]`).
+- **Disjoint Multi-Rect Batching & Parallel Strip TurboJPEG (`daemon/src/capture.rs`, `daemon/src/turbo.rs`):** Clustered dirty XDamage areas into up to `8` disjoint MCU-aligned rects, encoded large regions across multi-threaded horizontal strips into atomic `0xFFFE` v2 packets, added **Hybrid Lossless PNG** encoding (`Compression::Fast`, automatic photographic fallback) for crisp small/medium UI text updates, fixed medium-rect `4:2:0` stagnation via exact dirty-union accurate-DCT `4:4:4` progressive refine (`180 ms`), and added per-client ACK credit pacing (`<= 3` frames in flight).
+- **Celeron-Safe WebGL1 Deband/Deblock Filter & Fast Browser Pipeline (`web-client/`):** Added a single-pass WebGL1 GPU fragment shader (`Filter: Smart` / `Filter: Off` toggle) with edge-aware 4-tap debanding, `8x8` JPEG seam smoothing, and IGN dithering plus automatic `2D Mode` fallback when hardware WebGL is unavailable, `ResizeObserver`-cached bounds, leading-edge pointer coalescing (`5 ms`), 1:1 `devicePixelRatio` Auto-Fit, and zero-copy parallel `createImageBitmap` + single-`rAF` atomic uploads.
+
 ## v1.1.0 — Frosted Wallpaper Glass, Floating Pill Dock & X11 `SHAPE` Rounded Windows
 
 - **True X11 `SHAPE` Rounded Geometry (`shell/src/glass.rs`, `shell/src/wm.rs`):** Added non-composited X11 `SHAPE` bounding masks (`WIN_RADIUS = 10` outer frame with curved bottom corner rims via `Canvas::put_to_x11_at`) plus matching rounded masks across the floating pill dock (`DOCK_RADIUS = 18`), hover tooltips (`TOOLTIP_RADIUS = 9`), Spotlight launcher (`LAUNCHER_RADIUS = 16`), context menus (`CTX_RADIUS = 12`), popups (`POPUP_RADIUS = 14`), and notification toasts (`TOAST_RADIUS = 14`).

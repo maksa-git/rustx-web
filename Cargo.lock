@@ -1051,6 +1051,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "png",
  "rustls-pemfile",
  "rustx-common",
  "serde",

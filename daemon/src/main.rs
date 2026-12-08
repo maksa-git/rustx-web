@@ -19,7 +19,7 @@ use axum::{
     Json, Router,
 };
 use bytes::Bytes;
-use capture::{apply_xrandr_resize, ScreenCapture};
+use capture::{apply_xrandr_resize, DirtyRect, ScreenCapture};
 use clipboard::ClipboardManager;
 use futures_util::{SinkExt, StreamExt};
 use hyper::body::Incoming;
@@ -31,14 +31,17 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Notify};
 use tower::Service;
 use tower_http::cors::CorsLayer;
 use tracing::{info, warn};
-use turbo::{TJSAMP_420, TJSAMP_444};
+use turbo::{
+    should_use_lossless_png, EncoderPool, RectInput, FLAG_KEYFRAME, FLAG_MOTION, FRAME_MAGIC_HI,
+    FRAME_MAGIC_LO, TJSAMP_420, TJSAMP_444,
+};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -90,7 +93,7 @@ fn load_config() -> AppConfig {
                     }
                     "FPS_TARGET" => {
                         if let Ok(f) = val.parse::<u64>() {
-                            config.fps = f.min(60);
+                            config.fps = f.clamp(15, 120);
                         }
                     }
                     "JPEG_QUALITY" => {
@@ -119,6 +122,61 @@ fn load_config() -> AppConfig {
     config
 }
 
+struct WakePipe {
+    rd: i32,
+    wr: i32,
+}
+
+impl WakePipe {
+    fn new() -> Self {
+        let mut fds = [-1i32; 2];
+        unsafe {
+            if libc::pipe(fds.as_mut_ptr()) == 0 {
+                for fd in fds {
+                    let fl = libc::fcntl(fd, libc::F_GETFL);
+                    libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK | libc::O_CLOEXEC);
+                }
+            }
+        }
+        Self { rd: fds[0], wr: fds[1] }
+    }
+
+    fn wake(&self) {
+        if self.wr >= 0 {
+            let b = [1u8; 1];
+            unsafe {
+                libc::write(self.wr, b.as_ptr() as *const libc::c_void, 1);
+            }
+        }
+    }
+
+    fn drain(&self) {
+        if self.rd < 0 {
+            return;
+        }
+        let mut buf = [0u8; 64];
+        loop {
+            let n = unsafe { libc::read(self.rd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+            if n <= 0 {
+                break;
+            }
+        }
+    }
+}
+
+impl Drop for WakePipe {
+    fn drop(&mut self) {
+        unsafe {
+            if self.rd >= 0 {
+                libc::close(self.rd);
+            }
+            if self.wr >= 0 {
+                libc::close(self.wr);
+            }
+        }
+    }
+}
+
 pub struct AppState {
     pub config: AppConfig,
     pub input: Arc<InputManager>,
@@ -133,6 +191,13 @@ pub struct AppState {
     pub height: AtomicU16,
     pub lag_events: AtomicU64,
     pub stream_preset: AtomicU8, // 0=Balanced, 1=Crisp, 2=Fast
+    wake_pipe: WakePipe,
+}
+
+impl AppState {
+    pub fn wake_capture(&self) {
+        self.wake_pipe.wake();
+    }
 }
 
 #[derive(Deserialize, Debug)]
@@ -179,7 +244,7 @@ async fn main() -> Result<()> {
         None
     };
 
-    let (frame_tx, _) = broadcast::channel::<Bytes>(8);
+    let (frame_tx, _) = broadcast::channel::<Bytes>(6);
     let (cursor_tx, _) = broadcast::channel::<String>(16);
     let (audio_tx, _) = broadcast::channel::<Bytes>(32);
 
@@ -211,15 +276,16 @@ async fn main() -> Result<()> {
         height: AtomicU16::new(1080),
         lag_events: AtomicU64::new(0),
         stream_preset: AtomicU8::new(0),
+        wake_pipe: WakePipe::new(),
     });
 
-    // Spawn 2-gear XDamage + dirty-rect TurboJPEG capture loop
+    // Event-driven X11 + XDamage capture loop with parallel strip TurboJPEG + lossless PNG UI tiles
     let state_clone = state.clone();
     let target_display = config.display.clone();
-    let fps = config.fps.clamp(15, 60);
+    let fps = config.fps.clamp(15, 120);
     let base_quality = config.quality.clamp(40, 95);
     let active_interval = Duration::from_micros(1_000_000 / fps);
-    let idle_hold = Duration::from_millis(300);
+    let refine_hold = Duration::from_millis(180);
     let idle_keepalive = Duration::from_millis(1000);
 
     std::thread::spawn(move || loop {
@@ -232,19 +298,29 @@ async fn main() -> Result<()> {
                 continue;
             }
         };
+        let mut pool = match EncoderPool::new(capture.width, capture.height) {
+            Ok(p) => p,
+            Err(e) => {
+                warn!("Failed to initialize EncoderPool ({}). Retrying in 1s...", e);
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+        };
+        let mut rect_scratch: Vec<Vec<u8>> = (0..8).map(|_| Vec::new()).collect();
 
         state_clone.width.store(capture.width, Ordering::Relaxed);
         state_clone.height.store(capture.height, Ordering::Relaxed);
         info!(
-            "Screen capture ACTIVE on {} at {}x{} ({} FPS active / 1 FPS idle, quality {})",
+            "Screen capture ACTIVE on {} at {}x{} ({} FPS active, <1ms poll wake, quality {})",
             target_display, capture.width, capture.height, fps, base_quality
         );
 
+        let mut frame_seq: u32 = 1;
         let mut last_cursor_serial: u32 = 0;
         let mut last_cursor_css: &str = "default";
         let mut last_damage_at = Instant::now();
         let mut last_idle_sent = Instant::now();
-        let mut needs_crisp_refine = false;
+        let mut refine_dirty: Option<DirtyRect> = None;
         let mut next_deadline = Instant::now();
         let mut tick: u64 = 0;
         let mut last_lag_seen: u64 = state_clone.lag_events.load(Ordering::Relaxed);
@@ -252,14 +328,19 @@ async fn main() -> Result<()> {
         let mut last_lag_time = Instant::now();
 
         loop {
+            state_clone.wake_pipe.drain();
+
             if state_clone.frame_tx.receiver_count() == 0 {
-                let _ = capture.poll_damage();
-                let _ = capture.check_screen_resize(true);
-                state_clone.width.store(capture.width, Ordering::Relaxed);
-                state_clone.height.store(capture.height, Ordering::Relaxed);
+                let _ = capture.poll_damage_rects();
+                if let Ok(Some((nw, nh))) = capture.check_screen_resize(true) {
+                    state_clone.width.store(nw, Ordering::Relaxed);
+                    state_clone.height.store(nh, Ordering::Relaxed);
+                    let _ = pool.resize_hint(nw, nh);
+                }
+                refine_dirty = None;
                 quality_penalty = 0;
                 last_lag_seen = state_clone.lag_events.load(Ordering::Relaxed);
-                std::thread::sleep(Duration::from_millis(100));
+                capture.wait_for_x11_or_wake(state_clone.wake_pipe.rd, 250);
                 next_deadline = Instant::now();
                 continue;
             }
@@ -276,14 +357,38 @@ async fn main() -> Result<()> {
 
             tick = tick.wrapping_add(1);
 
-            if tick % 3 == 0 {
-                if let Some(css) = capture.poll_cursor_css(&mut last_cursor_serial) {
-                    if css != last_cursor_css {
-                        last_cursor_css = css;
-                        let msg = format!(r#"{{"type":"cursor","cursor":"{}"}}"#, css);
-                        let _ = state_clone.cursor_tx.send(msg);
-                    }
+            let damage_res = capture.poll_damage_rects();
+
+            if let Some(css) = capture.poll_cursor_css(&mut last_cursor_serial) {
+                if css != last_cursor_css {
+                    last_cursor_css = css;
+                    let msg = format!(r#"{{"type":"cursor","cursor":"{}"}}"#, css);
+                    let _ = state_clone.cursor_tx.send(msg);
                 }
+            }
+
+            if let Ok(Some((nw, nh))) = capture.check_screen_resize(tick % 20 == 0) {
+                state_clone.width.store(nw, Ordering::Relaxed);
+                state_clone.height.store(nh, Ordering::Relaxed);
+                if let Err(e) = pool.resize_hint(nw, nh) {
+                    warn!("EncoderPool resize error: {}. Reconnecting...", e);
+                    std::thread::sleep(Duration::from_millis(250));
+                    break;
+                }
+                refine_dirty = None;
+                let preset = state_clone.stream_preset.load(Ordering::Relaxed);
+                let msg = serde_json::json!({
+                    "type": "init",
+                    "width": nw,
+                    "height": nh,
+                    "fps": fps,
+                    "preset": preset_name(preset),
+                    "auth_enabled": state_clone.auth.enabled(),
+                })
+                .to_string();
+                let _ = state_clone.cursor_tx.send(msg);
+                state_clone.need_keyframe.store(true, Ordering::SeqCst);
+                continue;
             }
 
             let preset = state_clone.stream_preset.load(Ordering::Relaxed);
@@ -309,13 +414,38 @@ async fn main() -> Result<()> {
             };
 
             if state_clone.need_keyframe.swap(false, Ordering::SeqCst) {
-                let _ = capture.poll_damage();
+                refine_dirty = None;
+                frame_seq = frame_seq.wrapping_add(1);
                 let kf_subsamp = if allow_444 { TJSAMP_444 } else { TJSAMP_420 };
-                match capture.capture_full(crisp_q, kf_subsamp) {
+                let full_rect = DirtyRect {
+                    x: 0,
+                    y: 0,
+                    w: capture.width,
+                    h: capture.height,
+                };
+                let kf_res = capture.with_rect_bgrx(full_rect, |bgrx| {
+                    pool.encode_frame(
+                        frame_seq,
+                        FLAG_KEYFRAME,
+                        &[RectInput {
+                            x: 0,
+                            y: 0,
+                            w: full_rect.w,
+                            h: full_rect.h,
+                            bgrx,
+                            pitch: (full_rect.w as usize) * 4,
+                            quality: crisp_q,
+                            subsamp: kf_subsamp,
+                            accurate_dct: allow_444,
+                            try_lossless_png: false,
+                        }],
+                    )
+                });
+                match kf_res {
                     Ok(kf) => {
                         let _ = state_clone.frame_tx.send(kf);
                         last_idle_sent = Instant::now();
-                        needs_crisp_refine = false;
+                        next_deadline = Instant::now();
                     }
                     Err(e) => {
                         warn!("Keyframe capture error: {}. Reconnecting...", e);
@@ -323,46 +453,113 @@ async fn main() -> Result<()> {
                         break;
                     }
                 }
-            }
-
-            let total_pixels = (capture.width as u32) * (capture.height as u32);
-            let damage_res = capture.poll_damage();
-
-            if let Ok(Some((nw, nh))) = capture.check_screen_resize(tick % 15 == 0) {
-                state_clone.width.store(nw, Ordering::Relaxed);
-                state_clone.height.store(nh, Ordering::Relaxed);
-                let msg = serde_json::json!({
-                    "type": "init",
-                    "width": nw,
-                    "height": nh,
-                    "fps": fps,
-                    "preset": preset_name(preset),
-                    "auth_enabled": state_clone.auth.enabled(),
-                })
-                .to_string();
-                let _ = state_clone.cursor_tx.send(msg);
-                state_clone.need_keyframe.store(true, Ordering::SeqCst);
                 continue;
             }
 
-            match damage_res {
-                Ok(Some((x, y, w, h))) => {
-                    last_damage_at = Instant::now();
-                    let rect_pixels = (w as u32) * (h as u32);
-                    let is_large = rect_pixels * 100 > total_pixels * 35;
-                    let is_small = rect_pixels * 100 <= total_pixels * 12;
+            let total_pixels = (capture.width as u64) * (capture.height as u64);
 
-                    let (q, subsamp) = if is_large {
-                        needs_crisp_refine = true;
-                        (motion_q, TJSAMP_420)
-                    } else if is_small && allow_444 {
-                        (crisp_q, TJSAMP_444)
+            match damage_res {
+                Ok(rects) if !rects.is_empty() => {
+                    last_damage_at = Instant::now();
+                    frame_seq = frame_seq.wrapping_add(1);
+                    let dirty_sum: u64 = rects.iter().map(|r| r.area() as u64).sum();
+                    let is_motion = total_pixels > 0 && dirty_sum * 100 > total_pixels * 28;
+                    let flags = if is_motion { FLAG_MOTION } else { 0 };
+
+                    let pkt_res = if rects.len() == 1 {
+                        let r = rects[0];
+                        let is_large = total_pixels > 0 && (r.area() as u64) * 100 > total_pixels * 35;
+                        let is_small = total_pixels > 0 && (r.area() as u64) * 100 <= total_pixels * 12;
+                        let try_png = should_use_lossless_png(r.w, r.h, preset, is_motion, quality_penalty);
+                        let (q, subsamp, acc_dct) = if try_png {
+                            (crisp_q, TJSAMP_444, true)
+                        } else if is_large || is_motion {
+                            (motion_q, TJSAMP_420, false)
+                        } else if is_small && allow_444 {
+                            (crisp_q, TJSAMP_444, allow_444)
+                        } else {
+                            (std_q, TJSAMP_420, false)
+                        };
+                        let eff_q = q.saturating_sub(quality_penalty).max(42);
+                        if !try_png && (subsamp != TJSAMP_444 || eff_q < crisp_q || !acc_dct) {
+                            refine_dirty = Some(match refine_dirty {
+                                Some(prev) => prev.union(r),
+                                None => r,
+                            });
+                        }
+                        capture.with_rect_bgrx(r, |bgrx| {
+                            pool.encode_frame(
+                                frame_seq,
+                                flags,
+                                &[RectInput {
+                                    x: r.x,
+                                    y: r.y,
+                                    w: r.w,
+                                    h: r.h,
+                                    bgrx,
+                                    pitch: (r.w as usize) * 4,
+                                    quality: eff_q,
+                                    subsamp,
+                                    accurate_dct: acc_dct,
+                                    try_lossless_png: try_png,
+                                }],
+                            )
+                        })
                     } else {
-                        (std_q, TJSAMP_420)
+                        let count = rects.len().min(rect_scratch.len());
+                        let mut grab_ok = Ok(());
+                        let mut specs = Vec::with_capacity(count);
+                        for (i, &r) in rects.iter().take(count).enumerate() {
+                            if let Err(e) = capture.grab_rect_bgrx(r, &mut rect_scratch[i]) {
+                                grab_ok = Err(e);
+                                break;
+                            }
+                            let is_large = total_pixels > 0 && (r.area() as u64) * 100 > total_pixels * 35;
+                            let is_small = total_pixels > 0 && (r.area() as u64) * 100 <= total_pixels * 12;
+                            let try_png = should_use_lossless_png(r.w, r.h, preset, is_motion, quality_penalty);
+                            let (q, subsamp, acc_dct) = if try_png {
+                                (crisp_q, TJSAMP_444, true)
+                            } else if is_large || is_motion {
+                                (motion_q, TJSAMP_420, false)
+                            } else if is_small && allow_444 {
+                                (crisp_q, TJSAMP_444, allow_444)
+                            } else {
+                                (std_q, TJSAMP_420, false)
+                            };
+                            let eff_q = q.saturating_sub(quality_penalty).max(42);
+                            if !try_png && (subsamp != TJSAMP_444 || eff_q < crisp_q || !acc_dct) {
+                                refine_dirty = Some(match refine_dirty {
+                                    Some(prev) => prev.union(r),
+                                    None => r,
+                                });
+                            }
+                            specs.push((r, eff_q, subsamp, acc_dct, try_png));
+                        }
+                        match grab_ok {
+                            Ok(()) => {
+                                let inputs: Vec<RectInput<'_>> = specs
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, &(r, eff_q, subsamp, acc_dct, try_png))| RectInput {
+                                        x: r.x,
+                                        y: r.y,
+                                        w: r.w,
+                                        h: r.h,
+                                        bgrx: &rect_scratch[i],
+                                        pitch: (r.w as usize) * 4,
+                                        quality: eff_q,
+                                        subsamp,
+                                        accurate_dct: acc_dct,
+                                        try_lossless_png: try_png,
+                                    })
+                                    .collect();
+                                pool.encode_frame(frame_seq, flags, &inputs)
+                            }
+                            Err(e) => Err(e),
+                        }
                     };
 
-                    let eff_q = q.saturating_sub(quality_penalty).max(42);
-                    match capture.capture_rect(x, y, w, h, eff_q, subsamp) {
+                    match pkt_res {
                         Ok(packet) => {
                             let _ = state_clone.frame_tx.send(packet);
                             last_idle_sent = Instant::now();
@@ -377,35 +574,71 @@ async fn main() -> Result<()> {
                     next_deadline += active_interval;
                     let now = Instant::now();
                     if next_deadline > now {
-                        std::thread::sleep(next_deadline - now);
+                        let wait_ms = (next_deadline - now).as_millis() as i32;
+                        if wait_ms > 0 {
+                            std::thread::sleep(next_deadline - now);
+                        }
                     } else if now.duration_since(next_deadline) > active_interval * 2 {
                         next_deadline = now;
                     }
                 }
-                Ok(None) => {
+                Ok(_) => {
                     let now = Instant::now();
-                    if now.duration_since(last_damage_at) < idle_hold {
-                        next_deadline += active_interval;
-                        if next_deadline > now {
-                            std::thread::sleep(next_deadline - now);
-                        } else {
-                            next_deadline = now;
-                        }
-                    } else {
-                        if needs_crisp_refine && quality_penalty < 15 {
-                            let ref_subsamp = if allow_444 { TJSAMP_444 } else { TJSAMP_420 };
-                            if let Ok(crisp) = capture.capture_full(crisp_q, ref_subsamp) {
-                                let _ = state_clone.frame_tx.send(crisp);
-                                last_idle_sent = now;
+                    if refine_dirty.is_some()
+                        && now.duration_since(last_damage_at) >= refine_hold
+                        && quality_penalty < 15
+                    {
+                        if let Some(raw_r) = refine_dirty.take() {
+                            if let Some(r) = raw_r.clamp(capture.width, capture.height) {
+                                frame_seq = frame_seq.wrapping_add(1);
+                                let ref_subsamp = if allow_444 { TJSAMP_444 } else { TJSAMP_420 };
+                                let try_png = preset != 2 && r.area() <= 200_000;
+                                if let Ok(crisp) = capture.with_rect_bgrx(r, |bgrx| {
+                                    pool.encode_frame(
+                                        frame_seq,
+                                        0,
+                                        &[RectInput {
+                                            x: r.x,
+                                            y: r.y,
+                                            w: r.w,
+                                            h: r.h,
+                                            bgrx,
+                                            pitch: (r.w as usize) * 4,
+                                            quality: crisp_q,
+                                            subsamp: ref_subsamp,
+                                            accurate_dct: allow_444,
+                                            try_lossless_png: try_png,
+                                        }],
+                                    )
+                                }) {
+                                    let _ = state_clone.frame_tx.send(crisp);
+                                    last_idle_sent = now;
+                                }
                             }
-                            needs_crisp_refine = false;
-                        } else if now.duration_since(last_idle_sent) >= idle_keepalive {
-                            let _ = state_clone.cursor_tx.send(r#"{"type":"idle"}"#.to_string());
-                            last_idle_sent = now;
                         }
-                        std::thread::sleep(Duration::from_millis(40));
-                        next_deadline = Instant::now();
+                    } else if now.duration_since(last_idle_sent) >= idle_keepalive
+                        && refine_dirty.is_none()
+                    {
+                        let _ = state_clone.cursor_tx.send(r#"{"type":"idle"}"#.to_string());
+                        last_idle_sent = now;
                     }
+
+                    if state_clone.need_keyframe.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    let timeout_ms = if let Some(_) = refine_dirty {
+                        (refine_hold
+                            .saturating_sub(now.duration_since(last_damage_at))
+                            .as_millis() as i32)
+                            .clamp(1, 180)
+                    } else {
+                        (idle_keepalive
+                            .saturating_sub(now.duration_since(last_idle_sent))
+                            .as_millis() as i32)
+                            .clamp(10, 1000)
+                    };
+                    capture.wait_for_x11_or_wake(state_clone.wake_pipe.rd, timeout_ms);
+                    next_deadline = Instant::now();
                 }
                 Err(e) => {
                     warn!("XDamage poll error: {}. Reconnecting...", e);
@@ -444,34 +677,45 @@ async fn main() -> Result<()> {
     let addr = SocketAddr::from(([0, 0, 0, 0], config.port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
 
-    if let Some(acceptor) = tls_acceptor {
-        info!("rustx-web HTTPS/WSS server listening on https://0.0.0.0:{}", config.port);
-        loop {
-            let (tcp_stream, _) = match listener.accept().await {
-                Ok(pair) => pair,
-                Err(_) => continue,
-            };
-            let tls = acceptor.clone();
-            let svc = app.clone();
-            tokio::spawn(async move {
-                let Ok(tls_stream) = tls.accept(tcp_stream).await else {
-                    return;
-                };
-                let io = TokioIo::new(tls_stream);
-                let hyper_svc = hyper::service::service_fn(move |req: HyperRequest<Incoming>| {
-                    let mut svc = svc.clone();
-                    async move { svc.call(req).await }
-                });
-                let builder = ServerBuilder::new(TokioExecutor::new());
-                let _ = builder.serve_connection_with_upgrades(io, hyper_svc).await;
-            });
-        }
-    } else {
-        info!("rustx-web HTTP/WS server listening on http://0.0.0.0:{}", config.port);
-        axum::serve(listener, app).await?;
+    info!(
+        "rustx-web {} server listening on {}://0.0.0.0:{}",
+        if tls_acceptor.is_some() { "HTTPS/WSS" } else { "HTTP/WS" },
+        if tls_acceptor.is_some() { "https" } else { "http" },
+        config.port
+    );
+
+    async fn serve_io<I>(io: TokioIo<I>, svc: Router)
+    where
+        I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        let hyper_svc = hyper::service::service_fn(move |req: HyperRequest<Incoming>| {
+            let mut svc = svc.clone();
+            async move { svc.call(req).await }
+        });
+        let builder = ServerBuilder::new(TokioExecutor::new());
+        let _ = builder.serve_connection_with_upgrades(io, hyper_svc).await;
     }
 
-    Ok(())
+    loop {
+        let (tcp_stream, _) = match listener.accept().await {
+            Ok(pair) => pair,
+            Err(_) => continue,
+        };
+        let _ = tcp_stream.set_nodelay(true);
+        let svc = app.clone();
+        if let Some(ref acceptor) = tls_acceptor {
+            let tls = acceptor.clone();
+            tokio::spawn(async move {
+                if let Ok(tls_stream) = tls.accept(tcp_stream).await {
+                    serve_io(TokioIo::new(tls_stream), svc).await;
+                }
+            });
+        } else {
+            tokio::spawn(async move {
+                serve_io(TokioIo::new(tcp_stream), svc).await;
+            });
+        }
+    }
 }
 
 async fn serve_index() -> Html<&'static str> {
@@ -571,10 +815,21 @@ async fn handle_audio_ws(socket: WebSocket, state: Arc<AppState>) {
     };
 }
 
+#[inline]
+fn extract_v2_frame_header(pkt: &[u8]) -> Option<(u32, u8)> {
+    if pkt.len() >= 8 && pkt[0] == FRAME_MAGIC_HI && pkt[1] == FRAME_MAGIC_LO {
+        let fid = u32::from_be_bytes([pkt[2], pkt[3], pkt[4], pkt[5]]);
+        Some((fid, pkt[6]))
+    } else {
+        None
+    }
+}
+
 async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
     info!("New browser client connected to stream");
     state.input.reset_state();
     state.need_keyframe.store(true, Ordering::SeqCst);
+    state.wake_capture();
 
     let (mut sender, mut receiver) = socket.split();
 
@@ -590,18 +845,50 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
         let _ = sender.send(Message::Text(msg_str.into())).await;
     }
 
+    let acked_id = Arc::new(AtomicU32::new(0));
+    let has_acked = Arc::new(AtomicBool::new(false));
+    let ack_notify = Arc::new(Notify::new());
+
     let mut frame_rx = state.frame_tx.subscribe();
     let mut cursor_rx = state.cursor_tx.subscribe();
     let state_for_send = state.clone();
+    let acked_send = acked_id.clone();
+    let has_acked_send = has_acked.clone();
+    let ack_notify_send = ack_notify.clone();
 
     let mut send_task = tokio::spawn(async move {
+        let mut last_sent_id: u32 = 0;
+        let mut sent_any = false;
+
         loop {
             tokio::select! {
                 res = frame_rx.recv() => match res {
                     Ok(frame_bytes) => {
+                        let hdr = extract_v2_frame_header(&frame_bytes);
+                        let is_kf = hdr.is_some_and(|(_, fl)| (fl & FLAG_KEYFRAME) != 0);
+
+                        if !is_kf && sent_any && has_acked_send.load(Ordering::Acquire) {
+                            let w0 = Instant::now();
+                            let deadline = w0 + Duration::from_millis(90);
+                            while last_sent_id.wrapping_sub(acked_send.load(Ordering::Acquire)) >= 3 {
+                                let now = Instant::now();
+                                if now >= deadline {
+                                    break;
+                                }
+                                let _ = tokio::time::timeout(deadline - now, ack_notify_send.notified()).await;
+                            }
+                            if w0.elapsed() > Duration::from_millis(55) {
+                                state_for_send.lag_events.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+
                         let t0 = Instant::now();
                         if sender.send(Message::Binary(frame_bytes)).await.is_err() {
                             break;
+                        }
+                        if let Some((fid, _)) = hdr {
+                            last_sent_id = fid;
+                            sent_any = true;
                         }
                         if t0.elapsed() > Duration::from_millis(80) {
                             state_for_send.lag_events.fetch_add(1, Ordering::Relaxed);
@@ -609,6 +896,8 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         state_for_send.lag_events.fetch_add(1, Ordering::Relaxed);
+                        state_for_send.need_keyframe.store(true, Ordering::SeqCst);
+                        state_for_send.wake_capture();
                         continue;
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
@@ -641,6 +930,13 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
                         input.handle_mouse_button(data[1], data[2] != 0);
                     } else if data.len() == 3 && data[0] == 3 {
                         input.handle_key(data[1], data[2] != 0);
+                    } else if data.len() == 2 && data[0] == 4 {
+                        input.handle_wheel(data[1]);
+                    } else if data.len() == 5 && data[0] == 5 {
+                        let fid = u32::from_be_bytes([data[1], data[2], data[3], data[4]]);
+                        acked_id.store(fid, Ordering::Release);
+                        has_acked.store(true, Ordering::Release);
+                        ack_notify.notify_one();
                     }
                 }
                 Message::Text(text) => {
@@ -680,6 +976,7 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
                                 };
                                 state_for_recv.stream_preset.store(code, Ordering::Relaxed);
                                 state_for_recv.need_keyframe.store(true, Ordering::SeqCst);
+                                state_for_recv.wake_capture();
                             }
                         }
                     }

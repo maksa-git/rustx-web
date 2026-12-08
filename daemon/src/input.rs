@@ -69,6 +69,16 @@ impl InputManager {
         });
     }
 
+    /// Atomic scroll wheel press+release via XTest (no client-side timer lag).
+    pub fn handle_wheel(&self, button: u8) {
+        let btn = button.clamp(4, 7);
+        self.with_conn(|conn, _| {
+            let _ = conn.xtest_fake_input(4, btn, 0, x11rb::NONE, 0, 0, 0)?;
+            let _ = conn.xtest_fake_input(5, btn, 0, x11rb::NONE, 0, 0, 0)?;
+            conn.flush()
+        });
+    }
+
     /// Keyboard key press/release via XTest (type 2 = KeyPress, 3 = KeyRelease)
     pub fn handle_key(&self, keycode: u8, down: bool) {
         self.with_conn(|conn, _| {
