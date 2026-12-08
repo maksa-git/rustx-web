@@ -2,6 +2,13 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## v1.4.1 — Zero-Spin RustX Store, Glitch-Free WebGL1, Smooth Dragging & ACK Backpressure
+
+- **Fix `rustx-store` 100% Core CPU Spin ([store/src/installer.rs](store/src/installer.rs), [store/src/main.rs](store/src/main.rs)):** Ref-counted `SelfPipe` with `Arc<SelfPipeInner>` so worker thread exit no longer closes the main `poll()` FD (`POLLNVAL` spin eliminated: `50.5%` -> `0.0%` idle CPU), and expanded hot icon LRU capacity to `48`.
+- **Eliminate WebGL1 Black Blink & Sync Freeze ([web-client/player.js](web-client/player.js)):** Switched WebGL1 context to `preserveDrawingBuffer: true` (removing `desynchronized: true`), skipped no-op `resizeRenderer` texture clears, deduplicated cursor style updates, enforced monotonic `highestAckSent`, pruned stale pre-keyframe batches immediately on keyframe arrival, and tuned drag pointer cadence (`12 ms`).
+- **Daemon Capture Backpressure & Motion Tuning ([daemon/src/main.rs](daemon/src/main.rs)):** Added `active_clients` RAII tracking, capture-side in-flight backpressure (`>= 2` frames ahead with `16 ms` damage coalescing), `RecvError::Lagged` fast `4:2:0` recovery (`need_fast_keyframe`) instead of heavy `4:4:4` keyframe storms, `broadcast::channel(16)`, and streak-based `FLAG_MOTION` detection (`>18%` area or `motion_streak >= 2`).
+- **Smooth `rustx-wm` Window Dragging ([shell/src/wm.rs](shell/src/wm.rs)):** Throttled live move configures (`12 ms`) and resizes (`16 ms`) with final geometry commit on `ButtonRelease`, stopped redundant `ConfigureNotify` spam per pointer pixel, and deduplicated `change_window_attributes` cursor updates.
+
 ## v1.4.0 — `rustx-cram` In-Memory LZ4 Compression, `process_madvise` Reclaimer & Default PVE ZRAM
 
 - **`common/src/cram.rs` (`rustx-cram`):** Added pure-Rust `lz4_flex` `CramBlob` buffer compression and non-blocking `pidfd_open` + `process_madvise(MADV_PAGEOUT / MADV_COLD)` cold-page reclamation with graceful no-op fallback on unsupported kernels/seccomp.

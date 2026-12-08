@@ -68,6 +68,8 @@
     let renderer = null;
     const pendingBatches = [];
     let minValidFrameId = 0;
+    let highestAckSent = 0;
+    let lastCursorCss = '';
     let rafScheduled = false;
     let frameCount = 0;
     let lastFpsUpdate = performance.now();
@@ -191,8 +193,7 @@
             antialias: false,
             depth: false,
             stencil: false,
-            preserveDrawingBuffer: false,
-            desynchronized: true,
+            preserveDrawingBuffer: true,
             powerPreference: 'low-power',
         };
         const gl = canvas.getContext('webgl', glOpts);
@@ -257,7 +258,7 @@
             createFreshCanvas();
         }
 
-        const ctx2d = canvas.getContext('2d', { alpha: false, desynchronized: true }) || canvas.getContext('2d', { alpha: false });
+        const ctx2d = canvas.getContext('2d', { alpha: false });
         if (ctx2d) ctx2d.imageSmoothingEnabled = false;
         renderer = { mode: '2d', ctx: ctx2d };
         filterEnabled = false;
@@ -280,6 +281,8 @@
     }
 
     function resizeRenderer(w, h) {
+        if (renderer?.mode === 'webgl' && renderer.texW === w && renderer.texH === h) return;
+        if (renderer?.mode === '2d' && canvas.width === w && canvas.height === h) return;
         canvas.width = w;
         canvas.height = h;
         if (!renderer) return;
@@ -347,6 +350,8 @@
             hideOverlay();
             pendingBatches.length = 0;
             minValidFrameId = 0;
+            highestAckSent = 0;
+            lastCursorCss = '';
             statusDot?.classList.add('live');
             if (fpsBadge) fpsBadge.textContent = 'Connected';
             refreshCanvasRect();
@@ -398,7 +403,10 @@
             }
             if (msg.auth_enabled) btnLogout?.classList.remove('hidden');
         } else if (msg.type === 'cursor' && !isFpsMode && msg.cursor) {
-            canvas.style.cursor = msg.cursor;
+            if (msg.cursor !== lastCursorCss) {
+                lastCursorCss = msg.cursor;
+                canvas.style.cursor = msg.cursor;
+            }
         } else if (msg.type === 'idle') {
             if (fpsBadge) fpsBadge.textContent = '1 FPS (Idle)';
             frameCount = 0;
@@ -426,6 +434,19 @@
         ws.send(ackBuf);
     }
 
+    function sendMonotonicAck(frameId) {
+        if (frameId > highestAckSent || highestAckSent - frameId > 0x7fffffff) {
+            highestAckSent = frameId;
+            sendFrameAck(frameId);
+        }
+    }
+
+    function discardBatch(batch) {
+        batch.discarded = true;
+        for (const r of batch.rects) r.bitmap?.close();
+        batch.rects.length = 0;
+    }
+
     function enqueueFrame(buf) {
         const dv = new DataView(buf);
         const isV2 = dv.getUint8(0) === 0xff && dv.getUint8(1) === 0xfe;
@@ -435,11 +456,15 @@
             const y = dv.getUint16(2, false);
             const w = dv.getUint16(4, false);
             const h = dv.getUint16(6, false);
-            const batch = { id: 0, v2: false, ready: false, rects: [] };
+            const batch = { id: 0, v2: false, ready: false, discarded: false, createdAt: performance.now(), rects: [] };
             pendingBatches.push(batch);
             const blob = new Blob([new Uint8Array(buf, 8)], { type: 'image/jpeg' });
             createImageBitmap(blob).then(
                 (bitmap) => {
+                    if (batch.discarded) {
+                        bitmap.close();
+                        return;
+                    }
                     batch.rects = [{ x, y, w, h, bitmap }];
                     batch.ready = true;
                     schedulePresent();
@@ -456,7 +481,17 @@
         const flags = dv.getUint8(6);
         const count = dv.getUint8(7);
         const isKf = (flags & 1) !== 0;
-        if (isKf) minValidFrameId = frameId;
+        if (isKf) {
+            minValidFrameId = frameId;
+            if (frameId < highestAckSent) highestAckSent = 0;
+            for (let i = pendingBatches.length - 1; i >= 0; i--) {
+                const old = pendingBatches[i];
+                if (old.v2 && old.id < frameId && frameId - old.id < 0x7fffffff) {
+                    discardBatch(old);
+                    pendingBatches.splice(i, 1);
+                }
+            }
+        }
 
         const slices = [];
         let off = 8;
@@ -475,7 +510,7 @@
             off += len;
         }
 
-        const batch = { id: frameId, v2: true, ready: false, rects: [] };
+        const batch = { id: frameId, v2: true, ready: false, discarded: false, createdAt: performance.now(), rects: [] };
         pendingBatches.push(batch);
 
         Promise.all(
@@ -484,14 +519,19 @@
             ),
         ).then(
             (decoded) => {
+                if (batch.discarded) {
+                    for (const r of decoded) r.bitmap.close();
+                    return;
+                }
                 batch.rects = decoded;
                 batch.ready = true;
-                sendFrameAck(frameId);
+                sendMonotonicAck(frameId);
                 schedulePresent();
             },
             () => {
+                if (batch.discarded) return;
                 batch.ready = true;
-                sendFrameAck(frameId);
+                sendMonotonicAck(frameId);
                 schedulePresent();
             },
         );
@@ -507,6 +547,11 @@
     function presentReadyFrames() {
         rafScheduled = false;
         let drewAny = false;
+        const nowTs = performance.now();
+
+        while (pendingBatches.length > 4 && !pendingBatches[0].ready && nowTs - pendingBatches[0].createdAt > 120) {
+            discardBatch(pendingBatches.shift());
+        }
 
         if (renderer?.mode === 'webgl') {
             renderer.gl.bindTexture(renderer.gl.TEXTURE_2D, renderer.tex);
@@ -690,7 +735,8 @@
 
     function scheduleMouseMove(x, y) {
         const now = performance.now();
-        if (now - lastMouseSentAt >= 5) {
+        const minInterval = isMouseDown ? 12 : 8;
+        if (now - lastMouseSentAt >= minInterval) {
             if (trailingMouseTimer) {
                 clearTimeout(trailingMouseTimer);
                 trailingMouseTimer = null;
@@ -709,7 +755,7 @@
                         sendMouseMoveBin(pendingMouseX, pendingMouseY);
                         pendingMouseX = pendingMouseY = null;
                     }
-                }, 5);
+                }, minInterval);
             }
         }
     }

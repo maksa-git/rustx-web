@@ -47,7 +47,7 @@ fn wait_events(x11_fd: i32, pipe_fd: i32) -> (bool, bool, bool) {
     }
     let x_err = (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
     let x_in = (fds[0].revents & POLLIN) != 0;
-    let p_in = (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0;
+    let p_in = (fds[1].revents & POLLIN) != 0;
     (x_in, p_in, x_err)
 }
 
@@ -659,7 +659,7 @@ fn main() {
             Err(_) => break,
         }
 
-        let (_, _, x_err) = wait_events(x11_fd, pipe.rd);
+        let (_, _, x_err) = wait_events(x11_fd, pipe.rd());
         if x_err {
             break;
         }

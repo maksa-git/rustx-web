@@ -19,7 +19,7 @@ use axum::{
     Json, Router,
 };
 use bytes::Bytes;
-use capture::{apply_xrandr_resize, DirtyRect, ScreenCapture};
+use capture::{apply_xrandr_resize, merge_dirty_rects, DirtyRect, ScreenCapture};
 use clipboard::ClipboardManager;
 use futures_util::{SinkExt, StreamExt};
 use hyper::body::Incoming;
@@ -187,6 +187,10 @@ pub struct AppState {
     pub cursor_tx: broadcast::Sender<String>,
     pub audio_tx: broadcast::Sender<Bytes>,
     pub need_keyframe: AtomicBool,
+    pub need_fast_keyframe: AtomicBool,
+    pub active_clients: AtomicU32,
+    pub last_acked_seq: AtomicU32,
+    pub has_acked_any: AtomicBool,
     pub width: AtomicU16,
     pub height: AtomicU16,
     pub lag_events: AtomicU64,
@@ -244,7 +248,7 @@ async fn main() -> Result<()> {
         None
     };
 
-    let (frame_tx, _) = broadcast::channel::<Bytes>(6);
+    let (frame_tx, _) = broadcast::channel::<Bytes>(16);
     let (cursor_tx, _) = broadcast::channel::<String>(16);
     let (audio_tx, _) = broadcast::channel::<Bytes>(32);
 
@@ -272,6 +276,10 @@ async fn main() -> Result<()> {
         cursor_tx: cursor_tx.clone(),
         audio_tx: audio_tx.clone(),
         need_keyframe: AtomicBool::new(true),
+        need_fast_keyframe: AtomicBool::new(false),
+        active_clients: AtomicU32::new(0),
+        last_acked_seq: AtomicU32::new(0),
+        has_acked_any: AtomicBool::new(false),
         width: AtomicU16::new(1920),
         height: AtomicU16::new(1080),
         lag_events: AtomicU64::new(0),
@@ -320,6 +328,7 @@ async fn main() -> Result<()> {
         let mut last_lag_seen: u64 = state_clone.lag_events.load(Ordering::Relaxed);
         let mut quality_penalty: u8 = 0;
         let mut last_lag_time = Instant::now();
+        let mut motion_streak: u32 = 0;
 
         loop {
             state_clone.wake_pipe.drain();
@@ -335,6 +344,9 @@ async fn main() -> Result<()> {
                 }
                 refine_dirty = None;
                 quality_penalty = 0;
+                motion_streak = 0;
+                state_clone.has_acked_any.store(false, Ordering::Release);
+                state_clone.last_acked_seq.store(frame_seq, Ordering::Release);
                 last_lag_seen = state_clone.lag_events.load(Ordering::Relaxed);
                 let idle_start = *no_client_since.get_or_insert_with(Instant::now);
                 if idle_start.elapsed() >= Duration::from_secs(3)
@@ -414,34 +426,44 @@ async fn main() -> Result<()> {
             let preset = state_clone.stream_preset.load(Ordering::Relaxed);
             let (motion_q, std_q, crisp_q, allow_444) = match preset {
                 1 => (
-                    base_quality.max(76),
+                    base_quality.max(70),
                     base_quality.saturating_add(12).min(92),
                     base_quality.saturating_add(16).min(95),
                     true,
                 ),
                 2 => (
-                    base_quality.saturating_sub(28).max(46),
+                    base_quality.saturating_sub(32).max(42),
                     base_quality.saturating_sub(14).max(58),
                     base_quality.max(74),
                     false,
                 ),
                 _ => (
-                    base_quality.saturating_sub(16).max(50),
+                    base_quality.saturating_sub(24).max(48),
                     base_quality,
                     base_quality.saturating_add(10).min(89),
                     true,
                 ),
             };
 
-            if state_clone.need_keyframe.swap(false, Ordering::SeqCst) {
-                refine_dirty = None;
+            let full_kf = state_clone.need_keyframe.swap(false, Ordering::SeqCst);
+            let fast_kf = state_clone.need_fast_keyframe.swap(false, Ordering::SeqCst);
+            if full_kf || fast_kf {
                 frame_seq = frame_seq.wrapping_add(1);
-                let kf_subsamp = if allow_444 { TJSAMP_444 } else { TJSAMP_420 };
                 let full_rect = DirtyRect {
                     x: 0,
                     y: 0,
                     w: capture.width,
                     h: capture.height,
+                };
+                let (kf_q, kf_subsamp, kf_acc_dct) = if full_kf {
+                    refine_dirty = None;
+                    state_clone
+                        .last_acked_seq
+                        .store(frame_seq.saturating_sub(1), Ordering::Release);
+                    (crisp_q, if allow_444 { TJSAMP_444 } else { TJSAMP_420 }, allow_444)
+                } else {
+                    refine_dirty = Some(full_rect);
+                    (motion_q, TJSAMP_420, false)
                 };
                 let pool_ref = pool.as_mut().expect("EncoderPool initialized");
                 let kf_res = capture.with_rect_bgrx(full_rect, |bgrx| {
@@ -455,9 +477,9 @@ async fn main() -> Result<()> {
                             h: full_rect.h,
                             bgrx,
                             pitch: (full_rect.w as usize) * 4,
-                            quality: crisp_q,
+                            quality: kf_q,
                             subsamp: kf_subsamp,
-                            accurate_dct: allow_444,
+                            accurate_dct: kf_acc_dct,
                             try_lossless_png: false,
                         }],
                     )
@@ -480,11 +502,39 @@ async fn main() -> Result<()> {
             let total_pixels = (capture.width as u64) * (capture.height as u64);
 
             match damage_res {
-                Ok(rects) if !rects.is_empty() => {
+                Ok(mut rects) if !rects.is_empty() => {
+                    if state_clone.active_clients.load(Ordering::Relaxed) == 1
+                        && state_clone.has_acked_any.load(Ordering::Acquire)
+                        && frame_seq.wrapping_sub(state_clone.last_acked_seq.load(Ordering::Acquire)) >= 2
+                        && last_damage_at.elapsed() < Duration::from_millis(200)
+                    {
+                        capture.wait_for_x11_or_wake(state_clone.wake_pipe.rd, 16);
+                        if let Ok(extra) = capture.poll_damage_rects() {
+                            if !extra.is_empty() {
+                                let raw: Vec<(u16, u16, u16, u16)> = rects
+                                    .iter()
+                                    .chain(extra.iter())
+                                    .map(|r| (r.x, r.y, r.w, r.h))
+                                    .collect();
+                                let merged = merge_dirty_rects(&raw, capture.width, capture.height);
+                                if !merged.is_empty() {
+                                    rects = merged;
+                                }
+                            }
+                        }
+                    }
+
+                    let dmg_gap = last_damage_at.elapsed();
+                    if dmg_gap <= Duration::from_millis(50) {
+                        motion_streak = motion_streak.saturating_add(1);
+                    } else if dmg_gap >= Duration::from_millis(90) {
+                        motion_streak = 0;
+                    }
                     last_damage_at = Instant::now();
                     frame_seq = frame_seq.wrapping_add(1);
                     let dirty_sum: u64 = rects.iter().map(|r| r.area() as u64).sum();
-                    let is_motion = total_pixels > 0 && dirty_sum * 100 > total_pixels * 28;
+                    let is_motion = (total_pixels > 0 && dirty_sum * 100 > total_pixels * 18)
+                        || (motion_streak >= 2 && dirty_sum > 120_000);
                     let flags = if is_motion { FLAG_MOTION } else { 0 };
 
                     let pkt_res = if rects.len() == 1 {
@@ -849,8 +899,26 @@ fn extract_v2_frame_header(pkt: &[u8]) -> Option<(u32, u8)> {
     }
 }
 
+struct ClientGuard(Arc<AppState>);
+
+impl ClientGuard {
+    fn new(state: Arc<AppState>) -> Self {
+        state.active_clients.fetch_add(1, Ordering::AcqRel);
+        Self(state)
+    }
+}
+
+impl Drop for ClientGuard {
+    fn drop(&mut self) {
+        if self.0.active_clients.fetch_sub(1, Ordering::AcqRel) <= 1 {
+            self.0.has_acked_any.store(false, Ordering::Release);
+        }
+    }
+}
+
 async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
     info!("New browser client connected to stream");
+    let _client_guard = ClientGuard::new(state.clone());
     state.input.reset_state();
     state.need_keyframe.store(true, Ordering::SeqCst);
     state.wake_capture();
@@ -893,15 +961,15 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
 
                         if !is_kf && sent_any && has_acked_send.load(Ordering::Acquire) {
                             let w0 = Instant::now();
-                            let deadline = w0 + Duration::from_millis(90);
-                            while last_sent_id.wrapping_sub(acked_send.load(Ordering::Acquire)) >= 3 {
+                            let deadline = w0 + Duration::from_millis(45);
+                            while last_sent_id.wrapping_sub(acked_send.load(Ordering::Acquire)) >= 2 {
                                 let now = Instant::now();
                                 if now >= deadline {
                                     break;
                                 }
                                 let _ = tokio::time::timeout(deadline - now, ack_notify_send.notified()).await;
                             }
-                            if w0.elapsed() > Duration::from_millis(55) {
+                            if w0.elapsed() > Duration::from_millis(40) {
                                 state_for_send.lag_events.fetch_add(1, Ordering::Relaxed);
                             }
                         }
@@ -920,7 +988,7 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         state_for_send.lag_events.fetch_add(1, Ordering::Relaxed);
-                        state_for_send.need_keyframe.store(true, Ordering::SeqCst);
+                        state_for_send.need_fast_keyframe.store(true, Ordering::SeqCst);
                         state_for_send.wake_capture();
                         continue;
                     }
@@ -958,9 +1026,18 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
                         input.handle_wheel(data[1]);
                     } else if data.len() == 5 && data[0] == 5 {
                         let fid = u32::from_be_bytes([data[1], data[2], data[3], data[4]]);
-                        acked_id.store(fid, Ordering::Release);
-                        has_acked.store(true, Ordering::Release);
-                        ack_notify.notify_one();
+                        let prev = acked_id.load(Ordering::Acquire);
+                        if fid > prev || prev.wrapping_sub(fid) > 0x7fff_ffff {
+                            acked_id.store(fid, Ordering::Release);
+                            has_acked.store(true, Ordering::Release);
+                            ack_notify.notify_one();
+                        }
+                        let g_prev = state_for_recv.last_acked_seq.load(Ordering::Acquire);
+                        if fid > g_prev || g_prev.wrapping_sub(fid) > 0x7fff_ffff {
+                            state_for_recv.last_acked_seq.store(fid, Ordering::Release);
+                            state_for_recv.has_acked_any.store(true, Ordering::Release);
+                            state_for_recv.wake_capture();
+                        }
                     }
                 }
                 Message::Text(text) => {
