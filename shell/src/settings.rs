@@ -239,12 +239,21 @@ pub fn save_shell_settings(cfg: &ShellSettings) {
 }
 
 pub fn apply_keyboard_layout(code: &str) {
-    let _ = Command::new("setxkbmap")
-        .arg(code)
+    let ok = Command::new("setxkbmap")
+        .args(["-rules", "evdev", "-model", "pc105", "-layout", code])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        let _ = Command::new("setxkbmap")
+            .arg(code)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
 pub fn discover_custom_wallpapers() -> Vec<(String, String)> {

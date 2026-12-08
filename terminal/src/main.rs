@@ -293,6 +293,213 @@ impl TermMenu {
     }
 }
 
+struct CloseConfirmDialog {
+    proc_name: String,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    cancel_rect: (i32, i32, i32, i32),
+    exit_rect: (i32, i32, i32, i32),
+    hover: Option<u8>,
+    buf: Vec<u8>,
+}
+
+impl CloseConfirmDialog {
+    fn open(proc_name: String, win_w: i32, win_h: i32, scale: f32) -> Self {
+        let mut d = Self {
+            proc_name,
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+            cancel_rect: (0, 0, 0, 0),
+            exit_rect: (0, 0, 0, 0),
+            hover: None,
+            buf: Vec::new(),
+        };
+        d.recenter(win_w, win_h, scale);
+        d
+    }
+
+    fn recenter(&mut self, win_w: i32, win_h: i32, scale: f32) {
+        let w = (376.0 * scale).round() as i32;
+        let h = (146.0 * scale).round() as i32;
+        self.w = w.min((win_w - 24).max(240));
+        self.h = h.min((win_h - 24).max(116));
+        self.x = ((win_w - self.w) / 2).max(4);
+        self.y = ((win_h - self.h) / 2).max(4);
+
+        let pad = (18.0 * scale).round() as i32;
+        let btn_h = (32.0 * scale).round() as i32;
+        let btn_gap = (10.0 * scale).round() as i32;
+        let cancel_w = (88.0 * scale).round() as i32;
+        let exit_w = (88.0 * scale).round() as i32;
+        let by = self.y + self.h - pad - btn_h;
+        let exit_x = self.x + self.w - pad - exit_w;
+        let cancel_x = exit_x - btn_gap - cancel_w;
+        self.cancel_rect = (cancel_x, by, cancel_w, btn_h);
+        self.exit_rect = (exit_x, by, exit_w, btn_h);
+    }
+
+    fn hit(&self, mx: i32, my: i32) -> Option<u8> {
+        let in_rect = |r: (i32, i32, i32, i32)| mx >= r.0 && mx < r.0 + r.2 && my >= r.1 && my < r.1 + r.3;
+        if in_rect(self.cancel_rect) {
+            Some(0)
+        } else if in_rect(self.exit_rect) {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
+    fn draw_str(
+        buf: &mut [u8],
+        buf_w: usize,
+        buf_h: usize,
+        font: &Font,
+        font_px: f32,
+        text: &str,
+        start_x: f32,
+        baseline_y: f32,
+        fg: u32,
+    ) {
+        let mut pen_x = start_x;
+        for ch in text.chars() {
+            let (m, bmp) = font.rasterize(ch, font_px);
+            let gx = pen_x.round() as i32 + m.xmin;
+            let gy = baseline_y.round() as i32 - m.height as i32 - m.ymin;
+            for gr in 0..m.height {
+                let py = gy + gr as i32;
+                if py < 1 || py >= buf_h as i32 - 1 {
+                    continue;
+                }
+                for gcx in 0..m.width {
+                    let px = gx + gcx as i32;
+                    if px < 1 || px >= buf_w as i32 - 1 {
+                        continue;
+                    }
+                    let a = bmp[gr * m.width + gcx];
+                    if a > 0 {
+                        TermRenderer::blend_strip_px(buf, buf_w, px as usize, py as usize, fg, a);
+                    }
+                }
+            }
+            pen_x += m.advance_width;
+        }
+    }
+
+    fn measure_str(font: &Font, font_px: f32, text: &str) -> f32 {
+        let mut w = 0.0f32;
+        for ch in text.chars() {
+            let (m, _) = font.rasterize(ch, font_px);
+            w += m.advance_width;
+        }
+        w
+    }
+
+    fn render(
+        &mut self,
+        conn: &RustConnection,
+        win: Window,
+        gc: Gcontext,
+        depth: u8,
+        atlas: &mut FontAtlas,
+        scale: f32,
+    ) {
+        let w = self.w.max(1) as usize;
+        let h = self.h.max(1) as usize;
+        if self.buf.len() != w * h * 4 {
+            self.buf.resize(w * h * 4, 0);
+        }
+        TermRenderer::fill_strip(&mut self.buf, w, 0, w, 0, h, 0x161B26);
+        TermRenderer::fill_strip(&mut self.buf, w, 0, w, 0, 1, 0x3B4764);
+        TermRenderer::fill_strip(&mut self.buf, w, 0, w, h - 1, h, 0x3B4764);
+        TermRenderer::fill_strip(&mut self.buf, w, 0, 1, 0, h, 0x3B4764);
+        TermRenderer::fill_strip(&mut self.buf, w, w - 1, w, 0, h, 0x3B4764);
+
+        let pad = (18.0 * scale).round() as f32;
+        let title_px = (14.5 * scale).clamp(12.0, 28.0);
+        let body_px = (12.5 * scale).clamp(11.0, 24.0);
+
+        let title_lm = atlas.bold.horizontal_line_metrics(title_px);
+        let title_asc = title_lm.map(|m| m.ascent).unwrap_or(title_px * 0.8);
+        Self::draw_str(
+            &mut self.buf,
+            w,
+            h,
+            &atlas.bold,
+            title_px,
+            "Close Terminal?",
+            pad,
+            pad + title_asc,
+            0xF8FAFC,
+        );
+
+        let body_lm = atlas.reg.horizontal_line_metrics(body_px);
+        let body_asc = body_lm.map(|m| m.ascent).unwrap_or(body_px * 0.8);
+        let line1_y = pad + title_px + (12.0 * scale) + body_asc;
+        let prefix = "Still running: ";
+        Self::draw_str(&mut self.buf, w, h, &atlas.reg, body_px, prefix, pad, line1_y, 0x94A3B8);
+        let pref_w = Self::measure_str(&atlas.reg, body_px, prefix);
+        let pname: String = self.proc_name.chars().take(24).collect();
+        Self::draw_str(&mut self.buf, w, h, &atlas.bold, body_px, &pname, pad + pref_w, line1_y, 0x60A5FA);
+
+        let line2_y = line1_y + body_px + (6.0 * scale);
+        Self::draw_str(
+            &mut self.buf,
+            w,
+            h,
+            &atlas.reg,
+            body_px,
+            "Closing will kill the running process.",
+            pad,
+            line2_y,
+            0x94A3B8,
+        );
+
+        let draw_btn = |buf: &mut [u8], rect: (i32, i32, i32, i32), bg: u32, border: u32, label: &str, font: &Font, fg: u32| {
+            let bx0 = (rect.0 - self.x).clamp(0, w as i32) as usize;
+            let by0 = (rect.1 - self.y).clamp(0, h as i32) as usize;
+            let bx1 = (rect.0 - self.x + rect.2).clamp(0, w as i32) as usize;
+            let by1 = (rect.1 - self.y + rect.3).clamp(0, h as i32) as usize;
+            if bx1 <= bx0 + 2 || by1 <= by0 + 2 {
+                return;
+            }
+            TermRenderer::fill_strip(buf, w, bx0, bx1, by0, by1, bg);
+            TermRenderer::fill_strip(buf, w, bx0, bx1, by0, by0 + 1, border);
+            TermRenderer::fill_strip(buf, w, bx0, bx1, by1 - 1, by1, border);
+            TermRenderer::fill_strip(buf, w, bx0, bx0 + 1, by0, by1, border);
+            TermRenderer::fill_strip(buf, w, bx1 - 1, bx1, by0, by1, border);
+            let tw = Self::measure_str(font, body_px, label);
+            let lm = font.horizontal_line_metrics(body_px);
+            let asc = lm.map(|m| m.ascent).unwrap_or(body_px * 0.8);
+            let desc = lm.map(|m| m.descent).unwrap_or(-body_px * 0.2);
+            let tx = bx0 as f32 + ((bx1 - bx0) as f32 - tw) * 0.5;
+            let ty = by0 as f32 + ((by1 - by0) as f32 - (asc - desc)) * 0.5 + asc;
+            Self::draw_str(buf, w, h, font, body_px, label, tx, ty, fg);
+        };
+
+        let cancel_bg = if self.hover == Some(0) { 0x334155 } else { 0x242C3D };
+        let exit_bg = if self.hover == Some(1) { 0xDC2626 } else { 0xB91C1C };
+        draw_btn(&mut self.buf, self.cancel_rect, cancel_bg, 0x475569, "Cancel", &atlas.reg, 0xF1F5F9);
+        draw_btn(&mut self.buf, self.exit_rect, exit_bg, 0xEF4444, "Exit", &atlas.bold, 0xFFFFFF);
+
+        let _ = conn.put_image(
+            ImageFormat::Z_PIXMAP,
+            win,
+            gc,
+            self.w as u16,
+            self.h as u16,
+            self.x as i16,
+            self.y as i16,
+            0,
+            depth,
+            &self.buf,
+        );
+    }
+}
+
 struct TermRenderer {
     win_w: i32,
     win_h: i32,
@@ -1195,6 +1402,8 @@ fn main() {
     let mut sync_start: Option<Instant> = None;
     let mut term_menu: Option<TermMenu> = None;
     let mut menu_dirty = false;
+    let mut close_dialog: Option<CloseConfirmDialog> = None;
+    let mut dialog_dirty = false;
     let mut paste_fallback_pending = false;
     let mut pty_buf = [0u8; 65536];
     let mut carry_over: Option<Event> = None;
@@ -1261,6 +1470,13 @@ fn main() {
                             menu_dirty = true;
                         }
                     }
+                    if let Some(ref dlg) = close_dialog {
+                        let ex0 = e.x as i32;
+                        let ex1 = ex0 + e.width as i32;
+                        if ex1 > dlg.x && ex0 < dlg.x + dlg.w && ey1 > dlg.y && ey0 < dlg.y + dlg.h {
+                            dialog_dirty = true;
+                        }
+                    }
                 }
                 Event::ConfigureNotify(e) => {
                     let nw = e.width as i32;
@@ -1277,6 +1493,10 @@ fn main() {
                         } else {
                             grid.mark_all_dirty();
                         }
+                        if let Some(ref mut dlg) = close_dialog {
+                            dlg.recenter(nw, nh, ui_scale);
+                            dialog_dirty = true;
+                        }
                     }
                 }
                 Event::FocusIn(_) => {
@@ -1292,8 +1512,23 @@ fn main() {
                 }
                 Event::ClientMessage(e) => {
                     if e.type_ == wm_protocols && e.data.as_data32()[0] == wm_delete_window {
-                        should_exit = true;
-                        break;
+                        if close_dialog.is_none() {
+                            if let Some(proc_name) = pty.active_child_process() {
+                                term_menu = None;
+                                menu_dirty = false;
+                                close_dialog = Some(CloseConfirmDialog::open(
+                                    proc_name,
+                                    renderer.win_w,
+                                    renderer.win_h,
+                                    ui_scale,
+                                ));
+                                dialog_dirty = true;
+                            } else {
+                                pty.terminate_all();
+                                should_exit = true;
+                                break;
+                            }
+                        }
                     }
                 }
                 Event::PropertyNotify(e)
@@ -1362,6 +1597,24 @@ fn main() {
                     }
                 }
                 Event::ButtonPress(e) => {
+                    if let Some(dlg) = close_dialog.as_ref() {
+                        if e.detail == 1 {
+                            match dlg.hit(e.event_x as i32, e.event_y as i32) {
+                                Some(0) => {
+                                    close_dialog = None;
+                                    dialog_dirty = false;
+                                    grid.mark_all_dirty();
+                                }
+                                Some(1) => {
+                                    pty.terminate_all();
+                                    should_exit = true;
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+                        continue;
+                    }
                     let state = u16::from(e.state);
                     let shift = (state & u16::from(KeyButMask::SHIFT)) != 0;
 
@@ -1502,7 +1755,13 @@ fn main() {
                     }
                 }
                 Event::MotionNotify(e) => {
-                    if let Some(menu) = term_menu.as_mut() {
+                    if let Some(dlg) = close_dialog.as_mut() {
+                        let new_hov = dlg.hit(e.event_x as i32, e.event_y as i32);
+                        if new_hov != dlg.hover {
+                            dlg.hover = new_hov;
+                            dialog_dirty = true;
+                        }
+                    } else if let Some(menu) = term_menu.as_mut() {
                         let new_hov = menu.hit(e.event_x as i32, e.event_y as i32);
                         if new_hov != menu.hover {
                             menu.hover = new_hov;
@@ -1553,13 +1812,26 @@ fn main() {
                     }
                 }
                 Event::KeyPress(e) => {
+                    let state = u16::from(e.state);
+                    let shift = (state & u16::from(KeyButMask::SHIFT)) != 0;
+                    let sym = keymap.lookup(e.detail, shift);
+
+                    if close_dialog.is_some() {
+                        if sym == 0xFF1B {
+                            close_dialog = None;
+                            dialog_dirty = false;
+                            grid.mark_all_dirty();
+                        } else if sym == 0xFF0D || sym == 0xFF8D {
+                            pty.terminate_all();
+                            should_exit = true;
+                            break;
+                        }
+                        continue;
+                    }
                     if term_menu.take().is_some() {
                         menu_dirty = false;
                         grid.mark_all_dirty();
                     }
-                    let state = u16::from(e.state);
-                    let shift = (state & u16::from(KeyButMask::SHIFT)) != 0;
-                    let sym = keymap.lookup(e.detail, shift);
 
                     let bytes = encode_key(sym, state, grid.app_cursor_keys);
                     if !bytes.is_empty() {
@@ -1642,12 +1914,31 @@ fn main() {
                     menu_dirty = false;
                 }
             }
+            if let Some(dlg) = close_dialog.as_mut() {
+                if dialog_dirty || drew_rows {
+                    dlg.render(&conn, win, gc, depth, &mut atlas, ui_scale);
+                    dialog_dirty = false;
+                }
+            }
             let _ = conn.flush();
-        } else if let Some(menu) = term_menu.as_mut() {
-            if menu_dirty {
-                let has_sel = matches!((sel_start, sel_end), (Some(a), Some(b)) if a != b);
-                menu.render(&conn, win, gc, depth, &mut atlas, ui_scale, has_sel);
-                menu_dirty = false;
+        } else if term_menu.is_some() || close_dialog.is_some() {
+            let mut need_flush = false;
+            if let Some(menu) = term_menu.as_mut() {
+                if menu_dirty {
+                    let has_sel = matches!((sel_start, sel_end), (Some(a), Some(b)) if a != b);
+                    menu.render(&conn, win, gc, depth, &mut atlas, ui_scale, has_sel);
+                    menu_dirty = false;
+                    need_flush = true;
+                }
+            }
+            if let Some(dlg) = close_dialog.as_mut() {
+                if dialog_dirty {
+                    dlg.render(&conn, win, gc, depth, &mut atlas, ui_scale);
+                    dialog_dirty = false;
+                    need_flush = true;
+                }
+            }
+            if need_flush {
                 let _ = conn.flush();
             }
         }
