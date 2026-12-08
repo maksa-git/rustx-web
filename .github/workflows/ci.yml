@@ -29,7 +29,7 @@ jobs:
         run: cargo test --workspace
 
       - name: Validate shell scripts syntax
-        run: bash -n install.sh pve-install.sh rustx-update
+        run: bash -n install.sh arch-install.sh pve-install.sh rustx rustx-update
 
       - name: Validate store catalog integrity & docs sync
         run: |
