@@ -724,7 +724,7 @@ impl TermRenderer {
         }
 
         let norm_sel = sel.map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
-        let sb_len = grid.scrollback.len();
+        let sb_len = grid.total_scrollback_len();
         let total_lines = sb_len + grid.rows;
         let sb_thumb = if !grid.using_alt && sb_len > 0 && grid.scroll_offset > 0 {
             let track_h = grid.rows * ch;
@@ -1361,7 +1361,7 @@ fn main() {
                                         pty.resize(nc as u16, nr as u16);
                                     }
                                     TermMenuAction::Clear => {
-                                        grid.scrollback.clear();
+                                        grid.clear_scrollback();
                                         grid.scroll_offset = 0;
                                         pty.write_all(b"\x0c");
                                     }
@@ -1442,7 +1442,7 @@ fn main() {
                         if grid.using_alt {
                             pty.write_all(b"\x1b[A\x1b[A\x1b[A");
                         } else {
-                            let max_off = grid.scrollback.len();
+                            let max_off = grid.total_scrollback_len();
                             let next = (grid.scroll_offset + 3).min(max_off);
                             if next != grid.scroll_offset {
                                 grid.scroll_offset = next;

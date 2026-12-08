@@ -1,3 +1,4 @@
+pub mod cram;
 #[cfg(feature = "gfx")]
 pub mod gfx;
 #[cfg(feature = "icons")]

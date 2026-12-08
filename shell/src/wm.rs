@@ -148,6 +148,7 @@ pub struct WmAtoms {
     pub net_supported: Atom,
     pub net_supporting_wm_check: Atom,
     pub net_wm_name: Atom,
+    pub net_wm_pid: Atom,
     pub utf8_string: Atom,
     pub net_client_list: Atom,
     pub net_active_window: Atom,
@@ -192,6 +193,7 @@ impl WmAtoms {
             net_supported: get(b"_NET_SUPPORTED"),
             net_supporting_wm_check: get(b"_NET_SUPPORTING_WM_CHECK"),
             net_wm_name: get(b"_NET_WM_NAME"),
+            net_wm_pid: get(b"_NET_WM_PID"),
             utf8_string: get(b"UTF8_STRING"),
             net_client_list: get(b"_NET_CLIENT_LIST"),
             net_active_window: get(b"_NET_ACTIVE_WINDOW"),
@@ -775,17 +777,22 @@ impl WindowManager {
             &[ws as u32],
         );
 
+        let mut reclaim_pids = Vec::new();
         for c in &self.clients {
             if c.hidden {
                 continue;
             }
             if c.workspace == old_ws {
                 let _ = conn.unmap_window(c.frame);
+                if let Some(pid) = self.query_client_pid(conn, c.client) {
+                    reclaim_pids.push(pid);
+                }
             } else if c.workspace == ws && !c.minimized {
                 let _ = conn.map_window(c.frame);
                 let _ = conn.map_window(c.client);
             }
         }
+        rustx_common::cram::spawn_reclaim_pids(reclaim_pids);
         self.focus_top_remaining(conn, fonts);
         self.raise_shell_overlays(conn);
         let _ = conn.flush();
@@ -811,6 +818,9 @@ impl WindowManager {
         let frame = self.clients[idx].frame;
         if ws != self.current_workspace {
             let _ = conn.unmap_window(frame);
+            if let Some(pid) = self.query_client_pid(conn, client) {
+                rustx_common::cram::spawn_reclaim_pids(vec![pid]);
+            }
             if self.active == Some(client) {
                 self.active = None;
                 self.focus_top_remaining(conn, fonts);
@@ -1816,6 +1826,19 @@ impl WindowManager {
         }
     }
 
+    fn query_client_pid(&self, conn: &RustConnection, client: Window) -> Option<u32> {
+        if self.atoms.net_wm_pid == 0 {
+            return None;
+        }
+        let prop = conn
+            .get_property(false, client, self.atoms.net_wm_pid, AtomEnum::CARDINAL, 0, 1)
+            .ok()?
+            .reply()
+            .ok()?;
+        let pid = prop.value32()?.next()?;
+        if pid > 1 { Some(pid) } else { None }
+    }
+
     fn minimize_client(&mut self, conn: &RustConnection, fonts: &mut FontCache, idx: usize) {
         let c = &mut self.clients[idx];
         c.minimized = true;
@@ -1830,6 +1853,9 @@ impl WindowManager {
             self.focus_top_remaining(conn, fonts);
         }
         let _ = conn.flush();
+        if let Some(pid) = self.query_client_pid(conn, client) {
+            rustx_common::cram::spawn_reclaim_pids(vec![pid]);
+        }
     }
 
     fn set_fullscreen(&mut self, conn: &RustConnection, fonts: &mut FontCache, idx: usize, fs: bool) {

@@ -70,6 +70,7 @@ FPS_TARGET="60"
 JPEG_QUALITY="78"
 CT_PASSWORD="rustx"
 CT_PASSWORD_IS_DEFAULT=1
+ENABLE_ZRAM="${ENABLE_ZRAM:-1}"
 
 wt() {
     whiptail --backtitle "rustx-web · Pure-Rust Browser Desktop · Proxmox VE Installer" "$@" 3>&1 1>&2 2>&3 < /dev/tty
@@ -364,6 +365,14 @@ run_wizard() {
                 "Please enter an integer >= 512 MB." 9 52 || true
         done
 
+        # 6b. Host ZRAM Compression Toggle (default ON)
+        if ! ENABLE_ZRAM=$(wt --title "[6/10] Host ZRAM RAM Compression" --menu \
+            "Enable compressed ZRAM swap on the Proxmox host (~2.5-3x container capacity, pairs with rustx-cram)?" 12 68 2 \
+            "1" "Enabled (Recommended - lz4 on <=2 cores, zstd on 4+)" \
+            "0" "Disabled (Standard LXC 512 MB swap)"); then
+            abort_cancel
+        fi
+
         # 7. Resolution
         choose_resolution_menu "[7/10] Display Resolution"
 
@@ -469,9 +478,13 @@ run_wizard() {
     if [ "$CT_PASSWORD_IS_DEFAULT" -eq 0 ]; then
         pw_label="custom (hidden)"
     fi
+    local zram_label="Disabled (512 MB CT swap)"
+    if [ "$ENABLE_ZRAM" = "1" ]; then
+        zram_label="Enabled (host zram + 1024 MB CT swap)"
+    fi
 
     if ! wt_box --title "Confirm Container Provisioning" --yesno \
-        "Review configuration before creating CT ${CTID}:\n\n┌────────────────────────────────────────────────────────────┐\n│  CT ID / Hostname : ${CTID} / ${HOSTNAME}\n│  Root Disk        : ${ROOTFS_STORAGE} (${DISK_GB} GB)\n│  Template Pool    : ${TMPL_STORAGE} (Debian 13/12)\n│  CPU / Memory     : ${CORES} cores / ${RAM_MB} MB RAM\n│  Network          : ${BRIDGE} · ${ip_label}\n│  Resolution       : ${RESOLUTION} @ ${FPS_TARGET} FPS\n│  Web Portal Port  : ${HTTP_PORT}\n│  Login (root/desk): ${pw_label}\n│  LXC Isolation    : Unprivileged + nesting=1 (enforced)\n└────────────────────────────────────────────────────────────┘\n\nCreate container and install rustx-web now?" 21 70; then
+        "Review configuration before creating CT ${CTID}:\n\n┌────────────────────────────────────────────────────────────┐\n│  CT ID / Hostname : ${CTID} / ${HOSTNAME}\n│  Root Disk        : ${ROOTFS_STORAGE} (${DISK_GB} GB)\n│  Template Pool    : ${TMPL_STORAGE} (Debian 13/12)\n│  CPU / Memory     : ${CORES} cores / ${RAM_MB} MB RAM\n│  Host ZRAM / Swap : ${zram_label}\n│  Network          : ${BRIDGE} · ${ip_label}\n│  Resolution       : ${RESOLUTION} @ ${FPS_TARGET} FPS\n│  Web Portal Port  : ${HTTP_PORT}\n│  Login (root/desk): ${pw_label}\n│  LXC Isolation    : Unprivileged + nesting=1 (enforced)\n└────────────────────────────────────────────────────────────┘\n\nCreate container and install rustx-web now?" 22 70; then
         abort_cancel
     fi
 }
@@ -537,9 +550,66 @@ build_net0_string() {
     printf '%s' "$net"
 }
 
+setup_host_zram() {
+    [ "$ENABLE_ZRAM" = "1" ] || return 0
+    if grep -q 'zram' /proc/swaps 2>/dev/null; then
+        echo -e "  ${GREEN}[✓] Host ZRAM already active:${NC} $(awk '/zram/{print $1, $3}' /proc/swaps | head -n1)"
+        return 0
+    fi
+    if ! modprobe zram 2>/dev/null; then
+        echo -e "  ${YELLOW}[!] zram kernel module unavailable on host; skipping host ZRAM.${NC}"
+        return 0
+    fi
+    cat << 'ZEOF' > /usr/local/sbin/rustx-zram-setup
+#!/usr/bin/env bash
+set -e
+grep -q 'zram' /proc/swaps 2>/dev/null && exit 0
+modprobe zram
+DEV="/dev/zram0"
+if [ ! -b "$DEV" ] && [ -f /sys/class/zram-control/hot_add ]; then
+    IDX=$(cat /sys/class/zram-control/hot_add)
+    DEV="/dev/zram${IDX}"
+fi
+ZNAME="${DEV##*/}"
+MEM_KB=$(awk '/MemTotal:/{print $2}' /proc/meminfo)
+SIZE_MB=$(( MEM_KB / 4096 ))
+[ "$SIZE_MB" -lt 512 ] && SIZE_MB=512
+[ "$SIZE_MB" -gt 4096 ] && SIZE_MB=4096
+ALGO="zstd"
+[ "$(nproc 2>/dev/null || echo 4)" -le 2 ] && ALGO="lz4"
+if [ -f "/sys/block/${ZNAME}/comp_algorithm" ]; then
+    grep -q "$ALGO" "/sys/block/${ZNAME}/comp_algorithm" && echo "$ALGO" > "/sys/block/${ZNAME}/comp_algorithm" || true
+fi
+echo "$((SIZE_MB * 1024 * 1024))" > "/sys/block/${ZNAME}/disksize"
+mkswap "$DEV" >/dev/null
+swapon -p 100 "$DEV"
+ZEOF
+    chmod 755 /usr/local/sbin/rustx-zram-setup
+    cat << 'SEOF' > /etc/systemd/system/rustx-zram.service
+[Unit]
+Description=rustx-web Host ZRAM Compressed Swap
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/rustx-zram-setup
+
+[Install]
+WantedBy=multi-user.target
+SEOF
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable --now rustx-zram.service >/dev/null 2>&1 || /usr/local/sbin/rustx-zram-setup || true
+    echo -e "  ${GREEN}[✓] Host ZRAM active:${NC} $(awk '/zram/{print $1}' /proc/swaps | head -n1 || echo 'configured')"
+}
+
 create_and_provision_ct() {
     local net0_cfg
     net0_cfg=$(build_net0_string)
+    local ct_swap="512"
+    [ "$ENABLE_ZRAM" = "1" ] && ct_swap="1024"
+
+    setup_host_zram
 
     CURRENT_STEP="Creating LXC CT ${CTID}"
     step_banner 2 5 "Creating unprivileged LXC CT ${CTID} (${HOSTNAME}, nesting=1)"
@@ -547,7 +617,7 @@ create_and_provision_ct() {
         --hostname "$HOSTNAME" \
         --cores "$CORES" \
         --memory "$RAM_MB" \
-        --swap 512 \
+        --swap "$ct_swap" \
         --rootfs "${ROOTFS_STORAGE}:${DISK_GB}" \
         --net0 "$net0_cfg" \
         --ostype debian \
@@ -629,6 +699,13 @@ EOF
 }
 
 main() {
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --zram) ENABLE_ZRAM="1" ;;
+            --no-zram) ENABLE_ZRAM="0" ;;
+        esac
+        shift || true
+    done
     print_banner
 
     check_preflight

@@ -689,7 +689,7 @@
           <code id="cmd-pve">bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/pve-install.sh)"</code>
           <button class="copy-btn" data-copy="cmd-pve">Copy</button>
         </div>
-        <p class="pane-note">Enforces <code>--unprivileged 1</code> + <code>--features nesting=1</code>, installs all 4 binaries + <code>rustx-update</code>, and writes <code>http://&lt;CT_IP&gt;:8080</code> to container Notes.</p>
+        <p class="pane-note">Enforces <code>--unprivileged 1</code> + <code>--features nesting=1</code>, enables Host ZRAM (<code>--zram</code> default for <code>rustx-cram</code>), installs all 4 binaries + <code>rustx-update</code>, and writes <code>http://&lt;CT_IP&gt;:8080</code> to container Notes.</p>
       </div>
 
       <div id="pane-ct" class="install-pane" hidden>

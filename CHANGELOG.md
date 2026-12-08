@@ -2,6 +2,13 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## v1.4.0 — `rustx-cram` In-Memory LZ4 Compression, `process_madvise` Reclaimer & Default PVE ZRAM
+
+- **`common/src/cram.rs` (`rustx-cram`):** Added pure-Rust `lz4_flex` `CramBlob` buffer compression and non-blocking `pidfd_open` + `process_madvise(MADV_PAGEOUT / MADV_COLD)` cold-page reclamation with graceful no-op fallback on unsupported kernels/seccomp.
+- **Compressed Scrollback & Icon Cache (`terminal/src/grid.rs`, `store/src/icons.rs`):** Packs `rustx-terminal` scrollback older than 128 lines into 32-row LZ4 chunks (expanding history to `4,000` lines at minimal RAM) and compresses off-screen `rustx-store` icons beyond the `28`-icon hot cache.
+- **WM Minimize / Workspace Reclaim (`shell/src/wm.rs`):** Triggers `spawn_reclaim_pids` on `_NET_WM_PID` whenever windows are minimized or moved/hidden across Workspaces `1`–`4`.
+- **Proxmox Host ZRAM Default (`pve-install.sh`):** Enabled Host ZRAM (`lz4` on `<= 2` CPU cores, `zstd` on `4+`, `1024 MB` CT swap, `--zram` / `--no-zram` CLI + wizard toggle) to compress cold background container apps in RAM.
+
 ## v1.3.1 — Low-RAM Idle Buffer Release & Slimmer Xorg/LXC Profile
 
 - **Zero-Idle Streaming Buffers (`daemon/src/capture.rs`, `daemon/src/main.rs`):** Detaches the 14.4 MB X11 MIT-SHM segment and releases TurboJPEG `EncoderPool` + scratch buffers after 3 seconds with zero connected browser viewers (`rustx-web-daemon` drops from ~26 MB to **4.6–5.4 MB** idle; lazily re-attaches in ~29 ms on first WebSocket connect).
