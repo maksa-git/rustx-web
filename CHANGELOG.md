@@ -2,6 +2,12 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## v1.3.1 — Low-RAM Idle Buffer Release & Slimmer Xorg/LXC Profile
+
+- **Zero-Idle Streaming Buffers (`daemon/src/capture.rs`, `daemon/src/main.rs`):** Detaches the 14.4 MB X11 MIT-SHM segment and releases TurboJPEG `EncoderPool` + scratch buffers after 3 seconds with zero connected browser viewers (`rustx-web-daemon` drops from ~26 MB to **4.6–5.4 MB** idle; lazily re-attaches in ~29 ms on first WebSocket connect).
+- **Transient UI Canvas Release (`shell/src/main.rs`):** Frees closed Launcher, Settings, Wallpaper Thumbnail, Context Menu, Popup, and Tooltip canvases immediately on hide.
+- **Slim Xorg Dummy & Debian LXC Tuning (`install.sh`):** Disabled unused Mesa/LLVM `glx`/`dri`/`dri2` modules in `xorg-rustx-dummy.conf` (`Xorg` RSS dropped from `87.7 MB` to `58.1 MB`), capped `VideoRam` (`40960`), set `MALLOC_ARENA_MAX=2`, capped `systemd-journald` (`RuntimeMaxUse=4M`), and disabled unused `postfix`, reducing idle Debian 13 LXC memory at `2560x1440` from `163 MB` to **`118 MB`** (`free -m`).
+
 ## v1.3.0 — AI Coding Suite & 101-App RustX Store
 
 - **Codex, Claude & Antigravity (CLI + GUI) in RustX Store ([`catalog.json`](catalog.json)):** Added **Codex CLI**, **Codex Desktop** (`chatgpt_amd64/arm64.deb`), **Claude Code CLI**, **Claude Desktop** (official Anthropic APT repository + GPG key), **Antigravity CLI** (`agy`), and **Antigravity** desktop (`Antigravity.tar.gz` x64/arm64) with clean unprivileged user CLI wrappers (`/usr/local/bin/` + `.desktop` launchers), LXC `--no-sandbox` GUI patches, and full uninstallation recipes.

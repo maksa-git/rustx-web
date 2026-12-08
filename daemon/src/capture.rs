@@ -212,7 +212,7 @@ impl ScreenCapture {
         let width = screen.width_in_pixels;
         let height = screen.height_in_pixels;
 
-        let shm = Self::try_init_shm(&conn, width, height);
+        let shm = None; // Lazily attached when first browser viewer connects
         let _ = conn.xfixes_query_version(4, 0);
         let _ = conn.xfixes_select_cursor_input(root, CursorNotifyMask::DISPLAY_CURSOR);
         let _ = conn.randr_select_input(root, NotifyMask::SCREEN_CHANGE);
@@ -345,6 +345,23 @@ impl ScreenCapture {
         Ok(merge_dirty_rects(&raw, self.width, self.height))
     }
 
+    /// Releases the X11 MIT-SHM segment when no browser clients are connected.
+    pub fn release_shm(&mut self) {
+        if let Some(shm) = self.shm.take() {
+            let conn = self.conn.lock().unwrap();
+            let _ = conn.shm_detach(shm.seg);
+            let _ = conn.flush();
+        }
+    }
+
+    /// Ensures the X11 MIT-SHM segment is attached for active capture.
+    pub fn ensure_shm(&mut self) {
+        if self.shm.is_none() {
+            let conn = self.conn.lock().unwrap();
+            self.shm = Self::try_init_shm(&conn, self.width, self.height);
+        }
+    }
+
     /// Re-initializes MIT-SHM context when XRandR screen geometry changes live.
     pub fn check_screen_resize(&mut self, force_poll: bool) -> Result<Option<(u16, u16)>> {
         if !self.screen_changed.swap(false, Ordering::Relaxed) && !force_poll {
@@ -372,9 +389,11 @@ impl ScreenCapture {
         }
         self.shm = None;
 
-        let new_shm = {
+        let new_shm = if old_seg.is_some() {
             let conn = self.conn.lock().unwrap();
             Self::try_init_shm(&conn, new_w, new_h)
+        } else {
+            None
         };
 
         self.shm = new_shm;

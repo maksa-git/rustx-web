@@ -6,7 +6,7 @@
 
 **Pure-Rust Linux desktop, X11 `SHAPE` rounded window manager (`rustx-wm`), frosted wallpaper glass shell (`rustx-shell`), bulk 101-app Store (`rustx-store`), lightweight terminal (`rustx-terminal`), and TurboJPEG web portal streamed straight to your browser.**
 
-Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Picom · 3.7 ms Wakeup Stream · WebGL1 Deband Filter + Lossless PNG Tiles · 4 Static `musl` Binaries (`13.3 MB` Total, `x86_64` + `aarch64`) · `137 MB` Live LXC RAM
+Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Picom · 3.7 ms Wakeup Stream · WebGL1 Deband Filter + Lossless PNG Tiles · 4 Static `musl` Binaries (`13.3 MB` Total, `x86_64` + `aarch64`) · `118 MB` Live LXC RAM
 
 [![CI](https://github.com/maksa-git/rustx-web/actions/workflows/ci.yml/badge.svg)](https://github.com/maksa-git/rustx-web/actions/workflows/ci.yml)
 [![Release](https://github.com/maksa-git/rustx-web/actions/workflows/release.yml/badge.svg)](https://github.com/maksa-git/rustx-web/actions/workflows/release.yml)
@@ -19,7 +19,7 @@ Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Picom · 3.7 ms Wakeup Stream ·
 
 ![rustx-web frosted wallpaper glass desktop with X11 SHAPE rounded Store and Terminal](docs/desktop-overview.jpg)
 
-*Pure-Rust `rustx-shell` + `rustx-wm` (frosted wallpaper glass top bar, floating pill dock, `Aurora Cobalt` silk-ribbon mesh, and X11 `SHAPE` rounded frames) running `RustX Store` and `rustx-terminal` at `2560x1440` (`125%` scale) inside an unprivileged Debian 13 Proxmox LXC (`121 MB` idle / `196 MB` multi-app RAM via `free -m`).*
+*Pure-Rust `rustx-shell` + `rustx-wm` (frosted wallpaper glass top bar, floating pill dock, `Aurora Cobalt` silk-ribbon mesh, and X11 `SHAPE` rounded frames) running `RustX Store` and `rustx-terminal` at `2560x1440` (`125%` scale) inside an unprivileged Debian 13 Proxmox LXC (`118 MB` idle RAM via `free -m`, zero swap).*
 
 </div>
 
@@ -53,7 +53,7 @@ Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Picom · 3.7 ms Wakeup Stream ·
   - **Native Toast Daemon** (`org.freedesktop.Notifications` D-Bus + `/tmp/rustx-notify.sock`) with rounded frosted top-right stacked cards.
   - **4-Tab RustX Settings** (`Appearance` with live 5-accent switcher + 6 studio **Silk-Ribbon** presets + custom PNG/JPG wallpapers, `Display` with live DPI scale + live XRandR resolution switching, `Keyboard` with 12 clickable `setxkbmap` layouts, `About System` with 1-click `rustx-update`).
 - **Custom `rustx-terminal` (1.4 MB, ~22 MB open RSS)** — Pure-Rust `/dev/ptmx` + `vte` X11 terminal enforcing `LANG=C.UTF-8`, TrueColor + 256-color Obsidian palette, procedural Braille/Block/Box Drawing glyphs, DEC `?2026` synchronized frames, SGR mouse tracking, auto drag-copy (`CLIPBOARD` + `PRIMARY`), middle-click paste, and right-click context menu.
-- **Hybrid Streaming Engine & Celeron-Safe WebGL1 Filter (`rustx-web-daemon`, 5.3 MB, ~19 MB RSS)** — Engineered for local-monitor responsiveness:
+- **Hybrid Streaming Engine & Celeron-Safe WebGL1 Filter (`rustx-web-daemon`, 5.3 MB, ~4.6–5.4 MB idle / ~19 MB active RSS)** — Engineered for local-monitor responsiveness:
   - **Low Input Latency (`3.66 ms` wakeup RTT):** Event-driven X11 FD `poll()` with wakeup pipe (eliminating idle sleep polling), `XFixesCursorNotify` event-driven cursors, `TCP_NODELAY`, leading-edge pointer coalescing with cached `ResizeObserver` bounds, and atomic scroll wheel packets.
   - **Parallel Multi-Rect & Hybrid Codecs:** Disjoint dirty-rect clustering (`<= 8` rects packed into atomic `0xFFFE` WebSocket frames), multi-threaded horizontal strip TurboJPEG encoding, **Hybrid Lossless PNG UI tiles** for razor-sharp text & borders, and accurate-DCT `4:4:4` progressive refine (`180 ms` after motion stops).
   - **ACK Pacing, 1:1 HiDPI & WebGL1 Deband/Deblock Shader:** Per-client 5-byte ACK credit flow control (`<= 3` frames in flight), 1:1 `devicePixelRatio` Auto-Fit, and a single-pass WebGL1 GPU fragment shader (`Filter: Smart` / `Filter: Off` HUD toggle) combining edge-aware 4-tap debanding, `8x8` JPEG seam smoothing, and IGN dithering — automatically falling back to pure 2D Canvas on software-only GPUs.
@@ -134,8 +134,8 @@ http://<CONTAINER_IP>:8080
 | `bin/rustx-shell` *(DE + `rustx-wm`)* | 3.2 MB | ~25 MB | `25,940 KB` RSS · X11 `SHAPE` frames, `BackdropBlur` frosted glass, floating pill dock & tooltips, 5 accents |
 | `bin/rustx-store` *(101-App Store)* | 3.4 MB | 0 MB closed (~29 MB open) | `29,280 KB` RSS open · 121 SVG/PNG icons, AI Coding Suite, `Updates` & APT search |
 | `bin/rustx-terminal` *(PTY + VTE)* | 1.4 MB | ~22 MB open | `22,192 KB` RSS open · 0 GTK/VTE deps, procedural Braille/Box glyphs |
-| `bin/rustx-web-daemon` *(Stream + Portal)* | 5.3 MB | ~19 MB stream | `19,252 KB` RSS · X11 `poll()`, strip TurboJPEG, PNG tiles, WebGL1 shader portal, `rustls` |
-| `Xorg dummy` + `pulseaudio` + `systemd` | System | ~120 MB shared/sys | `Xorg` `116,024 KB` live · **Total booted live container RAM: `137 MB`** (`free -m`) |
+| `bin/rustx-web-daemon` *(Stream + Portal)* | 5.3 MB | ~4.6 MB idle / ~19 MB stream | `4,568 KB` idle (lazy XShm + `EncoderPool` detach) · X11 `poll()`, strip TurboJPEG, PNG tiles, WebGL1 shader, `rustls` |
+| `Xorg dummy` + `pulseaudio` + `systemd` | System | ~90 MB shared/sys | `Xorg` `58,104 KB` (`glx`/`dri` disabled, `MALLOC_ARENA_MAX=2`) · **Total idle container RAM: `118 MB`** (`free -m`) |
 
 ---
 

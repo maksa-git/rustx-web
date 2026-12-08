@@ -290,6 +290,12 @@ needs_root_rights=no
 EOF
 
 cat << 'EOF' > /etc/X11/xorg-rustx-dummy.conf
+Section "Module"
+    Disable "glx"
+    Disable "dri"
+    Disable "dri2"
+EndSection
+
 Section "ServerFlags"
     Option "AutoAddDevices" "false"
     Option "AutoEnableDevices" "false"
@@ -303,7 +309,7 @@ EndSection
 Section "Device"
     Identifier "DummyVideo"
     Driver "dummy"
-    VideoRam 256000
+    VideoRam 40960
 EndSection
 
 Section "Monitor"
@@ -397,6 +403,7 @@ fi
 
 export NO_AT_SPI=1
 export NO_AT_BRIDGE=1
+export MALLOC_ARENA_MAX=2
 if [ -z "${LANG:-}" ] || [ "${LANG}" = "C" ] || [ "${LANG}" = "POSIX" ]; then
     export LANG="C.UTF-8"
 fi
@@ -487,6 +494,14 @@ mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
 rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null || true
 
 if [ "$INIT_SYS" = "systemd" ]; then
+    mkdir -p /etc/systemd/journald.conf.d
+    cat << 'JEOF' > /etc/systemd/journald.conf.d/99-rustx-lowmem.conf
+[Journal]
+RuntimeMaxUse=4M
+SystemMaxUse=8M
+JEOF
+    systemctl restart systemd-journald 2>/dev/null || true
+    systemctl disable --now postfix 2>/dev/null || true
     cat << EOF > /etc/systemd/system/rustx-web.service
 [Unit]
 Description=rustx-web (Xorg/Xvfb + PulseAudio + rustx-shell + TurboJPEG Stream)

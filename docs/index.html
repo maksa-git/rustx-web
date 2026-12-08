@@ -532,7 +532,7 @@
     <p>
       Zero GTK, XFCE, Openbox, or compositor bloat. Features event-driven <code>poll()</code> capture (3.7 ms wakeup RTT),
       parallel strip TurboJPEG + lossless PNG UI tiles, Celeron-safe WebGL1 deband/deblock shader, X11 <code>SHAPE</code> rounded windows,
-      and 101-app Store (with Codex, Claude &amp; Antigravity CLI/GUI) in 137 MB live RAM.
+      and 101-app Store (with Codex, Claude &amp; Antigravity CLI/GUI) in 118 MB live RAM.
     </p>
     <div class="hero-actions">
       <a class="btn btn-primary" href="#quickstart">Deploy in 1 Command</a>
@@ -541,7 +541,7 @@
 
     <div class="metrics">
       <div class="metric"><div class="metric-val" id="stat-total-mb">13.3 MB</div><div class="metric-lbl">4 static musl binaries total</div></div>
-      <div class="metric"><div class="metric-val">137 MB</div><div class="metric-lbl">Live Debian 13 LXC RAM</div></div>
+      <div class="metric"><div class="metric-val">118 MB</div><div class="metric-lbl">Live Debian 13 LXC RAM</div></div>
       <div class="metric"><div class="metric-val">3.7 ms</div><div class="metric-lbl">Measured WS wakeup RTT</div></div>
       <div class="metric"><div class="metric-val">60 FPS</div><div class="metric-lbl">Parallel strips + PNG + WebGL1</div></div>
     </div>
@@ -627,7 +627,7 @@
           <div class="cmp-sub">Measured live on Debian 13 LXC · 13.3 MB bins</div>
         </div>
         <div class="cmp-track"><div class="cmp-fill rustx" style="width: 14%"></div></div>
-        <div class="cmp-val good">137 MB RAM</div>
+        <div class="cmp-val good">118 MB RAM</div>
       </div>
       <div class="cmp-row">
         <div>
@@ -745,14 +745,14 @@
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/cat-comms.svg" alt="" />rustx-web-daemon</span></td>
             <td id="sz-daemon">5.3 MB musl</td>
-            <td>~19 MB stream</td>
+            <td>~4.6 MB idle / ~19 MB stream</td>
             <td>X11 <code>poll()</code>, parallel strip TurboJPEG + lossless PNG tiles, ACK credits, WebGL1 shader portal, ADPCM audio, <code>/api/files*</code>, <code>rustls</code></td>
           </tr>
           <tr>
             <td><strong>Total Booted Debian 13 LXC</strong></td>
             <td><strong id="sz-total">13.3 MB total</strong></td>
-            <td><strong>137 MB RAM</strong></td>
-            <td>Full <code>2560x1440</code> Xorg dummy (<code>~113 MB</code>) + PulseAudio (<code>~7 MB</code>) + connected WebSocket stream over HTTP/HTTPS</td>
+            <td><strong>118 MB RAM</strong></td>
+            <td>Full <code>2560x1440</code> Xorg dummy (<code>58.1 MB</code>, no GLX/DRI) + lazy XShm + PulseAudio + WebSocket portal</td>
           </tr>
         </tbody>
       </table>
