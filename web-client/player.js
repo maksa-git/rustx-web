@@ -10,10 +10,7 @@
     };
     const isHidden = (el) => !el || el.classList.contains('hidden');
 
-    const canvas = $('screen-canvas');
-    const ctx = canvas.getContext('2d', { alpha: false });
-    if (ctx) ctx.imageSmoothingEnabled = false;
-
+    let canvas = $('screen-canvas');
     const viewport = $('viewport');
     const controlBar = $('control-bar');
     const btnToggleMenu = $('btn-toggle-menu');
@@ -26,6 +23,7 @@
     const btnPaste = $('btn-paste');
     const btnAutofit = $('btn-autofit');
     const btnQuality = $('btn-quality');
+    const btnFilter = $('btn-filter');
     const btnMode = $('btn-mode');
     const btnFullscreen = $('btn-fullscreen');
     const btnLogout = $('btn-logout');
@@ -66,15 +64,21 @@
     const qualityPresets = ['balanced', 'crisp', 'fast'];
     let presetIdx = 0;
 
-    let isDecoding = false;
-    const frameQueue = [];
+    let filterEnabled = true;
+    let renderer = null;
+    const pendingBatches = [];
+    let minValidFrameId = 0;
+    let rafScheduled = false;
     let frameCount = 0;
     let lastFpsUpdate = performance.now();
 
     let pendingMouseX = null;
     let pendingMouseY = null;
-    let mouseScheduled = false;
+    let lastMouseSentAt = 0;
+    let trailingMouseTimer = null;
     let toastTimer = null;
+
+    let cachedRect = { left: 0, top: 0, width: 1, height: 1 };
 
     const keyMap = {
         Escape: 9, Digit1: 10, Digit2: 11, Digit3: 12, Digit4: 13,
@@ -102,6 +106,219 @@
         MetaRight: 134, OSLeft: 133, OSRight: 134, ContextMenu: 135,
     };
 
+    // --- WEBGL1 CELERON-SAFE DEBAND / DEBLOCK / IGN-DITHER RENDERER (+ 2D FALLBACK) ---
+    const VS_SRC = `
+        attribute vec2 a_pos;
+        varying vec2 v_uv;
+        void main() {
+            v_uv = vec2(a_pos.x * 0.5 + 0.5, 0.5 - a_pos.y * 0.5);
+            gl_Position = vec4(a_pos, 0.0, 1.0);
+        }
+    `;
+
+    const FS_SRC = `
+        #ifdef GL_FRAGMENT_PRECISION_HIGH
+        precision highp float;
+        #else
+        precision mediump float;
+        #endif
+        uniform sampler2D u_tex;
+        uniform vec2 u_res;
+        uniform vec2 u_texel;
+        uniform float u_filter;
+        varying vec2 v_uv;
+
+        float luma(vec3 c) {
+            return dot(c, vec3(0.299, 0.587, 0.114));
+        }
+
+        void main() {
+            vec4 center = texture2D(u_tex, v_uv);
+            if (u_filter < 0.5) {
+                gl_FragColor = center;
+                return;
+            }
+            vec3 c0 = center.rgb;
+            vec2 o1 = vec2(2.0, 1.0) * u_texel;
+            vec2 o2 = vec2(-1.0, 2.0) * u_texel;
+            vec3 s1 = texture2D(u_tex, v_uv + o1).rgb;
+            vec3 s2 = texture2D(u_tex, v_uv - o1).rgb;
+            vec3 s3 = texture2D(u_tex, v_uv + o2).rgb;
+            vec3 s4 = texture2D(u_tex, v_uv - o2).rgb;
+
+            vec3 maxDiff = max(max(abs(s1 - c0), abs(s2 - c0)), max(abs(s3 - c0), abs(s4 - c0)));
+            float diffPeak = max(maxDiff.r, max(maxDiff.g, maxDiff.b));
+            float flatMask = 1.0 - smoothstep(0.011, 0.022, diffPeak);
+
+            vec2 px = v_uv * u_res;
+            vec2 b8 = mod(px, 8.0);
+            float nearSeam = step(b8.x, 1.1) + step(6.9, b8.x) + step(b8.y, 1.1) + step(6.9, b8.y);
+            float blendW = flatMask * (0.42 + 0.18 * clamp(nearSeam, 0.0, 1.0));
+
+            vec3 avg = (s1 + s2 + s3 + s4) * 0.25;
+            vec3 col = mix(c0, avg, blendW);
+
+            float ign = fract(52.9829189 * fract(dot(floor(px), vec2(0.06711056, 0.00583715))));
+            float dither = (ign - 0.5) * (1.2 / 255.0) * flatMask * (1.0 - smoothstep(0.4, 0.9, luma(col)));
+            gl_FragColor = vec4(clamp(col + dither, 0.0, 1.0), 1.0);
+        }
+    `;
+
+    function compileShader(gl, type, src) {
+        const sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+            gl.deleteShader(sh);
+            return null;
+        }
+        return sh;
+    }
+
+    function createFreshCanvas() {
+        const fresh = document.createElement('canvas');
+        fresh.id = 'screen-canvas';
+        fresh.tabIndex = 0;
+        if (isFpsMode) fresh.classList.add('fps-mode');
+        canvas.replaceWith(fresh);
+        canvas = fresh;
+        return fresh;
+    }
+
+    function initRenderer() {
+        const glOpts = {
+            alpha: false,
+            antialias: false,
+            depth: false,
+            stencil: false,
+            preserveDrawingBuffer: false,
+            desynchronized: true,
+            powerPreference: 'low-power',
+        };
+        const gl = canvas.getContext('webgl', glOpts);
+        if (gl) {
+            let isSoftware = false;
+            try {
+                const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+                if (dbg) {
+                    const rStr = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '');
+                    if (/swiftshader|llvmpipe|softpipe|microsoft basic render|vmware/i.test(rStr)) {
+                        isSoftware = true;
+                    }
+                }
+            } catch {}
+
+            if (!isSoftware) {
+                const vs = compileShader(gl, gl.VERTEX_SHADER, VS_SRC);
+                const fs = compileShader(gl, gl.FRAGMENT_SHADER, FS_SRC);
+                const prog = vs && fs ? gl.createProgram() : null;
+                if (prog) {
+                    gl.attachShader(prog, vs);
+                    gl.attachShader(prog, fs);
+                    gl.linkProgram(prog);
+                    if (gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+                        gl.useProgram(prog);
+                        const vbo = gl.createBuffer();
+                        gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+                        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+                        const aPos = gl.getAttribLocation(prog, 'a_pos');
+                        gl.enableVertexAttribArray(aPos);
+                        gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+                        const tex = gl.createTexture();
+                        gl.bindTexture(gl.TEXTURE_2D, tex);
+                        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+                        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+                        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+                        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+                        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+
+                        const uTex = gl.getUniformLocation(prog, 'u_tex');
+                        const uRes = gl.getUniformLocation(prog, 'u_res');
+                        const uTexel = gl.getUniformLocation(prog, 'u_texel');
+                        const uFilter = gl.getUniformLocation(prog, 'u_filter');
+                        gl.uniform1i(uTex, 0);
+
+                        renderer = {
+                            mode: 'webgl',
+                            gl,
+                            tex,
+                            uRes,
+                            uTexel,
+                            uFilter,
+                            texW: 0,
+                            texH: 0,
+                        };
+                        return;
+                    }
+                }
+            }
+            // Release WebGL context before falling back to 2D Canvas
+            createFreshCanvas();
+        }
+
+        const ctx2d = canvas.getContext('2d', { alpha: false, desynchronized: true }) || canvas.getContext('2d', { alpha: false });
+        if (ctx2d) ctx2d.imageSmoothingEnabled = false;
+        renderer = { mode: '2d', ctx: ctx2d };
+        filterEnabled = false;
+        if (btnFilter) {
+            btnFilter.classList.remove('active');
+            btnFilter.disabled = true;
+            setLabel(btnFilter, '2D Mode');
+            btnFilter.title = 'Hardware WebGL unavailable; using pure 2D Canvas fallback';
+        }
+    }
+
+    function updateGlTexFilter() {
+        if (!renderer || renderer.mode !== 'webgl' || renderer.texW === 0) return;
+        const { gl } = renderer;
+        const dpr = window.devicePixelRatio || 1;
+        const isOneToOne = Math.abs(screenWidth - cachedRect.width * dpr) < 2 && Math.abs(screenHeight - cachedRect.height * dpr) < 2;
+        const mode = isOneToOne ? gl.NEAREST : gl.LINEAR;
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mode);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, mode);
+    }
+
+    function resizeRenderer(w, h) {
+        canvas.width = w;
+        canvas.height = h;
+        if (!renderer) return;
+        if (renderer.mode === 'webgl') {
+            const { gl, tex, uRes, uTexel } = renderer;
+            gl.viewport(0, 0, w, h);
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+            renderer.texW = w;
+            renderer.texH = h;
+            gl.uniform2f(uRes, w, h);
+            gl.uniform2f(uTexel, 1 / w, 1 / h);
+        } else if (renderer.ctx) {
+            renderer.ctx.imageSmoothingEnabled = false;
+        }
+        requestAnimationFrame(refreshCanvasRect);
+    }
+
+    function presentWebGL() {
+        if (!renderer || renderer.mode !== 'webgl' || renderer.texW === 0) return;
+        const { gl, uFilter } = renderer;
+        gl.uniform1f(uFilter, filterEnabled ? 1.0 : 0.0);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+
+    initRenderer();
+    resizeRenderer(screenWidth, screenHeight);
+
+    function refreshCanvasRect() {
+        const r = canvas.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) cachedRect = r;
+        updateGlTexFilter();
+    }
+    if (window.ResizeObserver) {
+        new ResizeObserver(refreshCanvasRect).observe(viewport);
+    }
+    on(window, 'resize', refreshCanvasRect);
+    on(window, 'scroll', refreshCanvasRect);
+
     const wsUrl = (path) => `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${path}`;
     const isModalOpen = () => !isHidden(pasteModal) || !isHidden(loginModal);
 
@@ -128,8 +345,11 @@
 
         ws.onopen = () => {
             hideOverlay();
+            pendingBatches.length = 0;
+            minValidFrameId = 0;
             statusDot?.classList.add('live');
             if (fpsBadge) fpsBadge.textContent = 'Connected';
+            refreshCanvasRect();
         };
 
         ws.onclose = async () => {
@@ -154,7 +374,7 @@
         ws.onmessage = ({ data }) => {
             if (typeof data === 'string') {
                 handleServerText(data);
-            } else if (data instanceof ArrayBuffer && data.byteLength > 8) {
+            } else if (data instanceof ArrayBuffer && data.byteLength >= 8) {
                 enqueueFrame(data);
             }
         };
@@ -167,8 +387,7 @@
         if (msg.type === 'init') {
             screenWidth = msg.width;
             screenHeight = msg.height;
-            canvas.width = screenWidth;
-            canvas.height = screenHeight;
+            resizeRenderer(screenWidth, screenHeight);
             if (resBadge) resBadge.textContent = `${screenWidth}x${screenHeight}`;
             virtualX = Math.floor(screenWidth / 2);
             virtualY = Math.floor(screenHeight / 2);
@@ -196,36 +415,146 @@
         }
     }
 
-    function enqueueFrame(buf) {
-        const dv = new DataView(buf);
-        const x = dv.getUint16(0, false);
-        const y = dv.getUint16(2, false);
-        const w = dv.getUint16(4, false);
-        const h = dv.getUint16(6, false);
-        if (x === 0 && y === 0 && w === screenWidth && h === screenHeight) frameQueue.length = 0;
-        else if (frameQueue.length > 6) frameQueue.shift();
-        frameQueue.push({ x, y, w, h, blob: new Blob([buf.slice(8)], { type: 'image/jpeg' }) });
-        if (!isDecoding) processFrames();
+    const ackBuf = new Uint8Array(5);
+    function sendFrameAck(frameId) {
+        if (ws?.readyState !== WebSocket.OPEN) return;
+        ackBuf[0] = 5;
+        ackBuf[1] = (frameId >>> 24) & 0xff;
+        ackBuf[2] = (frameId >>> 16) & 0xff;
+        ackBuf[3] = (frameId >>> 8) & 0xff;
+        ackBuf[4] = frameId & 0xff;
+        ws.send(ackBuf);
     }
 
-    async function processFrames() {
-        isDecoding = true;
-        while (frameQueue.length) {
-            const item = frameQueue.shift();
-            try {
-                const bitmap = await createImageBitmap(item.blob);
-                ctx.drawImage(bitmap, item.x, item.y, item.w, item.h);
-                bitmap.close();
-                frameCount++;
-                const now = performance.now();
-                if (now - lastFpsUpdate >= 1000) {
-                    if (fpsBadge) fpsBadge.textContent = `${Math.round((frameCount * 1000) / (now - lastFpsUpdate))} FPS`;
-                    frameCount = 0;
-                    lastFpsUpdate = now;
-                }
-            } catch {}
+    function enqueueFrame(buf) {
+        const dv = new DataView(buf);
+        const isV2 = dv.getUint8(0) === 0xff && dv.getUint8(1) === 0xfe;
+
+        if (!isV2) {
+            const x = dv.getUint16(0, false);
+            const y = dv.getUint16(2, false);
+            const w = dv.getUint16(4, false);
+            const h = dv.getUint16(6, false);
+            const batch = { id: 0, v2: false, ready: false, rects: [] };
+            pendingBatches.push(batch);
+            const blob = new Blob([new Uint8Array(buf, 8)], { type: 'image/jpeg' });
+            createImageBitmap(blob).then(
+                (bitmap) => {
+                    batch.rects = [{ x, y, w, h, bitmap }];
+                    batch.ready = true;
+                    schedulePresent();
+                },
+                () => {
+                    batch.ready = true;
+                    schedulePresent();
+                },
+            );
+            return;
         }
-        isDecoding = false;
+
+        const frameId = dv.getUint32(2, false);
+        const flags = dv.getUint8(6);
+        const count = dv.getUint8(7);
+        const isKf = (flags & 1) !== 0;
+        if (isKf) minValidFrameId = frameId;
+
+        const slices = [];
+        let off = 8;
+        for (let i = 0; i < count; i++) {
+            if (off + 13 > buf.byteLength) break;
+            const x = dv.getUint16(off, false);
+            const y = dv.getUint16(off + 2, false);
+            const w = dv.getUint16(off + 4, false);
+            const h = dv.getUint16(off + 6, false);
+            const codec = dv.getUint8(off + 8);
+            const len = dv.getUint32(off + 9, false);
+            off += 13;
+            if (off + len > buf.byteLength) break;
+            const mime = codec === 2 ? 'image/png' : 'image/jpeg';
+            slices.push({ x, y, w, h, blob: new Blob([new Uint8Array(buf, off, len)], { type: mime }) });
+            off += len;
+        }
+
+        const batch = { id: frameId, v2: true, ready: false, rects: [] };
+        pendingBatches.push(batch);
+
+        Promise.all(
+            slices.map((s) =>
+                createImageBitmap(s.blob).then((bitmap) => ({ x: s.x, y: s.y, w: s.w, h: s.h, bitmap })),
+            ),
+        ).then(
+            (decoded) => {
+                batch.rects = decoded;
+                batch.ready = true;
+                sendFrameAck(frameId);
+                schedulePresent();
+            },
+            () => {
+                batch.ready = true;
+                sendFrameAck(frameId);
+                schedulePresent();
+            },
+        );
+    }
+
+    function schedulePresent() {
+        if (!rafScheduled) {
+            rafScheduled = true;
+            requestAnimationFrame(presentReadyFrames);
+        }
+    }
+
+    function presentReadyFrames() {
+        rafScheduled = false;
+        let drewAny = false;
+
+        if (renderer?.mode === 'webgl') {
+            renderer.gl.bindTexture(renderer.gl.TEXTURE_2D, renderer.tex);
+        }
+
+        while (pendingBatches.length > 0 && pendingBatches[0].ready) {
+            const batch = pendingBatches.shift();
+            const stale = batch.v2 && batch.id < minValidFrameId;
+
+            if (!stale && batch.rects.length > 0) {
+                for (const r of batch.rects) {
+                    if (renderer?.mode === 'webgl') {
+                        if (r.x + r.w <= renderer.texW && r.y + r.h <= renderer.texH) {
+                            renderer.gl.texSubImage2D(
+                                renderer.gl.TEXTURE_2D,
+                                0,
+                                r.x,
+                                r.y,
+                                renderer.gl.RGBA,
+                                renderer.gl.UNSIGNED_BYTE,
+                                r.bitmap,
+                            );
+                        }
+                    } else if (renderer?.ctx) {
+                        renderer.ctx.drawImage(r.bitmap, r.x, r.y, r.w, r.h);
+                    }
+                    r.bitmap.close();
+                }
+                drewAny = true;
+                frameCount++;
+            } else {
+                for (const r of batch.rects) r.bitmap.close();
+            }
+        }
+
+        if (drewAny) {
+            if (renderer?.mode === 'webgl') presentWebGL();
+            const now = performance.now();
+            if (now - lastFpsUpdate >= 1000) {
+                if (fpsBadge) fpsBadge.textContent = `${Math.round((frameCount * 1000) / (now - lastFpsUpdate))} FPS`;
+                frameCount = 0;
+                lastFpsUpdate = now;
+            }
+        }
+
+        if (pendingBatches.length > 0 && pendingBatches[0].ready) {
+            schedulePresent();
+        }
     }
 
     // --- AUDIO STREAMING (STEREO IMA-ADPCM OVER WS) ---
@@ -322,6 +651,7 @@
     // --- BINARY & JSON INPUT HELPERS ---
     const moveBuf = new Uint8Array(5);
     const btnKeyBuf = new Uint8Array(3);
+    const wheelBuf = new Uint8Array(2);
     const sendInput = (payload) => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify(payload));
     const clampU16 = (v) => Math.max(0, Math.min(65535, Math.round(v)));
 
@@ -338,7 +668,12 @@
     }
 
     function flushPendingMouse() {
+        if (trailingMouseTimer) {
+            clearTimeout(trailingMouseTimer);
+            trailingMouseTimer = null;
+        }
         if (pendingMouseX !== null) {
+            lastMouseSentAt = performance.now();
             sendMouseMoveBin(pendingMouseX, pendingMouseY);
             pendingMouseX = pendingMouseY = null;
         }
@@ -354,14 +689,28 @@
     }
 
     function scheduleMouseMove(x, y) {
-        pendingMouseX = x;
-        pendingMouseY = y;
-        if (!mouseScheduled) {
-            mouseScheduled = true;
-            requestAnimationFrame(() => {
-                flushPendingMouse();
-                mouseScheduled = false;
-            });
+        const now = performance.now();
+        if (now - lastMouseSentAt >= 5) {
+            if (trailingMouseTimer) {
+                clearTimeout(trailingMouseTimer);
+                trailingMouseTimer = null;
+            }
+            pendingMouseX = pendingMouseY = null;
+            lastMouseSentAt = now;
+            sendMouseMoveBin(x, y);
+        } else {
+            pendingMouseX = x;
+            pendingMouseY = y;
+            if (!trailingMouseTimer) {
+                trailingMouseTimer = setTimeout(() => {
+                    trailingMouseTimer = null;
+                    if (pendingMouseX !== null) {
+                        lastMouseSentAt = performance.now();
+                        sendMouseMoveBin(pendingMouseX, pendingMouseY);
+                        pendingMouseX = pendingMouseY = null;
+                    }
+                }, 5);
+            }
         }
     }
 
@@ -378,7 +727,7 @@
             scheduleMouseMove(virtualX, virtualY);
             return;
         }
-        const rect = canvas.getBoundingClientRect();
+        const rect = cachedRect;
         const inside = e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
         if (inside || isMouseDown) {
             virtualX = Math.max(0, Math.min(screenWidth - 1, Math.round(((e.clientX - rect.left) * screenWidth) / rect.width)));
@@ -412,9 +761,11 @@
     on(canvas, 'contextmenu', (e) => e.preventDefault());
     on(canvas, 'wheel', (e) => {
         e.preventDefault();
-        const btn = e.deltaY < 0 ? 4 : 5;
-        sendBin3(2, btn, true);
-        setTimeout(() => sendBin3(2, btn, false), 25);
+        flushPendingMouse();
+        if (ws?.readyState !== WebSocket.OPEN) return;
+        wheelBuf[0] = 4;
+        wheelBuf[1] = e.deltaY < 0 ? 4 : 5;
+        ws.send(wheelBuf);
     }, { passive: false });
 
     on(window, 'keydown', (e) => {
@@ -438,7 +789,7 @@
         }
     });
 
-    // --- FPS MODE, QUALITY PRESET, AUTO-FIT, FULLSCREEN, FLOATING BAR ---
+    // --- FPS MODE, QUALITY PRESET, GPU FILTER, AUTO-FIT, FULLSCREEN, FLOATING BAR ---
     function toggleFpsMode() {
         isFpsMode = !isFpsMode;
         canvas.classList.toggle('fps-mode', isFpsMode);
@@ -463,10 +814,21 @@
         collapseMenu();
     });
 
+    on(btnFilter, 'click', () => {
+        if (renderer?.mode !== 'webgl') return;
+        filterEnabled = !filterEnabled;
+        btnFilter.classList.toggle('active', filterEnabled);
+        setLabel(btnFilter, filterEnabled ? 'Filter: Smart' : 'Filter: Off');
+        presentWebGL();
+        showToast(filterEnabled ? 'Deband & Deblock GPU Filter ON' : 'GPU Filter OFF (Raw Pixels)', 1800);
+        collapseMenu();
+    });
+
     function triggerAutoFitResize() {
         if (!autoFitEnabled) return;
-        const w = Math.max(800, Math.min(3840, window.innerWidth & ~1));
-        const h = Math.max(600, Math.min(2160, window.innerHeight & ~1));
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.max(800, Math.min(3840, Math.round(window.innerWidth * dpr) & ~1));
+        const h = Math.max(600, Math.min(2160, Math.round(window.innerHeight * dpr) & ~1));
         if (w !== screenWidth || h !== screenHeight) sendInput({ type: 'resize', width: w, height: h });
     }
 
@@ -474,7 +836,7 @@
         autoFitEnabled = !autoFitEnabled;
         btnAutofit.classList.toggle('active', autoFitEnabled);
         if (autoFitEnabled) triggerAutoFitResize();
-        showToast(autoFitEnabled ? 'Auto-Fit desktop resize enabled' : 'Auto-Fit disabled', 2000);
+        showToast(autoFitEnabled ? 'Auto-Fit desktop resize (1:1 DPI) enabled' : 'Auto-Fit disabled', 2000);
         collapseMenu();
     });
 
@@ -497,6 +859,7 @@
         btnToggleMenu?.classList.toggle('active', fs);
         btnFullscreen?.classList.toggle('active', fs);
         setLabel(btnFullscreen, fs ? 'Exit Fullscreen' : 'Fullscreen');
+        requestAnimationFrame(refreshCanvasRect);
         if (!fs) {
             for (const c of activeKeys) sendBin3(3, c, false);
             activeKeys.clear();
