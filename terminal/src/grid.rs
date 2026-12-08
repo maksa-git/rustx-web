@@ -1,3 +1,5 @@
+use rustx_common::cram::CramBlob;
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use vte::{Params, Perform};
 
@@ -11,7 +13,62 @@ pub const FLAG_DIM: u8 = 2;
 pub const FLAG_INVERSE: u8 = 4;
 pub const FLAG_UNDERLINE: u8 = 8;
 
-const MAX_SCROLLBACK: usize = 2000;
+const MAX_SCROLLBACK: usize = 4000;
+const HOT_SCROLLBACK_ROWS: usize = 128;
+const CRAM_CHUNK_ROWS: usize = 32;
+
+struct CramScrollChunk {
+    rows: usize,
+    blob: CramBlob,
+}
+
+fn pack_scroll_rows(rows: &[Vec<Cell>]) -> CramBlob {
+    let mut raw = Vec::with_capacity(rows.len() * 1024);
+    for row in rows {
+        raw.extend_from_slice(&(row.len() as u32).to_le_bytes());
+        for c in row {
+            raw.extend_from_slice(&(c.ch as u32).to_le_bytes());
+            raw.extend_from_slice(&c.fg.to_le_bytes());
+            raw.extend_from_slice(&c.bg.to_le_bytes());
+            raw.push(c.flags);
+        }
+    }
+    CramBlob::compress(&raw)
+}
+
+fn unpack_scroll_row(blob: &CramBlob, target_row: usize) -> Option<Vec<Cell>> {
+    let raw = blob.decompress();
+    let mut pos = 0usize;
+    let mut cur_row = 0usize;
+    while pos + 4 <= raw.len() {
+        let len = u32::from_le_bytes(raw[pos..pos + 4].try_into().ok()?) as usize;
+        pos += 4;
+        let row_bytes = len.saturating_mul(13);
+        if pos + row_bytes > raw.len() {
+            return None;
+        }
+        if cur_row == target_row {
+            let mut out = Vec::with_capacity(len);
+            for i in 0..len {
+                let off = pos + i * 13;
+                let cp = u32::from_le_bytes(raw[off..off + 4].try_into().ok()?);
+                let fg = u32::from_le_bytes(raw[off + 4..off + 8].try_into().ok()?);
+                let bg = u32::from_le_bytes(raw[off + 8..off + 12].try_into().ok()?);
+                let flags = raw[off + 12];
+                out.push(Cell {
+                    ch: char::from_u32(cp).unwrap_or(' '),
+                    fg,
+                    bg,
+                    flags,
+                });
+            }
+            return Some(out);
+        }
+        pos += row_bytes;
+        cur_row += 1;
+    }
+    None
+}
 
 const ANSI_16: [u32; 16] = [
     0x1E222B, // 0 Black (Obsidian)
@@ -78,6 +135,8 @@ pub struct TermGrid {
     alt_cells: Vec<Vec<Cell>>,
     pub using_alt: bool,
     pub scrollback: VecDeque<Vec<Cell>>,
+    cold_scrollback: VecDeque<CramScrollChunk>,
+    cold_scrollback_rows: usize,
     pub scroll_offset: usize,
     pub cur_col: usize,
     pub cur_row: usize,
@@ -114,7 +173,9 @@ impl TermGrid {
             cells: vec![vec![Cell::default(); cols]; rows],
             alt_cells: vec![vec![Cell::default(); cols]; rows],
             using_alt: false,
-            scrollback: VecDeque::with_capacity(256),
+            scrollback: VecDeque::with_capacity(HOT_SCROLLBACK_ROWS + 16),
+            cold_scrollback: VecDeque::new(),
+            cold_scrollback_rows: 0,
             scroll_offset: 0,
             cur_col: 0,
             cur_row: 0,
@@ -166,21 +227,47 @@ impl TermGrid {
         self.full_redraw = true;
     }
 
-    pub fn visible_row(&self, vis_row: usize) -> Option<&[Cell]> {
+    pub fn total_scrollback_len(&self) -> usize {
+        self.cold_scrollback_rows + self.scrollback.len()
+    }
+
+    pub fn clear_scrollback(&mut self) {
+        self.scrollback.clear();
+        self.cold_scrollback.clear();
+        self.cold_scrollback_rows = 0;
+    }
+
+    pub fn visible_row(&self, vis_row: usize) -> Option<Cow<'_, [Cell]>> {
         if vis_row >= self.rows {
             return None;
         }
         if self.using_alt || self.scroll_offset == 0 {
-            return self.cells_active_ref().get(vis_row).map(|r| r.as_slice());
+            return self
+                .cells_active_ref()
+                .get(vis_row)
+                .map(|r| Cow::Borrowed(r.as_slice()));
         }
-        let sb_len = self.scrollback.len();
+        let sb_len = self.total_scrollback_len();
         let offset = self.scroll_offset.min(sb_len);
         let start = sb_len - offset;
         let idx = start + vis_row;
-        if idx < sb_len {
-            Some(self.scrollback[idx].as_slice())
+        if idx < self.cold_scrollback_rows {
+            let mut rem = idx;
+            for chunk in &self.cold_scrollback {
+                if rem < chunk.rows {
+                    return unpack_scroll_row(&chunk.blob, rem).map(Cow::Owned);
+                }
+                rem -= chunk.rows;
+            }
+            None
+        } else if idx < sb_len {
+            self.scrollback
+                .get(idx - self.cold_scrollback_rows)
+                .map(|r| Cow::Borrowed(r.as_slice()))
         } else {
-            self.cells.get(idx - sb_len).map(|r| r.as_slice())
+            self.cells
+                .get(idx - sb_len)
+                .map(|r| Cow::Borrowed(r.as_slice()))
         }
     }
 
@@ -236,10 +323,30 @@ impl TermGrid {
                 line
             };
             if save_sb {
-                if self.scrollback.len() >= MAX_SCROLLBACK {
-                    self.scrollback.pop_front();
-                }
                 self.scrollback.push_back(removed);
+                if self.scrollback.len() >= HOT_SCROLLBACK_ROWS + CRAM_CHUNK_ROWS {
+                    let mut batch = Vec::with_capacity(CRAM_CHUNK_ROWS);
+                    for _ in 0..CRAM_CHUNK_ROWS {
+                        if let Some(r) = self.scrollback.pop_front() {
+                            batch.push(r);
+                        }
+                    }
+                    let rows_cnt = batch.len();
+                    let blob = pack_scroll_rows(&batch);
+                    self.cold_scrollback.push_back(CramScrollChunk {
+                        rows: rows_cnt,
+                        blob,
+                    });
+                    self.cold_scrollback_rows += rows_cnt;
+                    while self.total_scrollback_len() > MAX_SCROLLBACK {
+                        if let Some(old) = self.cold_scrollback.pop_front() {
+                            self.cold_scrollback_rows =
+                                self.cold_scrollback_rows.saturating_sub(old.rows);
+                        } else {
+                            break;
+                        }
+                    }
+                }
             }
         }
         for r in top..=bottom {

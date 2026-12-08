@@ -13,3 +13,5 @@ fontdue = { workspace = true, optional = true }
 x11rb = { workspace = true, optional = true }
 resvg = { workspace = true, optional = true }
 png = { workspace = true, optional = true }
+libc = { workspace = true }
+lz4_flex = { workspace = true }

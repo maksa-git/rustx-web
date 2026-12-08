@@ -2,19 +2,32 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
+use rustx_common::cram::CramBlob;
 pub use rustx_common::icons::RgbaIcon;
 use rustx_common::icons::{decode_scale_png, rasterize_svg};
 
 include!(concat!(env!("OUT_DIR"), "/embedded_icons.rs"));
 
+const HOT_ICON_CAP: usize = 28;
+
+struct CramIcon {
+    width: u32,
+    height: u32,
+    blob: CramBlob,
+}
+
 pub struct IconCache {
-    entries: HashMap<(String, u32), Option<RgbaIcon>>,
+    hot: HashMap<(String, u32), RgbaIcon>,
+    hot_order: Vec<(String, u32)>,
+    cold: HashMap<(String, u32), Option<CramIcon>>,
 }
 
 impl IconCache {
     pub fn new() -> Self {
         Self {
-            entries: HashMap::new(),
+            hot: HashMap::new(),
+            hot_order: Vec::new(),
+            cold: HashMap::new(),
         }
     }
 
@@ -23,11 +36,35 @@ impl IconCache {
             return None;
         }
         let key = (name.to_string(), size);
-        if !self.entries.contains_key(&key) {
-            let loaded = load_icon_scaled(name, size);
-            self.entries.insert(key.clone(), loaded);
+        if !self.hot.contains_key(&key) {
+            let loaded = match self.cold.remove(&key) {
+                Some(Some(cram)) => Some(RgbaIcon {
+                    width: cram.width,
+                    height: cram.height,
+                    data: cram.blob.decompress(),
+                }),
+                Some(None) => None,
+                None => load_icon_scaled(name, size),
+            };
+            let Some(ico) = loaded else {
+                self.cold.insert(key, None);
+                return None;
+            };
+            if self.hot_order.len() >= HOT_ICON_CAP {
+                let evict_key = self.hot_order.remove(0);
+                if let Some(evicted) = self.hot.remove(&evict_key) {
+                    let cram = CramIcon {
+                        width: evicted.width,
+                        height: evicted.height,
+                        blob: CramBlob::compress(&evicted.data),
+                    };
+                    self.cold.insert(evict_key, Some(cram));
+                }
+            }
+            self.hot_order.push(key.clone());
+            self.hot.insert(key.clone(), ico);
         }
-        self.entries.get(&key).and_then(|v| v.as_ref())
+        self.hot.get(&key)
     }
 }
 

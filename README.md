@@ -45,6 +45,9 @@ Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Picom · 3.7 ms Wakeup Stream ·
 - **RustX Store (`rustx-store`, 3.4 MB, 0 MB closed / ~29 MB open RSS)** — Standalone pure-Rust X11 bulk App Store backed by [`catalog.json`](catalog.json) with 121 embedded SVG/PNG app icons rendered via pure-Rust `resvg` + `png`:
   - **101 curated apps across 9 app categories** (including **Codex CLI & Desktop**, **Claude Code CLI & Claude Desktop**, and **Antigravity CLI & Desktop**) + **Installed** (exact package version & MB footprint), **APT Search**, and **System Updates** (`apt list --upgradable`, **Check Updates**, **Queue All Updates**).
   - **5 one-click starter bundles** (`Daily Essentials`, `Dev Workstation`, `Sysadmin Pack`, `Creative Studio`, `AI Coding Suite`), batched multi-app installs, automatic `--no-sandbox` LXC wrapper patching, live log drawer, **Launch** / **Remove** actions, and desktop toast notifications.
+- **Native `rustx-cram` Memory Compression & Host ZRAM (`common/src/cram.rs`, `pve-install.sh`):**
+  - Pure-Rust **LZ4** (`lz4_flex`) in-memory compression for older `rustx-terminal` scrollback (`4,000` lines capacity in 32-row compressed chunks) and evicted `rustx-store` decoded icon caches (`28`-icon hot cache).
+  - Event-driven `process_madvise(MADV_PAGEOUT / MADV_COLD)` cold-page reclamation in `rustx-wm` when minimizing windows or switching workspaces `1`–`4` (paired with default Host ZRAM `lz4`/`zstd` toggle + `1024 MB` CT swap in `pve-install.sh`).
 - **Built-in `rustx-wm`, Frosted Shell, Notifications & Settings (`rustx-shell`, 3.2 MB, ~25 MB RSS)** — Pure-Rust X11 window manager and desktop environment:
   - **True X11 `SHAPE` Rounded Windows** (`WIN_RADIUS = 10` outer frame + curved top titlebar and bottom corner rims with metallic highlights — zero GPU or compositing daemon required).
   - **Precomputed Frosted Wallpaper Glass (`BackdropBlur`)** — 1/4-res 3-pass Gaussian blur of the active wallpaper computed once on wallpaper/resize change for zero per-frame blur cost across the top panel, floating pill dock, hover tooltips, Spotlight launcher (`600x476`), popups, context menus, and notification toasts.
@@ -72,7 +75,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/mast
 ```
 
 - Interactive `whiptail` wizard configures storage, disk size, CPU cores, RAM, display resolution, and network (or pick **Quick Default**).
-- Enforces **unprivileged LXC + `nesting=1`**, installs the full 4-binary `rustx-web` suite + `C.UTF-8` locale, and writes the portal URL to Proxmox container **Notes**.
+- Enforces **unprivileged LXC + `nesting=1`**, enables **Host ZRAM** (`lz4` on `<=2` cores, `zstd` on `4+` cores, opt-out via `--no-zram`) paired with `rustx-cram`, installs the full 4-binary `rustx-web` suite + `C.UTF-8` locale, and writes the portal URL to Proxmox container **Notes**.
 
 ### Option 2 — Inside an Existing Linux Container / VM
 
@@ -203,7 +206,7 @@ rustx-web/
 │   └── rustx-web-daemon        # Static musl TurboJPEG + ADPCM audio + Files + TLS + Clipboard
 ├── catalog.json                # 101-app + 5-bundle curated registry synced by rustx-store
 ├── common/                     # Shared rustx-common crate
-│   └── src/{theme,gfx,icons,notify,xrandr}.rs
+│   └── src/{cram,theme,gfx,icons,notify,xrandr}.rs
 ├── icons/                      # 121 curated SVG/PNG app & system icons (see icons/ATTRIBUTION.md)
 ├── icons.tar.gz                # Compressed icon pack deployed to /usr/local/share/rustx-icons/
 ├── daemon/                     # Axum HTTP/HTTPS+WS portal, XRandR capture, audio, files & clipboard
