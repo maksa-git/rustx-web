@@ -2,6 +2,12 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## v1.4.5 — Arch Linux / CachyOS One-Liner & `rustx` Terminal CLI Launcher
+
+- **Dedicated Arch / CachyOS Installer ([arch-install.sh](arch-install.sh), [install.sh](install.sh)):** Added `arch-install.sh` one-liner for CachyOS / Arch desktops (auto-uses `sudo`, avoids `pipewire-pulse` vs `pulseaudio` `pacman --noconfirm` conflicts, configures rootless `Xwrapper.config` + `xorg-rustx-dummy.conf`, and installs `rustx` without touching `:0`).
+- **On-Demand `rustx` CLI Launcher ([rustx](rustx), [rustx-update](rustx-update)):** Launches `rustx-web` cleanly from any user terminal (`rustx`, `rustx --open`, `rustx --bg`, `rustx status`, `rustx stop`, `rustx update`), auto-selects a free X11 display (`:10+`) and free HTTP port (`8080+`), attaches a temporary PipeWire/PulseAudio pipe-sink if active, and prints the exact local + LAN browser URLs & port.
+- **`RUSTX_CONFIG` Override Support ([daemon/src/main.rs](daemon/src/main.rs), [shell/src/settings.rs](shell/src/settings.rs)):** Honors `RUSTX_CONFIG` (default `/etc/rustx-web/config.conf`) so per-user `rustx` CLI sessions never require root to read or update display configuration.
+
 ## v1.4.4 — Dock-Anchored Applications Menu, Scrollbar & Outside-Click Dismiss
 
 - **Windows/KDE-Style Dock-Anchored Launcher ([shell/src/main.rs](shell/src/main.rs)):** Anchors the Applications launcher directly above the floating dock's Apps button (`compute_launcher_pos`) while preserving its frosted Obsidian Glass design.

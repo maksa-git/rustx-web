@@ -77,7 +77,23 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/mast
 - Interactive `whiptail` wizard configures storage, disk size, CPU cores, RAM, display resolution, and network (or pick **Quick Default**).
 - Enforces **unprivileged LXC + `nesting=1`**, enables **Host ZRAM** (`lz4` on `<=2` cores, `zstd` on `4+` cores, opt-out via `--no-zram`) paired with `rustx-cram`, installs the full 4-binary `rustx-web` suite + `C.UTF-8` locale, and writes the portal URL to Proxmox container **Notes**.
 
-### Option 2 — Inside an Existing Linux Container / VM
+### Option 2 — Arch Linux / CachyOS Desktop (One-Liner + `rustx` CLI)
+
+Run as your normal user on **CachyOS**, **Arch Linux**, **EndeavourOS**, or **Manjaro** (installs without touching your main `:0` display):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/arch-install.sh | bash
+```
+
+Then launch in any terminal to see the exact browser URL and port:
+
+```bash
+rustx
+```
+
+*(Supports `rustx --open`, `rustx --res 2560x1440 --port 8080`, `rustx --bg`, `rustx status`, `rustx stop`, and `rustx update`.)*
+
+### Option 3 — Inside an Existing Linux Container / VM
 
 Run inside any **Debian**, **Ubuntu**, **Arch**, **Fedora**, **openSUSE**, or **Alpine** `x86_64` or `aarch64` container as `root`:
 
