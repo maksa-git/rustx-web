@@ -14,7 +14,10 @@ use apps::{
 };
 use chrono::{Datelike, Local, Timelike};
 use glass::{apply_rounded_shape, BackdropBlur};
-use launcher::{draw_launcher, LAUNCHER_H, LAUNCHER_RADIUS, LAUNCHER_W, PIN_BTN_W, PIN_BTN_X};
+use launcher::{
+    draw_launcher, LAUNCHER_H, LAUNCHER_LIST_Y, LAUNCHER_MAX_ROWS, LAUNCHER_RADIUS, LAUNCHER_ROW_H,
+    LAUNCHER_W, PIN_BTN_W, PIN_BTN_X, SB_X,
+};
 use notify::{draw_toast, LiveToast, NotifyServer, ToastEvent, TOAST_H, TOAST_RADIUS, TOAST_W};
 use panel::{
     build_dock_slots, compute_dock_layout, dock_tooltip_width, draw_ctx_menu, draw_dock,
@@ -253,6 +256,39 @@ fn apps_dirs_mtime() -> (Option<SystemTime>, Option<SystemTime>) {
             .ok()
     });
     (sys_m, usr_m)
+}
+
+fn compute_launcher_pos(
+    dock_x: i32,
+    dock_y: u32,
+    dock_layout: &DockLayout,
+    ui_scale: f32,
+    sw: u32,
+    bar_h: u32,
+    phys_launch_w: u32,
+    phys_launch_h: u32,
+) -> (u32, u32) {
+    let tile_cx = if let Some(Some(ix)) = dock_layout.item_xs.first() {
+        dock_x + scale_i32(*ix + DOCK_TILE / 2, ui_scale)
+    } else {
+        (sw as i32) / 2
+    };
+    let max_x = (sw as i32 - phys_launch_w as i32 - 8).max(8);
+    let lx = (tile_cx - (phys_launch_w as i32) / 2).clamp(8, max_x) as u32;
+    let ly = (dock_y as i32 - phys_launch_h as i32 - scale_i32(10, ui_scale))
+        .max(bar_h as i32 + 6) as u32;
+    (lx, ly)
+}
+
+fn launcher_scroll_from_y(ey: i32, total: usize) -> usize {
+    let max_scroll = total.saturating_sub(LAUNCHER_MAX_ROWS);
+    if max_scroll == 0 {
+        return 0;
+    }
+    let track_y = LAUNCHER_LIST_Y + 2;
+    let track_h = (LAUNCHER_MAX_ROWS as i32) * LAUNCHER_ROW_H - 8;
+    let frac = ((ey - track_y) as f32 / track_h.max(1) as f32).clamp(0.0, 1.0);
+    (frac * max_scroll as f32).round() as usize
 }
 
 fn load_all_apps() -> Vec<AppEntry> {
@@ -641,6 +677,7 @@ fn main() {
             .event_mask(
                 EventMask::EXPOSURE
                     | EventMask::BUTTON_PRESS
+                    | EventMask::BUTTON_RELEASE
                     | EventMask::POINTER_MOTION
                     | EventMask::LEAVE_WINDOW
                     | EventMask::KEY_PRESS,
@@ -666,6 +703,7 @@ fn main() {
             .event_mask(
                 EventMask::EXPOSURE
                     | EventMask::BUTTON_PRESS
+                    | EventMask::BUTTON_RELEASE
                     | EventMask::POINTER_MOTION
                     | EventMask::LEAVE_WINDOW
                     | EventMask::KEY_PRESS,
@@ -691,6 +729,7 @@ fn main() {
             .event_mask(
                 EventMask::EXPOSURE
                     | EventMask::BUTTON_PRESS
+                    | EventMask::BUTTON_RELEASE
                     | EventMask::POINTER_MOTION
                     | EventMask::LEAVE_WINDOW
                     | EventMask::KEY_PRESS,
@@ -718,6 +757,7 @@ fn main() {
             .event_mask(
                 EventMask::EXPOSURE
                     | EventMask::BUTTON_PRESS
+                    | EventMask::BUTTON_RELEASE
                     | EventMask::POINTER_MOTION
                     | EventMask::LEAVE_WINDOW
                     | EventMask::KEY_PRESS,
@@ -832,6 +872,9 @@ fn main() {
     let mut tooltip_h = scale_u32(TOOLTIP_H as u32, ui_scale);
     let mut launcher_open = false;
     let mut launcher_pin_hover: Option<usize> = None;
+    let mut launch_scroll: usize = 0;
+    let mut launch_sb_drag = false;
+    let mut launch_sb_hover = false;
     let mut ctx_menu: Option<CtxMenuState> = None;
     let mut ctx_x = 0i32;
     let mut ctx_y = 0i32;
@@ -847,6 +890,22 @@ fn main() {
     let mut settings_hover = SettingsHit::None;
     let mut query = String::new();
     let mut selected: usize = 0;
+    let (init_lx, init_ly) = compute_launcher_pos(
+        dock_x,
+        dock_y,
+        &dock_layout,
+        ui_scale,
+        sw,
+        bar_h,
+        phys_launch_w,
+        phys_launch_h,
+    );
+    lx = init_lx;
+    ly = init_ly;
+    let _ = conn.configure_window(
+        launch_win,
+        &ConfigureWindowAux::new().x(lx as i32).y(ly as i32),
+    );
     let mut last_clock = Local::now().format("%a %b %-d  %H:%M").to_string();
     let mut last_clock_tick = Instant::now();
     let mut ram_str = read_ram_usage_mb();
@@ -888,11 +947,22 @@ fn main() {
     #[allow(clippy::too_many_arguments)]
     let open_launcher = |conn: &RustConnection,
                          launch_win: Window,
+                         lx_ref: &mut u32,
+                         ly_ref: &mut u32,
+                         dock_x: i32,
+                         dock_y: u32,
+                         dock_layout: &DockLayout,
+                         ui_scale: f32,
+                         sw: u32,
+                         bar_h: u32,
                          phys_launch_w: u32,
                          phys_launch_h: u32,
                          launch_scale: f32,
                          launcher_open: &mut bool,
                          launcher_pin_hover: &mut Option<usize>,
+                         launch_scroll: &mut usize,
+                         launch_sb_drag: &mut bool,
+                         launch_sb_hover: &mut bool,
                          all_apps: &mut Vec<AppEntry>,
                          apps_mtime: &mut (Option<SystemTime>, Option<SystemTime>),
                          query: &mut String,
@@ -900,17 +970,40 @@ fn main() {
                          bar_dirty: &mut bool,
                          dock_dirty: &mut bool,
                          launch_dirty: &mut bool,
-                         force_dock_sync: &mut bool| {
+                         force_dock_sync: &mut bool,
+                         cur_default: Cursor| {
         let cur_mtime = apps_dirs_mtime();
         if cur_mtime != *apps_mtime {
             *all_apps = load_all_apps();
             *apps_mtime = cur_mtime;
             *force_dock_sync = true;
         }
+        let (nlx, nly) = compute_launcher_pos(
+            dock_x,
+            dock_y,
+            dock_layout,
+            ui_scale,
+            sw,
+            bar_h,
+            phys_launch_w,
+            phys_launch_h,
+        );
+        *lx_ref = nlx;
+        *ly_ref = nly;
         query.clear();
         *selected = 0;
+        *launch_scroll = 0;
+        *launch_sb_drag = false;
+        *launch_sb_hover = false;
         *launcher_pin_hover = None;
         *launcher_open = true;
+        let _ = conn.configure_window(
+            launch_win,
+            &ConfigureWindowAux::new()
+                .x(nlx as i32)
+                .y(nly as i32)
+                .stack_mode(StackMode::ABOVE),
+        );
         apply_rounded_shape(
             conn,
             launch_win,
@@ -921,6 +1014,16 @@ fn main() {
         let _ = conn.map_window(launch_win);
         let _ = conn.configure_window(launch_win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
         let _ = conn.set_input_focus(InputFocus::POINTER_ROOT, launch_win, x11rb::CURRENT_TIME);
+        let _ = conn.grab_pointer(
+            true,
+            launch_win,
+            EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+            x11rb::NONE,
+            cur_default,
+            x11rb::CURRENT_TIME,
+        );
         let _ = conn.flush();
         *bar_dirty = true;
         *dock_dirty = true;
@@ -935,6 +1038,9 @@ fn main() {
                           bar_dirty: &mut bool,
                           dock_dirty: &mut bool,
                           wm: &WindowManager| {
+        if *launcher_open {
+            let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
+        }
         *launcher_open = false;
         *launcher_pin_hover = None;
         *launch_canvas = None;
@@ -1231,11 +1337,22 @@ fn main() {
                 open_launcher(
                     &conn,
                     launch_win,
+                    &mut lx,
+                    &mut ly,
+                    dock_x,
+                    dock_y,
+                    &dock_layout,
+                    ui_scale,
+                    sw,
+                    bar_h,
                     phys_launch_w,
                     phys_launch_h,
                     launch_scale,
                     &mut launcher_open,
                     &mut launcher_pin_hover,
+                    &mut launch_scroll,
+                    &mut launch_sb_drag,
+                    &mut launch_sb_hover,
                     &mut all_apps,
                     &mut apps_mtime,
                     &mut query,
@@ -1244,6 +1361,7 @@ fn main() {
                     &mut dock_dirty,
                     &mut launch_dirty,
                     &mut force_dock_sync,
+                    cur_default,
                 );
             }
         }
@@ -1330,11 +1448,37 @@ fn main() {
                     );
                     bar_canvas.resize(sw, bar_h);
 
+                    dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
+                    sync_dock_window(
+                        &conn,
+                        dock_win,
+                        &dock_layout,
+                        &mut dock_canvas,
+                        sw,
+                        sh,
+                        dock_h,
+                        ui_scale,
+                        &mut dock_x,
+                        &mut dock_y,
+                        &mut phys_dock_w,
+                        true,
+                    );
+
                     launch_scale = effective_win_scale(LAUNCHER_W, LAUNCHER_H, sw, work_h, ui_scale);
                     phys_launch_w = scale_u32(LAUNCHER_W, launch_scale);
                     phys_launch_h = scale_u32(LAUNCHER_H, launch_scale);
-                    lx = sw.saturating_sub(phys_launch_w) / 2;
-                    ly = sh.saturating_sub(phys_launch_h) / 2;
+                    let (nlx, nly) = compute_launcher_pos(
+                        dock_x,
+                        dock_y,
+                        &dock_layout,
+                        ui_scale,
+                        sw,
+                        bar_h,
+                        phys_launch_w,
+                        phys_launch_h,
+                    );
+                    lx = nlx;
+                    ly = nly;
                     let _ = conn.configure_window(
                         launch_win,
                         &ConfigureWindowAux::new()
@@ -1354,22 +1498,6 @@ fn main() {
                     if launcher_open {
                         launch_dirty = true;
                     }
-
-                    dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
-                    sync_dock_window(
-                        &conn,
-                        dock_win,
-                        &dock_layout,
-                        &mut dock_canvas,
-                        sw,
-                        sh,
-                        dock_h,
-                        ui_scale,
-                        &mut dock_x,
-                        &mut dock_y,
-                        &mut phys_dock_w,
-                        true,
-                    );
 
                     settings_scale = effective_win_scale(SETTINGS_W, SETTINGS_H, sw, work_h, ui_scale);
                     phys_settings_w = scale_u32(SETTINGS_W, settings_scale);
@@ -1412,6 +1540,33 @@ fn main() {
                     }
                 }
                 continue;
+            }
+
+            if launcher_open {
+                if let x11rb::protocol::Event::ButtonPress(e) = event {
+                    let in_launcher = e.event == launch_win
+                        && (0..phys_launch_w as i32).contains(&(e.event_x as i32))
+                        && (0..phys_launch_h as i32).contains(&(e.event_y as i32));
+                    let on_bar = e.event == bar_win || (e.root_y as i32) < bar_h as i32;
+                    let on_dock_toggle = e.event == dock_win
+                        && (0..phys_dock_w as i32).contains(&(e.event_x as i32))
+                        && (0..dock_h as i32).contains(&(e.event_y as i32))
+                        && hit_dock_slot(&dock_layout, to_logical_i32(e.event_x, ui_scale)) == Some(0);
+                    if !in_launcher && !on_bar && !on_dock_toggle {
+                        close_launcher(
+                            &conn,
+                            launch_win,
+                            &mut launcher_open,
+                            &mut launcher_pin_hover,
+                            &mut launch_canvas,
+                            &mut bar_dirty,
+                            &mut dock_dirty,
+                            &wm,
+                        );
+                        launch_sb_drag = false;
+                        launch_sb_hover = false;
+                    }
+                }
             }
 
             let (consumed, action) = wm.handle_event(&conn, &mut fonts, event);
@@ -1677,34 +1832,57 @@ fn main() {
                     } else if e.event == launch_win && launcher_open {
                         let ex = to_logical_i32(e.event_x, launch_scale);
                         let ey = to_logical_i32(e.event_y, launch_scale);
+                        let q = query.to_lowercase();
+                        let count = all_apps
+                            .iter()
+                            .filter(|a| {
+                                q.is_empty()
+                                    || a.name.to_lowercase().contains(&q)
+                                    || a.comment.to_lowercase().contains(&q)
+                            })
+                            .count();
+
+                        if launch_sb_drag {
+                            let next_s = launcher_scroll_from_y(ey, count);
+                            if next_s != launch_scroll {
+                                launch_scroll = next_s;
+                                launcher_pin_hover = None;
+                                launch_dirty = true;
+                            }
+                            continue;
+                        }
+
+                        let list_bot = LAUNCHER_LIST_Y + (LAUNCHER_MAX_ROWS as i32) * LAUNCHER_ROW_H;
+                        let on_sb = count > LAUNCHER_MAX_ROWS
+                            && ex >= SB_X - 8
+                            && ey >= LAUNCHER_LIST_Y
+                            && ey < list_bot;
+                        if on_sb != launch_sb_hover {
+                            launch_sb_hover = on_sb;
+                            launch_dirty = true;
+                        }
+
                         if (20..=64).contains(&ey) {
                             set_win_cursor(&conn, launch_win, cur_text);
-                        } else if ey >= 78 && ey < 78 + 7 * 48 {
+                        } else if on_sb || (ey >= LAUNCHER_LIST_Y && ey < list_bot) {
                             set_win_cursor(&conn, launch_win, cur_pointer);
                         } else {
                             set_win_cursor(&conn, launch_win, cur_default);
                         }
-                        let y = ey - 78;
+
+                        let y = ey - LAUNCHER_LIST_Y;
                         let mut new_pin_hover = None;
-                        if y >= 0 {
-                            let row = (y / 48) as usize;
-                            let q = query.to_lowercase();
-                            let count = all_apps
-                                .iter()
-                                .filter(|a| {
-                                    q.is_empty()
-                                        || a.name.to_lowercase().contains(&q)
-                                        || a.comment.to_lowercase().contains(&q)
-                                })
-                                .count();
-                            let scroll = selected.saturating_sub(6);
-                            let idx = scroll + row;
-                            if row < 7 && idx < count {
+                        if y >= 0 && !on_sb {
+                            let row = (y / LAUNCHER_ROW_H) as usize;
+                            let max_scroll = count.saturating_sub(LAUNCHER_MAX_ROWS);
+                            let eff_scroll = launch_scroll.min(max_scroll);
+                            let idx = eff_scroll + row;
+                            if row < LAUNCHER_MAX_ROWS && idx < count {
                                 if idx != selected {
                                     selected = idx;
                                     launch_dirty = true;
                                 }
-                                let row_y_in = y - (row as i32) * 48;
+                                let row_y_in = y - (row as i32) * LAUNCHER_ROW_H;
                                 if (PIN_BTN_X..=PIN_BTN_X + PIN_BTN_W).contains(&ex)
                                     && (5..=39).contains(&row_y_in)
                                 {
@@ -1755,8 +1933,9 @@ fn main() {
                         set_win_cursor(&conn, dock_win, cur_default);
                         hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
                         dock_dirty = true;
-                    } else if e.event == launch_win && launcher_pin_hover.is_some() {
+                    } else if e.event == launch_win && (launcher_pin_hover.is_some() || launch_sb_hover) {
                         launcher_pin_hover = None;
+                        launch_sb_hover = false;
                         set_win_cursor(&conn, launch_win, cur_default);
                         launch_dirty = true;
                     } else if e.event == settings_win && settings_hover != SettingsHit::None {
@@ -1882,11 +2061,22 @@ fn main() {
                                 open_launcher(
                                     &conn,
                                     launch_win,
+                                    &mut lx,
+                                    &mut ly,
+                                    dock_x,
+                                    dock_y,
+                                    &dock_layout,
+                                    ui_scale,
+                                    sw,
+                                    bar_h,
                                     phys_launch_w,
                                     phys_launch_h,
                                     launch_scale,
                                     &mut launcher_open,
                                     &mut launcher_pin_hover,
+                                    &mut launch_scroll,
+                                    &mut launch_sb_drag,
+                                    &mut launch_sb_hover,
                                     &mut all_apps,
                                     &mut apps_mtime,
                                     &mut query,
@@ -1895,6 +2085,7 @@ fn main() {
                                     &mut dock_dirty,
                                     &mut launch_dirty,
                                     &mut force_dock_sync,
+                                    cur_default,
                                 );
                             }
                             PopExec::PowerRow(row) => match row {
@@ -2117,6 +2308,32 @@ fn main() {
                         }
                     }
                 }
+                x11rb::protocol::Event::ButtonRelease(e) if e.detail == 1 && launch_sb_drag => {
+                    launch_sb_drag = false;
+                    launch_dirty = true;
+                }
+                x11rb::protocol::Event::ButtonPress(e) if e.event == launch_win && launcher_open && (e.detail == 4 || e.detail == 5) => {
+                    let q = query.to_lowercase();
+                    let count = all_apps
+                        .iter()
+                        .filter(|a| {
+                            q.is_empty()
+                                || a.name.to_lowercase().contains(&q)
+                                || a.comment.to_lowercase().contains(&q)
+                        })
+                        .count();
+                    let max_s = count.saturating_sub(LAUNCHER_MAX_ROWS);
+                    let next_s = if e.detail == 4 {
+                        launch_scroll.saturating_sub(2)
+                    } else {
+                        (launch_scroll + 2).min(max_s)
+                    };
+                    if next_s != launch_scroll {
+                        launch_scroll = next_s;
+                        launcher_pin_hover = None;
+                        launch_dirty = true;
+                    }
+                }
                 x11rb::protocol::Event::ButtonPress(e) if e.detail == 1 => {
                     close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &wm);
                     close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &wm);
@@ -2232,11 +2449,22 @@ fn main() {
                                     open_launcher(
                                         &conn,
                                         launch_win,
+                                        &mut lx,
+                                        &mut ly,
+                                        dock_x,
+                                        dock_y,
+                                        &dock_layout,
+                                        ui_scale,
+                                        sw,
+                                        bar_h,
                                         phys_launch_w,
                                         phys_launch_h,
                                         launch_scale,
                                         &mut launcher_open,
                                         &mut launcher_pin_hover,
+                                        &mut launch_scroll,
+                                        &mut launch_sb_drag,
+                                        &mut launch_sb_hover,
                                         &mut all_apps,
                                         &mut apps_mtime,
                                         &mut query,
@@ -2245,6 +2473,7 @@ fn main() {
                                         &mut dock_dirty,
                                         &mut launch_dirty,
                                         &mut force_dock_sync,
+                                        cur_default,
                                     );
                                 }
                             }
@@ -2286,11 +2515,22 @@ fn main() {
                                             open_launcher(
                                                 &conn,
                                                 launch_win,
+                                                &mut lx,
+                                                &mut ly,
+                                                dock_x,
+                                                dock_y,
+                                                &dock_layout,
+                                                ui_scale,
+                                                sw,
+                                                bar_h,
                                                 phys_launch_w,
                                                 phys_launch_h,
                                                 launch_scale,
                                                 &mut launcher_open,
                                                 &mut launcher_pin_hover,
+                                                &mut launch_scroll,
+                                                &mut launch_sb_drag,
+                                                &mut launch_sb_hover,
                                                 &mut all_apps,
                                                 &mut apps_mtime,
                                                 &mut query,
@@ -2299,6 +2539,7 @@ fn main() {
                                                 &mut dock_dirty,
                                                 &mut launch_dirty,
                                                 &mut force_dock_sync,
+                                                cur_default,
                                             );
                                         }
                                     }
@@ -2529,11 +2770,37 @@ fn main() {
                                     let _ = conn.configure_window(bar_win, &ConfigureWindowAux::new().height(bar_h));
                                     bar_canvas.resize(sw, bar_h);
 
+                                    dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
+                                    sync_dock_window(
+                                        &conn,
+                                        dock_win,
+                                        &dock_layout,
+                                        &mut dock_canvas,
+                                        sw,
+                                        sh,
+                                        dock_h,
+                                        ui_scale,
+                                        &mut dock_x,
+                                        &mut dock_y,
+                                        &mut phys_dock_w,
+                                        true,
+                                    );
+
                                     launch_scale = effective_win_scale(LAUNCHER_W, LAUNCHER_H, sw, work_h, ui_scale);
                                     phys_launch_w = scale_u32(LAUNCHER_W, launch_scale);
                                     phys_launch_h = scale_u32(LAUNCHER_H, launch_scale);
-                                    lx = sw.saturating_sub(phys_launch_w) / 2;
-                                    ly = sh.saturating_sub(phys_launch_h) / 2;
+                                    let (nlx, nly) = compute_launcher_pos(
+                                        dock_x,
+                                        dock_y,
+                                        &dock_layout,
+                                        ui_scale,
+                                        sw,
+                                        bar_h,
+                                        phys_launch_w,
+                                        phys_launch_h,
+                                    );
+                                    lx = nlx;
+                                    ly = nly;
                                     let _ = conn.configure_window(
                                         launch_win,
                                         &ConfigureWindowAux::new()
@@ -2553,22 +2820,6 @@ fn main() {
                                     if launcher_open {
                                         launch_dirty = true;
                                     }
-
-                                    dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
-                                    sync_dock_window(
-                                        &conn,
-                                        dock_win,
-                                        &dock_layout,
-                                        &mut dock_canvas,
-                                        sw,
-                                        sh,
-                                        dock_h,
-                                        ui_scale,
-                                        &mut dock_x,
-                                        &mut dock_y,
-                                        &mut phys_dock_w,
-                                        true,
-                                    );
 
                                     settings_scale = effective_win_scale(SETTINGS_W, SETTINGS_H, sw, work_h, ui_scale);
                                     phys_settings_w = scale_u32(SETTINGS_W, settings_scale);
@@ -2635,22 +2886,36 @@ fn main() {
                         }
                     } else if e.event == launch_win && launcher_open {
                         let ex = to_logical_i32(e.event_x, launch_scale);
-                        let y = to_logical_i32(e.event_y, launch_scale) - 78;
+                        let ey = to_logical_i32(e.event_y, launch_scale);
+                        let q = query.to_lowercase();
+                        let filtered: Vec<&AppEntry> = all_apps
+                            .iter()
+                            .filter(|a| {
+                                q.is_empty()
+                                    || a.name.to_lowercase().contains(&q)
+                                    || a.comment.to_lowercase().contains(&q)
+                            })
+                            .collect();
+                        let list_bot = LAUNCHER_LIST_Y + (LAUNCHER_MAX_ROWS as i32) * LAUNCHER_ROW_H;
+                        if filtered.len() > LAUNCHER_MAX_ROWS
+                            && ex >= SB_X - 8
+                            && ey >= LAUNCHER_LIST_Y
+                            && ey < list_bot
+                        {
+                            launch_sb_drag = true;
+                            launch_scroll = launcher_scroll_from_y(ey, filtered.len());
+                            launcher_pin_hover = None;
+                            launch_dirty = true;
+                            continue;
+                        }
+                        let y = ey - LAUNCHER_LIST_Y;
                         if y >= 0 {
-                            let row = (y / 48) as usize;
-                            let row_y_in = y - (row as i32) * 48;
-                            let q = query.to_lowercase();
-                            let filtered: Vec<&AppEntry> = all_apps
-                                .iter()
-                                .filter(|a| {
-                                    q.is_empty()
-                                        || a.name.to_lowercase().contains(&q)
-                                        || a.comment.to_lowercase().contains(&q)
-                                })
-                                .collect();
-                            let scroll = selected.saturating_sub(6);
-                            if row < 7 {
-                                if let Some(app) = filtered.get(scroll + row) {
+                            let row = (y / LAUNCHER_ROW_H) as usize;
+                            let row_y_in = y - (row as i32) * LAUNCHER_ROW_H;
+                            let max_scroll = filtered.len().saturating_sub(LAUNCHER_MAX_ROWS);
+                            let eff_scroll = launch_scroll.min(max_scroll);
+                            if row < LAUNCHER_MAX_ROWS {
+                                if let Some(app) = filtered.get(eff_scroll + row) {
                                     let clicked_pin = (PIN_BTN_X..=PIN_BTN_X + PIN_BTN_W).contains(&ex)
                                         && (5..=39).contains(&row_y_in);
                                     if clicked_pin {
@@ -2720,11 +2985,15 @@ fn main() {
                         0xFF08 => {
                             query.pop();
                             selected = 0;
+                            launch_scroll = 0;
                             launcher_pin_hover = None;
                             launch_dirty = true;
                         }
                         0xFF52 => {
                             selected = selected.saturating_sub(1);
+                            if selected < launch_scroll {
+                                launch_scroll = selected;
+                            }
                             launcher_pin_hover = None;
                             launch_dirty = true;
                         }
@@ -2740,6 +3009,59 @@ fn main() {
                                 .count();
                             if selected + 1 < count {
                                 selected += 1;
+                                if selected >= launch_scroll + LAUNCHER_MAX_ROWS {
+                                    launch_scroll = selected + 1 - LAUNCHER_MAX_ROWS;
+                                }
+                                launcher_pin_hover = None;
+                                launch_dirty = true;
+                            }
+                        }
+                        0xFF55 => {
+                            selected = selected.saturating_sub(LAUNCHER_MAX_ROWS);
+                            if selected < launch_scroll {
+                                launch_scroll = selected;
+                            }
+                            launcher_pin_hover = None;
+                            launch_dirty = true;
+                        }
+                        0xFF56 => {
+                            let q = query.to_lowercase();
+                            let count = all_apps
+                                .iter()
+                                .filter(|a| {
+                                    q.is_empty()
+                                        || a.name.to_lowercase().contains(&q)
+                                        || a.comment.to_lowercase().contains(&q)
+                                })
+                                .count();
+                            if count > 0 {
+                                selected = (selected + LAUNCHER_MAX_ROWS).min(count - 1);
+                                if selected >= launch_scroll + LAUNCHER_MAX_ROWS {
+                                    launch_scroll = selected + 1 - LAUNCHER_MAX_ROWS;
+                                }
+                                launcher_pin_hover = None;
+                                launch_dirty = true;
+                            }
+                        }
+                        0xFF50 => {
+                            selected = 0;
+                            launch_scroll = 0;
+                            launcher_pin_hover = None;
+                            launch_dirty = true;
+                        }
+                        0xFF57 => {
+                            let q = query.to_lowercase();
+                            let count = all_apps
+                                .iter()
+                                .filter(|a| {
+                                    q.is_empty()
+                                        || a.name.to_lowercase().contains(&q)
+                                        || a.comment.to_lowercase().contains(&q)
+                                })
+                                .count();
+                            if count > 0 {
+                                selected = count - 1;
+                                launch_scroll = count.saturating_sub(LAUNCHER_MAX_ROWS);
                                 launcher_pin_hover = None;
                                 launch_dirty = true;
                             }
@@ -2749,6 +3071,7 @@ fn main() {
                             if let Some(ch) = keycode_to_char(&conn, e.detail, shift) {
                                 query.push(ch);
                                 selected = 0;
+                                launch_scroll = 0;
                                 launcher_pin_hover = None;
                                 launch_dirty = true;
                             }
@@ -2969,6 +3292,8 @@ fn main() {
                     &query,
                     &filtered,
                     selected,
+                    launch_scroll,
+                    launch_sb_drag || launch_sb_hover,
                     &pinned_apps,
                     launcher_pin_hover,
                     accent,

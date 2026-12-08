@@ -7,9 +7,30 @@ use rustx_common::theme::{self as th, AccentPalette};
 pub const LAUNCHER_W: u32 = 600;
 pub const LAUNCHER_H: u32 = 476;
 pub const LAUNCHER_RADIUS: i32 = 16;
+pub const LAUNCHER_MAX_ROWS: usize = 7;
+pub const LAUNCHER_ROW_H: i32 = 48;
+pub const LAUNCHER_LIST_Y: i32 = 78;
+pub const SB_X: i32 = LAUNCHER_W as i32 - 14;
+pub const SB_W: i32 = 5;
 pub const PIN_BTN_W: i32 = 74;
 pub const PIN_BTN_H: i32 = 26;
-pub const PIN_BTN_X: i32 = LAUNCHER_W as i32 - 28 - PIN_BTN_W;
+pub const PIN_BTN_X: i32 = LAUNCHER_W as i32 - 30 - PIN_BTN_W;
+
+/// Returns `(thumb_y, thumb_h)` in logical pixels for the launcher's right-hand scrollbar.
+pub fn launcher_scrollbar_thumb(total: usize, scroll: usize) -> Option<(i32, i32)> {
+    if total <= LAUNCHER_MAX_ROWS {
+        return None;
+    }
+    let track_y = LAUNCHER_LIST_Y + 2;
+    let track_h = (LAUNCHER_MAX_ROWS as i32) * LAUNCHER_ROW_H - 8;
+    let thumb_h = ((LAUNCHER_MAX_ROWS as i32 * track_h) / total as i32)
+        .max(24)
+        .min(track_h);
+    let max_scroll = (total - LAUNCHER_MAX_ROWS).max(1);
+    let clamped = scroll.min(max_scroll);
+    let thumb_y = track_y + ((track_h - thumb_h) * clamped as i32) / max_scroll as i32;
+    Some((thumb_y, thumb_h))
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw_launcher(
@@ -23,6 +44,8 @@ pub fn draw_launcher(
     query: &str,
     filtered: &[&AppEntry],
     selected: usize,
+    scroll: usize,
+    sb_active: bool,
     pinned_apps: &[PinnedApp],
     pin_hover_row: Option<usize>,
     accent: AccentPalette,
@@ -60,22 +83,23 @@ pub fn draw_launcher(
         sc.draw_text(fonts, &display, 54, 47, 14.0, TEXT_PRIMARY);
     }
 
-    let row_h = 48i32;
-    let start_y = 78i32;
-    let max_rows = 7usize;
+    let row_h = LAUNCHER_ROW_H;
+    let start_y = LAUNCHER_LIST_Y;
+    let max_rows = LAUNCHER_MAX_ROWS;
     let text_max_w = PIN_BTN_X - 72 - 12;
 
     if filtered.is_empty() {
         sc.draw_text(fonts, "No matching applications", 32, start_y + 28, 14.0, TEXT_SECONDARY);
     } else {
-        let scroll = selected.saturating_sub(max_rows - 1);
-        for (i, app) in filtered.iter().skip(scroll).take(max_rows).enumerate() {
-            let abs_idx = scroll + i;
+        let max_scroll = filtered.len().saturating_sub(max_rows);
+        let eff_scroll = scroll.min(max_scroll);
+        for (i, app) in filtered.iter().skip(eff_scroll).take(max_rows).enumerate() {
+            let abs_idx = eff_scroll + i;
             let ry = start_y + (i as i32) * row_h;
             let is_selected = abs_idx == selected;
             if is_selected {
-                sc.fill_rounded_rect(18, ry, w - 36, row_h - 4, 12, accent.primary, 54);
-                sc.stroke_rounded_rect(18, ry, w - 36, row_h - 4, 12, accent.border, 155);
+                sc.fill_rounded_rect(18, ry, w - 40, row_h - 4, 12, accent.primary, 54);
+                sc.stroke_rounded_rect(18, ry, w - 40, row_h - 4, 12, accent.border, 155);
                 sc.fill_rounded_rect(20, ry + 7, 3, row_h - 18, 1, accent.primary, 255);
             }
 
@@ -136,6 +160,17 @@ pub fn draw_launcher(
                 );
             }
         }
+
+        if let Some((thumb_y, thumb_h)) = launcher_scrollbar_thumb(filtered.len(), eff_scroll) {
+            let track_h = (max_rows as i32) * row_h - 8;
+            sc.fill_rounded_rect(SB_X, start_y + 2, SB_W, track_h, 2, 0xFFFFFF, 18);
+            let (tcol, talpha) = if sb_active {
+                (accent.primary, 235)
+            } else {
+                (0x94A3B8, 165)
+            };
+            sc.fill_rounded_rect(SB_X, thumb_y, SB_W, thumb_h, 2, tcol, talpha);
+        }
     }
 
     sc.fill_rect(20, h - 40, w - 40, 1, 0xFFFFFF, 22);
@@ -147,4 +182,22 @@ pub fn draw_launcher(
         11.5,
         TEXT_SECONDARY,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrollbar_thumb_bounds_and_visibility() {
+        assert_eq!(launcher_scrollbar_thumb(5, 0), None);
+        assert_eq!(launcher_scrollbar_thumb(7, 0), None);
+        let (y0, h0) = launcher_scrollbar_thumb(28, 0).unwrap();
+        assert_eq!(y0, LAUNCHER_LIST_Y + 2);
+        assert!(h0 >= 24);
+        let (y_end, h_end) = launcher_scrollbar_thumb(28, 100).unwrap();
+        assert_eq!(h0, h_end);
+        let track_h = (LAUNCHER_MAX_ROWS as i32) * LAUNCHER_ROW_H - 8;
+        assert_eq!(y_end + h_end, LAUNCHER_LIST_Y + 2 + track_h);
+    }
 }
