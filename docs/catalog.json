@@ -304,7 +304,7 @@
       "desktop_fix": [],
       "upstream_cmd": "U=\"${SUDO_USER:-desk}\"; id \"$U\" >/dev/null 2>&1 || U=\"root\"; H=\"$(getent passwd \"$U\" | cut -d: -f6)\"; [ -n \"$H\" ] || H=\"/root\"; if [ \"$U\" != \"root\" ]; then su - \"$U\" -c 'curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh'; else curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh; fi && ln -sf \"$H/.local/bin/codex\" /usr/local/bin/codex && printf '[Desktop Entry]\\nType=Application\\nName=Codex CLI\\nComment=OpenAI Codex coding agent CLI\\nExec=/usr/local/bin/rustx-terminal -T \"Codex CLI\" -e bash -lc codex\\nIcon=codex-cli\\nTerminal=false\\nCategories=Development;ConsoleOnly;\\n' > /usr/share/applications/codex-cli.desktop",
       "remove_cmd": "U=\"${SUDO_USER:-desk}\"; id \"$U\" >/dev/null 2>&1 || U=\"root\"; H=\"$(getent passwd \"$U\" | cut -d: -f6)\"; [ -n \"$H\" ] || H=\"/root\"; rm -rf /usr/local/bin/codex /usr/share/applications/codex-cli.desktop \"$H/.local/bin/codex\" \"$H/.local/bin/codex-code-mode-host\" \"$H/.codex/packages\"",
-      "icon": "codex-cli.svg"
+      "icon": "codex-cli.png"
     },
     {
       "id": "codex-gui",
@@ -430,7 +430,7 @@
       ],
       "upstream_cmd": "ARCH_TAG=\"linux-x64\"; case \"$(uname -m)\" in aarch64|arm64) ARCH_TAG=\"linux-arm\" ;; esac; URL=\"$(curl -fsSL \"https://antigravity.google/download\" | grep -oE \"https://storage\\.googleapis\\.com/antigravity-public/antigravity-hub/[^\\\"'<> ]+/${ARCH_TAG}/Antigravity\\.tar\\.gz\" | head -n1)\"; [ -n \"$URL\" ] || URL=\"$(curl -fsSL \"https://antigravity.google/docs/getting-started.md\" | grep -oE \"https://storage\\.googleapis\\.com/antigravity-public/antigravity-hub/[^\\\"'<> )]+/${ARCH_TAG}/Antigravity\\.tar\\.gz\" | head -n1)\"; [ -n \"$URL\" ] || { echo \"Failed to resolve Antigravity tarball URL\" >&2; exit 1; }; echo \"Downloading $URL...\" && curl -fsSL -o /tmp/rx_antigravity.tar.gz \"$URL\" && rm -rf /opt/antigravity && mkdir -p /opt/antigravity && tar -xzf /tmp/rx_antigravity.tar.gz --strip-components=1 -C /opt/antigravity && rm -f /tmp/rx_antigravity.tar.gz && BIN=\"/opt/antigravity/Antigravity\"; [ -x \"$BIN\" ] || BIN=\"/opt/antigravity/antigravity\"; chmod +x \"$BIN\" && ln -sf \"$BIN\" /usr/local/bin/antigravity && (DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y libgtk-3-0 libnss3 libgbm1 libatk-bridge2.0-0 libdrm2 libxkbcommon0 libxtst6 >/dev/null 2>&1 || true) && printf '[Desktop Entry]\\nType=Application\\nName=Google Antigravity\\nComment=Google Antigravity 2.0 agentic desktop workspace\\nExec=/usr/local/bin/antigravity --no-sandbox --disable-dev-shm-usage %%U\\nIcon=antigravity-gui\\nTerminal=false\\nCategories=Development;IDE;\\n' > /usr/share/applications/antigravity.desktop",
       "remove_cmd": "rm -rf /opt/antigravity /usr/local/bin/antigravity /usr/share/applications/antigravity.desktop",
-      "icon": "antigravity-gui.svg"
+      "icon": "antigravity-gui.png"
     },
     {
       "id": "vscode",
