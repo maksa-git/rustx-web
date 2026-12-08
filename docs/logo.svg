@@ -1,12 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
     
-    <radialGradient id="canvasBg" cx="50%" cy="48%" r="68%">
-      <stop offset="0%" stop-color="#111420" />
-      <stop offset="100%" stop-color="#090b12" />
-    </radialGradient>
-
-    
     <linearGradient id="shellFill" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#22283a" />
       <stop offset="50%" stop-color="#171b28" />
@@ -70,34 +64,31 @@
   </defs>
 
   
-  <rect width="1024" height="1024" fill="url(#canvasBg)" />
+  <rect x="6" y="6" width="1012" height="1012" rx="196" fill="url(#shellFill)" stroke="url(#outerRimStroke)" stroke-width="12" />
 
   
-  <rect x="244" y="244" width="536" height="502" rx="104" fill="url(#shellFill)" stroke="url(#outerRimStroke)" stroke-width="6" />
+  <path d="M 202 48 H 822 A 154 154 0 0 1 976 202 A 30 30 0 0 1 946 232 H 78 A 30 30 0 0 1 48 202 A 154 154 0 0 1 202 48 Z" fill="url(#topBarFill)" stroke="url(#innerRimStroke)" stroke-width="9" />
 
   
-  <path d="M 348 266 H 676 A 82 82 0 0 1 758 348 A 16 16 0 0 1 742 364 H 282 A 16 16 0 0 1 266 348 A 82 82 0 0 1 348 266 Z" fill="url(#topBarFill)" stroke="url(#innerRimStroke)" stroke-width="4.5" />
+  <path d="M 78 270 H 946 A 30 30 0 0 1 976 300 V 822 A 154 154 0 0 1 822 976 H 202 A 154 154 0 0 1 48 822 V 300 A 30 30 0 0 1 78 270 Z" fill="url(#contentFill)" stroke="url(#innerRimStroke)" stroke-width="9" />
 
   
-  <path d="M 282 384 H 742 A 16 16 0 0 1 758 400 V 642 A 82 82 0 0 1 676 724 H 348 A 82 82 0 0 1 266 642 V 400 A 16 16 0 0 1 282 384 Z" fill="url(#contentFill)" stroke="url(#innerRimStroke)" stroke-width="4.5" />
+  <text x="142" y="182" fill="#f5f8fc" font-family="Inter, -apple-system, BlinkMacSystemFont, &#39;Segoe UI&#39;, Roboto, Helvetica, Arial, sans-serif" font-size="122" font-weight="600" letter-spacing="1">rustx</text>
 
   
-  <text x="316" y="337" fill="#f5f8fc" font-family="Inter, -apple-system, BlinkMacSystemFont, &#39;Segoe UI&#39;, Roboto, Helvetica, Arial, sans-serif" font-size="64" font-weight="600" letter-spacing="0.5">rustx</text>
-
-  
-  <circle cx="608" cy="316" r="24.5" fill="url(#mutedDotGrad)" />
+  <circle cx="692" cy="140" r="46" fill="url(#mutedDotGrad)" />
   <g>
-    <circle cx="686" cy="316" r="24.5" fill="url(#closeDotGrad)" />
-    <path d="M 676.5 306.5 L 695.5 325.5 M 695.5 306.5 L 676.5 325.5" fill="none" stroke="#1a1112" stroke-width="6.5" stroke-linecap="round" />
+    <circle cx="840" cy="140" r="46" fill="url(#closeDotGrad)" />
+    <path d="M 822 122 L 858 158 M 858 122 L 822 158" fill="none" stroke="#1a1112" stroke-width="12" stroke-linecap="round" />
   </g>
 
   
   
-  <rect x="312" y="433" width="180" height="232" rx="36" fill="url(#leftCardGrad)" />
+  <rect x="135" y="380" width="340" height="474" rx="68" fill="url(#leftCardGrad)" />
 
   
-  <rect x="526" y="433" width="186" height="108" rx="32" fill="url(#orangeCardGrad)" />
+  <rect x="539" y="380" width="350" height="222" rx="60" fill="url(#orangeCardGrad)" />
 
   
-  <rect x="526" y="569" width="186" height="96" rx="26" fill="url(#bottomRightCardGrad)" />
+  <rect x="539" y="656" width="350" height="198" rx="50" fill="url(#bottomRightCardGrad)" />
 </svg>
