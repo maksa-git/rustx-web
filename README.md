@@ -15,27 +15,7 @@ Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Picom · 3.7 ms Wakeup Stream ·
 [![Arch](https://img.shields.io/badge/Arch-x86__64%20%7C%20aarch64-1F242E?style=flat-square)](#architecture)
 [![License: MIT](https://img.shields.io/badge/License-MIT-334155?style=flat-square)](LICENSE)
 
----
-
-![rustx-web frosted wallpaper glass desktop with X11 SHAPE rounded Store and Terminal](docs/desktop-overview.jpg)
-
-*Pure-Rust `rustx-shell` + `rustx-wm` (frosted wallpaper glass top bar, floating pill dock, `Aurora Cobalt` silk-ribbon mesh, and X11 `SHAPE` rounded frames) running `RustX Store` and `rustx-terminal` at `2560x1440` (`125%` scale) inside an unprivileged Debian 13 Proxmox LXC (`118 MB` idle RAM via `free -m`, zero swap).*
-
 </div>
-
----
-
-## Showcase
-
-| RustX Store (101 Apps · 5 Bundles) | `rustx-terminal` (`btop++`) |
-| :---: | :---: |
-| ![RustX Store](docs/rustx-store.jpg) | ![rustx-terminal running btop](docs/terminal-btop.jpg) |
-| **Codex / Claude / Antigravity (CLI & GUI), real SVG icons & `Updates` tab** | **Rounded X11 `SHAPE` frame, Braille graphs, Box Drawing & right-click menu** |
-
-| Settings — Appearance & Silk Ribbons | Settings — Display & Live XRandR |
-| :---: | :---: |
-| ![RustX Settings Appearance and Silk Ribbons](docs/settings-appearance.jpg) | ![RustX Settings Display and XRandR Live Scaling](docs/settings-display.jpg) |
-| **Live 5-accent switcher (`Cobalt`..`Graphite`), 6 silk-ribbon presets & custom images** | **Live `100%`–`200%` DPI scale + `720p`–`4K` XRandR switching with zero restart** |
 
 ---
 
@@ -110,7 +90,7 @@ curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/install.
   | bash -s -- -y --res 1920x1080 --port 8080 --fps 60 --quality 78 --password changeme --tls
 ```
 
-### Option 3 — Docker / Docker Compose
+### Option 4 — Docker / Docker Compose
 
 ```bash
 docker compose up -d --build
@@ -231,14 +211,15 @@ rustx-web/
 ├── store/                      # Pure-Rust RustX Store, APT Search & Updates UI
 ├── terminal/                   # Pure-Rust X11 terminal emulator (/dev/ptmx + vte + right-click menu)
 ├── web-client/                 # Zero-dependency Obsidian Graphite portal (favicon.svg, Audio, Files, Auto-Fit)
-├── docs/                       # GitHub Pages site (index.html, og-card.png, logo.svg, catalog.json, icons/)
+├── docs/                       # GitHub Pages site (index.html, og-card.png, logo.svg, favicon.svg, catalog.json, icons/)
 ├── .github/
 │   ├── workflows/{ci,release}.yml   # Automated CI checks + dual x86_64/aarch64 musl releases
 │   └── ISSUE_TEMPLATE/         # Bug Report & Store App Request forms + PR template
 ├── CONTRIBUTING.md / SECURITY.md / CHANGELOG.md
 ├── Dockerfile / docker-compose.yml
+├── rustx                       # Terminal launcher: free display + port, prints browser URL
 ├── rustx-update                # In-place binary & icon self-updater
-├── install.sh / pve-install.sh # Multi-distro installer & Proxmox VE LXC wizard
+├── install.sh / arch-install.sh / pve-install.sh   # Multi-distro, Arch/CachyOS & Proxmox VE installers
 └── LICENSE
 ```
 
