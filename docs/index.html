@@ -527,12 +527,12 @@
 
 <main class="wrap">
   <section class="hero">
-    <div class="kicker"><span class="kdot"></span>Pure Rust · Frosted Glass &amp; X11 SHAPE · Parallel Strip TurboJPEG + PNG · WebGL1 Filter</div>
+    <div class="kicker"><span class="kdot"></span>Pure Rust · Frosted Glass &amp; X11 SHAPE · rustx-cram + ZRAM · WebGL1 Filter</div>
     <h1>A full Linux container desktop in 13.3 MB — streamed to your browser.</h1>
     <p>
       Zero GTK, XFCE, Openbox, or compositor bloat. Features event-driven <code>poll()</code> capture (3.7 ms wakeup RTT),
       parallel strip TurboJPEG + lossless PNG UI tiles, Celeron-safe WebGL1 deband/deblock shader, X11 <code>SHAPE</code> rounded windows,
-      and 101-app Store (with Codex, Claude &amp; Antigravity CLI/GUI) in 118 MB live RAM.
+      <code>rustx-cram</code> LZ4 + Host ZRAM memory compression, and 101-app Store (with Codex, Claude &amp; Antigravity CLI/GUI) in 118 MB live RAM.
     </p>
     <div class="hero-actions">
       <a class="btn btn-primary" href="#quickstart">Deploy in 1 Command</a>
@@ -728,19 +728,19 @@
             <td><span class="comp-cell"><img class="comp-ico" src="icons/preferences-system.svg" alt="" />rustx-shell</span></td>
             <td id="sz-shell">3.2 MB musl</td>
             <td>~25 MB</td>
-            <td>EWMH X11 WM + <code>SHAPE</code> rounded frames, <code>BackdropBlur</code> frosted glass, floating pill dock &amp; tooltips, Inter UI, 5 accents, silk wallpapers, XRandR Settings</td>
+            <td>EWMH X11 WM + <code>SHAPE</code> rounded frames, <code>BackdropBlur</code> glass, <code>rustx-cram</code> <code>process_madvise</code> reclaim, dock, Inter UI, XRandR Settings</td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-store.svg" alt="" />rustx-store</span></td>
             <td id="sz-store">3.4 MB musl</td>
             <td>0 MB closed / ~29 MB open</td>
-            <td>Zero-daemon 101-app Store, 121 embedded icons, AI Coding Suite, Installed metadata, Updates &amp; APT Search</td>
+            <td>Zero-daemon 101-app Store, 121 embedded icons (LZ4 cache), AI Coding Suite, Installed metadata, Updates &amp; APT Search</td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-terminal.svg" alt="" />rustx-terminal</span></td>
             <td id="sz-term">1.4 MB musl</td>
             <td>~22 MB open</td>
-            <td><code>/dev/ptmx</code> + VTE, procedural Braille/Box glyphs, auto drag-copy &amp; right-click menu</td>
+            <td><code>/dev/ptmx</code> + VTE, 4,000-line LZ4 <code>rustx-cram</code> scrollback, procedural Braille/Box glyphs, auto drag-copy &amp; right-click menu</td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/cat-comms.svg" alt="" />rustx-web-daemon</span></td>
