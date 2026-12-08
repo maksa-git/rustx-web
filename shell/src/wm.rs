@@ -84,6 +84,9 @@ struct ActiveDrag {
     orig_h: i32,
     armed_snap: SnapZone,
     unmaxed_on_drag: bool,
+    last_move_at: Instant,
+    pending_pos: Option<(i32, i32)>,
+    pending_geom: Option<(i32, i32, i32, i32)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -250,6 +253,7 @@ pub struct ManagedClient {
     pub wm_instance: Option<String>,
     pub icon_name: String,
     pub workspace: u8,
+    pub last_cursor: Cursor,
 }
 
 pub struct SwitcherEntry {
@@ -1239,6 +1243,7 @@ impl WindowManager {
             wm_instance,
             icon_name,
             workspace: self.current_workspace,
+            last_cursor: self.cursors.default,
         };
         self.clients.push(managed);
         let new_idx = self.clients.len() - 1;
@@ -2018,6 +2023,9 @@ impl WindowManager {
             orig_h: c.h,
             armed_snap: SnapZone::None,
             unmaxed_on_drag: false,
+            last_move_at: Instant::now() - Duration::from_millis(20),
+            pending_pos: None,
+            pending_geom: None,
         });
     }
 
@@ -2385,15 +2393,22 @@ impl WindowManager {
                                 } else {
                                     let nx = d.orig_x + dx;
                                     let ny = (d.orig_y + dy).max(self.top_bar_h);
-                                    self.clients[idx].x = nx;
-                                    self.clients[idx].y = ny;
-                                    let frame = self.clients[idx].frame;
-                                    let _ = conn.configure_window(
-                                        frame,
-                                        &ConfigureWindowAux::new().x(nx).y(ny),
-                                    );
-                                    self.send_configure_notify(conn, idx);
-                                    let _ = conn.flush();
+                                    if (nx, ny) != (self.clients[idx].x, self.clients[idx].y) {
+                                        if d.last_move_at.elapsed() >= Duration::from_millis(12) {
+                                            self.clients[idx].x = nx;
+                                            self.clients[idx].y = ny;
+                                            let frame = self.clients[idx].frame;
+                                            let _ = conn.configure_window(
+                                                frame,
+                                                &ConfigureWindowAux::new().x(nx).y(ny),
+                                            );
+                                            let _ = conn.flush();
+                                            d.last_move_at = Instant::now();
+                                            d.pending_pos = None;
+                                        } else {
+                                            d.pending_pos = Some((nx, ny));
+                                        }
+                                    }
                                 }
 
                                 let is_internal = self.clients[idx].is_internal_settings;
@@ -2455,7 +2470,13 @@ impl WindowManager {
 
                                 self.clients[idx].maximized = false;
                                 self.clients[idx].snapped = SnapZone::None;
-                                self.set_geometry(conn, fonts, idx, nx, ny, nw, nh);
+                                if d.last_move_at.elapsed() >= Duration::from_millis(16) {
+                                    self.set_geometry(conn, fonts, idx, nx, ny, nw, nh);
+                                    d.last_move_at = Instant::now();
+                                    d.pending_geom = None;
+                                } else {
+                                    d.pending_geom = Some((nx, ny, nw, nh));
+                                }
                             }
                         }
                         self.drag = Some(d);
@@ -2473,16 +2494,24 @@ impl WindowManager {
                         FrameHit::BtnClose => 3,
                         _ => 0,
                     };
-                    let frame = self.clients[idx].frame;
-                    let _ = conn.change_window_attributes(
-                        frame,
-                        &ChangeWindowAttributesAux::new().cursor(cur),
-                    );
+                    let mut flushed = false;
+                    if cur != self.clients[idx].last_cursor {
+                        self.clients[idx].last_cursor = cur;
+                        let frame = self.clients[idx].frame;
+                        let _ = conn.change_window_attributes(
+                            frame,
+                            &ChangeWindowAttributesAux::new().cursor(cur),
+                        );
+                        flushed = true;
+                    }
                     if self.clients[idx].hover_btn != new_btn {
                         self.clients[idx].hover_btn = new_btn;
                         self.draw_frame(conn, fonts, idx);
+                        flushed = true;
                     }
-                    let _ = conn.flush();
+                    if flushed {
+                        let _ = conn.flush();
+                    }
                     return (true, WmAction::None);
                 }
 
@@ -2490,16 +2519,24 @@ impl WindowManager {
             }
             Event::LeaveNotify(e) => {
                 if let Some(idx) = self.clients.iter().position(|c| c.frame == e.event) {
-                    let frame = self.clients[idx].frame;
-                    let _ = conn.change_window_attributes(
-                        frame,
-                        &ChangeWindowAttributesAux::new().cursor(self.cursors.default),
-                    );
+                    let mut flushed = false;
+                    if self.clients[idx].last_cursor != self.cursors.default {
+                        self.clients[idx].last_cursor = self.cursors.default;
+                        let frame = self.clients[idx].frame;
+                        let _ = conn.change_window_attributes(
+                            frame,
+                            &ChangeWindowAttributesAux::new().cursor(self.cursors.default),
+                        );
+                        flushed = true;
+                    }
                     if self.clients[idx].hover_btn != 0 {
                         self.clients[idx].hover_btn = 0;
                         self.draw_frame(conn, fonts, idx);
+                        flushed = true;
                     }
-                    let _ = conn.flush();
+                    if flushed {
+                        let _ = conn.flush();
+                    }
                     return (true, WmAction::None);
                 }
                 (false, WmAction::None)
@@ -2512,6 +2549,18 @@ impl WindowManager {
                         if d.kind == DragKind::Move && d.armed_snap != SnapZone::None {
                             self.apply_snap(conn, fonts, idx, d.armed_snap);
                         } else {
+                            if let Some((nx, ny)) = d.pending_pos {
+                                self.clients[idx].x = nx;
+                                self.clients[idx].y = ny;
+                                let frame = self.clients[idx].frame;
+                                let _ = conn.configure_window(
+                                    frame,
+                                    &ConfigureWindowAux::new().x(nx).y(ny),
+                                );
+                            }
+                            if let Some((nx, ny, nw, nh)) = d.pending_geom {
+                                self.set_geometry(conn, fonts, idx, nx, ny, nw, nh);
+                            }
                             self.send_configure_notify(conn, idx);
                             if matches!(d.kind, DragKind::Resize(_)) {
                                 if let Some(app_id) = self.clients[idx].app_id.clone() {

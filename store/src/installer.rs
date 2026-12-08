@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
+use std::sync::Arc;
 use std::thread;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,10 +64,23 @@ fn send_desktop_toast(summary: &str, body: &str) {
     rustx_common::notify::send_toast("RustX Store", "rustx-store", summary, body, 5000);
 }
 
+struct SelfPipeInner {
+    rd: i32,
+    wr: i32,
+}
+
+impl Drop for SelfPipeInner {
+    fn drop(&mut self) {
+        unsafe {
+            libc::close(self.rd);
+            libc::close(self.wr);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct SelfPipe {
-    pub rd: i32,
-    wr: i32,
+    inner: Arc<SelfPipeInner>,
 }
 
 impl SelfPipe {
@@ -81,32 +95,29 @@ impl SelfPipe {
                 libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK | libc::O_CLOEXEC);
             }
         }
-        Ok(Self { rd: fds[0], wr: fds[1] })
+        Ok(Self {
+            inner: Arc::new(SelfPipeInner { rd: fds[0], wr: fds[1] }),
+        })
+    }
+
+    pub fn rd(&self) -> i32 {
+        self.inner.rd
     }
 
     pub fn notify(&self) {
         let b: [u8; 1] = [1];
         unsafe {
-            libc::write(self.wr, b.as_ptr() as *const libc::c_void, 1);
+            libc::write(self.inner.wr, b.as_ptr() as *const libc::c_void, 1);
         }
     }
 
     pub fn drain(&self) {
         let mut buf = [0u8; 64];
         loop {
-            let n = unsafe { libc::read(self.rd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+            let n = unsafe { libc::read(self.inner.rd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
             if n <= 0 {
                 break;
             }
-        }
-    }
-}
-
-impl Drop for SelfPipe {
-    fn drop(&mut self) {
-        unsafe {
-            libc::close(self.rd);
-            libc::close(self.wr);
         }
     }
 }

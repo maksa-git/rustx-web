@@ -8,7 +8,7 @@ use rustx_common::icons::{decode_scale_png, rasterize_svg};
 
 include!(concat!(env!("OUT_DIR"), "/embedded_icons.rs"));
 
-const HOT_ICON_CAP: usize = 28;
+const HOT_ICON_CAP: usize = 48;
 
 struct CramIcon {
     width: u32,
