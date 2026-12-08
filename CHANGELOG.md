@@ -2,6 +2,12 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## v1.4.4 — Dock-Anchored Applications Menu, Scrollbar & Outside-Click Dismiss
+
+- **Windows/KDE-Style Dock-Anchored Launcher ([shell/src/main.rs](shell/src/main.rs)):** Anchors the Applications launcher directly above the floating dock's Apps button (`compute_launcher_pos`) while preserving its frosted Obsidian Glass design.
+- **Scrollable App List & Right-Side Scrollbar ([shell/src/launcher.rs](shell/src/launcher.rs), [shell/src/main.rs](shell/src/main.rs)):** Added independent `launch_scroll` state, mouse-wheel scrolling, clickable/draggable right-hand scrollbar (`launcher_scrollbar_thumb`), and full keyboard navigation (`Up`, `Down`, `PageUp`, `PageDown`, `Home`, `End`).
+- **Outside-Click Auto-Close (Preserving Top Bar):** Grabbing pointer with `owner_events: true` closes the launcher whenever clicking outside the menu and top bar, while keeping top-bar interactions intact.
+
 ## v1.4.3 — Terminal Arrow-Key Navigation (`evdev` XKB), Close Confirmation & Orphan Process Cleanup
 
 - **Fix Browser Arrow / Nav Keys Across X11 Apps ([shell/src/settings.rs](shell/src/settings.rs)):** Updated `apply_keyboard_layout` to invoke `setxkbmap -rules evdev -model pc105 -layout <code>` so Xorg dummy's keymap matches `web-client/player.js`'s evdev keycodes (`Up`/`Down` history in `bash`, `Left`/`Right`, `Home`/`End`, `PageUp`/`PageDown`, `Insert`/`Delete`).
