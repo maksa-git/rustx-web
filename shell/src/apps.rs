@@ -141,7 +141,9 @@ impl AppEntry {
             }
         }
         let bin = exec_binary_name(&self.exec);
+        let is_term_wrapper = bin == "rustx-terminal" && self.desktop_id != "rustx-terminal";
         if !bin.is_empty()
+            && !is_term_wrapper
             && !matches!(
                 bin.as_str(),
                 "sh" | "bash" | "dash" | "env" | "flatpak" | "python" | "python3"
