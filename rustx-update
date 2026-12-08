@@ -85,6 +85,7 @@ done
 
 curl -fsSL "https://raw.githubusercontent.com/${REPO}/${BRANCH}/icons.tar.gz" -o "${TMP_DIR}/icons.tar.gz"
 curl -fsSL "https://raw.githubusercontent.com/${REPO}/${BRANCH}/rustx-update" -o "${TMP_DIR}/rustx-update" || true
+curl -fsSL "https://raw.githubusercontent.com/${REPO}/${BRANCH}/rustx" -o "${TMP_DIR}/rustx" || true
 
 mkdir -p /usr/local/bin /usr/local/share/rustx-icons /etc/rustx-web
 for b in "${BINS[@]}"; do
@@ -92,6 +93,9 @@ for b in "${BINS[@]}"; do
 done
 if [ -s "${TMP_DIR}/rustx-update" ]; then
     install -m 755 "${TMP_DIR}/rustx-update" /usr/local/bin/rustx-update
+fi
+if [ -s "${TMP_DIR}/rustx" ]; then
+    install -m 755 "${TMP_DIR}/rustx" /usr/local/bin/rustx
 fi
 tar -xzf "${TMP_DIR}/icons.tar.gz" -C /usr/local/share/rustx-icons
 

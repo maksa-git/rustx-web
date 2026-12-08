@@ -75,7 +75,11 @@ impl Default for AppConfig {
 
 fn load_config() -> AppConfig {
     let mut config = AppConfig::default();
-    if let Ok(contents) = fs::read_to_string("/etc/rustx-web/config.conf") {
+    let cfg_path = std::env::var("RUSTX_CONFIG")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/etc/rustx-web/config.conf".to_string());
+    if let Ok(contents) = fs::read_to_string(&cfg_path) {
         for line in contents.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {

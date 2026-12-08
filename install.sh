@@ -162,9 +162,14 @@ case "$PKG_MGR" in
         rm -rf /var/lib/apt/lists/* 2>/dev/null || true
         ;;
     pacman)
-        pacman -Sy --noconfirm --needed \
-            xorg-server xf86-video-dummy xorg-server-xvfb pulseaudio \
-            dbus xorg-xrandr xorg-xset xorg-setxkbmap xdotool curl ca-certificates openssl procps-ng sudo ttf-dejavu
+        PACMAN_PKGS=(
+            xorg-server xf86-video-dummy xorg-server-xvfb dbus
+            xorg-xrandr xorg-xset xorg-setxkbmap xdotool curl ca-certificates openssl procps-ng sudo ttf-dejavu
+        )
+        if ! pacman -Qi pipewire-pulse >/dev/null 2>&1 && ! pacman -Qi pulseaudio >/dev/null 2>&1; then
+            PACMAN_PKGS+=(pulseaudio)
+        fi
+        pacman -Sy --noconfirm --needed "${PACMAN_PKGS[@]}"
         ;;
     dnf)
         dnf install -y --setopt=install_weak_deps=False \
@@ -240,14 +245,16 @@ else
     exit 1
 fi
 
-if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/rustx-update" ]; then
-    install -m 755 "${SCRIPT_DIR}/rustx-update" /usr/local/bin/rustx-update
-else
-    curl -fsSL "${AUTH_HEADER[@]}" \
-        "https://raw.githubusercontent.com/${REPO}/${BRANCH}/rustx-update" \
-        -o /usr/local/bin/rustx-update
-    chmod 755 /usr/local/bin/rustx-update
-fi
+for tool in rustx rustx-update; do
+    if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/${tool}" ]; then
+        install -m 755 "${SCRIPT_DIR}/${tool}" "/usr/local/bin/${tool}"
+    else
+        curl -fsSL "${AUTH_HEADER[@]}" \
+            "https://raw.githubusercontent.com/${REPO}/${BRANCH}/${tool}" \
+            -o "/usr/local/bin/${tool}"
+        chmod 755 "/usr/local/bin/${tool}"
+    fi
+done
 
 mkdir -p /usr/local/share/rustx-icons
 if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/icons.tar.gz" ]; then

@@ -679,6 +679,7 @@
     <div class="install-box">
       <div class="tabs" id="install-tabs">
         <button class="tab active" data-target="pve">Proxmox VE Host (TUI Wizard)</button>
+        <button class="tab" data-target="arch">Arch / CachyOS (<code>rustx</code> CLI)</button>
         <button class="tab" data-target="ct">Existing Container (Debian / Ubuntu / Arch / Fedora / Alpine)</button>
         <button class="tab" data-target="docker">Docker Compose</button>
       </div>
@@ -690,6 +691,15 @@
           <button class="copy-btn" data-copy="cmd-pve">Copy</button>
         </div>
         <p class="pane-note">Enforces <code>--unprivileged 1</code> + <code>--features nesting=1</code>, enables Host ZRAM (<code>--zram</code> default for <code>rustx-cram</code>), installs all 4 binaries + <code>rustx-update</code>, and writes <code>http://&lt;CT_IP&gt;:8080</code> to container Notes.</p>
+      </div>
+
+      <div id="pane-arch" class="install-pane" hidden>
+        <p class="pane-desc">Run on <strong>CachyOS / Arch Linux</strong> (handles <code>pipewire-pulse</code> cleanly, leaves <code>:0</code> untouched):</p>
+        <div class="cmd-row">
+          <code id="cmd-arch">curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/arch-install.sh | bash</code>
+          <button class="copy-btn" data-copy="cmd-arch">Copy</button>
+        </div>
+        <p class="pane-note">Run <code>rustx</code> in your terminal to launch on a free display &amp; port and print the browser URL (<code>rustx --open</code>, <code>rustx --bg</code>, <code>rustx stop</code>).</p>
       </div>
 
       <div id="pane-ct" class="install-pane" hidden>

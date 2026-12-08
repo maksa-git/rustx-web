@@ -130,7 +130,11 @@ impl SystemInfo {
         let memory = format!("{} MB / {} MB", used_mb, total_mb);
 
         let mut fps = "60".to_string();
-        if let Ok(cfg) = fs::read_to_string("/etc/rustx-web/config.conf") {
+        let cfg_path = std::env::var("RUSTX_CONFIG")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "/etc/rustx-web/config.conf".to_string());
+        if let Ok(cfg) = fs::read_to_string(&cfg_path) {
             for line in cfg.lines() {
                 if let Some(v) = line.trim().strip_prefix("FPS_TARGET=") {
                     fps = v.trim().trim_matches('"').to_string();
@@ -301,10 +305,13 @@ pub fn has_live_xrandr() -> bool {
 
 /// Saves RESOLUTION and applies live via XRandR (`Ok(true)`) or schedules session restart (`Ok(false)`).
 pub fn apply_display_resolution(w: u32, h: u32) -> Result<bool, String> {
-    let cfg_path = "/etc/rustx-web/config.conf";
+    let cfg_path = std::env::var("RUSTX_CONFIG")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/etc/rustx-web/config.conf".to_string());
     let res_line = format!("RESOLUTION=\"{}x{}\"", w, h);
 
-    let existing = fs::read_to_string(cfg_path).unwrap_or_else(|_| {
+    let existing = fs::read_to_string(&cfg_path).unwrap_or_else(|_| {
         "# rustx-web configuration\nDESKTOP=\"rustx-shell\"\nDISPLAY_NUM=\":0\"\nHTTP_PORT=8080\nFPS_TARGET=60\nJPEG_QUALITY=78\n".to_string()
     });
 
@@ -324,7 +331,7 @@ pub fn apply_display_resolution(w: u32, h: u32) -> Result<bool, String> {
     let mut new_content = lines.join("\n");
     new_content.push('\n');
 
-    if fs::write(cfg_path, &new_content).is_err() {
+    if fs::write(&cfg_path, &new_content).is_err() {
         let mut child = Command::new("sudo")
             .args(["-n", "sh", "-c", "mkdir -p /etc/rustx-web && cat > /etc/rustx-web/config.conf"])
             .stdin(Stdio::piped())

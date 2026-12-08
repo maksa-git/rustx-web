@@ -1,0 +1,374 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# rustx — Launch & Manage rustx-web Browser Desktop from Any Terminal
+# ==============================================================================
+set -euo pipefail
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+DIM='\033[2m'
+NC='\033[0m'
+
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -w "${XDG_RUNTIME_DIR}" ]; then
+    RUNTIME_DIR="${XDG_RUNTIME_DIR}/rustx-cli-$(id -un)"
+else
+    RUNTIME_DIR="/tmp/rustx-cli-$(id -un)"
+fi
+PID_FILE="${RUNTIME_DIR}/session.pid"
+INFO_FILE="${RUNTIME_DIR}/session.info"
+
+usage() {
+    cat << 'EOF'
+Usage: rustx [start|stop|status|update] [options]
+
+Commands:
+  start          Start rustx-web in this terminal (default)
+  stop           Stop a running background rustx session
+  status         Show running rustx URL, port, and display
+  update         Update binaries & icons via rustx-update
+
+Options (for start):
+  --res WxH      Display resolution (default: 1920x1080)
+  --port PORT    HTTP/WS port (default: 8080, auto-picks next free port)
+  --fps FPS      Target FPS 15-120 (default: 60)
+  --quality Q    JPEG quality 40-95 (default: 78)
+  --password PW  Require login password in browser
+  --tls          Enable HTTPS/WSS with auto-generated cert
+  --open         Open the URL in your default browser automatically
+  -d, --bg       Run in the background (detached)
+  -h, --help     Show this help
+EOF
+}
+
+CMD="start"
+case "${1:-}" in
+    start|stop|status|update)
+        CMD="$1"
+        shift
+        ;;
+    -h|--help)
+        usage
+        exit 0
+        ;;
+esac
+
+if [ "$CMD" = "update" ]; then
+    exec /usr/local/bin/rustx-update "$@"
+fi
+
+if [ "$CMD" = "status" ]; then
+    if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE" 2>/dev/null || echo 0)" 2>/dev/null; then
+        echo -e "${GREEN}rustx is running${NC} (PID $(cat "$PID_FILE"))"
+        [ -f "$INFO_FILE" ] && cat "$INFO_FILE"
+        exit 0
+    fi
+    if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet rustx-web 2>/dev/null; then
+        echo -e "${GREEN}rustx-web system service is active${NC}"
+        [ -f /etc/rustx-web/config.conf ] && grep -E '^(RESOLUTION|HTTP_PORT|FPS_TARGET)=' /etc/rustx-web/config.conf || true
+        exit 0
+    fi
+    echo -e "${YELLOW}rustx is not running.${NC}"
+    exit 1
+fi
+
+if [ "$CMD" = "stop" ]; then
+    if [ -f "$PID_FILE" ]; then
+        SPID="$(cat "$PID_FILE" 2>/dev/null || true)"
+        if [ -n "$SPID" ] && kill -0 "$SPID" 2>/dev/null; then
+            kill -TERM "$SPID" 2>/dev/null || true
+            for _ in $(seq 1 20); do
+                kill -0 "$SPID" 2>/dev/null || break
+                sleep 0.1
+            done
+            kill -KILL "$SPID" 2>/dev/null || true
+            rm -f "$PID_FILE" "$INFO_FILE"
+            echo -e "${GREEN}Stopped rustx session.${NC}"
+            exit 0
+        fi
+    fi
+    rm -f "$PID_FILE" "$INFO_FILE"
+    echo -e "${YELLOW}No active user rustx session found.${NC}"
+    exit 0
+fi
+
+RESOLUTION="${RUSTX_RES:-1920x1080}"
+HTTP_PORT="${RUSTX_PORT:-8080}"
+PORT_FORCED=0
+FPS_TARGET="${RUSTX_FPS:-60}"
+JPEG_QUALITY="${RUSTX_QUALITY:-78}"
+AUTH_PASSWORD="${RUSTX_PASSWORD:-}"
+ENABLE_TLS=0
+OPEN_BROWSER=0
+BACKGROUND=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --res|--resolution) RESOLUTION="$2"; shift 2 ;;
+        --port) HTTP_PORT="$2"; PORT_FORCED=1; shift 2 ;;
+        --fps) FPS_TARGET="$2"; shift 2 ;;
+        --quality) JPEG_QUALITY="$2"; shift 2 ;;
+        --password) AUTH_PASSWORD="$2"; shift 2 ;;
+        --tls) ENABLE_TLS=1; shift ;;
+        --open) OPEN_BROWSER=1; shift ;;
+        -d|--bg|--background) BACKGROUND=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo -e "${RED}[ERROR] Unknown option: $1${NC}" >&2; exit 1 ;;
+    esac
+done
+
+if ! [[ "$RESOLUTION" =~ ^[0-9]{3,4}x[0-9]{3,4}$ ]]; then
+    echo -e "${RED}[ERROR] Invalid resolution '${RESOLUTION}'. Expected WIDTHxHEIGHT (e.g. 1920x1080).${NC}" >&2
+    exit 1
+fi
+
+for bin in rustx-web-daemon rustx-shell; do
+    if ! command -v "$bin" >/dev/null 2>&1; then
+        echo -e "${RED}[ERROR] '${bin}' not found in PATH. Run the installer first.${NC}" >&2
+        exit 1
+    fi
+done
+
+if [ "$BACKGROUND" -eq 1 ]; then
+    ARGS=(start --res "$RESOLUTION" --fps "$FPS_TARGET" --quality "$JPEG_QUALITY")
+    [ "$PORT_FORCED" -eq 1 ] && ARGS+=(--port "$HTTP_PORT")
+    [ -n "$AUTH_PASSWORD" ] && ARGS+=(--password "$AUTH_PASSWORD")
+    [ "$ENABLE_TLS" -eq 1 ] && ARGS+=(--tls)
+    mkdir -p "$RUNTIME_DIR"
+    nohup "$0" "${ARGS[@]}" >"${RUNTIME_DIR}/rustx.log" 2>&1 &
+    BGPID=$!
+    for _ in $(seq 1 40); do
+        if [ -f "$INFO_FILE" ]; then
+            cat "$INFO_FILE"
+            echo -e "  ${DIM}Logs: ${RUNTIME_DIR}/rustx.log  ·  Stop: rustx stop${NC}"
+            exit 0
+        fi
+        kill -0 "$BGPID" 2>/dev/null || break
+        sleep 0.1
+    done
+    echo -e "${RED}[ERROR] rustx failed to start. Check ${RUNTIME_DIR}/rustx.log${NC}" >&2
+    exit 1
+fi
+
+port_in_use() {
+    local p="$1"
+    if command -v ss >/dev/null 2>&1; then
+        ss -ltnH 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${p}$"
+    else
+        (echo >/dev/tcp/127.0.0.1/"$p") 2>/dev/null
+    fi
+}
+
+if port_in_use "$HTTP_PORT"; then
+    if [ "$PORT_FORCED" -eq 1 ]; then
+        echo -e "${RED}[ERROR] Port ${HTTP_PORT} is already in use.${NC}" >&2
+        exit 1
+    fi
+    ORIG_PORT="$HTTP_PORT"
+    while port_in_use "$HTTP_PORT" && [ "$HTTP_PORT" -lt 8199 ]; do
+        HTTP_PORT=$((HTTP_PORT + 1))
+    done
+    if port_in_use "$HTTP_PORT"; then
+        echo -e "${RED}[ERROR] No free port found near ${ORIG_PORT}.${NC}" >&2
+        exit 1
+    fi
+fi
+
+DISP_NUM=""
+for d in $(seq 10 60); do
+    if [ ! -e "/tmp/.X11-unix/X${d}" ] && [ ! -e "/tmp/.X${d}-lock" ]; then
+        DISP_NUM=":${d}"
+        break
+    fi
+done
+if [ -z "$DISP_NUM" ]; then
+    echo -e "${RED}[ERROR] No free X11 display found (:10-:60).${NC}" >&2
+    exit 1
+fi
+
+mkdir -p "$RUNTIME_DIR" "${HOME}/.config/rustx-shell" "${HOME}/Downloads" "${HOME}/Pictures"
+AUDIO_FIFO="${RUNTIME_DIR}/audio.fifo"
+CONF_FILE="${RUNTIME_DIR}/config.conf"
+rm -f "$AUDIO_FIFO" "$INFO_FILE"
+mkfifo -m 0666 "$AUDIO_FIFO"
+
+TLS_CERT=""
+TLS_KEY=""
+PROTO="http"
+if [ "$ENABLE_TLS" -eq 1 ]; then
+    PROTO="https"
+    TLS_CERT="${RUNTIME_DIR}/cert.pem"
+    TLS_KEY="${RUNTIME_DIR}/key.pem"
+    if [ ! -f "$TLS_CERT" ] || [ ! -f "$TLS_KEY" ]; then
+        openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
+            -subj "/CN=rustx-web" -keyout "$TLS_KEY" -out "$TLS_CERT" 2>/dev/null
+    fi
+fi
+
+cat << EOF > "$CONF_FILE"
+DESKTOP="rustx-shell"
+DISPLAY_NUM="${DISP_NUM}"
+RESOLUTION="${RESOLUTION}"
+HTTP_PORT=${HTTP_PORT}
+FPS_TARGET=${FPS_TARGET}
+JPEG_QUALITY=${JPEG_QUALITY}
+AUTH_PASSWORD="${AUTH_PASSWORD}"
+TLS_CERT="${TLS_CERT}"
+TLS_KEY="${TLS_KEY}"
+AUDIO_FIFO="${AUDIO_FIFO}"
+FILES_ROOT="${HOME}"
+EOF
+
+X_PID=""
+SHELL_PID=""
+DAEMON_PID=""
+PA_PID=""
+PACTL_MOD=""
+
+cleanup() {
+    trap - EXIT INT TERM
+    [ -n "$DAEMON_PID" ] && kill -TERM "$DAEMON_PID" 2>/dev/null || true
+    [ -n "$SHELL_PID" ] && kill -TERM "$SHELL_PID" 2>/dev/null || true
+    [ -n "$X_PID" ] && kill -TERM "$X_PID" 2>/dev/null || true
+    [ -n "$PA_PID" ] && kill -TERM "$PA_PID" 2>/dev/null || true
+    if [ -n "$PACTL_MOD" ] && command -v pactl >/dev/null 2>&1; then
+        pactl unload-module "$PACTL_MOD" 2>/dev/null || true
+    fi
+    sleep 0.15
+    [ -n "$DAEMON_PID" ] && kill -KILL "$DAEMON_PID" 2>/dev/null || true
+    [ -n "$SHELL_PID" ] && kill -KILL "$SHELL_PID" 2>/dev/null || true
+    [ -n "$X_PID" ] && kill -KILL "$X_PID" 2>/dev/null || true
+    [ -n "$PA_PID" ] && kill -KILL "$PA_PID" 2>/dev/null || true
+    rm -f "$PID_FILE" "$INFO_FILE" "$AUDIO_FIFO"
+}
+trap cleanup EXIT INT TERM
+echo "$$" > "$PID_FILE"
+
+export NO_AT_SPI=1
+export NO_AT_BRIDGE=1
+export MALLOC_ARENA_MAX=2
+export RUSTX_CONFIG="$CONF_FILE"
+if [ -z "${LANG:-}" ] || [ "${LANG}" = "C" ] || [ "${LANG}" = "POSIX" ]; then
+    export LANG="C.UTF-8"
+fi
+export LC_CTYPE="${LANG}"
+
+# Audio sink: attach to existing PipeWire/PulseAudio if active, else private PulseAudio
+if command -v pactl >/dev/null 2>&1 && pactl info >/dev/null 2>&1; then
+    PACTL_MOD="$(pactl load-module module-pipe-sink sink_name=rustx_sink "file=${AUDIO_FIFO}" format=s16le rate=48000 channels=2 2>/dev/null || true)"
+    [ -n "$PACTL_MOD" ] && export PULSE_SINK="rustx_sink"
+elif command -v pulseaudio >/dev/null 2>&1; then
+    PA_CONF="${RUNTIME_DIR}/pulse.pa"
+    cat << PAEOF > "$PA_CONF"
+load-module module-pipe-sink sink_name=rustx_sink file=${AUDIO_FIFO} format=s16le rate=48000 channels=2
+set-default-sink rustx_sink
+load-module module-native-protocol-unix
+PAEOF
+    pulseaudio --daemonize=no --exit-idle-time=-1 -n --file="$PA_CONF" >"${RUNTIME_DIR}/pulse.log" 2>&1 &
+    PA_PID=$!
+    export PULSE_SINK="rustx_sink"
+fi
+
+# Start virtual display on free display :N (Xorg dummy preferred, Xvfb fallback)
+DISP_ID="${DISP_NUM#:}"
+X_STARTED=0
+if command -v Xorg >/dev/null 2>&1 && [ -f /etc/X11/xorg-rustx-dummy.conf ]; then
+    Xorg "${DISP_NUM}" -config /etc/X11/xorg-rustx-dummy.conf -nolisten tcp -noreset -logfile "${RUNTIME_DIR}/xorg.log" >"${RUNTIME_DIR}/xorg.out" 2>&1 &
+    X_PID=$!
+    for _ in $(seq 1 30); do
+        if [ -e "/tmp/.X11-unix/X${DISP_ID}" ]; then
+            X_STARTED=1
+            break
+        fi
+        kill -0 "$X_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    if [ "$X_STARTED" -eq 0 ]; then
+        kill "$X_PID" 2>/dev/null || true
+        X_PID=""
+        rm -f "/tmp/.X${DISP_ID}-lock" "/tmp/.X11-unix/X${DISP_ID}" 2>/dev/null || true
+    fi
+fi
+
+if [ "$X_STARTED" -eq 0 ]; then
+    if ! command -v Xvfb >/dev/null 2>&1; then
+        echo -e "${RED}[ERROR] Neither Xorg dummy nor Xvfb could start. Check ${RUNTIME_DIR}/xorg.log${NC}" >&2
+        exit 1
+    fi
+    Xvfb "${DISP_NUM}" -screen 0 "${RESOLUTION}x24" -nolisten tcp +extension GLX +extension RANDR +extension RENDER >"${RUNTIME_DIR}/xvfb.log" 2>&1 &
+    X_PID=$!
+    for _ in $(seq 1 30); do
+        if [ -e "/tmp/.X11-unix/X${DISP_ID}" ]; then
+            X_STARTED=1
+            break
+        fi
+        kill -0 "$X_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+fi
+
+if [ "$X_STARTED" -eq 0 ]; then
+    echo -e "${RED}[ERROR] Failed to start virtual X11 display ${DISP_NUM}.${NC}" >&2
+    exit 1
+fi
+
+export DISPLAY="${DISP_NUM}"
+export XDG_SESSION_TYPE=x11
+export XDG_CURRENT_DESKTOP=rustx-shell
+
+if command -v xrandr >/dev/null 2>&1; then
+    OUT_NAME=$(xrandr -q 2>/dev/null | awk '/ connected/{print $1; exit}')
+    [ -n "$OUT_NAME" ] && xrandr --output "$OUT_NAME" --mode "${RESOLUTION}" 2>/dev/null || true
+fi
+xset s off -dpms s noblank 2>/dev/null || true
+
+if command -v dbus-launch >/dev/null 2>&1; then
+    eval "$(dbus-launch --sh-syntax)" 2>/dev/null || true
+    export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}"
+fi
+
+rustx-shell >"${RUNTIME_DIR}/shell.log" 2>&1 &
+SHELL_PID=$!
+sleep 0.4
+
+rustx-web-daemon >"${RUNTIME_DIR}/daemon.log" 2>&1 &
+DAEMON_PID=$!
+
+# Wait briefly for HTTP port to bind
+for _ in $(seq 1 30); do
+    port_in_use "$HTTP_PORT" && break
+    kill -0 "$DAEMON_PID" 2>/dev/null || break
+    sleep 0.1
+done
+
+if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
+    echo -e "${RED}[ERROR] rustx-web-daemon exited unexpectedly. Log:${NC}" >&2
+    cat "${RUNTIME_DIR}/daemon.log" >&2 || true
+    exit 1
+fi
+
+LAN_IP=$(ip -4 -o addr show scope global 2>/dev/null | awk '{split($4,a,"/"); print a[1]; exit}')
+[ -z "$LAN_IP" ] && LAN_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+
+{
+    echo -e "${GREEN}==============================================================${NC}"
+    echo -e "${BOLD}${GREEN}  rustx-web is running!${NC}"
+    echo -e "${GREEN}==============================================================${NC}"
+    echo -e "  ${BOLD}Local URL:${NC}    ${CYAN}${PROTO}://127.0.0.1:${HTTP_PORT}${NC}"
+    [ -n "$LAN_IP" ] && echo -e "  ${BOLD}Network URL:${NC}  ${CYAN}${PROTO}://${LAN_IP}:${HTTP_PORT}${NC}"
+    echo -e "  ${BOLD}Port:${NC}         ${HTTP_PORT}  ${DIM}(Display ${DISP_NUM} · ${RESOLUTION} @ ${FPS_TARGET} FPS)${NC}"
+    echo -e "  ${BOLD}Files Root:${NC}   ${HOME}"
+    [ -n "$AUTH_PASSWORD" ] && echo -e "  ${BOLD}Password:${NC}     Enabled"
+    echo -e "${GREEN}--------------------------------------------------------------${NC}"
+    echo -e "  ${DIM}Open the URL above in any browser. Press Ctrl+C to stop.${NC}"
+    echo -e "${GREEN}==============================================================${NC}"
+} | tee "$INFO_FILE"
+
+if [ "$OPEN_BROWSER" -eq 1 ] && command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "${PROTO}://127.0.0.1:${HTTP_PORT}" >/dev/null 2>&1 &
+fi
+
+wait "$DAEMON_PID"
