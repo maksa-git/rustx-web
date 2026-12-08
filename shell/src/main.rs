@@ -2979,6 +2979,22 @@ fn main() {
             sc.put_to_x11(&conn, settings_win, gc, depth);
             settings_dirty = false;
         }
+        if tooltip_slot.is_none() {
+            tooltip_canvas = None;
+        }
+        if !launcher_open {
+            launch_canvas = None;
+        }
+        if ctx_menu.is_none() {
+            ctx_canvas = None;
+        }
+        if matches!(active_popup, TopPopup::None) {
+            popup_canvas = None;
+        }
+        if !settings_open {
+            settings_canvas = None;
+            wp_thumbs = None;
+        }
 
         let _ = conn.flush();
         match conn.poll_for_event() {

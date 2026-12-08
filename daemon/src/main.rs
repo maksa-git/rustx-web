@@ -298,15 +298,9 @@ async fn main() -> Result<()> {
                 continue;
             }
         };
-        let mut pool = match EncoderPool::new(capture.width, capture.height) {
-            Ok(p) => p,
-            Err(e) => {
-                warn!("Failed to initialize EncoderPool ({}). Retrying in 1s...", e);
-                std::thread::sleep(Duration::from_secs(1));
-                continue;
-            }
-        };
+        let mut pool: Option<EncoderPool> = None;
         let mut rect_scratch: Vec<Vec<u8>> = (0..8).map(|_| Vec::new()).collect();
+        let mut no_client_since: Option<Instant> = Some(Instant::now());
 
         state_clone.width.store(capture.width, Ordering::Relaxed);
         state_clone.height.store(capture.height, Ordering::Relaxed);
@@ -335,14 +329,38 @@ async fn main() -> Result<()> {
                 if let Ok(Some((nw, nh))) = capture.check_screen_resize(true) {
                     state_clone.width.store(nw, Ordering::Relaxed);
                     state_clone.height.store(nh, Ordering::Relaxed);
-                    let _ = pool.resize_hint(nw, nh);
+                    if let Some(ref mut p) = pool {
+                        let _ = p.resize_hint(nw, nh);
+                    }
                 }
                 refine_dirty = None;
                 quality_penalty = 0;
                 last_lag_seen = state_clone.lag_events.load(Ordering::Relaxed);
+                let idle_start = *no_client_since.get_or_insert_with(Instant::now);
+                if idle_start.elapsed() >= Duration::from_secs(3)
+                    && (pool.is_some() || rect_scratch.iter().any(|v| v.capacity() > 0))
+                {
+                    pool = None;
+                    capture.release_shm();
+                    for v in &mut rect_scratch {
+                        *v = Vec::new();
+                    }
+                }
                 capture.wait_for_x11_or_wake(state_clone.wake_pipe.rd, 250);
                 next_deadline = Instant::now();
                 continue;
+            }
+            no_client_since = None;
+            capture.ensure_shm();
+            if pool.is_none() {
+                match EncoderPool::new(capture.width, capture.height) {
+                    Ok(p) => pool = Some(p),
+                    Err(e) => {
+                        warn!("Failed to initialize EncoderPool ({}). Retrying in 1s...", e);
+                        std::thread::sleep(Duration::from_secs(1));
+                        continue;
+                    }
+                }
             }
 
             let cur_lag = state_clone.lag_events.load(Ordering::Relaxed);
@@ -370,10 +388,12 @@ async fn main() -> Result<()> {
             if let Ok(Some((nw, nh))) = capture.check_screen_resize(tick % 20 == 0) {
                 state_clone.width.store(nw, Ordering::Relaxed);
                 state_clone.height.store(nh, Ordering::Relaxed);
-                if let Err(e) = pool.resize_hint(nw, nh) {
-                    warn!("EncoderPool resize error: {}. Reconnecting...", e);
-                    std::thread::sleep(Duration::from_millis(250));
-                    break;
+                if let Some(ref mut p) = pool {
+                    if let Err(e) = p.resize_hint(nw, nh) {
+                        warn!("EncoderPool resize error: {}. Reconnecting...", e);
+                        std::thread::sleep(Duration::from_millis(250));
+                        break;
+                    }
                 }
                 refine_dirty = None;
                 let preset = state_clone.stream_preset.load(Ordering::Relaxed);
@@ -423,8 +443,9 @@ async fn main() -> Result<()> {
                     w: capture.width,
                     h: capture.height,
                 };
+                let pool_ref = pool.as_mut().expect("EncoderPool initialized");
                 let kf_res = capture.with_rect_bgrx(full_rect, |bgrx| {
-                    pool.encode_frame(
+                    pool_ref.encode_frame(
                         frame_seq,
                         FLAG_KEYFRAME,
                         &[RectInput {
@@ -487,8 +508,9 @@ async fn main() -> Result<()> {
                                 None => r,
                             });
                         }
+                        let pool_ref = pool.as_mut().expect("EncoderPool initialized");
                         capture.with_rect_bgrx(r, |bgrx| {
-                            pool.encode_frame(
+                            pool_ref.encode_frame(
                                 frame_seq,
                                 flags,
                                 &[RectInput {
@@ -553,7 +575,8 @@ async fn main() -> Result<()> {
                                         try_lossless_png: try_png,
                                     })
                                     .collect();
-                                pool.encode_frame(frame_seq, flags, &inputs)
+                                let pool_ref = pool.as_mut().expect("EncoderPool initialized");
+                                pool_ref.encode_frame(frame_seq, flags, &inputs)
                             }
                             Err(e) => Err(e),
                         }
@@ -593,8 +616,9 @@ async fn main() -> Result<()> {
                                 frame_seq = frame_seq.wrapping_add(1);
                                 let ref_subsamp = if allow_444 { TJSAMP_444 } else { TJSAMP_420 };
                                 let try_png = preset != 2 && r.area() <= 200_000;
+                                let pool_ref = pool.as_mut().expect("EncoderPool initialized");
                                 if let Ok(crisp) = capture.with_rect_bgrx(r, |bgrx| {
-                                    pool.encode_frame(
+                                    pool_ref.encode_frame(
                                         frame_seq,
                                         0,
                                         &[RectInput {
