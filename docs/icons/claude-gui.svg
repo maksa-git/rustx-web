@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="claudeGuiBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#DE8262"/>
+      <stop offset="100%" stop-color="#B85435"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#claudeGuiBg)" stroke="#F7B79E" stroke-opacity="0.5" stroke-width="1.5"/>
+  <circle cx="32" cy="32" r="21" fill="#FFFFFF" fill-opacity="0.08"/>
+  <!-- Warm cream 12-ray sunburst emblem -->
+  <g transform="translate(32,32)" stroke="#FFF7F2" stroke-width="3.2" stroke-linecap="round">
+    <line x1="0" y1="-5" x2="0" y2="-18.5"/>
+    <line x1="2.5" y1="-4.3" x2="9.2" y2="-16"/>
+    <line x1="4.3" y1="-2.5" x2="16" y2="-9.2"/>
+    <line x1="5" y1="0" x2="18.5" y2="0"/>
+    <line x1="4.3" y1="2.5" x2="16" y2="9.2"/>
+    <line x1="2.5" y1="4.3" x2="9.2" y2="16"/>
+    <line x1="0" y1="5" x2="0" y2="18.5"/>
+    <line x1="-2.5" y1="4.3" x2="-9.2" y2="16"/>
+    <line x1="-4.3" y1="2.5" x2="-16" y2="9.2"/>
+    <line x1="-5" y1="0" x2="-18.5" y2="0"/>
+    <line x1="-4.3" y1="-2.5" x2="-16" y2="-9.2"/>
+    <line x1="-2.5" y1="-4.3" x2="-9.2" y2="-16"/>
+    <circle cx="0" cy="0" r="5.6" fill="#FFF7F2" stroke="none"/>
+  </g>
+</svg>

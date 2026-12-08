@@ -263,9 +263,9 @@ fn cat_row_rect(idx: usize) -> (i32, i32, i32, i32) {
 }
 
 fn bundle_row_rect(idx: usize, win_h: i32) -> Option<(i32, i32, i32, i32)> {
-    let base_y = 378;
-    let h = 42;
-    let gap = 6;
+    let base_y = 376;
+    let h = 40;
+    let gap = 5;
     let y = base_y + (idx as i32) * (h + gap);
     if y + h > win_h - 8 {
         return None;
@@ -821,10 +821,12 @@ pub fn draw_ui(
         sc.fill_rect(sx + 19 + d, sy + 20 + d, 2, 2, TEXT_SECONDARY, 255);
     }
     if state.query.is_empty() {
+        let ph_owned;
         let ph = if state.category == Category::AptSearch {
             "Search full Debian APT repository & press Enter..."
         } else {
-            "Search 95 apps by name, keyword, or tool..."
+            ph_owned = format!("Search {} apps by name, keyword, or tool...", state.catalog.apps.len());
+            &ph_owned
         };
         sc.draw_text(fonts, ph, sx + 32, sy + 23, 12.5, TEXT_MUTED);
     } else {
@@ -927,7 +929,7 @@ pub fn draw_ui(
         }
     }
 
-    sc.draw_text(fonts, "1-CLICK BUNDLES", 16, 370, 10.0, TEXT_MUTED);
+    sc.draw_text(fonts, "1-CLICK BUNDLES", 16, 368, 10.0, TEXT_MUTED);
     for (b_idx, bundle) in state.catalog.bundles.iter().enumerate() {
         let Some((bx, by, bw, bh)) = bundle_row_rect(b_idx, h) else {
             break;
@@ -944,11 +946,11 @@ pub fn draw_ui(
         sc.fill_rounded_rect(bx, by, bw, bh, 8, bg, 255);
         sc.stroke_rounded_rect(bx, by, bw, bh, 8, brd, 200);
         let bcol = parse_hex_color(&bundle.color);
-        sc.fill_circle(bx + 12, by + 15, 3.5, bcol, 255);
+        sc.fill_circle(bx + 12, by + 14, 3.5, bcol, 255);
         let bname = sc.truncate_text_bold(fonts, &bundle.name, 11.5, bw - 30);
-        sc.draw_text_bold(fonts, &bname, bx + 22, by + 18, 11.5, TEXT_PRIMARY);
+        sc.draw_text_bold(fonts, &bname, bx + 22, by + 17, 11.5, TEXT_PRIMARY);
         let bsub = sc.truncate_text(fonts, &format!("{} apps · {}", bundle.apps.len(), bundle.desc), 10.0, bw - 28);
-        sc.draw_text(fonts, &bsub, bx + 22, by + 34, 10.0, TEXT_MUTED);
+        sc.draw_text(fonts, &bsub, bx + 22, by + 32, 10.0, TEXT_MUTED);
     }
 
     // 5. Log drawer (above footer if expanded)

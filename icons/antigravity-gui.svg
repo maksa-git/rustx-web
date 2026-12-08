@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="agGuiBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E1B4B"/>
+      <stop offset="100%" stop-color="#312E81"/>
+    </linearGradient>
+    <linearGradient id="agGuiArc" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#C4B5FD"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#agGuiBg)" stroke="#818CF8" stroke-opacity="0.55" stroke-width="1.5"/>
+  <!-- Subtle orbital ring -->
+  <ellipse cx="32" cy="34" rx="20" ry="9" transform="rotate(-18 32 34)" fill="none" stroke="#60A5FA" stroke-opacity="0.3" stroke-width="1.6"/>
+  <!-- Weightless rising A-arch -->
+  <path d="M17.5 47.5 C22.5 31 27.5 19.5 32 14.5 C36.5 19.5 41.5 31 46.5 47.5" fill="none" stroke="url(#agGuiArc)" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M22.5 37 Q32 30.5 41.5 37" fill="none" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round"/>
+  <!-- Floating orbital dot -->
+  <circle cx="32" cy="11.5" r="3" fill="#38BDF8"/>
+  <circle cx="48.5" cy="24" r="2.2" fill="#A5B4FC"/>
+</svg>

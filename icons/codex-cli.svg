@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="codexCliBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="codexCliEmerald" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#10A37F"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#codexCliBg)" stroke="#10A37F" stroke-opacity="0.45" stroke-width="1.5"/>
+  <path d="M18 5.5 H46" stroke="#34D399" stroke-opacity="0.55" stroke-width="1.5" stroke-linecap="round"/>
+  <!-- Hex-knot interlocking emblem -->
+  <g transform="translate(30,29)" fill="none" stroke="url(#codexCliEmerald)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <polygon points="0,-16 13.86,-8 13.86,8 0,16 -13.86,8 -13.86,-8"/>
+    <path d="M0,-16 L8.2,-4.6 L8.2,8"/>
+    <path d="M13.86,-8 L0,-0.2 L-8.2,4.6"/>
+    <path d="M13.86,8 L0,16 L-8.2,4.6"/>
+    <path d="M0,16 L-8.2,4.6 L-8.2,-8"/>
+    <path d="M-13.86,8 L0,0.2 L8.2,-4.6"/>
+    <path d="M-13.86,-8 L0,-16 L8.2,-4.6"/>
+    <polygon points="0,-5.4 4.7,-2.7 4.7,2.7 0,5.4 -4.7,2.7 -4.7,-2.7" fill="#0F172A"/>
+  </g>
+  <!-- Terminal badge -->
+  <rect x="36" y="39" width="22" height="17" rx="5" fill="#090D16" stroke="#34D399" stroke-width="1.5"/>
+  <path d="M41.5 44 L45.5 47.5 L41.5 51" fill="none" stroke="#34D399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M47.5 51 H53.5" fill="none" stroke="#34D399" stroke-width="2" stroke-linecap="round"/>
+</svg>
