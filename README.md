@@ -19,6 +19,17 @@ Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Picom · 3.7 ms Wakeup Stream ·
 
 ---
 
+## Overview
+
+**rustx-web** is a complete Linux desktop environment written from scratch in pure Rust and streamed straight to any web browser. Instead of wrapping heavy toolkits (GTK/Qt) or legacy VNC/compositor stacks, every core component is custom-built for minimal RAM (`118 MB` idle LXC) and low CPU usage — running smoothly even on low-power Celerons:
+
+- **Custom Desktop & WM (`rustx-shell` + `rustx-wm`):** Frosted wallpaper glass UI, X11 `SHAPE` rounded windows, 7-zone drag snapping, dock-anchored app launcher, 4 workspaces, and 4-tab live Settings.
+- **Custom Terminal & 101-App Store (`rustx-terminal` + `rustx-store`):** Lightweight `/dev/ptmx` VTE terminal with `4,000`-line LZ4 scrollback + bulk multi-distro App Store with 121 embedded icons and AI Coding Suite.
+- **Custom Low-Latency Stream (`rustx-web-daemon`):** Event-driven `poll()` X11 capture, persistent parallel TurboJPEG + lossless PNG tiles, `rustx-cram` LZ4 memory compression, and a single-pass WebGL1 deband/deblock browser portal.
+- **Deploy Anywhere:** 4 static `musl` binaries (`13.3 MB` total) with 1-command installers for Proxmox VE (`pve-install.sh`), Arch/CachyOS (`arch-install.sh` + `rustx` CLI), Debian/Ubuntu/Fedora/Alpine (`install.sh`), and Docker.
+
+---
+
 ## Highlights
 
 - **Pure Mouse-First Frosted Glass & X11 `SHAPE` UI (`Zero Key Combos`, Zero Touch Mode)** — Built on shared `common/src/theme.rs` tokens with **dual-weight Inter v4.0** (`Regular` + `SemiBold`). Every window manager, shell, terminal, and web-portal control works directly via clicks, edge/corner dragging, and context menus — zero compositor bloat and zero global hotkeys intercepting your browser or remote apps.
