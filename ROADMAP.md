@@ -1,24 +1,24 @@
 # rustx-web Roadmap
 
 ## 1. Default Desktop Apps (Pure Rust)
-- **`rustx-notepad`**: Lightweight pure-Rust text/code editor (tabs or single-file fast editing, open/save, search, Obsidian Glass UI).
-- **`rustx-files`**: Pure-Rust file manager.
-- **`rustx-archive`**: Archive manager (`7z`, `zip`, `rar`, and more) with a Rust UI/app layer and full integration into `rustx-files`. Do **not** reimplement archive formats from scratch; use existing proven libraries underneath (e.g. libarchive, 7-Zip/p7zip, unrar, or Rust crates like `zip`/`sevenz-rust`, whichever fits best). Rational work only.
-- **`rustx-monitor`**: Pure-Rust system monitor for CPU, RAM, storage, and processes.
-- **`rustx-video`**: Lightweight video player with a Rust UI/app layer. Do **not** rewrite decoders in Rust; use existing battle-tested libraries underneath (e.g. libmpv or FFmpeg bindings, whichever fits the project best).
-- **`rustx-photo`**: Lightweight image viewer with a Rust UI/app layer. Use existing libraries for decoding (e.g. FFmpeg/libavcodec, libheif, or the `image` crate, whichever fits best) rather than reimplementing formats.
-- **`rustx-audio`**: Lightweight audio player with a Rust UI/app layer. Use existing libraries for decoding/playback (e.g. libmpv, FFmpeg, or Symphonia, whichever fits best) rather than reimplementing codecs.
-- **Shared Media Library *(optional)***: A shared `rustx-media` crate (or extending `rustx-common`) for common decoding, playback, and UI helpers if needed.
-- **App Store Additions**: Add **OpenCode** to `rustx-store` (`catalog.json` + icon).
-- **Later**: Additional core DE utilities as needed.
+- [x] **`rustx-notepad`**: Lightweight pure-Rust multi-tab text/code editor (`notepad/` — syntax highlighting, line numbers, undo/redo, Find & Replace, X11 clipboard, unsaved guard, Obsidian Glass UI).
+- [x] **`rustx-files`**: Pure-Rust file manager (`files/` — Places & storage mounts sidebar, disk free bar, clickable breadcrumbs, filter/sort, multi-select, double-click app routing, Open Terminal Here, copy/cut/paste/rename/duplicate/delete/properties, and integrated archive actions).
+- [x] **`rustx-archive`**: Archive manager (`archive/` — `zip`, `tar`, `tar.gz`, `gz` in pure Rust plus `7z`/`unrar`/`bsdtar` for `7z`/`rar`/extra formats, zip-slip protection, `--extract-here` / `--extract-to-subfolder` / `--compress` CLI flags integrated into `rustx-files`, preview, integrity test, and 1-click tool installer).
+- [x] **`rustx-monitor`**: Pure-Rust system monitor (`monitor/` — CPU/RAM/Network/Disk overview cards with 60 s sparklines and per-core bars, searchable/sortable process manager with `SIGTERM`/`SIGKILL` confirm, storage mounts, and system specs).
+- [x] **`rustx-video`**: Lightweight video player (`video/` — `rustx-media` `ffprobe` + dual-pipe `ffmpeg` + `PulseAudio` audio, transport/seek/step/speed/loop, Info overlay, and 1-click FFmpeg installer card).
+- [x] **`rustx-photo`**: Lightweight image viewer (`photo/` — `image` crate + `resvg` + `ffmpeg` fallback via `rustx-media`, sibling folder navigation, cursor-centered wheel zoom, drag pan, rotate/flip/Save Copy, Set as Wallpaper, and slideshow).
+- [x] **`rustx-audio`**: Lightweight audio player (`audio/` — `symphonia` + `ffmpeg` fallback via `rustx-media`, 24-band Goertzel spectrum visualizer, seek/volume, shuffle/repeat, and searchable playlist queue).
+- [x] **Shared Media & UI Infrastructure**: Shared `rustx-media` crate (`media/`) for classification/app routing, PCM sink, image/audio/video decoding, plus `rustx-common::app` (`common/src/app.rs`) shared X11 UI toolkit.
+- [x] **App Store Additions**: Added **OpenCode 2** to `rustx-store` (`catalog.json`, `docs/catalog.json`, and SVG icons).
+- [ ] **Later**: Additional core DE utilities as needed.
 
 ## 2. Stream Defaults & Simplified Web Client
-- Enable **Crisp mode**, **Smart filter** (WebGL1 deband/deblock), and **Auto-Fit** by default and immediately on connect.
-- Remove the browser HUD overlay/menu toggles for Crisp mode, Smart filter, and Auto-Fit.
+- [x] Enable **Crisp mode** (`set_quality: crisp`), **Smart filter** (WebGL1 deband/deblock), and **Auto-Fit** by default and immediately on connect (`web-client/player.js`).
+- [x] Remove the browser HUD overlay/menu toggles for Crisp mode, Smart filter, and Auto-Fit (`web-client/index.html`, `web-client/player.js`).
 
 ## 3. `rustx-settings` Sliders
-- Replace the discrete scaling presets in `rustx-settings` with a continuous **Display Scale slider** (low → high).
-- Replace the discrete resolution/quality presets with **Resolution / Quality sliders**.
+- [x] Replace the discrete scaling presets in `rustx-settings` with a continuous **Display Scale slider** (`100%–200%`, applied live on release).
+- [x] Replace the discrete resolution/quality presets with continuous **Resolution** (`1280x720–3840x2160` 16:9 slider + Apply) and **Quality** (`40–95` slider writing live `JPEG_QUALITY` reloaded by `rustx-web-daemon` without overriding the slider).
 
 ## 4. Bug Fixes & Polish
-- Fix any bugs encountered across the shell, WM, daemon, or apps during implementation, then do a final visual and performance polish pass.
+- [x] Wired live `JPEG_QUALITY` reload in `daemon/src/main.rs` (`inotify` + `.max(88)` Crisp ceiling removal in `daemon/src/turbo.rs` + initial-connect Auto-Fit guard in `web-client/player.js`), added matching Papirus-style SVGs (`129` total icons), integrated all apps into `rustx-shell` launcher/dock & multi-distro installers/CI, rebuilt all 11 static `musl` binaries (`29.52 MB`), and verified live under `Xvfb`.

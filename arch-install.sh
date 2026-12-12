@@ -67,6 +67,9 @@ if ! pacman -Qi pipewire-pulse >/dev/null 2>&1 && ! pacman -Qi pulseaudio >/dev/
     PKGS+=(pulseaudio)
 fi
 $SUDO pacman -Sy --noconfirm --needed "${PKGS[@]}"
+$SUDO pacman -Sy --noconfirm --needed 7zip unrar ffmpeg >/dev/null 2>&1 \
+    || $SUDO pacman -Sy --noconfirm --needed p7zip unrar ffmpeg >/dev/null 2>&1 \
+    || true
 
 echo "[*] Step 2/3: Installing rustx-web static binaries, icons & 'rustx' CLI..."
 TMP_DIR="$(mktemp -d /tmp/rustx-arch.XXXXXX)"
@@ -75,13 +78,18 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 AUTH_HEADER=()
 [ -n "$GITHUB_TOKEN" ] && AUTH_HEADER=(-H "Authorization: token ${GITHUB_TOKEN}")
 
+ALL_BINS=(
+    rustx-web-daemon rustx-shell rustx-terminal rustx-store
+    rustx-notepad rustx-files rustx-archive rustx-monitor
+    rustx-video rustx-photo rustx-audio
+)
 ARCH="$(uname -m)"
 if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/bin/rustx-web-daemon" ] && [ "$ARCH" = "x86_64" ]; then
-    for b in rustx-web-daemon rustx-shell rustx-terminal rustx-store; do
-        $SUDO install -m 755 "${SCRIPT_DIR}/bin/${b}" "/usr/local/bin/${b}"
+    for b in "${ALL_BINS[@]}"; do
+        [ -f "${SCRIPT_DIR}/bin/${b}" ] && $SUDO install -m 755 "${SCRIPT_DIR}/bin/${b}" "/usr/local/bin/${b}"
     done
 elif [ "$ARCH" = "x86_64" ]; then
-    for b in rustx-web-daemon rustx-shell rustx-terminal rustx-store; do
+    for b in "${ALL_BINS[@]}"; do
         curl -fsSL "${AUTH_HEADER[@]}" \
             "https://raw.githubusercontent.com/${REPO}/${BRANCH}/bin/${b}" \
             -o "${TMP_DIR}/${b}"
@@ -91,8 +99,8 @@ elif [ "$ARCH" = "aarch64" ]; then
     curl -fsSL "${AUTH_HEADER[@]}" \
         "https://github.com/${REPO}/releases/latest/download/rustx-web-linux-aarch64-musl.tar.gz" \
         | tar -xz -C "${TMP_DIR}"
-    for b in rustx-web-daemon rustx-shell rustx-terminal rustx-store; do
-        $SUDO install -m 755 "${TMP_DIR}/${b}" "/usr/local/bin/${b}"
+    for b in "${ALL_BINS[@]}"; do
+        [ -f "${TMP_DIR}/${b}" ] && $SUDO install -m 755 "${TMP_DIR}/${b}" "/usr/local/bin/${b}"
     done
 else
     echo -e "${RED}[ERROR] Unsupported CPU architecture '${ARCH}'. Supported: x86_64, aarch64.${NC}" >&2
@@ -179,6 +187,120 @@ Section "ServerLayout"
     Identifier "DummyLayout"
     Screen 0 "DummyScreen"
 EndSection
+EOF
+
+$SUDO tee /usr/share/applications/rustx-terminal.desktop >/dev/null << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=RustX Terminal
+Comment=Pure-Rust lightweight X11 terminal
+Exec=/usr/local/bin/rustx-terminal
+Icon=__rustx_terminal__
+Terminal=false
+StartupWMClass=rustx-terminal
+Categories=System;TerminalEmulator;
+EOF
+
+$SUDO tee /usr/share/applications/rustx-store.desktop >/dev/null << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=RustX Store
+Comment=Curated bulk App Store (102 apps, 1-click bundles & updates)
+Exec=/usr/local/bin/rustx-store
+Icon=__rustx_store__
+Terminal=false
+StartupWMClass=rustx-store
+Categories=System;PackageManager;
+EOF
+
+$SUDO tee /usr/share/applications/rustx-notepad.desktop >/dev/null << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=RustX Notepad
+Comment=Lightweight multi-tab text & code editor
+Exec=/usr/local/bin/rustx-notepad %F
+Icon=__rustx_notepad__
+Terminal=false
+StartupWMClass=rustx-notepad
+MimeType=text/plain;text/markdown;
+Categories=Utility;TextEditor;
+EOF
+
+$SUDO tee /usr/share/applications/rustx-files.desktop >/dev/null << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=RustX Files
+Comment=Pure-Rust file manager with integrated archive actions
+Exec=/usr/local/bin/rustx-files %F
+Icon=__rustx_files__
+Terminal=false
+StartupWMClass=rustx-files
+MimeType=inode/directory;
+Categories=System;FileManager;
+EOF
+
+$SUDO tee /usr/share/applications/rustx-archive.desktop >/dev/null << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=RustX Archive
+Comment=Archive manager for ZIP, TAR, GZ, 7Z & RAR
+Exec=/usr/local/bin/rustx-archive %F
+Icon=__rustx_archive__
+Terminal=false
+StartupWMClass=rustx-archive
+MimeType=application/zip;application/x-tar;application/gzip;application/x-7z-compressed;application/x-rar;
+Categories=Utility;Archiving;
+EOF
+
+$SUDO tee /usr/share/applications/rustx-monitor.desktop >/dev/null << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=RustX Monitor
+Comment=Live system telemetry, process & storage monitor
+Exec=/usr/local/bin/rustx-monitor
+Icon=__rustx_monitor__
+Terminal=false
+StartupWMClass=rustx-monitor
+Categories=System;Monitor;
+EOF
+
+$SUDO tee /usr/share/applications/rustx-video.desktop >/dev/null << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=RustX Video
+Comment=Hardware-friendly video player powered by FFmpeg
+Exec=/usr/local/bin/rustx-video %F
+Icon=__rustx_video__
+Terminal=false
+StartupWMClass=rustx-video
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;
+Categories=AudioVideo;Video;Player;
+EOF
+
+$SUDO tee /usr/share/applications/rustx-photo.desktop >/dev/null << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=RustX Photo
+Comment=Fast image viewer with zoom, pan, rotate & slideshow
+Exec=/usr/local/bin/rustx-photo %F
+Icon=__rustx_photo__
+Terminal=false
+StartupWMClass=rustx-photo
+MimeType=image/png;image/jpeg;image/webp;image/gif;image/svg+xml;
+Categories=Graphics;Viewer;
+EOF
+
+$SUDO tee /usr/share/applications/rustx-audio.desktop >/dev/null << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=RustX Audio
+Comment=Audio player with 24-band spectrum & playlist queue
+Exec=/usr/local/bin/rustx-audio %F
+Icon=__rustx_audio__
+Terminal=false
+StartupWMClass=rustx-audio
+MimeType=audio/mpeg;audio/flac;audio/ogg;audio/wav;audio/aac;
+Categories=AudioVideo;Audio;Player;
 EOF
 
 REMOTE_SHA="$(curl -fsSL --max-time 6 "https://api.github.com/repos/${REPO}/commits/${BRANCH}" 2>/dev/null \

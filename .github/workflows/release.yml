@@ -59,7 +59,7 @@ jobs:
           cargo build --workspace --bins --release --target ${{ matrix.target }}
           OUT="dist/${{ matrix.artifact_arch }}"
           mkdir -p "$OUT"
-          for bin in rustx-web-daemon rustx-shell rustx-store rustx-terminal; do
+          for bin in rustx-web-daemon rustx-shell rustx-store rustx-terminal rustx-notepad rustx-files rustx-archive rustx-monitor rustx-video rustx-photo rustx-audio; do
             cp "target/${{ matrix.target }}/release/${bin}" "$OUT/"
           done
           tar -czf "rustx-web-linux-${{ matrix.artifact_arch }}-musl.tar.gz" -C "$OUT" .

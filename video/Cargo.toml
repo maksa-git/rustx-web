@@ -1,0 +1,10 @@
+[package]
+name = "rustx-video"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rustx-common = { path = "../common", features = ["gfx"] }
+rustx-media = { path = "../media", features = ["video"] }
+x11rb = { workspace = true, features = ["xfixes"] }
+libc.workspace = true

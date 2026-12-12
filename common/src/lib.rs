@@ -1,3 +1,5 @@
+#[cfg(feature = "gfx")]
+pub mod app;
 pub mod cram;
 #[cfg(feature = "gfx")]
 pub mod gfx;

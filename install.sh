@@ -145,7 +145,7 @@ elif [ "$INIT_SYS" = "openrc" ]; then
     rc-service rustx-web stop 2>/dev/null || true
 fi
 
-for proc in rustx-web-daemon rustx-shell rustx-terminal rustx-store Xorg Xvfb pulseaudio; do
+for proc in rustx-web-daemon rustx-shell rustx-terminal rustx-store rustx-notepad rustx-files rustx-archive rustx-monitor rustx-video rustx-photo rustx-audio Xorg Xvfb pulseaudio; do
     pkill -9 -x "$proc" 2>/dev/null || true
 done
 
@@ -158,6 +158,9 @@ case "$PKG_MGR" in
         apt-get install -y --no-install-recommends \
             xserver-xorg-core xserver-xorg-video-dummy xvfb pulseaudio \
             dbus-x11 x11-xserver-utils x11-xkb-utils xdotool curl ca-certificates openssl procps sudo fonts-dejavu-core
+        apt-get install -y --no-install-recommends 7zip unrar-free ffmpeg pulseaudio-utils 2>/dev/null \
+            || apt-get install -y --no-install-recommends p7zip-full ffmpeg pulseaudio-utils 2>/dev/null \
+            || true
         apt-get clean 2>/dev/null || true
         rm -rf /var/lib/apt/lists/* 2>/dev/null || true
         ;;
@@ -170,11 +173,15 @@ case "$PKG_MGR" in
             PACMAN_PKGS+=(pulseaudio)
         fi
         pacman -Sy --noconfirm --needed "${PACMAN_PKGS[@]}"
+        pacman -Sy --noconfirm --needed 7zip unrar ffmpeg >/dev/null 2>&1 \
+            || pacman -Sy --noconfirm --needed p7zip unrar ffmpeg >/dev/null 2>&1 \
+            || true
         ;;
     dnf)
         dnf install -y --setopt=install_weak_deps=False \
             xorg-x11-server-Xorg xorg-x11-drv-dummy xorg-x11-server-Xvfb pulseaudio \
             dbus-x11 xrandr xset setxkbmap xdotool curl ca-certificates openssl procps-ng sudo dejavu-sans-mono-fonts dejavu-sans-fonts
+        dnf install -y --setopt=install_weak_deps=False p7zip p7zip-plugins unrar ffmpeg-free pulseaudio-utils >/dev/null 2>&1 || true
         dnf clean all 2>/dev/null || true
         ;;
     zypper)
@@ -182,6 +189,7 @@ case "$PKG_MGR" in
         zypper --non-interactive install --no-recommends \
             xorg-x11-server xf86-video-dummy xorg-x11-server-extra pulseaudio \
             dbus-1-x11 xrandr xset setxkbmap xdotool curl ca-certificates openssl procps sudo dejavu-fonts
+        zypper --non-interactive install --no-recommends 7zip unrar ffmpeg pulseaudio-utils >/dev/null 2>&1 || true
         zypper clean --all 2>/dev/null || true
         ;;
     apk)
@@ -192,6 +200,9 @@ case "$PKG_MGR" in
         apk add --no-cache \
             bash shadow sudo curl ca-certificates openssl procps xorg-server xf86-video-dummy \
             xvfb pulseaudio xrandr xset setxkbmap dbus dbus-x11 xdotool font-dejavu
+        apk add --no-cache 7zip unrar ffmpeg pulseaudio-utils >/dev/null 2>&1 \
+            || apk add --no-cache p7zip ffmpeg >/dev/null 2>&1 \
+            || true
         ;;
 esac
 
@@ -221,13 +232,17 @@ echo "[*] Step 4/5: Installing rustx-web binaries, icons & configs..."
 AUTH_HEADER=()
 [ -n "$GITHUB_TOKEN" ] && AUTH_HEADER=(-H "Authorization: token ${GITHUB_TOKEN}")
 
+ALL_BINS=(
+    rustx-web-daemon rustx-shell rustx-terminal rustx-store
+    rustx-notepad rustx-files rustx-archive rustx-monitor
+    rustx-video rustx-photo rustx-audio
+)
 if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/bin/rustx-web-daemon" ] && [ "$ARCH" = "x86_64" ]; then
-    install -m 755 "${SCRIPT_DIR}/bin/rustx-web-daemon" /usr/local/bin/rustx-web-daemon
-    install -m 755 "${SCRIPT_DIR}/bin/rustx-shell" /usr/local/bin/rustx-shell
-    install -m 755 "${SCRIPT_DIR}/bin/rustx-terminal" /usr/local/bin/rustx-terminal
-    install -m 755 "${SCRIPT_DIR}/bin/rustx-store" /usr/local/bin/rustx-store
+    for b in "${ALL_BINS[@]}"; do
+        [ -f "${SCRIPT_DIR}/bin/${b}" ] && install -m 755 "${SCRIPT_DIR}/bin/${b}" "/usr/local/bin/${b}"
+    done
 elif [ "$ARCH" = "x86_64" ]; then
-    for b in rustx-web-daemon rustx-shell rustx-terminal rustx-store; do
+    for b in "${ALL_BINS[@]}"; do
         curl -fsSL "${AUTH_HEADER[@]}" \
             "https://raw.githubusercontent.com/${REPO}/${BRANCH}/bin/${b}" \
             -o "/usr/local/bin/${b}"
@@ -237,8 +252,8 @@ elif [ "$ARCH" = "aarch64" ]; then
     curl -fsSL "${AUTH_HEADER[@]}" \
         "https://github.com/${REPO}/releases/latest/download/rustx-web-linux-aarch64-musl.tar.gz" \
         | tar -xz -C /usr/local/bin
-    for b in rustx-web-daemon rustx-shell rustx-terminal rustx-store; do
-        chmod 755 "/usr/local/bin/${b}"
+    for b in "${ALL_BINS[@]}"; do
+        [ -f "/usr/local/bin/${b}" ] && chmod 755 "/usr/local/bin/${b}"
     done
 else
     echo -e "${RED}[ERROR] Unsupported CPU architecture '${ARCH}'. Supported: x86_64, aarch64.${NC}"
@@ -274,6 +289,7 @@ Comment=Pure-Rust lightweight X11 terminal
 Exec=/usr/local/bin/rustx-terminal
 Icon=__rustx_terminal__
 Terminal=false
+StartupWMClass=rustx-terminal
 Categories=System;TerminalEmulator;
 EOF
 
@@ -287,6 +303,96 @@ Icon=__rustx_store__
 Terminal=false
 StartupWMClass=rustx-store
 Categories=System;PackageManager;
+EOF
+
+cat << 'EOF' > /usr/share/applications/rustx-notepad.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Notepad
+Comment=Lightweight multi-tab text & code editor
+Exec=/usr/local/bin/rustx-notepad %F
+Icon=__rustx_notepad__
+Terminal=false
+StartupWMClass=rustx-notepad
+MimeType=text/plain;text/markdown;
+Categories=Utility;TextEditor;
+EOF
+
+cat << 'EOF' > /usr/share/applications/rustx-files.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Files
+Comment=Pure-Rust file manager with integrated archive actions
+Exec=/usr/local/bin/rustx-files %F
+Icon=__rustx_files__
+Terminal=false
+StartupWMClass=rustx-files
+MimeType=inode/directory;
+Categories=System;FileManager;
+EOF
+
+cat << 'EOF' > /usr/share/applications/rustx-archive.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Archive
+Comment=Archive manager for ZIP, TAR, GZ, 7Z & RAR
+Exec=/usr/local/bin/rustx-archive %F
+Icon=__rustx_archive__
+Terminal=false
+StartupWMClass=rustx-archive
+MimeType=application/zip;application/x-tar;application/gzip;application/x-7z-compressed;application/x-rar;
+Categories=Utility;Archiving;
+EOF
+
+cat << 'EOF' > /usr/share/applications/rustx-monitor.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Monitor
+Comment=Live system telemetry, process & storage monitor
+Exec=/usr/local/bin/rustx-monitor
+Icon=__rustx_monitor__
+Terminal=false
+StartupWMClass=rustx-monitor
+Categories=System;Monitor;
+EOF
+
+cat << 'EOF' > /usr/share/applications/rustx-video.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Video
+Comment=Hardware-friendly video player powered by FFmpeg
+Exec=/usr/local/bin/rustx-video %F
+Icon=__rustx_video__
+Terminal=false
+StartupWMClass=rustx-video
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;
+Categories=AudioVideo;Video;Player;
+EOF
+
+cat << 'EOF' > /usr/share/applications/rustx-photo.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Photo
+Comment=Fast image viewer with zoom, pan, rotate & slideshow
+Exec=/usr/local/bin/rustx-photo %F
+Icon=__rustx_photo__
+Terminal=false
+StartupWMClass=rustx-photo
+MimeType=image/png;image/jpeg;image/webp;image/gif;image/svg+xml;
+Categories=Graphics;Viewer;
+EOF
+
+cat << 'EOF' > /usr/share/applications/rustx-audio.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Audio
+Comment=Audio player with 24-band spectrum & playlist queue
+Exec=/usr/local/bin/rustx-audio %F
+Icon=__rustx_audio__
+Terminal=false
+StartupWMClass=rustx-audio
+MimeType=audio/mpeg;audio/flac;audio/ogg;audio/wav;audio/aac;
+Categories=AudioVideo;Audio;Player;
 EOF
 
 mkdir -p /etc/X11 /etc/rustx-web
@@ -593,7 +699,7 @@ echo -e "${GREEN}==============================================================$
 echo -e "${BOLD}${GREEN}  rustx-web is ready!${NC}"
 echo -e "${GREEN}==============================================================${NC}"
 echo -e "  ${BOLD}URL:${NC}         ${CYAN}${PROTO}://${IP}:${HTTP_PORT}${NC}"
-echo -e "  ${BOLD}Bundle:${NC}      rustx-shell + rustx-wm + rustx-terminal + rustx-store + rustx-web-daemon"
+echo -e "  ${BOLD}Bundle:${NC}      11-binary pure-Rust desktop suite (shell + terminal + store + 7 core apps + web-daemon)"
 echo -e "  ${BOLD}Display:${NC}     ${RESOLUTION} @ ${FPS_TARGET} FPS (live XRandR + PulseAudio stream)"
 echo -e "  ${BOLD}Login:${NC}       ${DESK_USER} / ${DESK_USER} ${DIM}(passwordless sudo)${NC}"
 echo -e "  ${BOLD}Updater:${NC}     rustx-update"

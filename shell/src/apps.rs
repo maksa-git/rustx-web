@@ -74,11 +74,17 @@ pub fn color_for_name(name: &str) -> u32 {
 }
 
 pub fn glyph_for_name(name: &str, icon_name: &str) -> String {
-    if icon_name == "__rustx_terminal__" {
-        return ">_".to_string();
-    }
-    if icon_name == "__rustx_store__" {
-        return "ST".to_string();
+    match icon_name {
+        "__rustx_terminal__" | "rustx-terminal" => return ">_".to_string(),
+        "__rustx_store__" | "rustx-store" => return "ST".to_string(),
+        "__rustx_notepad__" | "rustx-notepad" => return "NP".to_string(),
+        "__rustx_files__" | "rustx-files" => return "FL".to_string(),
+        "__rustx_archive__" | "rustx-archive" => return "AR".to_string(),
+        "__rustx_monitor__" | "rustx-monitor" => return "MN".to_string(),
+        "__rustx_video__" | "rustx-video" => return "VD".to_string(),
+        "__rustx_photo__" | "rustx-photo" => return "PH".to_string(),
+        "__rustx_audio__" | "rustx-audio" => return "AU".to_string(),
+        _ => {}
     }
     name.chars()
         .find(|c| c.is_ascii_alphanumeric())
@@ -219,6 +225,13 @@ fn canonical_icon_aliases(icon_name: &str) -> Vec<String> {
     let mapped = match trimmed {
         "__rustx_terminal__" | "utilities-terminal" => Some("rustx-terminal"),
         "__rustx_store__" | "system-software-install" => Some("rustx-store"),
+        "__rustx_notepad__" => Some("rustx-notepad"),
+        "__rustx_files__" => Some("rustx-files"),
+        "__rustx_archive__" => Some("rustx-archive"),
+        "__rustx_monitor__" => Some("rustx-monitor"),
+        "__rustx_video__" => Some("rustx-video"),
+        "__rustx_photo__" => Some("rustx-photo"),
+        "__rustx_audio__" => Some("rustx-audio"),
         "__rustx_settings__" => Some("preferences-system"),
         "__rustx_launcher__" | "view-app-grid" | "applications-all" => Some("rustx-launcher"),
         "gvim" => Some("vim"),
@@ -398,6 +411,39 @@ pub fn scan_applications() -> Vec<AppEntry> {
                 color: 0x3B82F6,
             },
         );
+    }
+
+    const FALLBACK_BUILTIN_APPS: &[(&str, &str, &str, &str, u32)] = &[
+        ("rustx-store", "RustX Store", "Curated bulk App Store (102 apps, 1-click bundles & updates)", "__rustx_store__", 0x10B981),
+        ("rustx-files", "RustX Files", "Pure-Rust file manager with archive actions", "__rustx_files__", 0x3B82F6),
+        ("rustx-notepad", "RustX Notepad", "Lightweight multi-tab text & code editor", "__rustx_notepad__", 0x6366F1),
+        ("rustx-archive", "RustX Archive", "Archive manager (ZIP, TAR, 7Z, RAR)", "__rustx_archive__", 0xD99343),
+        ("rustx-monitor", "RustX Monitor", "Live system telemetry, process & storage monitor", "__rustx_monitor__", 0x10B981),
+        ("rustx-photo", "RustX Photo", "Fast image viewer with zoom, rotate & slideshow", "__rustx_photo__", 0x2589D8),
+        ("rustx-audio", "RustX Audio", "Audio player with 24-band spectrum & queue", "__rustx_audio__", 0x6D3CC7),
+        ("rustx-video", "RustX Video", "Video player powered by FFmpeg & PulseAudio", "__rustx_video__", 0xD9384E),
+    ];
+    let mut added_fallback = false;
+    for &(id, name, comment, icon, color) in FALLBACK_BUILTIN_APPS {
+        let bin_path = format!("/usr/local/bin/{}", id);
+        if !entries.iter().any(|e| e.app_id() == id || e.desktop_id == id)
+            && Path::new(&bin_path).is_file()
+        {
+            entries.push(AppEntry {
+                desktop_id: id.to_string(),
+                wm_class: id.to_string(),
+                name: name.to_string(),
+                comment: comment.to_string(),
+                exec: bin_path,
+                icon_name: icon.to_string(),
+                terminal: false,
+                color,
+            });
+            added_fallback = true;
+        }
+    }
+    if added_fallback {
+        entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     }
 
     entries
@@ -590,20 +636,27 @@ pub fn default_pinned_apps(all_apps: &[AppEntry]) -> Vec<PinnedApp> {
         });
     }
 
-    if let Some(store) = all_apps
-        .iter()
-        .find(|a| a.app_id() == "rustx-store" || a.icon_name == "__rustx_store__")
-    {
-        pins.push(store.to_pinned());
-    } else if Path::new("/usr/local/bin/rustx-store").is_file() {
-        pins.push(PinnedApp {
-            id: "rustx-store".to_string(),
-            name: "RustX Store".to_string(),
-            exec: "/usr/local/bin/rustx-store".to_string(),
-            icon_name: "__rustx_store__".to_string(),
-            terminal: false,
-            color: 0x10B981,
-        });
+    for &(id, name, icon, color) in &[
+        ("rustx-store", "RustX Store", "__rustx_store__", 0x10B981u32),
+        ("rustx-files", "RustX Files", "__rustx_files__", 0x3B82F6u32),
+        ("rustx-notepad", "RustX Notepad", "__rustx_notepad__", 0x6366F1u32),
+    ] {
+        let bin_path = format!("/usr/local/bin/{}", id);
+        if let Some(app) = all_apps
+            .iter()
+            .find(|a| a.app_id() == id || a.icon_name == icon)
+        {
+            pins.push(app.to_pinned());
+        } else if Path::new(&bin_path).is_file() {
+            pins.push(PinnedApp {
+                id: id.to_string(),
+                name: name.to_string(),
+                exec: bin_path,
+                icon_name: icon.to_string(),
+                terminal: false,
+                color,
+            });
+        }
     }
 
     if let Some((browser_cmd, browser_icon)) = detect_browser_cmd() {

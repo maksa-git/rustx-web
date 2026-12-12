@@ -2,6 +2,25 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## v2.0.0 — Full Pure-Rust Desktop App Suite, Shared `rustx-media` & Live Stream Controls
+
+- **7 New Pure-Rust Default Desktop Apps:**
+  - **`rustx-notepad` ([notepad/](notepad/)):** Multi-tab text & code editor with syntax highlighting, line numbers, undo/redo, Find & Replace, X11 clipboard, native file picker, and unsaved-close guard.
+  - **`rustx-files` ([files/](files/)):** File manager with Places & mounts sidebar, disk free bar, clickable breadcrumbs, sorting/filtering, multi-select, double-click app routing, Open Terminal Here, clipboard copy/cut/paste/rename/duplicate/delete/properties, and integrated archive extraction & compression.
+  - **`rustx-archive` ([archive/](archive/)):** Archive manager supporting ZIP, TAR, TAR.GZ, and GZ in pure Rust plus `7z`/`unrar`/`tar`/`bsdtar` backends for 7Z, RAR, and extra formats, zip-slip protection, encrypted entry badges, double-click preview, integrity verification, `--extract-here` / `--extract-to-subfolder` / `--compress` CLI integration, and 1-click `7z`/RAR install.
+  - **`rustx-monitor` ([monitor/](monitor/)):** System monitor with CPU, RAM, Network & Disk overview cards, 60 s sparklines, per-core bars, searchable/sortable process table (`SIGTERM`/`SIGKILL` confirm + details), storage mounts, and system summary.
+  - **`rustx-photo` ([photo/](photo/)):** Async image viewer (`image`, `resvg`, `ffmpeg` fallback) with sibling gallery navigation, cursor-centered wheel zoom, drag pan, rotate/flip/Save Copy, Set as Wallpaper, slideshow, EXIF/dimension info, and delete confirmation.
+  - **`rustx-audio` ([audio/](audio/)):** Music & audio player (`symphonia` + `ffmpeg` fallback) with 24-band Goertzel spectrum visualizer, transport/seek/volume controls, shuffle/repeat, and searchable playlist queue.
+  - **`rustx-video` ([video/](video/)):** Theater video player (`ffprobe` + dual-pipe `ffmpeg` + PulseAudio) with seek/frame-step/speed/loop controls, media info overlay, and 1-click FFmpeg install card when absent.
+- **Shared App & Media Infrastructure ([common/src/app.rs](common/src/app.rs), [media/](media/)):**
+  - Added `rustx-common::app` X11 widget toolkit (DPI scaling, `AppWindow` with `CLIPBOARD`/`PRIMARY` selection server, sliders, scrollbars, context menus, modal `FileDialog`) and shared `MonoFontCache`.
+  - Added `rustx-media` crate handling file classification, app dispatch (`open_file_in_rustx`), `PcmSink` (`pacat`/`paplay`/`aplay`/timer fallback + Goertzel spectrum), and unified image/audio/video decoders.
+- **Stream Defaults, Continuous Settings Sliders & Live `JPEG_QUALITY` Reload ([web-client/](web-client/), [shell/src/settings.rs](shell/src/settings.rs), [daemon/src/](daemon/src/)):**
+  - Enabled Auto-Fit, Crisp mode (`set_quality: crisp`), and Smart WebGL1 deband/deblock filter immediately on connect and removed redundant HUD toggles.
+  - Replaced discrete Settings presets with continuous **Display Scale** (`100%–200%`), **Resolution** (`1280x720–3840x2160` 16:9), and live **Quality** (`40–95`) sliders, wired to `inotify`-watched live `JPEG_QUALITY` reload in `rustx-web-daemon` (removing the `.max(88)` Crisp ceiling clamp).
+- **Shell Integration, OpenCode 2, 129 Icons & Static `musl` Packaging:**
+  - Added **OpenCode 2** to [`catalog.json`](catalog.json) & [`docs/catalog.json`](docs/catalog.json) (102 apps), created 7 matching Papirus-style SVGs (`129` total icons in `icons.tar.gz`), integrated all apps into `rustx-shell` launcher/dock + `.desktop` mime entries across `rustx-update`, `install.sh`, `arch-install.sh`, `pve-install.sh`, CI, and Release workflows, and shipped all 11 stripped `x86_64` static `musl` binaries (`29.52 MB` total).
+
 ## v1.4.5 — Arch Linux / CachyOS One-Liner & `rustx` Terminal CLI Launcher
 
 - **Dedicated Arch / CachyOS Installer ([arch-install.sh](arch-install.sh), [install.sh](install.sh)):** Added `arch-install.sh` one-liner for CachyOS / Arch desktops (auto-uses `sudo`, avoids `pipewire-pulse` vs `pulseaudio` `pacman --noconfirm` conflicts, configures rootless `Xwrapper.config` + `xorg-rustx-dummy.conf`, and installs `rustx` without touching `:0`).

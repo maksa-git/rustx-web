@@ -5,6 +5,13 @@ use std::path::Path;
 const CORE_ICONS: &[&str] = &[
     "rustx-terminal.svg",
     "rustx-store.svg",
+    "rustx-notepad.svg",
+    "rustx-files.svg",
+    "rustx-archive.svg",
+    "rustx-monitor.svg",
+    "rustx-video.svg",
+    "rustx-photo.svg",
+    "rustx-audio.svg",
     "preferences-system.svg",
     "rustx-launcher.svg",
     "sys-appearance.svg",
