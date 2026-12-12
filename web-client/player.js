@@ -21,9 +21,6 @@
     const audioVol = $('audio-vol');
     const btnFiles = $('btn-files');
     const btnPaste = $('btn-paste');
-    const btnAutofit = $('btn-autofit');
-    const btnQuality = $('btn-quality');
-    const btnFilter = $('btn-filter');
     const btnMode = $('btn-mode');
     const btnFullscreen = $('btn-fullscreen');
     const btnLogout = $('btn-logout');
@@ -59,10 +56,9 @@
     let authRequired = false;
     let latestRemoteClip = '';
     let currentFilesDir = 'Downloads';
-    let autoFitEnabled = false;
+    let autoFitEnabled = true; // always on
     let resizeDebounce = null;
-    const qualityPresets = ['balanced', 'crisp', 'fast'];
-    let presetIdx = 0;
+    const STREAM_PRESET = 'crisp'; // always on
 
     let filterEnabled = true;
     let renderer = null;
@@ -262,12 +258,6 @@
         if (ctx2d) ctx2d.imageSmoothingEnabled = false;
         renderer = { mode: '2d', ctx: ctx2d };
         filterEnabled = false;
-        if (btnFilter) {
-            btnFilter.classList.remove('active');
-            btnFilter.disabled = true;
-            setLabel(btnFilter, '2D Mode');
-            btnFilter.title = 'Hardware WebGL unavailable; using pure 2D Canvas fallback';
-        }
     }
 
     function updateGlTexFilter() {
@@ -396,11 +386,9 @@
             if (resBadge) resBadge.textContent = `${screenWidth}x${screenHeight}`;
             virtualX = Math.floor(screenWidth / 2);
             virtualY = Math.floor(screenHeight / 2);
-            const idx = msg.preset ? qualityPresets.indexOf(msg.preset) : -1;
-            if (idx >= 0) {
-                presetIdx = idx;
-                setLabel(btnQuality, cap(msg.preset));
-            }
+            // Defaults applied immediately on connect: Crisp mode + Auto-Fit (Smart filter is on by default).
+            if (msg.preset !== STREAM_PRESET) sendInput({ type: 'set_quality', preset: STREAM_PRESET });
+            triggerAutoFitResize();
             if (msg.auth_enabled) btnLogout?.classList.remove('hidden');
         } else if (msg.type === 'cursor' && !isFpsMode && msg.cursor) {
             if (msg.cursor !== lastCursorCss) {
@@ -851,25 +839,6 @@
         if (document.pointerLockElement !== canvas && isFpsMode) toggleFpsMode();
     });
 
-    on(btnQuality, 'click', () => {
-        presetIdx = (presetIdx + 1) % qualityPresets.length;
-        const preset = qualityPresets[presetIdx];
-        setLabel(btnQuality, cap(preset));
-        sendInput({ type: 'set_quality', preset });
-        showToast(`Stream quality: ${cap(preset)}`, 1800);
-        collapseMenu();
-    });
-
-    on(btnFilter, 'click', () => {
-        if (renderer?.mode !== 'webgl') return;
-        filterEnabled = !filterEnabled;
-        btnFilter.classList.toggle('active', filterEnabled);
-        setLabel(btnFilter, filterEnabled ? 'Filter: Smart' : 'Filter: Off');
-        presentWebGL();
-        showToast(filterEnabled ? 'Deband & Deblock GPU Filter ON' : 'GPU Filter OFF (Raw Pixels)', 1800);
-        collapseMenu();
-    });
-
     function triggerAutoFitResize() {
         if (!autoFitEnabled) return;
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -877,14 +846,6 @@
         const h = Math.max(600, Math.min(2160, Math.round(window.innerHeight * dpr) & ~1));
         if (w !== screenWidth || h !== screenHeight) sendInput({ type: 'resize', width: w, height: h });
     }
-
-    on(btnAutofit, 'click', () => {
-        autoFitEnabled = !autoFitEnabled;
-        btnAutofit.classList.toggle('active', autoFitEnabled);
-        if (autoFitEnabled) triggerAutoFitResize();
-        showToast(autoFitEnabled ? 'Auto-Fit desktop resize (1:1 DPI) enabled' : 'Auto-Fit disabled', 2000);
-        collapseMenu();
-    });
 
     on(window, 'resize', () => {
         if (!autoFitEnabled) return;

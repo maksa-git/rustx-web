@@ -34,9 +34,10 @@ use popups::{
 use rustx_common::gfx::{scale_i32, scale_u32, union_expose_rect, Canvas, FontCache};
 use rustx_common::theme as th;
 use settings::{
-    apply_display_resolution, apply_keyboard_layout, discover_custom_wallpapers, draw_settings,
+    apply_display_resolution, apply_keyboard_layout, apply_stream_quality, load_stream_quality,
+    quality_from_frac, res_from_frac, scale_from_frac, slider_frac, discover_custom_wallpapers, draw_settings,
     has_live_xrandr, hit_test, load_shell_settings, save_shell_settings, KEYBOARD_LAYOUTS,
-    SCALE_PRESETS, SETTINGS_H, SETTINGS_W, SettingsHit, SettingsTab, ShellSettings, SystemInfo,
+    SETTINGS_H, SETTINGS_W, SettingsHit, SettingsTab, ShellSettings, SystemInfo,
     WallpaperThumbs,
 };
 use signal_hook::consts::SIGUSR1;
@@ -857,6 +858,10 @@ fn main() {
 
     let mut cur_res = (sw, sh);
     let mut selected_res = cur_res;
+    let mut scale_preview = ui_scale;
+    let mut stream_quality = load_stream_quality();
+    let mut slider_drag: Option<SettingsHit> = None;
+    let mut scale_apply_req: Option<f32> = None;
     let mut applying_res = false;
     let mut res_error: Option<String> = None;
     let mut update_status = String::new();
@@ -1305,6 +1310,9 @@ fn main() {
         () => {{
             sys_info = SystemInfo::collect(sw, sh, ui_scale);
             selected_res = cur_res;
+            scale_preview = ui_scale;
+            slider_drag = None;
+            stream_quality = load_stream_quality();
             applying_res = false;
             res_error = None;
             live_randr = has_live_xrandr();
@@ -1894,6 +1902,18 @@ fn main() {
                             launcher_pin_hover = new_pin_hover;
                             launch_dirty = true;
                         }
+                    } else if e.event == settings_win && settings_open && slider_drag.is_some() {
+                        let f = slider_frac(e.event_x as i32, settings_scale);
+                        match slider_drag {
+                            Some(SettingsHit::ScaleSlider) => scale_preview = scale_from_frac(f),
+                            Some(SettingsHit::ResSlider) => {
+                                selected_res = res_from_frac(f);
+                                res_error = None;
+                            }
+                            Some(SettingsHit::QualitySlider) => stream_quality = quality_from_frac(f),
+                            _ => {}
+                        }
+                        settings_dirty = true;
                     } else if e.event == settings_win && settings_open {
                         let new_hit = hit_test(
                             settings_tab,
@@ -2307,6 +2327,24 @@ fn main() {
                             }
                         }
                     }
+                }
+                x11rb::protocol::Event::ButtonRelease(e) if e.detail == 1 && slider_drag.is_some() => {
+                    let f = slider_frac(e.event_x as i32, settings_scale);
+                    match slider_drag.take() {
+                        Some(SettingsHit::ScaleSlider) => {
+                            scale_preview = scale_from_frac(f);
+                            scale_apply_req = Some(scale_preview);
+                        }
+                        Some(SettingsHit::ResSlider) => {
+                            selected_res = res_from_frac(f);
+                        }
+                        Some(SettingsHit::QualitySlider) => {
+                            stream_quality = quality_from_frac(f);
+                            res_error = apply_stream_quality(stream_quality).err();
+                        }
+                        _ => {}
+                    }
+                    settings_dirty = true;
                 }
                 x11rb::protocol::Event::ButtonRelease(e) if e.detail == 1 && launch_sb_drag => {
                     launch_sb_drag = false;
@@ -2754,112 +2792,20 @@ fn main() {
                                 spawn_update_cmd(update_ready, upd_tx.clone());
                                 settings_dirty = true;
                             }
-                            SettingsHit::Scale(idx) => {
-                                let new_scale = SCALE_PRESETS[idx];
-                                if (new_scale - ui_scale).abs() > 0.001 {
-                                    ui_scale = new_scale;
-                                    save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd, active_accent);
-                                    apply_xft_dpi(&conn, screen.root, ui_scale);
-
-                                    bar_h = scale_u32(TOP_BAR_H, ui_scale);
-                                    dock_h = scale_u32(DOCK_H, ui_scale);
-                                    dock_reserve_h = dock_h + scale_u32((DOCK_MARGIN_B + 4) as u32, ui_scale);
-                                    work_h = sh.saturating_sub(bar_h + dock_reserve_h).max(200);
-                                    hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
-
-                                    let _ = conn.configure_window(bar_win, &ConfigureWindowAux::new().height(bar_h));
-                                    bar_canvas.resize(sw, bar_h);
-
-                                    dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
-                                    sync_dock_window(
-                                        &conn,
-                                        dock_win,
-                                        &dock_layout,
-                                        &mut dock_canvas,
-                                        sw,
-                                        sh,
-                                        dock_h,
-                                        ui_scale,
-                                        &mut dock_x,
-                                        &mut dock_y,
-                                        &mut phys_dock_w,
-                                        true,
-                                    );
-
-                                    launch_scale = effective_win_scale(LAUNCHER_W, LAUNCHER_H, sw, work_h, ui_scale);
-                                    phys_launch_w = scale_u32(LAUNCHER_W, launch_scale);
-                                    phys_launch_h = scale_u32(LAUNCHER_H, launch_scale);
-                                    let (nlx, nly) = compute_launcher_pos(
-                                        dock_x,
-                                        dock_y,
-                                        &dock_layout,
-                                        ui_scale,
-                                        sw,
-                                        bar_h,
-                                        phys_launch_w,
-                                        phys_launch_h,
-                                    );
-                                    lx = nlx;
-                                    ly = nly;
-                                    let _ = conn.configure_window(
-                                        launch_win,
-                                        &ConfigureWindowAux::new()
-                                            .x(lx as i32)
-                                            .y(ly as i32)
-                                            .width(phys_launch_w)
-                                            .height(phys_launch_h),
-                                    );
-                                    apply_rounded_shape(
-                                        &conn,
-                                        launch_win,
-                                        phys_launch_w,
-                                        phys_launch_h,
-                                        scale_i32(LAUNCHER_RADIUS, launch_scale),
-                                    );
-                                    launch_canvas = None;
-                                    if launcher_open {
-                                        launch_dirty = true;
-                                    }
-
-                                    settings_scale = effective_win_scale(SETTINGS_W, SETTINGS_H, sw, work_h, ui_scale);
-                                    phys_settings_w = scale_u32(SETTINGS_W, settings_scale);
-                                    phys_settings_h = scale_u32(SETTINGS_H, settings_scale);
-                                    wp_thumbs = None;
-                                    settings_canvas = Some(Canvas::new(phys_settings_w, phys_settings_h));
-
-                                    wm.set_scale(
-                                        &conn,
-                                        &mut fonts,
-                                        ui_scale,
-                                        bar_h as i32,
-                                        dock_reserve_h as i32,
-                                        settings_win,
-                                        phys_settings_w as i32,
-                                        phys_settings_h as i32,
-                                    );
-                                    layout_toasts(&conn, &mut live_toasts, sw, bar_h, ui_scale);
-                                    let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
-                                    redraw_toasts_at(
-                                        &conn,
-                                        depth,
-                                        &mut fonts,
-                                        &mut icons,
-                                        &backdrop,
-                                        &mut live_toasts,
-                                        &all_idx,
-                                        ui_scale,
-                                        th::accent_by_idx(active_accent),
-                                    );
-                                    sys_info = SystemInfo::collect(sw, sh, ui_scale);
-                                    bar_dirty = true;
-                                    dock_dirty = true;
-                                    settings_dirty = true;
-                                }
+                            SettingsHit::ScaleSlider => {
+                                slider_drag = Some(SettingsHit::ScaleSlider);
+                                scale_preview = scale_from_frac(slider_frac(e.event_x as i32, settings_scale));
+                                settings_dirty = true;
                             }
-                            SettingsHit::Resolution(idx) => {
-                                let r = settings::RESOLUTION_PRESETS[idx];
-                                selected_res = (r.0, r.1);
+                            SettingsHit::ResSlider => {
+                                slider_drag = Some(SettingsHit::ResSlider);
+                                selected_res = res_from_frac(slider_frac(e.event_x as i32, settings_scale));
                                 res_error = None;
+                                settings_dirty = true;
+                            }
+                            SettingsHit::QualitySlider => {
+                                slider_drag = Some(SettingsHit::QualitySlider);
+                                stream_quality = quality_from_frac(slider_frac(e.event_x as i32, settings_scale));
                                 settings_dirty = true;
                             }
                             SettingsHit::ApplyResolution => {
@@ -3342,6 +3288,109 @@ fn main() {
             }
         }
 
+        if let Some(new_scale) = scale_apply_req.take() {
+                if (new_scale - ui_scale).abs() > 0.001 {
+                    ui_scale = new_scale;
+                    save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd, active_accent);
+                    apply_xft_dpi(&conn, screen.root, ui_scale);
+
+                    bar_h = scale_u32(TOP_BAR_H, ui_scale);
+                    dock_h = scale_u32(DOCK_H, ui_scale);
+                    dock_reserve_h = dock_h + scale_u32((DOCK_MARGIN_B + 4) as u32, ui_scale);
+                    work_h = sh.saturating_sub(bar_h + dock_reserve_h).max(200);
+                    hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
+
+                    let _ = conn.configure_window(bar_win, &ConfigureWindowAux::new().height(bar_h));
+                    bar_canvas.resize(sw, bar_h);
+
+                    dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
+                    sync_dock_window(
+                        &conn,
+                        dock_win,
+                        &dock_layout,
+                        &mut dock_canvas,
+                        sw,
+                        sh,
+                        dock_h,
+                        ui_scale,
+                        &mut dock_x,
+                        &mut dock_y,
+                        &mut phys_dock_w,
+                        true,
+                    );
+
+                    launch_scale = effective_win_scale(LAUNCHER_W, LAUNCHER_H, sw, work_h, ui_scale);
+                    phys_launch_w = scale_u32(LAUNCHER_W, launch_scale);
+                    phys_launch_h = scale_u32(LAUNCHER_H, launch_scale);
+                    let (nlx, nly) = compute_launcher_pos(
+                        dock_x,
+                        dock_y,
+                        &dock_layout,
+                        ui_scale,
+                        sw,
+                        bar_h,
+                        phys_launch_w,
+                        phys_launch_h,
+                    );
+                    lx = nlx;
+                    ly = nly;
+                    let _ = conn.configure_window(
+                        launch_win,
+                        &ConfigureWindowAux::new()
+                            .x(lx as i32)
+                            .y(ly as i32)
+                            .width(phys_launch_w)
+                            .height(phys_launch_h),
+                    );
+                    apply_rounded_shape(
+                        &conn,
+                        launch_win,
+                        phys_launch_w,
+                        phys_launch_h,
+                        scale_i32(LAUNCHER_RADIUS, launch_scale),
+                    );
+                    launch_canvas = None;
+                    if launcher_open {
+                        launch_dirty = true;
+                    }
+
+                    settings_scale = effective_win_scale(SETTINGS_W, SETTINGS_H, sw, work_h, ui_scale);
+                    phys_settings_w = scale_u32(SETTINGS_W, settings_scale);
+                    phys_settings_h = scale_u32(SETTINGS_H, settings_scale);
+                    wp_thumbs = None;
+                    settings_canvas = Some(Canvas::new(phys_settings_w, phys_settings_h));
+
+                    wm.set_scale(
+                        &conn,
+                        &mut fonts,
+                        ui_scale,
+                        bar_h as i32,
+                        dock_reserve_h as i32,
+                        settings_win,
+                        phys_settings_w as i32,
+                        phys_settings_h as i32,
+                    );
+                    layout_toasts(&conn, &mut live_toasts, sw, bar_h, ui_scale);
+                    let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
+                    redraw_toasts_at(
+                        &conn,
+                        depth,
+                        &mut fonts,
+                        &mut icons,
+                        &backdrop,
+                        &mut live_toasts,
+                        &all_idx,
+                        ui_scale,
+                        th::accent_by_idx(active_accent),
+                    );
+                    sys_info = SystemInfo::collect(sw, sh, ui_scale);
+                    bar_dirty = true;
+                    dock_dirty = true;
+                    settings_dirty = true;
+                }
+            scale_preview = ui_scale;
+        }
+
         if settings_open {
             if settings_dirty || (settings_expose.is_some() && settings_canvas.is_none()) {
                 let sc = settings_canvas.get_or_insert_with(|| Canvas::new(phys_settings_w, phys_settings_h));
@@ -3359,6 +3408,8 @@ fn main() {
                     &custom_wps,
                     settings_scale,
                     ui_scale,
+                    scale_preview,
+                    stream_quality,
                     cur_res,
                     selected_res,
                     applying_res,
