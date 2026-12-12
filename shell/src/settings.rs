@@ -19,16 +19,61 @@ pub const WALLPAPER_NAMES: [&str; 6] = [
     "Arctic Frost",
 ];
 
-pub const SCALE_PRESETS: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
+/// Continuous Display Scale slider range (low -> high).
+pub const SCALE_MIN: f32 = 1.0;
+pub const SCALE_MAX: f32 = 2.0;
+/// Resolution slider spans these widths at a fixed 16:9 aspect ratio.
+pub const RES_W_MIN: u32 = 1280;
+pub const RES_W_MAX: u32 = 3840;
+/// Stream (JPEG) quality slider range, matching the daemon's accepted range.
+pub const QUALITY_MIN: u32 = 40;
+pub const QUALITY_MAX: u32 = 95;
+pub const QUALITY_DEFAULT: u32 = 78;
 
-pub const RESOLUTION_PRESETS: [(u32, u32, &str); 6] = [
-    (1280, 720, "HD 720p"),
-    (1366, 768, "Laptop HD"),
-    (1600, 900, "HD+ 900p"),
-    (1920, 1080, "Full HD"),
-    (2560, 1440, "QHD 1440p"),
-    (3840, 2160, "4K UHD"),
-];
+pub fn scale_from_frac(f: f32) -> f32 {
+    let v = SCALE_MIN + f.clamp(0.0, 1.0) * (SCALE_MAX - SCALE_MIN);
+    (v * 100.0).round() / 100.0
+}
+
+pub fn res_from_frac(f: f32) -> (u32, u32) {
+    let w = RES_W_MIN as f32 + f.clamp(0.0, 1.0) * (RES_W_MAX - RES_W_MIN) as f32;
+    let w = (((w / 16.0).round() as u32) * 16).clamp(RES_W_MIN, RES_W_MAX);
+    let h = ((w * 9 + 8) / 16) & !1;
+    (w, h)
+}
+
+pub fn frac_from_res(r: (u32, u32)) -> f32 {
+    (r.0.clamp(RES_W_MIN, RES_W_MAX) - RES_W_MIN) as f32 / (RES_W_MAX - RES_W_MIN) as f32
+}
+
+pub fn quality_from_frac(f: f32) -> u32 {
+    (QUALITY_MIN as f32 + f.clamp(0.0, 1.0) * (QUALITY_MAX - QUALITY_MIN) as f32).round() as u32
+}
+
+pub fn frac_from_quality(q: u32) -> f32 {
+    (q.clamp(QUALITY_MIN, QUALITY_MAX) - QUALITY_MIN) as f32 / (QUALITY_MAX - QUALITY_MIN) as f32
+}
+
+pub fn quality_label(q: u32) -> &'static str {
+    match q {
+        0..=59 => "Low",
+        60..=79 => "Balanced",
+        _ => "High",
+    }
+}
+
+// Slider geometry (logical px, shared by hit-testing and drawing).
+const SLIDER_X: i32 = SIDEBAR_W + 24 + 14;
+const SLIDER_W: i32 = SETTINGS_W as i32 - SIDEBAR_W - 48 - 28;
+pub const SCALE_SLIDER_Y: i32 = 150;
+pub const RES_SLIDER_Y: i32 = 276;
+pub const QUALITY_SLIDER_Y: i32 = 346;
+
+/// Converts a physical pointer x into a 0..1 slider fraction.
+pub fn slider_frac(phys_x: i32, scale: f32) -> f32 {
+    let x = (phys_x as f32) / scale;
+    ((x - SLIDER_X as f32) / SLIDER_W as f32).clamp(0.0, 1.0)
+}
 
 pub const KEYBOARD_LAYOUTS: [(&str, &str); 12] = [
     ("us", "English (US)"),
@@ -303,14 +348,11 @@ pub fn has_live_xrandr() -> bool {
     rustx_common::xrandr::has_live_xrandr(None)
 }
 
-/// Saves RESOLUTION and applies live via XRandR (`Ok(true)`) or schedules session restart (`Ok(false)`).
-pub fn apply_display_resolution(w: u32, h: u32) -> Result<bool, String> {
+fn write_config_line(key: &str, new_line: String) -> Result<(), String> {
     let cfg_path = std::env::var("RUSTX_CONFIG")
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "/etc/rustx-web/config.conf".to_string());
-    let res_line = format!("RESOLUTION=\"{}x{}\"", w, h);
-
     let existing = fs::read_to_string(&cfg_path).unwrap_or_else(|_| {
         "# rustx-web configuration\nDESKTOP=\"rustx-shell\"\nDISPLAY_NUM=\":0\"\nHTTP_PORT=8080\nFPS_TARGET=60\nJPEG_QUALITY=78\n".to_string()
     });
@@ -318,15 +360,15 @@ pub fn apply_display_resolution(w: u32, h: u32) -> Result<bool, String> {
     let mut lines: Vec<String> = Vec::new();
     let mut replaced = false;
     for line in existing.lines() {
-        if line.trim_start().starts_with("RESOLUTION=") {
-            lines.push(res_line.clone());
+        if line.trim_start().starts_with(&format!("{}=", key)) {
+            lines.push(new_line.clone());
             replaced = true;
         } else {
             lines.push(line.to_string());
         }
     }
     if !replaced {
-        lines.push(res_line);
+        lines.push(new_line);
     }
     let mut new_content = lines.join("\n");
     new_content.push('\n');
@@ -350,6 +392,35 @@ pub fn apply_display_resolution(w: u32, h: u32) -> Result<bool, String> {
             return Err("Need sudo permission to update /etc/rustx-web/config.conf".to_string());
         }
     }
+
+    Ok(())
+}
+
+/// Reads the saved stream quality (JPEG_QUALITY) from the rustx-web config.
+pub fn load_stream_quality() -> u32 {
+    let cfg_path = std::env::var("RUSTX_CONFIG")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/etc/rustx-web/config.conf".to_string());
+    fs::read_to_string(cfg_path)
+        .ok()
+        .and_then(|t| {
+            t.lines().find_map(|l| {
+                l.trim().strip_prefix("JPEG_QUALITY=").and_then(|v| v.trim().trim_matches('"').parse::<u32>().ok())
+            })
+        })
+        .unwrap_or(QUALITY_DEFAULT)
+        .clamp(QUALITY_MIN, QUALITY_MAX)
+}
+
+/// Saves JPEG_QUALITY; the daemon picks it up on its next start.
+pub fn apply_stream_quality(q: u32) -> Result<(), String> {
+    write_config_line("JPEG_QUALITY", format!("JPEG_QUALITY={}", q.clamp(QUALITY_MIN, QUALITY_MAX)))
+}
+
+/// Saves RESOLUTION and applies live via XRandR (`Ok(true)`) or schedules session restart (`Ok(false)`).
+pub fn apply_display_resolution(w: u32, h: u32) -> Result<bool, String> {
+    write_config_line("RESOLUTION", format!("RESOLUTION=\"{}x{}\"", w, h))?;
 
     if has_live_xrandr() && rustx_common::xrandr::apply_mode(None, w, h).is_ok() {
         return Ok(true);
@@ -397,8 +468,9 @@ pub enum SettingsHit {
     Wallpaper(usize),
     UseAurora,
     CustomWallpaper(usize),
-    Scale(usize),
-    Resolution(usize),
+    ScaleSlider,
+    ResSlider,
+    QualitySlider,
     ApplyResolution,
     KeyboardLayout(usize),
     AboutUpdateBtn,
@@ -484,31 +556,15 @@ pub fn hit_test(
             }
         }
         SettingsTab::Display => {
-            let sx0 = content_x + 14;
-            let sy0 = 118;
-            let btn_w = 85;
-            let btn_h = 58;
-            let btn_gap = 8;
-            for i in 0..SCALE_PRESETS.len() {
-                let bx = sx0 + (i as i32) * (btn_w + btn_gap);
-                if x >= bx && x <= bx + btn_w && y >= sy0 && y <= sy0 + btn_h {
-                    return SettingsHit::Scale(i);
+            if x >= SLIDER_X - 12 && x <= SLIDER_X + SLIDER_W + 12 {
+                if (y - SCALE_SLIDER_Y).abs() <= 14 {
+                    return SettingsHit::ScaleSlider;
                 }
-            }
-
-            let rx0 = content_x + 14;
-            let ry0 = 248;
-            let card_w = 146;
-            let card_h = 58;
-            let gap_x = 10;
-            let gap_y = 10;
-            for i in 0..RESOLUTION_PRESETS.len() {
-                let col = (i % 3) as i32;
-                let row = (i / 3) as i32;
-                let cx = rx0 + col * (card_w + gap_x);
-                let cy = ry0 + row * (card_h + gap_y);
-                if x >= cx && x <= cx + card_w && y >= cy && y <= cy + card_h {
-                    return SettingsHit::Resolution(i);
+                if (y - RES_SLIDER_Y).abs() <= 14 {
+                    return SettingsHit::ResSlider;
+                }
+                if (y - QUALITY_SLIDER_Y).abs() <= 14 {
+                    return SettingsHit::QualitySlider;
                 }
             }
 
@@ -544,6 +600,22 @@ pub fn hit_test(
     SettingsHit::None
 }
 
+fn draw_slider(sc: &mut ScaledCanvas, x: i32, cy: i32, w: i32, frac: f32, hot: bool, accent: &th::AccentPalette) {
+    let frac = frac.clamp(0.0, 1.0);
+    sc.fill_rounded_rect(x, cy - 3, w, 6, 3, th::SURFACE_ACTIVE, 255);
+    sc.stroke_rounded_rect(x, cy - 3, w, 6, 3, th::BORDER_HAIRLINE, 200);
+    let fw = ((w as f32) * frac).round() as i32;
+    if fw > 0 {
+        sc.fill_vgradient_rounded_rect(x, cy - 3, fw.max(6), 6, 3, accent.primary, accent.dark, 255);
+    }
+    let kx = x + fw;
+    if hot {
+        sc.fill_circle(kx, cy, 13.0, accent.primary, 60);
+    }
+    sc.fill_circle(kx, cy, 9.5, accent.border, 255);
+    sc.fill_circle(kx, cy, 7.0, 0xFFFFFF, 255);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn draw_settings(
     canvas: &mut Canvas,
@@ -557,6 +629,8 @@ pub fn draw_settings(
     custom_wps: &[(String, String)],
     scale: f32,
     active_scale: f32,
+    scale_preview: f32,
+    stream_quality: u32,
     cur_res: (u32, u32),
     selected_res: (u32, u32),
     applying_res: bool,
@@ -837,74 +911,41 @@ pub fn draw_settings(
             sc.fill_circle(pill_x + 11, 34, 2.8, accent.border, 255);
             sc.draw_text(fonts, &status_txt, pill_x + 18, 38, 11.0, accent.soft_fg);
 
+            let sl_x = content_x + 14;
+            let sl_w = content_w - 28;
+
+            // --- Display Scale slider ---
             sc.fill_vgradient_rounded_rect(content_x, 78, content_w, 116, 12, th::SURFACE_ELEVATED, th::BG_HEADER, 255);
             sc.stroke_rounded_rect(content_x, 78, content_w, 116, 12, th::BORDER_SUBTLE, 255);
             sc.draw_top_specular(content_x, 79, content_w, 12, 0xFFFFFF, 20);
 
-            sc.draw_text_bold(fonts, "Interface Scale", content_x + 14, 102, 13.5, th::TEXT_PRIMARY);
-            let dpi_now = (96.0 * active_scale).round() as u32;
-            let live_lbl = format!("Applies live · {} DPI", dpi_now);
-            let lw = sc.measure_text(fonts, &live_lbl, 11.5);
-            sc.draw_text(
-                fonts,
-                &live_lbl,
-                content_x + content_w - 14 - lw,
-                102,
-                11.5,
-                th::SUCCESS,
+            sc.draw_text_bold(fonts, "Display Scale", content_x + 14, 102, 13.5, th::TEXT_PRIMARY);
+            let prev_pct = (scale_preview * 100.0).round() as u32;
+            let prev_dpi = (96.0 * scale_preview).round() as u32;
+            let live_lbl = format!("{}% · {} DPI", prev_pct, prev_dpi);
+            let lw = sc.measure_text_bold(fonts, &live_lbl, 12.5);
+            sc.draw_text_bold(fonts, &live_lbl, content_x + content_w - 14 - lw, 102, 12.5, accent.soft_fg);
+            draw_slider(
+                &mut sc,
+                sl_x,
+                SCALE_SLIDER_Y,
+                sl_w,
+                (scale_preview - SCALE_MIN) / (SCALE_MAX - SCALE_MIN),
+                hover == SettingsHit::ScaleSlider,
+                &accent,
             );
+            sc.draw_text(fonts, "Low", sl_x, 180, 10.5, th::TEXT_MUTED);
+            let hw = sc.measure_text(fonts, "High", 10.5);
+            sc.draw_text(fonts, "High", sl_x + sl_w - hw, 180, 10.5, th::TEXT_MUTED);
+            let mw = sc.measure_text(fonts, "Applies live on release", 10.5);
+            sc.draw_text(fonts, "Applies live on release", sl_x + (sl_w - mw) / 2, 180, 10.5, th::SUCCESS);
 
-            let sx0 = content_x + 14;
-            let sy0 = 118;
-            let btn_w = 85;
-            let btn_h = 58;
-            let btn_gap = 8;
-            for (i, &preset) in SCALE_PRESETS.iter().enumerate() {
-                let bx = sx0 + (i as i32) * (btn_w + btn_gap);
-                let is_active = (preset - active_scale).abs() < 0.01;
-                let is_hover = hover == SettingsHit::Scale(i);
-
-                let (b_top, b_bot, b_border) = if is_active {
-                    (accent.primary, accent.dark, accent.border)
-                } else if is_hover {
-                    (th::SURFACE_ACTIVE, th::SURFACE, th::BORDER_STRONG)
-                } else {
-                    (th::BG_SIDEBAR, th::BG_BASE, th::BORDER_HAIRLINE)
-                };
-                sc.fill_vgradient_rounded_rect(bx, sy0, btn_w, btn_h, 11, b_top, b_bot, 255);
-                if is_active {
-                    sc.draw_top_specular(bx, sy0 + 1, btn_w, 11, 0xFFFFFF, 34);
-                }
-                sc.stroke_rounded_rect(bx, sy0, btn_w, btn_h, 11, b_border, 220);
-
-                let pct = format!("{}%", (preset * 100.0).round() as u32);
-                let pw = sc.measure_text_bold(fonts, &pct, 14.5);
-                sc.draw_text_bold(
-                    fonts,
-                    &pct,
-                    bx + (btn_w - pw) / 2,
-                    sy0 + 26,
-                    14.5,
-                    if is_active { 0xFFFFFF } else { th::TEXT_PRIMARY },
-                );
-
-                let dpi = format!("{} DPI", (96.0 * preset).round() as u32);
-                let dw = sc.measure_text(fonts, &dpi, 10.5);
-                sc.draw_text(
-                    fonts,
-                    &dpi,
-                    bx + (btn_w - dw) / 2,
-                    sy0 + 44,
-                    10.5,
-                    if is_active { 0xE5E7EB } else { th::TEXT_MUTED },
-                );
-            }
-
+            // --- Resolution / Quality sliders ---
             sc.fill_vgradient_rounded_rect(content_x, 208, content_w, 258, 12, th::SURFACE_ELEVATED, th::BG_HEADER, 255);
             sc.stroke_rounded_rect(content_x, 208, content_w, 258, 12, th::BORDER_SUBTLE, 255);
             sc.draw_top_specular(content_x, 209, content_w, 12, 0xFFFFFF, 20);
 
-            sc.draw_text_bold(fonts, "Display Resolution", content_x + 14, 232, 13.5, th::TEXT_PRIMARY);
+            sc.draw_text_bold(fonts, "Display Resolution & Quality", content_x + 14, 232, 13.5, th::TEXT_PRIMARY);
             let cur_lbl = if live_randr {
                 format!("Current: {}x{} (XRandR Live)", cur_res.0, cur_res.1)
             } else {
@@ -920,62 +961,46 @@ pub fn draw_settings(
                 if live_randr { th::SUCCESS } else { th::TEXT_SECONDARY },
             );
 
-            let rx0 = content_x + 14;
-            let ry0 = 248;
-            let card_w = 146;
-            let card_h = 58;
-            let gap_x = 10;
-            let gap_y = 10;
+            sc.draw_text(fonts, "Resolution", content_x + 14, 262, 12.0, th::TEXT_SECONDARY);
+            let sel_lbl = format!("{} x {}", selected_res.0, selected_res.1);
+            let slw = sc.measure_text_bold(fonts, &sel_lbl, 12.5);
+            sc.draw_text_bold(
+                fonts,
+                &sel_lbl,
+                content_x + content_w - 14 - slw,
+                262,
+                12.5,
+                if selected_res != cur_res { accent.soft_fg } else { th::TEXT_PRIMARY },
+            );
+            draw_slider(
+                &mut sc,
+                sl_x,
+                RES_SLIDER_Y,
+                sl_w,
+                frac_from_res(selected_res),
+                hover == SettingsHit::ResSlider,
+                &accent,
+            );
+            sc.draw_text(fonts, "1280 x 720", sl_x, 300, 10.5, th::TEXT_MUTED);
+            let r4 = sc.measure_text(fonts, "3840 x 2160", 10.5);
+            sc.draw_text(fonts, "3840 x 2160", sl_x + sl_w - r4, 300, 10.5, th::TEXT_MUTED);
 
-            for (i, &(rw, rh, desc)) in RESOLUTION_PRESETS.iter().enumerate() {
-                let col = (i % 3) as i32;
-                let row = (i / 3) as i32;
-                let cx = rx0 + col * (card_w + gap_x);
-                let cy = ry0 + row * (card_h + gap_y);
-
-                let is_live = rw == cur_res.0 && rh == cur_res.1;
-                let is_sel = rw == selected_res.0 && rh == selected_res.1;
-                let is_hover = hover == SettingsHit::Resolution(i);
-
-                let (c_top, c_bot, c_border) = if is_sel {
-                    (accent.soft_bg, th::SURFACE, accent.primary)
-                } else if is_hover {
-                    (th::SURFACE_ACTIVE, th::SURFACE, th::BORDER_STRONG)
-                } else {
-                    (th::BG_SIDEBAR, th::BG_BASE, th::BORDER_HAIRLINE)
-                };
-                sc.fill_vgradient_rounded_rect(cx, cy, card_w, card_h, 11, c_top, c_bot, 255);
-                sc.stroke_rounded_rect(cx, cy, card_w, card_h, 11, c_border, 225);
-                if is_sel {
-                    sc.stroke_rounded_rect(cx + 1, cy + 1, card_w - 2, card_h - 2, 10, accent.border, 180);
-                }
-
-                if is_live {
-                    sc.fill_circle(cx + 12, cy + 14, 3.2, th::SUCCESS, 255);
-                }
-
-                let res_title = format!("{} x {}", rw, rh);
-                let rtw = sc.measure_text_w(fonts, &res_title, 13.0, is_sel || is_live);
-                sc.draw_text_w(
-                    fonts,
-                    &res_title,
-                    cx + (card_w - rtw) / 2,
-                    cy + 27,
-                    13.0,
-                    if is_sel || is_live { 0xFFFFFF } else { th::TEXT_PRIMARY },
-                    is_sel || is_live,
-                );
-
-                let dw = sc.measure_text(fonts, desc, 10.5);
-                sc.draw_text(
-                    fonts,
-                    desc,
-                    cx + (card_w - dw) / 2,
-                    cy + 45,
-                    10.5,
-                    if is_sel { accent.soft_fg } else { th::TEXT_MUTED },
-                );
-            }
+            sc.draw_text(fonts, "Quality", content_x + 14, 332, 12.0, th::TEXT_SECONDARY);
+            let q_lbl = format!("{} · {}%", quality_label(stream_quality), stream_quality);
+            let qlw = sc.measure_text_bold(fonts, &q_lbl, 12.5);
+            sc.draw_text_bold(fonts, &q_lbl, content_x + content_w - 14 - qlw, 332, 12.5, th::TEXT_PRIMARY);
+            draw_slider(
+                &mut sc,
+                sl_x,
+                QUALITY_SLIDER_Y,
+                sl_w,
+                frac_from_quality(stream_quality),
+                hover == SettingsHit::QualitySlider,
+                &accent,
+            );
+            sc.draw_text(fonts, "Low (faster)", sl_x, 370, 10.5, th::TEXT_MUTED);
+            let q4 = sc.measure_text(fonts, "High (sharper)", 10.5);
+            sc.draw_text(fonts, "High (sharper)", sl_x + sl_w - q4, 370, 10.5, th::TEXT_MUTED);
 
             sc.fill_rect(content_x + 14, 394, content_w - 28, 1, th::BORDER_HAIRLINE, 255);
 
@@ -994,9 +1019,9 @@ pub fn draw_settings(
                     accent.soft_fg,
                 )
             } else if live_randr {
-                ("Both scaling & resolution apply live via XRandR".to_string(), th::SUCCESS)
+                ("Scale & resolution apply live; quality on next stream start".to_string(), th::SUCCESS)
             } else {
-                ("Scaling applies live; resolution restarts session".to_string(), th::TEXT_MUTED)
+                ("Scale applies live; resolution restarts session".to_string(), th::TEXT_MUTED)
             };
             sc.draw_text(fonts, &foot_msg, content_x + 14, 432, 11.0, foot_col);
 

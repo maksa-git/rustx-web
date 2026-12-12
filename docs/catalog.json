@@ -67,7 +67,7 @@
     {
       "id": "ai-coding",
       "name": "AI Coding Suite",
-      "desc": "Codex, Claude & Antigravity (CLI + GUI)",
+      "desc": "Codex, Claude, Antigravity (CLI + GUI) & OpenCode",
       "color": "#06B6D4",
       "apps": [
         "codex-cli",
@@ -75,7 +75,8 @@
         "claude-cli",
         "claude-gui",
         "antigravity-cli",
-        "antigravity-gui"
+        "antigravity-gui",
+        "opencode"
       ]
     }
   ],
@@ -3168,6 +3169,29 @@
       "upstream_cmd": "curl -fsSL https://tailscale.com/install.sh | sh",
       "remove_cmd": "",
       "icon": "tailscale.svg"
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode 2",
+      "category": "dev",
+      "desc": "OpenCode 2 open-source AI coding agent for the terminal",
+      "badge": "OC",
+      "color": "#211E1E",
+      "source": "upstream",
+      "apt": [],
+      "pacman": [],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "opencode"
+      ],
+      "check_pkg": "",
+      "launch": "opencode",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "U=\"${SUDO_USER:-desk}\"; id \"$U\" >/dev/null 2>&1 || U=\"root\"; H=\"$(getent passwd \"$U\" | cut -d: -f6)\"; [ -n \"$H\" ] || H=\"/root\"; if [ \"$U\" != \"root\" ]; then su - \"$U\" -c 'curl -fsSL https://opencode.ai/v2/install | bash'; else curl -fsSL https://opencode.ai/v2/install | bash; fi && ln -sf \"$H/.opencode/bin/opencode\" /usr/local/bin/opencode && printf '[Desktop Entry]\\nType=Application\\nName=OpenCode 2\\nComment=OpenCode AI coding agent\\nExec=/usr/local/bin/rustx-terminal -T \"OpenCode 2\" -e bash -lc opencode\\nIcon=opencode\\nTerminal=false\\nCategories=Development;ConsoleOnly;\\n' > /usr/share/applications/opencode.desktop",
+      "remove_cmd": "U=\"${SUDO_USER:-desk}\"; id \"$U\" >/dev/null 2>&1 || U=\"root\"; H=\"$(getent passwd \"$U\" | cut -d: -f6)\"; [ -n \"$H\" ] || H=\"/root\"; rm -rf /usr/local/bin/opencode /usr/share/applications/opencode.desktop \"$H/.opencode\"",
+      "icon": "opencode.svg"
     }
   ]
 }
