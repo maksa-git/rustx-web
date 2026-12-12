@@ -1,7 +1,6 @@
 (() => {
     const $ = (id) => document.getElementById(id);
     const on = (el, ev, fn, opts) => el && el.addEventListener(ev, fn, opts);
-    const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
     const setLabel = (btn, text) => {
         if (!btn) return;
         const lbl = btn.querySelector('.btn-label');
@@ -57,6 +56,7 @@
     let latestRemoteClip = '';
     let currentFilesDir = 'Downloads';
     let autoFitEnabled = true; // always on
+    let didInitialAutoFit = false;
     let resizeDebounce = null;
     const STREAM_PRESET = 'crisp'; // always on
 
@@ -342,6 +342,7 @@
             minValidFrameId = 0;
             highestAckSent = 0;
             lastCursorCss = '';
+            didInitialAutoFit = false;
             statusDot?.classList.add('live');
             if (fpsBadge) fpsBadge.textContent = 'Connected';
             refreshCanvasRect();
@@ -388,7 +389,10 @@
             virtualY = Math.floor(screenHeight / 2);
             // Defaults applied immediately on connect: Crisp mode + Auto-Fit (Smart filter is on by default).
             if (msg.preset !== STREAM_PRESET) sendInput({ type: 'set_quality', preset: STREAM_PRESET });
-            triggerAutoFitResize();
+            if (!didInitialAutoFit) {
+                didInitialAutoFit = true;
+                triggerAutoFitResize();
+            }
             if (msg.auth_enabled) btnLogout?.classList.remove('hidden');
         } else if (msg.type === 'cursor' && !isFpsMode && msg.cursor) {
             if (msg.cursor !== lastCursorCss) {

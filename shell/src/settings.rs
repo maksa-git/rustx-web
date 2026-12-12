@@ -413,7 +413,7 @@ pub fn load_stream_quality() -> u32 {
         .clamp(QUALITY_MIN, QUALITY_MAX)
 }
 
-/// Saves JPEG_QUALITY; the daemon picks it up on its next start.
+/// Saves JPEG_QUALITY to config; rustx-web-daemon reloads it live.
 pub fn apply_stream_quality(q: u32) -> Result<(), String> {
     write_config_line("JPEG_QUALITY", format!("JPEG_QUALITY={}", q.clamp(QUALITY_MIN, QUALITY_MAX)))
 }
@@ -895,7 +895,7 @@ pub fn draw_settings(
             sc.draw_text_bold(fonts, "Display & Scaling", content_x, 40, 18.0, th::TEXT_PRIMARY);
             sc.draw_text(
                 fonts,
-                "Configure UI scale (live) and virtual display resolution",
+                "Configure UI scale, display resolution & live stream quality",
                 content_x,
                 61,
                 11.5,
@@ -1019,9 +1019,9 @@ pub fn draw_settings(
                     accent.soft_fg,
                 )
             } else if live_randr {
-                ("Scale & resolution apply live; quality on next stream start".to_string(), th::SUCCESS)
+                ("Scale, resolution & stream quality apply live".to_string(), th::SUCCESS)
             } else {
-                ("Scale applies live; resolution restarts session".to_string(), th::TEXT_MUTED)
+                ("Scale & quality apply live; resolution restarts session".to_string(), th::TEXT_MUTED)
             };
             sc.draw_text(fonts, &foot_msg, content_x + 14, 432, 11.0, foot_col);
 

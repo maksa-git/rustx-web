@@ -305,7 +305,7 @@ fn resolve_icon_source(icon_name: &str) -> Option<IconSource> {
 
     let aliases = canonical_icon_aliases(icon_name);
 
-    // 1. Embedded core desktop icons + /usr/local/share/rustx-icons (101 apps + system SVGs)
+    // 1. Embedded core desktop icons + /usr/local/share/rustx-icons (102 apps + system SVGs)
     for alias in &aliases {
         if let Some(bytes) = get_embedded_shell_icon(alias) {
             return Some(IconSource::EmbeddedSvg(bytes));

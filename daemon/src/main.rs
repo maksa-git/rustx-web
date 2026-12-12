@@ -28,12 +28,16 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as ServerBuilder;
 use input::InputManager;
 use serde::{Deserialize, Serialize};
+use std::ffi::CString;
 use std::fs;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
+use tokio::io::unix::AsyncFd;
 use tokio::sync::{broadcast, Notify};
 use tower::Service;
 use tower_http::cors::CorsLayer;
@@ -73,12 +77,220 @@ impl Default for AppConfig {
     }
 }
 
-fn load_config() -> AppConfig {
-    let mut config = AppConfig::default();
-    let cfg_path = std::env::var("RUSTX_CONFIG")
+fn config_path() -> PathBuf {
+    std::env::var("RUSTX_CONFIG")
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "/etc/rustx-web/config.conf".to_string());
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/etc/rustx-web/config.conf"))
+}
+
+fn parse_jpeg_quality(contents: &str) -> Option<u8> {
+    contents
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let (k, v) = line.split_once('=')?;
+            if k.trim() != "JPEG_QUALITY" {
+                return None;
+            }
+            v.trim()
+                .trim_matches('"')
+                .parse::<u32>()
+                .ok()
+                .map(|q| q.clamp(40, 95) as u8)
+        })
+        .last()
+}
+
+fn quality_tiers(base_quality: u8, preset: u8) -> (u8, u8, u8, bool) {
+    let base = base_quality.clamp(40, 95);
+    match preset {
+        // Crisp (default): honor full 40..=95 JPEG_QUALITY slider without a 70 floor
+        // (previous base.max(70) overrode low slider values and inverted motion_q > std_q).
+        1 => (
+            base,
+            base.saturating_add(12).min(95),
+            base.saturating_add(16).min(95),
+            true,
+        ),
+        2 => (
+            base.saturating_sub(32).max(40),
+            base.saturating_sub(14).max(50),
+            base.max(64),
+            false,
+        ),
+        _ => (
+            base.saturating_sub(24).max(40),
+            base,
+            base.saturating_add(10).min(95),
+            true,
+        ),
+    }
+}
+
+fn reload_quality_from_path(path: &Path, base_quality: &AtomicU8) -> Option<(u8, u8)> {
+    let contents = fs::read_to_string(path).ok()?;
+    let new_q = parse_jpeg_quality(&contents)?;
+    let old_q = base_quality.load(Ordering::Relaxed);
+    if new_q != old_q {
+        base_quality.store(new_q, Ordering::Relaxed);
+        Some((old_q, new_q))
+    } else {
+        None
+    }
+}
+
+fn inotify_buf_matches(buf: &[u8], target_name: &[u8]) -> bool {
+    let hdr_size = std::mem::size_of::<libc::inotify_event>();
+    let mut off = 0usize;
+    while off + hdr_size <= buf.len() {
+        // SAFETY: `off + hdr_size <= buf.len()` is checked above and `read_unaligned` handles arbitrary alignment.
+        let ev = unsafe {
+            std::ptr::read_unaligned(buf.as_ptr().add(off) as *const libc::inotify_event)
+        };
+        let len = ev.len as usize;
+        let name_start = off + hdr_size;
+        let Some(next_off) = name_start.checked_add(len) else {
+            break;
+        };
+        if next_off > buf.len() {
+            break;
+        }
+        if len > 0 {
+            let raw_name = &buf[name_start..next_off];
+            let end = raw_name.iter().position(|&b| b == 0).unwrap_or(raw_name.len());
+            if &raw_name[..end] == target_name {
+                return true;
+            }
+        }
+        off = next_off;
+    }
+    false
+}
+
+fn read_inotify_once(fd: i32, buf: &mut [u8]) -> std::io::Result<usize> {
+    loop {
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+        if n >= 0 {
+            return Ok(n as usize);
+        }
+        let err = std::io::Error::last_os_error();
+        match err.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(e) if e == libc::EAGAIN || e == libc::EWOULDBLOCK => {
+                return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+            }
+            _ => return Err(err),
+        }
+    }
+}
+
+fn open_parent_inotify(parent: &Path) -> std::io::Result<OwnedFd> {
+    let raw_fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    if raw_fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `raw_fd >= 0` is a newly created valid file descriptor owned by this function.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+    let c_parent = CString::new(parent.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let mask = libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE;
+    let wd = unsafe { libc::inotify_add_watch(fd.as_raw_fd(), c_parent.as_ptr(), mask) };
+    if wd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(fd)
+}
+
+fn spawn_config_watcher<F>(
+    cfg_path: PathBuf,
+    base_quality: Arc<AtomicU8>,
+    on_update: F,
+) -> tokio::task::JoinHandle<()>
+where
+    F: Fn(u8) + Send + Sync + 'static,
+{
+    let watch_path = fs::canonicalize(&cfg_path).unwrap_or_else(|_| cfg_path.clone());
+    let parent = watch_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    let target_name = watch_path
+        .file_name()
+        .map(|name| name.as_bytes().to_vec());
+
+    tokio::spawn(async move {
+        if let Some(target_name) = target_name {
+            if let Ok(owned_fd) = open_parent_inotify(&parent) {
+                // SAFETY: `owned_fd` owns a valid non-blocking inotify fd and stays owned by `AsyncFd`.
+                if let Ok(async_fd) = unsafe { AsyncFd::register(owned_fd) } {
+                    if let Some((old_q, new_q)) = reload_quality_from_path(&watch_path, &base_quality) {
+                        info!("Live JPEG_QUALITY updated: {} -> {}", old_q, new_q);
+                        on_update(new_q);
+                    }
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let Ok(mut guard) = async_fd.readable().await else {
+                            break;
+                        };
+                        let mut matched = false;
+                        loop {
+                            match guard.try_io(|inner| read_inotify_once(inner.as_raw_fd(), &mut buf)) {
+                                Ok(Ok(0)) => break,
+                                Ok(Ok(n)) => {
+                                    if inotify_buf_matches(&buf[..n], &target_name) {
+                                        matched = true;
+                                    }
+                                }
+                                Ok(Err(_)) => break,
+                                Err(_would_block) => break,
+                            }
+                        }
+                        if matched {
+                            if let Some((old_q, new_q)) =
+                                reload_quality_from_path(&watch_path, &base_quality)
+                            {
+                                info!("Live JPEG_QUALITY updated: {} -> {}", old_q, new_q);
+                                on_update(new_q);
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+
+        let mut last_meta: Option<(Option<SystemTime>, u64)> = fs::metadata(&watch_path)
+            .ok()
+            .map(|m| (m.modified().ok(), m.len()));
+        if let Some((old_q, new_q)) = reload_quality_from_path(&watch_path, &base_quality) {
+            info!("Live JPEG_QUALITY updated: {} -> {}", old_q, new_q);
+            on_update(new_q);
+        }
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let cur_meta = fs::metadata(&watch_path)
+                .ok()
+                .map(|m| (m.modified().ok(), m.len()));
+            if cur_meta != last_meta {
+                last_meta = cur_meta;
+                if let Some((old_q, new_q)) = reload_quality_from_path(&watch_path, &base_quality) {
+                    info!("Live JPEG_QUALITY updated: {} -> {}", old_q, new_q);
+                    on_update(new_q);
+                }
+            }
+        }
+    })
+}
+
+fn load_config() -> AppConfig {
+    let mut config = AppConfig::default();
+    let cfg_path = config_path();
     if let Ok(contents) = fs::read_to_string(&cfg_path) {
         for line in contents.lines() {
             let line = line.trim();
@@ -101,8 +313,8 @@ fn load_config() -> AppConfig {
                         }
                     }
                     "JPEG_QUALITY" => {
-                        if let Ok(q) = val.parse() {
-                            config.quality = q;
+                        if let Ok(q) = val.parse::<u32>() {
+                            config.quality = q.clamp(40, 95) as u8;
                         }
                     }
                     "AUTH_PASSWORD" => config.auth_password = val.to_string(),
@@ -198,6 +410,7 @@ pub struct AppState {
     pub width: AtomicU16,
     pub height: AtomicU16,
     pub lag_events: AtomicU64,
+    pub base_quality: Arc<AtomicU8>,
     pub stream_preset: AtomicU8, // 0=Balanced, 1=Crisp, 2=Fast
     wake_pipe: WakePipe,
 }
@@ -287,15 +500,21 @@ async fn main() -> Result<()> {
         width: AtomicU16::new(1920),
         height: AtomicU16::new(1080),
         lag_events: AtomicU64::new(0),
-        stream_preset: AtomicU8::new(0),
+        base_quality: Arc::new(AtomicU8::new(config.quality.clamp(40, 95))),
+        stream_preset: AtomicU8::new(1),
         wake_pipe: WakePipe::new(),
+    });
+
+    let state_for_cfg = state.clone();
+    let _cfg_watcher = spawn_config_watcher(config_path(), state.base_quality.clone(), move |_| {
+        state_for_cfg.need_keyframe.store(true, Ordering::SeqCst);
+        state_for_cfg.wake_capture();
     });
 
     // Event-driven X11 + XDamage capture loop with parallel strip TurboJPEG + lossless PNG UI tiles
     let state_clone = state.clone();
     let target_display = config.display.clone();
     let fps = config.fps.clamp(15, 120);
-    let base_quality = config.quality.clamp(40, 95);
     let active_interval = Duration::from_micros(1_000_000 / fps);
     let refine_hold = Duration::from_millis(180);
     let idle_keepalive = Duration::from_millis(1000);
@@ -318,7 +537,11 @@ async fn main() -> Result<()> {
         state_clone.height.store(capture.height, Ordering::Relaxed);
         info!(
             "Screen capture ACTIVE on {} at {}x{} ({} FPS active, <1ms poll wake, quality {})",
-            target_display, capture.width, capture.height, fps, base_quality
+            target_display,
+            capture.width,
+            capture.height,
+            fps,
+            state_clone.base_quality.load(Ordering::Relaxed)
         );
 
         let mut frame_seq: u32 = 1;
@@ -430,27 +653,9 @@ async fn main() -> Result<()> {
                 continue;
             }
 
+            let base_quality = state_clone.base_quality.load(Ordering::Relaxed);
             let preset = state_clone.stream_preset.load(Ordering::Relaxed);
-            let (motion_q, std_q, crisp_q, allow_444) = match preset {
-                1 => (
-                    base_quality.max(70),
-                    base_quality.saturating_add(12).min(92),
-                    base_quality.saturating_add(16).min(95),
-                    true,
-                ),
-                2 => (
-                    base_quality.saturating_sub(32).max(42),
-                    base_quality.saturating_sub(14).max(58),
-                    base_quality.max(74),
-                    false,
-                ),
-                _ => (
-                    base_quality.saturating_sub(24).max(48),
-                    base_quality,
-                    base_quality.saturating_add(10).min(89),
-                    true,
-                ),
-            };
+            let (motion_q, std_q, crisp_q, allow_444) = quality_tiers(base_quality, preset);
 
             let full_kf = state_clone.need_keyframe.swap(false, Ordering::SeqCst);
             let fast_kf = state_clone.need_fast_keyframe.swap(false, Ordering::SeqCst);
@@ -560,7 +765,7 @@ async fn main() -> Result<()> {
                         } else {
                             (std_q, TJSAMP_420, false)
                         };
-                        let eff_q = q.saturating_sub(quality_penalty).max(42);
+                        let eff_q = q.saturating_sub(quality_penalty).max(40);
                         if !try_png && (subsamp != TJSAMP_444 || eff_q < crisp_q || !acc_dct) {
                             refine_dirty = Some(match refine_dirty {
                                 Some(prev) => prev.union(r),
@@ -607,7 +812,7 @@ async fn main() -> Result<()> {
                             } else {
                                 (std_q, TJSAMP_420, false)
                             };
-                            let eff_q = q.saturating_sub(quality_penalty).max(42);
+                            let eff_q = q.saturating_sub(quality_penalty).max(40);
                             if !try_png && (subsamp != TJSAMP_444 || eff_q < crisp_q || !acc_dct) {
                                 refine_dirty = Some(match refine_dirty {
                                     Some(prev) => prev.union(r),
@@ -858,6 +1063,7 @@ struct StatusResponse {
     width: u16,
     height: u16,
     fps: u64,
+    quality: u8,
     display: String,
     auth_enabled: bool,
     preset: &'static str,
@@ -869,6 +1075,7 @@ async fn api_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> 
         width: state.width.load(Ordering::Relaxed),
         height: state.height.load(Ordering::Relaxed),
         fps: state.config.fps,
+        quality: state.base_quality.load(Ordering::Relaxed),
         display: state.config.display.clone(),
         auth_enabled: state.auth.enabled(),
         preset: preset_name(state.stream_preset.load(Ordering::Relaxed)),
@@ -1126,4 +1333,85 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
 
     state.input.reset_state();
     info!("Browser client disconnected");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quality_tiers_crisp_respects_full_slider_range() {
+        assert_eq!(quality_tiers(78, 1), (78, 90, 94, true));
+        assert_eq!(quality_tiers(45, 1), (45, 57, 61, true));
+
+        for q in 40..=95u8 {
+            let (motion_q, std_q, crisp_q, allow_444) = quality_tiers(q, 1);
+            assert!(allow_444);
+            assert_eq!(motion_q, q);
+            assert!(motion_q <= std_q && std_q <= crisp_q);
+            assert!(crisp_q <= 95);
+
+            for preset in [0u8, 2u8] {
+                let (m, s, c, _) = quality_tiers(q, preset);
+                assert!(m <= s && s <= c);
+                assert!(m >= 40 && c <= 95);
+            }
+        }
+    }
+
+    #[test]
+    fn parse_jpeg_quality_handles_quotes_and_clamping() {
+        assert_eq!(parse_jpeg_quality("JPEG_QUALITY=78\n"), Some(78));
+        assert_eq!(parse_jpeg_quality("JPEG_QUALITY=\"64\"\n"), Some(64));
+        assert_eq!(
+            parse_jpeg_quality("# JPEG_QUALITY=50\nFPS_TARGET=60\nJPEG_QUALITY=82\n"),
+            Some(82)
+        );
+        assert_eq!(parse_jpeg_quality("JPEG_QUALITY=10\n"), Some(40));
+        assert_eq!(parse_jpeg_quality("JPEG_QUALITY=120\n"), Some(95));
+        assert_eq!(parse_jpeg_quality("JPEG_QUALITY=300\n"), Some(95));
+        assert_eq!(parse_jpeg_quality("FPS_TARGET=60\n"), None);
+    }
+
+    #[tokio::test]
+    async fn live_config_watcher_updates_quality_on_write_and_atomic_rename() {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = PathBuf::from(format!("/tmp/rustx-cfg-test-{}-{}", std::process::id(), nanos));
+        fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.conf");
+        fs::write(&cfg_path, "JPEG_QUALITY=78\n").unwrap();
+
+        let base_quality = Arc::new(AtomicU8::new(78));
+        let notify = Arc::new(Notify::new());
+        let handle = spawn_config_watcher(cfg_path.clone(), base_quality.clone(), {
+            let notify = notify.clone();
+            move |_| notify.notify_one()
+        });
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        fs::write(&cfg_path, "JPEG_QUALITY=55\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while base_quality.load(Ordering::Relaxed) != 55 {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            assert!(!rem.is_zero(), "timed out waiting for in-place quality update");
+            let _ = tokio::time::timeout(rem, notify.notified()).await;
+        }
+
+        let tmp_path = dir.join("config.conf.tmp");
+        fs::write(&tmp_path, "JPEG_QUALITY=91\n").unwrap();
+        fs::rename(&tmp_path, &cfg_path).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while base_quality.load(Ordering::Relaxed) != 91 {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            assert!(!rem.is_zero(), "timed out waiting for atomic rename quality update");
+            let _ = tokio::time::timeout(rem, notify.notified()).await;
+        }
+
+        handle.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

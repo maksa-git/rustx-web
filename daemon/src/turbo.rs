@@ -581,7 +581,7 @@ fn run_encode_task(worker: &mut WorkerScratch, t: EncodeTask<'_>) -> Result<Enco
             t.pitch,
             t.w,
             t.h,
-            t.quality.max(88),
+            t.quality,
             TJSAMP_444,
             true,
         )?;
