@@ -1,0 +1,13 @@
+[package]
+name = "rustx-archive"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rustx-common = { path = "../common", features = ["gfx"] }
+rustx-media = { path = "../media" }
+x11rb = { workspace = true, features = ["xfixes"] }
+zip.workspace = true
+tar.workspace = true
+flate2.workspace = true
+libc.workspace = true

@@ -57,21 +57,37 @@ ARCH="$(uname -m)"
 TMP_DIR="$(mktemp -d /tmp/rustx-update.XXXXXX)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-BINS=(rustx-web-daemon rustx-shell rustx-terminal rustx-store)
+BINS=(
+    rustx-web-daemon rustx-shell rustx-terminal rustx-store
+    rustx-notepad rustx-files rustx-archive rustx-monitor
+    rustx-video rustx-photo rustx-audio
+)
+CORE_BINS=(rustx-web-daemon rustx-shell rustx-terminal rustx-store)
+INSTALL_BINS=()
 
 if [ "$ARCH" = "x86_64" ]; then
     for b in "${BINS[@]}"; do
         curl -fsSL "https://raw.githubusercontent.com/${REPO}/${BRANCH}/bin/${b}" -o "${TMP_DIR}/${b}"
     done
+    INSTALL_BINS=("${BINS[@]}")
 elif [ "$ARCH" = "aarch64" ]; then
     curl -fsSL "https://github.com/${REPO}/releases/latest/download/rustx-web-linux-aarch64-musl.tar.gz" \
         | tar -xz -C "${TMP_DIR}"
+    for b in "${CORE_BINS[@]}"; do
+        if [ ! -s "${TMP_DIR}/${b}" ]; then
+            echo "Missing required binary in release archive: ${b}" >&2
+            exit 1
+        fi
+    done
+    for b in "${BINS[@]}"; do
+        [ -s "${TMP_DIR}/${b}" ] && INSTALL_BINS+=("${b}")
+    done
 else
     echo "Unsupported architecture: ${ARCH}" >&2
     exit 1
 fi
 
-for b in "${BINS[@]}"; do
+for b in "${INSTALL_BINS[@]}"; do
     if [ ! -s "${TMP_DIR}/${b}" ]; then
         echo "Downloaded empty binary: ${b}" >&2
         exit 1
@@ -87,8 +103,8 @@ curl -fsSL "https://raw.githubusercontent.com/${REPO}/${BRANCH}/icons.tar.gz" -o
 curl -fsSL "https://raw.githubusercontent.com/${REPO}/${BRANCH}/rustx-update" -o "${TMP_DIR}/rustx-update" || true
 curl -fsSL "https://raw.githubusercontent.com/${REPO}/${BRANCH}/rustx" -o "${TMP_DIR}/rustx" || true
 
-mkdir -p /usr/local/bin /usr/local/share/rustx-icons /etc/rustx-web
-for b in "${BINS[@]}"; do
+mkdir -p /usr/local/bin /usr/local/share/rustx-icons /etc/rustx-web /usr/share/applications
+for b in "${INSTALL_BINS[@]}"; do
     install -m 755 "${TMP_DIR}/${b}" "/usr/local/bin/${b}"
 done
 if [ -s "${TMP_DIR}/rustx-update" ]; then
@@ -98,6 +114,120 @@ if [ -s "${TMP_DIR}/rustx" ]; then
     install -m 755 "${TMP_DIR}/rustx" /usr/local/bin/rustx
 fi
 tar -xzf "${TMP_DIR}/icons.tar.gz" -C /usr/local/share/rustx-icons
+
+cat << 'EOF' > /usr/share/applications/rustx-terminal.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Terminal
+Comment=Pure-Rust lightweight X11 terminal
+Exec=/usr/local/bin/rustx-terminal
+Icon=__rustx_terminal__
+Terminal=false
+StartupWMClass=rustx-terminal
+Categories=System;TerminalEmulator;
+EOF
+
+cat << 'EOF' > /usr/share/applications/rustx-store.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Store
+Comment=Curated bulk App Store (102 apps, 1-click bundles & updates)
+Exec=/usr/local/bin/rustx-store
+Icon=__rustx_store__
+Terminal=false
+StartupWMClass=rustx-store
+Categories=System;PackageManager;
+EOF
+
+cat << 'EOF' > /usr/share/applications/rustx-notepad.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Notepad
+Comment=Lightweight multi-tab text & code editor
+Exec=/usr/local/bin/rustx-notepad %F
+Icon=__rustx_notepad__
+Terminal=false
+StartupWMClass=rustx-notepad
+MimeType=text/plain;text/markdown;
+Categories=Utility;TextEditor;
+EOF
+
+cat << 'EOF' > /usr/share/applications/rustx-files.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Files
+Comment=Pure-Rust file manager with integrated archive actions
+Exec=/usr/local/bin/rustx-files %F
+Icon=__rustx_files__
+Terminal=false
+StartupWMClass=rustx-files
+MimeType=inode/directory;
+Categories=System;FileManager;
+EOF
+
+cat << 'EOF' > /usr/share/applications/rustx-archive.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Archive
+Comment=Archive manager for ZIP, TAR, GZ, 7Z & RAR
+Exec=/usr/local/bin/rustx-archive %F
+Icon=__rustx_archive__
+Terminal=false
+StartupWMClass=rustx-archive
+MimeType=application/zip;application/x-tar;application/gzip;application/x-7z-compressed;application/x-rar;
+Categories=Utility;Archiving;
+EOF
+
+cat << 'EOF' > /usr/share/applications/rustx-monitor.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Monitor
+Comment=Live system telemetry, process & storage monitor
+Exec=/usr/local/bin/rustx-monitor
+Icon=__rustx_monitor__
+Terminal=false
+StartupWMClass=rustx-monitor
+Categories=System;Monitor;
+EOF
+
+cat << 'EOF' > /usr/share/applications/rustx-video.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Video
+Comment=Hardware-friendly video player powered by FFmpeg
+Exec=/usr/local/bin/rustx-video %F
+Icon=__rustx_video__
+Terminal=false
+StartupWMClass=rustx-video
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;
+Categories=AudioVideo;Video;Player;
+EOF
+
+cat << 'EOF' > /usr/share/applications/rustx-photo.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Photo
+Comment=Fast image viewer with zoom, pan, rotate & slideshow
+Exec=/usr/local/bin/rustx-photo %F
+Icon=__rustx_photo__
+Terminal=false
+StartupWMClass=rustx-photo
+MimeType=image/png;image/jpeg;image/webp;image/gif;image/svg+xml;
+Categories=Graphics;Viewer;
+EOF
+
+cat << 'EOF' > /usr/share/applications/rustx-audio.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Audio
+Comment=Audio player with 24-band spectrum & playlist queue
+Exec=/usr/local/bin/rustx-audio %F
+Icon=__rustx_audio__
+Terminal=false
+StartupWMClass=rustx-audio
+MimeType=audio/mpeg;audio/flac;audio/ogg;audio/wav;audio/aac;
+Categories=AudioVideo;Audio;Player;
+EOF
 
 REMOTE_SHA="$(fetch_remote_sha)"
 [ -n "$REMOTE_SHA" ] && echo "$REMOTE_SHA" > "$VER_FILE"

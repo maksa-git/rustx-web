@@ -1,0 +1,10 @@
+[package]
+name = "rustx-photo"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rustx-common = { path = "../common", features = ["gfx"] }
+rustx-media = { path = "../media", features = ["image"] }
+x11rb = { workspace = true, features = ["xfixes"] }
+libc.workspace = true

@@ -6,6 +6,110 @@ use x11rb::rust_connection::RustConnection;
 
 const FONT_REG_BYTES: &[u8] = include_bytes!("../../shell/assets/font-regular.ttf");
 const FONT_BOLD_BYTES: &[u8] = include_bytes!("../../shell/assets/font-semibold.ttf");
+#[cfg(feature = "mono")]
+const MONO_REG_BYTES: &[u8] = include_bytes!("../../terminal/assets/mono.ttf");
+#[cfg(feature = "mono")]
+const MONO_BOLD_BYTES: &[u8] = include_bytes!("../../terminal/assets/mono-bold.ttf");
+
+#[cfg(feature = "mono")]
+pub struct MonoFontCache {
+    reg: Font,
+    bold: Font,
+    glyphs: HashMap<(char, u32, bool), (fontdue::Metrics, Vec<u8>)>,
+}
+
+#[cfg(feature = "mono")]
+impl Default for MonoFontCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "mono")]
+impl MonoFontCache {
+    pub fn new() -> Self {
+        let reg = Font::from_bytes(MONO_REG_BYTES, FontSettings::default())
+            .expect("Failed to load embedded mono regular font");
+        let bold = Font::from_bytes(MONO_BOLD_BYTES, FontSettings::default())
+            .expect("Failed to load embedded mono bold font");
+        Self {
+            reg,
+            bold,
+            glyphs: HashMap::new(),
+        }
+    }
+
+    pub fn rasterize(&mut self, ch: char, px: f32, bold: bool) -> &(fontdue::Metrics, Vec<u8>) {
+        let key = (ch, (px * 10.0) as u32, bold);
+        let font = if bold { &self.bold } else { &self.reg };
+        self.glyphs
+            .entry(key)
+            .or_insert_with(|| font.rasterize(ch, px))
+    }
+
+    pub fn cell_w(&mut self, px: f32) -> i32 {
+        let (m, _) = self.rasterize('M', px, false);
+        m.advance_width.round().max(4.0) as i32
+    }
+
+    pub fn line_metrics(&self, px: f32) -> (i32, i32) {
+        if let Some(lm) = self.reg.horizontal_line_metrics(px) {
+            let asc = lm.ascent.ceil() as i32;
+            let lh = (lm.ascent - lm.descent + lm.line_gap).ceil() as i32;
+            (asc, lh.max(asc + 3))
+        } else {
+            ((px * 0.85).ceil() as i32, (px * 1.35).ceil() as i32)
+        }
+    }
+
+    pub fn draw_mono_char(
+        &mut self,
+        canvas: &mut Canvas,
+        ch: char,
+        x: i32,
+        baseline_y: i32,
+        px: f32,
+        color: u32,
+        bold: bool,
+    ) {
+        let (r, g, b) = unpack_rgb(color);
+        let (metrics, bitmap) = {
+            let entry = self.rasterize(ch, px, bold);
+            (entry.0, entry.1.clone())
+        };
+        let gx = x + metrics.xmin;
+        let gy = baseline_y - metrics.height as i32 - metrics.ymin;
+        for row in 0..metrics.height {
+            for col in 0..metrics.width {
+                let a = bitmap[row * metrics.width + col];
+                if a > 0 {
+                    canvas.blend_pixel(gx + col as i32, gy + row as i32, r, g, b, a);
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_mono_text(
+        &mut self,
+        canvas: &mut Canvas,
+        text: &str,
+        x: i32,
+        baseline_y: i32,
+        px: f32,
+        color: u32,
+        bold: bool,
+    ) {
+        let cw = self.cell_w(px);
+        let mut cx = x;
+        for ch in text.chars() {
+            if ch != ' ' && ch != '\t' {
+                self.draw_mono_char(canvas, ch, cx, baseline_y, px, color, bold);
+            }
+            cx += cw;
+        }
+    }
+}
 
 pub struct FontCache {
     reg: Font,
@@ -433,6 +537,168 @@ impl Canvas {
         }
     }
 
+    pub fn draw_line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: u32, alpha: u8) {
+        let (r, g, b) = unpack_rgb(color);
+        let dx = (x1 - x0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let dy = -(y1 - y0).abs();
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = dx + dy;
+        let mut cx = x0;
+        let mut cy = y0;
+        loop {
+            self.blend_pixel(cx, cy, r, g, b, alpha);
+            if cx == x1 && cy == y1 {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 >= dy {
+                err += dy;
+                cx += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                cy += sy;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_sparkline(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        samples: &[f32],
+        max_val: f32,
+        stroke_col: u32,
+        fill_col: u32,
+    ) {
+        if w <= 1 || h <= 2 || samples.is_empty() {
+            return;
+        }
+        let max_v = max_val.max(0.001);
+        let (fr, fg, fb) = unpack_rgb(fill_col);
+        let mut prev_pt: Option<(i32, i32)> = None;
+        for col in 0..w {
+            let pos = if samples.len() == 1 {
+                0.0
+            } else {
+                (col as f32) * ((samples.len() - 1) as f32) / ((w - 1).max(1) as f32)
+            };
+            let idx0 = (pos.floor() as usize).min(samples.len() - 1);
+            let idx1 = (idx0 + 1).min(samples.len() - 1);
+            let frac = pos - idx0 as f32;
+            let val = samples[idx0] * (1.0 - frac) + samples[idx1] * frac;
+            let norm = (val / max_v).clamp(0.0, 1.0);
+            let top_y = y + h - 1 - ((norm * (h - 2) as f32).round() as i32);
+            let px = x + col;
+            let span_h = (y + h - 1 - top_y).max(1);
+            for py in top_y..(y + h) {
+                let fade = 1.0 - ((py - top_y) as f32 / span_h as f32).clamp(0.0, 1.0);
+                let a = (14.0 + fade * 74.0) as u8;
+                self.blend_pixel(px, py, fr, fg, fb, a);
+            }
+            if let Some((lx, ly)) = prev_pt {
+                self.draw_line(lx, ly, px, top_y, stroke_col, 255);
+                self.draw_line(lx, ly + 1, px, top_y + 1, stroke_col, 140);
+            }
+            prev_pt = Some((px, top_y));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_rgba_scaled_fit(
+        &mut self,
+        dst_x: i32,
+        dst_y: i32,
+        dst_w: i32,
+        dst_h: i32,
+        src_w: u32,
+        src_h: u32,
+        rgba: &[u8],
+        checkerboard: bool,
+    ) {
+        if dst_w <= 0 || dst_h <= 0 || src_w == 0 || src_h == 0 {
+            return;
+        }
+        if rgba.len() < (src_w as usize) * (src_h as usize) * 4 {
+            return;
+        }
+        let x0 = dst_x.max(0);
+        let y0 = dst_y.max(0);
+        let x1 = dst_x.saturating_add(dst_w).min(self.width as i32);
+        let y1 = dst_y.saturating_add(dst_h).min(self.height as i32);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let x_ratio = src_w as f32 / dst_w as f32;
+        let y_ratio = src_h as f32 / dst_h as f32;
+
+        for py in y0..y1 {
+            let fy = ((py - dst_y) as f32 + 0.5) * y_ratio - 0.5;
+            let sy0 = (fy.floor() as i32).clamp(0, src_h as i32 - 1) as u32;
+            let sy1 = (sy0 + 1).min(src_h - 1);
+            let wy = (fy - sy0 as f32).clamp(0.0, 1.0);
+            for px in x0..x1 {
+                if checkerboard {
+                    let light = ((px / 10) + (py / 10)) & 1 == 0;
+                    let (cr, cg, cb) = if light { (36, 42, 54) } else { (24, 28, 36) };
+                    self.blend_pixel(px, py, cr, cg, cb, 255);
+                }
+                let fx = ((px - dst_x) as f32 + 0.5) * x_ratio - 0.5;
+                let sx0 = (fx.floor() as i32).clamp(0, src_w as i32 - 1) as u32;
+                let sx1 = (sx0 + 1).min(src_w - 1);
+                let wx = (fx - sx0 as f32).clamp(0.0, 1.0);
+
+                let i00 = ((sy0 * src_w + sx0) * 4) as usize;
+                let i10 = ((sy0 * src_w + sx1) * 4) as usize;
+                let i01 = ((sy1 * src_w + sx0) * 4) as usize;
+                let i11 = ((sy1 * src_w + sx1) * 4) as usize;
+
+                let mut ch = [0u8; 4];
+                for c in 0..4 {
+                    let top = rgba[i00 + c] as f32 * (1.0 - wx) + rgba[i10 + c] as f32 * wx;
+                    let bot = rgba[i01 + c] as f32 * (1.0 - wx) + rgba[i11 + c] as f32 * wx;
+                    ch[c] = (top * (1.0 - wy) + bot * wy).round().clamp(0.0, 255.0) as u8;
+                }
+                if ch[3] > 0 {
+                    self.blend_pixel(px, py, ch[0], ch[1], ch[2], ch[3]);
+                }
+            }
+        }
+    }
+
+    pub fn blit_bgra_rect(&mut self, dst_x: i32, dst_y: i32, w: u32, h: u32, bgra: &[u8]) {
+        if w == 0 || h == 0 || self.width == 0 || self.height == 0 {
+            return;
+        }
+        let src_row_bytes = (w as usize) * 4;
+        if bgra.len() < (h as usize) * src_row_bytes {
+            return;
+        }
+        let x0 = dst_x.max(0);
+        let y0 = dst_y.max(0);
+        let x1 = dst_x.saturating_add(w as i32).min(self.width as i32);
+        let y1 = dst_y.saturating_add(h as i32).min(self.height as i32);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let copy_w = (x1 - x0) as usize;
+        let copy_bytes = copy_w * 4;
+        let sx0 = (x0 - dst_x) as usize;
+        let dst_row_bytes = (self.width as usize) * 4;
+
+        for py in y0..y1 {
+            let sy = (py - dst_y) as usize;
+            let src_off = sy * src_row_bytes + sx0 * 4;
+            let dst_off = (py as usize) * dst_row_bytes + (x0 as usize) * 4;
+            self.data[dst_off..dst_off + copy_bytes]
+                .copy_from_slice(&bgra[src_off..src_off + copy_bytes]);
+        }
+    }
+
     /// Blits canvas to X11 drawable at `(0, 0)` in <= 128 KB strips.
     pub fn put_to_x11(&self, conn: &RustConnection, drawable: Drawable, gc: Gcontext, depth: u8) {
         self.put_to_x11_at(conn, drawable, gc, depth, 0, 0);
@@ -810,6 +1076,66 @@ impl<'a> ScaledCanvas<'a> {
 
     pub fn blit_rgba_scaled(&mut self, x: i32, y: i32, w: u32, h: u32, rgba: &[u8]) {
         self.inner.blit_rgba(self.s(x), self.s(y), w, h, rgba);
+    }
+
+    pub fn fill_vgradient_rect(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        top_col: u32,
+        bot_col: u32,
+        alpha: u8,
+    ) {
+        let (sx, sw) = self.span(x, w);
+        let (sy, sh) = self.span(y, h);
+        self.inner.fill_vgradient_rect(sx, sy, sw, sh, top_col, bot_col, alpha);
+    }
+
+    pub fn draw_line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: u32, alpha: u8) {
+        self.inner
+            .draw_line(self.s(x0), self.s(y0), self.s(x1), self.s(y1), color, alpha);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_sparkline(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        samples: &[f32],
+        max_val: f32,
+        stroke_col: u32,
+        fill_col: u32,
+    ) {
+        let (sx, sw) = self.span(x, w);
+        let (sy, sh) = self.span(y, h);
+        self.inner
+            .fill_sparkline(sx, sy, sw, sh, samples, max_val, stroke_col, fill_col);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_rgba_scaled_fit(
+        &mut self,
+        dst_x: i32,
+        dst_y: i32,
+        dst_w: i32,
+        dst_h: i32,
+        src_w: u32,
+        src_h: u32,
+        rgba: &[u8],
+        checkerboard: bool,
+    ) {
+        let (sx, sw) = self.span(dst_x, dst_w);
+        let (sy, sh) = self.span(dst_y, dst_h);
+        self.inner
+            .blit_rgba_scaled_fit(sx, sy, sw, sh, src_w, src_h, rgba, checkerboard);
+    }
+
+    pub fn blit_bgra_rect(&mut self, dst_x: i32, dst_y: i32, w: u32, h: u32, bgra: &[u8]) {
+        self.inner.blit_bgra_rect(self.s(dst_x), self.s(dst_y), w, h, bgra);
     }
 
     pub fn blit_canvas_rounded_scaled(&mut self, x: i32, y: i32, radius: i32, src: &Canvas) {

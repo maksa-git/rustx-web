@@ -1,0 +1,9 @@
+[package]
+name = "rustx-notepad"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rustx-common = { path = "../common", features = ["gfx", "mono"] }
+x11rb = { workspace = true, features = ["xfixes"] }
+libc.workspace = true

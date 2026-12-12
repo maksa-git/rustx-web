@@ -6,11 +6,12 @@ edition.workspace = true
 [features]
 default = []
 gfx = ["dep:fontdue", "dep:x11rb"]
+mono = ["gfx"]
 icons = ["dep:resvg", "dep:png"]
 
 [dependencies]
 fontdue = { workspace = true, optional = true }
-x11rb = { workspace = true, optional = true }
+x11rb = { workspace = true, features = ["xfixes"], optional = true }
 resvg = { workspace = true, optional = true }
 png = { workspace = true, optional = true }
 libc = { workspace = true }
