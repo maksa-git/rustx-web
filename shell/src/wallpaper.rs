@@ -102,8 +102,11 @@ pub fn wallpaper_rgb(preset: usize, tx: f32, ty: f32, px: u32, py: u32) -> (u8, 
     )
 }
 
-/// Renders one of the 6 procedural Obsidian Aurora presets into `canvas`.
+/// Renders Dawn Lake or one of the procedural wallpaper presets into `canvas`.
 pub fn draw_preset(canvas: &mut Canvas, preset: usize) {
+    if preset == 0 && draw_image(canvas, include_bytes!("../../wallpaper.jpg")).is_ok() {
+        return;
+    }
     let w = canvas.width.max(1) as f32;
     let h = canvas.height.max(1) as f32;
     for y in 0..canvas.height {
@@ -271,7 +274,11 @@ fn resample_and_sharpen_bgra(
 /// using separable Catmull-Rom scaling, soft-thresholded unsharp masking, and ordered dithering.
 pub fn draw_custom(canvas: &mut Canvas, path: &Path) -> Result<(), String> {
     let bytes = fs::read(path).map_err(|e| format!("Failed reading image: {}", e))?;
-    let img = image::load_from_memory(&bytes)
+    draw_image(canvas, &bytes)
+}
+
+fn draw_image(canvas: &mut Canvas, bytes: &[u8]) -> Result<(), String> {
+    let img = image::load_from_memory(bytes)
         .map_err(|e| format!("Image decode error: {}", e))?
         .to_rgba8();
     let (src_w, src_h) = img.dimensions();

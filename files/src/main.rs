@@ -11,7 +11,7 @@ use rustx_common::app::{
 };
 use rustx_common::gfx::{union_expose_rect, Canvas, FontCache, ScaledCanvas};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
-use rustx_common::theme::AccentPalette;
+use rustx_common::theme::{m3e, AccentPalette};
 use rustx_common::trash::{
     trash_count, trash_delete_permanent, trash_empty, trash_list, trash_move, trash_restore,
     TrashEntry,
@@ -27,7 +27,7 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 
-const SIDEBAR_W: i32 = 178;
+const SIDEBAR_W: i32 = 220;
 const TOOLBAR_H: i32 = 42;
 const PATHBAR_H: i32 = 34;
 const HEADER_H: i32 = 26;
@@ -435,17 +435,17 @@ impl FilesApp {
     }
 }
 
-fn kind_badge_color(kind: FileKind, accent: AccentPalette) -> (u32, &'static str) {
+fn kind_badge_color(kind: FileKind, accent: AccentPalette) -> (u32, u32, &'static str) {
     match kind {
-        FileKind::Directory => (accent.primary, "DIR"),
-        FileKind::Text => (0x64748B, "TXT"),
-        FileKind::Document => (0xEC4899, "DOC"),
-        FileKind::Image => (0xA855F7, "IMG"),
-        FileKind::Video => (0x06B6D4, "VID"),
-        FileKind::Audio => (0x10B981, "AUD"),
-        FileKind::Archive => (0xF59E0B, "ARC"),
-        FileKind::Executable => (0xEF4444, "BIN"),
-        FileKind::Other => (0x475569, "DAT"),
+        FileKind::Directory => (accent.soft_bg, accent.soft_fg, "DIR"),
+        FileKind::Text => (accent.secondary_bg, accent.secondary_fg, "TXT"),
+        FileKind::Document => (accent.secondary_bg, accent.secondary_fg, "DOC"),
+        FileKind::Image => (accent.tertiary_bg, accent.tertiary_fg, "IMG"),
+        FileKind::Video => (accent.tertiary_bg, accent.tertiary_fg, "VID"),
+        FileKind::Audio => (accent.tertiary_bg, accent.tertiary_fg, "AUD"),
+        FileKind::Archive => (accent.secondary_bg, accent.secondary_fg, "ARC"),
+        FileKind::Executable => (accent.danger_bg, accent.danger_fg, "BIN"),
+        FileKind::Other => (accent.surface_active, accent.text_secondary, "DAT"),
     }
 }
 
@@ -512,7 +512,6 @@ fn draw_app(
     let body_y = TOOLBAR_H;
     let body_h = (win_h - TOOLBAR_H - STATUS_H).max(40);
     sc.fill_rect(0, body_y, SIDEBAR_W, body_h, accent.bg_sidebar, 255);
-    sc.fill_rect(SIDEBAR_W, body_y, 1, body_h, accent.border_hairline, 255);
 
     let vis_places = app.places.len().min(FilesApp::max_visible_places(win_h));
     for (i, (lbl, path)) in app.places.iter().take(vis_places).enumerate() {
@@ -520,8 +519,7 @@ fn draw_app(
         let act = !app.in_trash && app.cur_dir == *path;
         let hov = app.hover == HoverZone::Place(i);
         if act {
-            sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, 13, accent.soft_bg, 255);
-            sc.stroke_rounded_rect(10, py, SIDEBAR_W - 20, 26, 13, accent.primary, 175);
+            sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, 13, accent.secondary_bg, 255);
         } else if hov {
             sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, 13, accent.surface_elevated, 255);
         }
@@ -532,7 +530,7 @@ fn draw_app(
             20,
             py + 17,
             11.5,
-            if act { accent.soft_fg } else { accent.text_primary },
+            if act { accent.secondary_fg } else { accent.text_primary },
             act,
         );
     }
@@ -543,8 +541,7 @@ fn draw_app(
         let act = app.in_trash;
         let hov = app.hover == HoverZone::TrashPlace;
         if act {
-            sc.fill_rounded_rect(10, ty, SIDEBAR_W - 20, 26, 13, accent.soft_bg, 255);
-            sc.stroke_rounded_rect(10, ty, SIDEBAR_W - 20, 26, 13, accent.primary, 175);
+            sc.fill_rounded_rect(10, ty, SIDEBAR_W - 20, 26, 13, accent.secondary_bg, 255);
         } else if hov {
             sc.fill_rounded_rect(10, ty, SIDEBAR_W - 20, 26, 13, accent.surface_elevated, 255);
         }
@@ -559,7 +556,7 @@ fn draw_app(
             20,
             ty + 17,
             11.5,
-            if act { accent.soft_fg } else { accent.text_primary },
+            if act { accent.secondary_fg } else { accent.text_primary },
             act,
         );
     }
@@ -685,15 +682,15 @@ fn draw_app(
         let sel = app.selected.contains(&row_idx);
         let hov = app.hover == HoverZone::Row(row_idx);
         if sel {
-            sc.fill_rounded_rect(SIDEBAR_W + 6, ry + 2, pb_w - 20, ROW_H - 4, 14, accent.soft_bg, 255);
-            sc.stroke_rounded_rect(SIDEBAR_W + 6, ry + 2, pb_w - 20, ROW_H - 4, 14, accent.primary, 180);
+            sc.fill_rounded_rect(SIDEBAR_W + 6, ry + 1, pb_w - 20, ROW_H - 2, 14, accent.secondary_bg, 255);
         } else if hov {
-            sc.fill_rounded_rect(SIDEBAR_W + 6, ry + 2, pb_w - 20, ROW_H - 4, 14, accent.surface_elevated, 255);
+            sc.fill_rounded_rect(SIDEBAR_W + 6, ry + 1, pb_w - 20, ROW_H - 2, 14, accent.surface_active, 255);
+        } else {
+            sc.fill_rounded_rect(SIDEBAR_W + 6, ry + 1, pb_w - 20, ROW_H - 2, m3e::SHAPE_EXTRA_SMALL, accent.surface_elevated, 255);
         }
 
-        let (bcol, tag) = kind_badge_color(item.kind, accent);
-        sc.fill_rounded_rect(SIDEBAR_W + 14, ry + 6, 26, 18, 9, bcol, 235);
-        let tag_fg = if item.kind == FileKind::Directory { accent.on_primary } else { 0xFFFFFF };
+        let (bcol, tag_fg, tag) = kind_badge_color(item.kind, accent);
+        sc.fill_rounded_rect(SIDEBAR_W + 14, ry + 6, 26, 18, 9, bcol, 255);
         sc.draw_text_bold(fonts, tag, SIDEBAR_W + 17, ry + 18, 8.5, tag_fg);
 
         let name_w = (col_kind_x - col_name_x - 10).max(60);

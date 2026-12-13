@@ -8,6 +8,30 @@
         else btn.textContent = text;
     };
     const isHidden = (el) => !el || el.classList.contains('hidden');
+    const browserSettings = $('browser-settings');
+    const root = document.documentElement;
+    const dawnSeed = getComputedStyle(root).getPropertyValue('--m3e-sys-color-primary').trim().toLowerCase();
+    const uiVersion = document.querySelector('meta[name="rustx-ui-version"]').content;
+    for (const [id, key, attribute, checkedValue, defaultChecked] of [
+        ['transparency-switch', 'rustx-transparency', 'data-reduced-transparency', null, true],
+        ['theme-switch', 'rustx-light-theme', 'data-theme', 'light', false],
+    ]) {
+        const control = $(id);
+        let saved;
+        try { saved = localStorage.getItem(key); } catch {}
+        control.checked = saved == null ? defaultChecked : saved === 'true';
+        const apply = () => {
+            const value = control.checked ? checkedValue : defaultChecked ? 'true' : null;
+            if (value === null) root.removeAttribute(attribute);
+            else root.setAttribute(attribute, value);
+        };
+        apply();
+        on(control, 'change', () => {
+            apply();
+            try { localStorage.setItem(key, String(control.checked)); } catch {}
+        });
+    }
+    on($('btn-settings'), 'click', () => browserSettings.showModal());
 
     function parseHexRgb(hex) {
         if (typeof hex !== 'string') return null;
@@ -108,9 +132,16 @@
         return hslToRgb(h, s, lo);
     }
 
+    const dynamicTheme = document.createElement('style');
+    document.head.append(dynamicTheme);
+
     function applyM3Theme(seedHex) {
         const rgb = parseHexRgb(seedHex);
         if (!rgb) return;
+        if (rgbHex(rgb) === dawnSeed) {
+            dynamicTheme.textContent = '';
+            return;
+        }
         const [h, rawS] = rgbToHsl(rgb);
         const neutral = rawS < 0.12;
         const surfS = neutral ? 0.06 : Math.max(0.14, Math.min(0.28, rawS * 0.36));
@@ -121,38 +152,29 @@
 
         const primaryRgb = calibrateBrightAccent(effH, accS, 0.52);
         const onPrimaryRgb = calibrateDarkOn(effH, Math.min(0.65, accS * 0.68), primaryRgb, 7.5);
-        const hoverRgb = calibrateBrightAccent(effH, Math.max(0.20, accS * 0.94), 0.62);
         const tertRgb = calibrateBrightAccent(hTert, tertS, 0.50);
         const onTertRgb = calibrateDarkOn(hTert, tertS * 0.65, tertRgb, 7.5);
 
         const vars = {
-            '--m3-bg-deep': hslHex(effH, surfS * 0.95, 0.075),
-            '--m3-bg-base': hslHex(effH, surfS, 0.105),
-            '--m3-bg-sidebar': hslHex(effH, surfS, 0.128),
-            '--m3-bg-header': hslHex(effH, surfS * 0.95, 0.155),
-            '--m3-surface': hslHex(effH, surfS * 0.95, 0.165),
-            '--m3-surface-elevated': hslHex(effH, surfS * 0.90, 0.210),
-            '--m3-surface-active': hslHex(effH, surfS * 0.85, 0.265),
-            '--m3-border-hairline': hslHex(effH, surfS * 0.72, 0.285),
-            '--m3-border-subtle': hslHex(effH, surfS * 0.72, 0.360),
-            '--m3-text-primary': hslHex(effH, surfS * 0.55, 0.930),
-            '--m3-text-secondary': hslHex(effH, surfS * 0.65, 0.760),
-            '--m3-text-muted': hslHex(effH, surfS * 0.60, 0.580),
-            '--m3-primary': rgbHex(primaryRgb),
-            '--m3-on-primary': rgbHex(onPrimaryRgb),
-            '--m3-primary-hover': rgbHex(hoverRgb),
-            '--m3-soft-bg': hslHex(effH, Math.max(0.16, accS * 0.58), 0.265),
-            '--m3-soft-fg': rgbHex(calibrateBrightAccent(effH, Math.max(0.22, accS * 0.95), 0.72)),
-            '--m3-tertiary': rgbHex(tertRgb),
-            '--m3-on-tertiary': rgbHex(onTertRgb),
+            'surface-dim': hslHex(effH, surfS * 0.95, 0.075),
+            'surface': hslHex(effH, surfS, 0.105),
+            'surface-container-low': hslHex(effH, surfS, 0.128),
+            'surface-container': hslHex(effH, surfS * 0.95, 0.165),
+            'surface-container-high': hslHex(effH, surfS * 0.90, 0.210),
+            'surface-container-highest': hslHex(effH, surfS * 0.85, 0.265),
+            'outline-variant': hslHex(effH, surfS * 0.72, 0.285),
+            'on-surface': hslHex(effH, surfS * 0.55, 0.930),
+            'on-surface-variant': hslHex(effH, surfS * 0.65, 0.760),
+            primary: rgbHex(primaryRgb),
+            'on-primary': rgbHex(onPrimaryRgb),
+            'primary-container': hslHex(effH, Math.max(0.16, accS * 0.58), 0.265),
+            'on-primary-container': rgbHex(calibrateBrightAccent(effH, Math.max(0.22, accS * 0.95), 0.72)),
+            tertiary: rgbHex(tertRgb),
+            'on-tertiary': rgbHex(onTertRgb),
         };
-        const rootStyle = document.documentElement.style;
-        for (const [k, v] of Object.entries(vars)) {
-            rootStyle.setProperty(k, v);
-        }
+        const declarations = Object.entries(vars).map(([role, value]) => `--m3e-sys-color-${role}:${value}`);
+        dynamicTheme.textContent = `:root:not([data-theme="light"]) { ${declarations.join(';')} }`;
     }
-
-    applyM3Theme('#7ba3ff');
 
     let canvas = $('screen-canvas');
     const viewport = $('viewport');
@@ -163,6 +185,7 @@
     const resBadge = $('res-badge');
     const btnAudio = $('btn-audio');
     const audioVol = $('audio-vol');
+    const audioSlider = $('audio-slider');
     const btnFiles = $('btn-files');
     const btnPaste = $('btn-paste');
     const btnMode = $('btn-mode');
@@ -173,7 +196,10 @@
     const filesPathEl = $('files-path');
     const filesListEl = $('files-list');
     const filesProgress = $('files-progress');
-    const filesProgressFill = $('files-progress-fill');
+    const setFilesProgress = (percent) => {
+        filesProgress.style.setProperty('--progress', `${percent}%`);
+        filesProgress.setAttribute('aria-valuenow', String(percent));
+    };
     const fileUploadInput = $('file-upload-input');
     const dropOverlay = $('drop-overlay');
     const dropLabel = $('drop-label');
@@ -458,7 +484,7 @@
     on(window, 'scroll', refreshCanvasRect);
 
     const wsUrl = (path) => `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${path}`;
-    const isModalOpen = () => !isHidden(pasteModal) || !isHidden(loginModal);
+    const isModalOpen = () => browserSettings.open || !isHidden(pasteModal) || !isHidden(loginModal);
 
     function showToast(msg, ms = 3200) {
         if (!portalToast) return;
@@ -482,6 +508,12 @@
         ws.binaryType = 'arraybuffer';
 
         ws.onopen = () => {
+            fetch('/ui-version', { cache: 'no-store' })
+                .then((response) => response.ok ? response.text() : '')
+                .then((version) => {
+                    if (/^[0-9a-f]{16}$/.test(version) && version !== uiVersion) location.reload();
+                })
+                .catch(() => {});
             hideOverlay();
             pendingBatches.length = 0;
             minValidFrameId = 0;
@@ -775,7 +807,7 @@
         if (!audioCtx) {
             audioCtx = new Ctx({ sampleRate: 48000 });
             gainNode = audioCtx.createGain();
-            gainNode.gain.value = (parseInt(audioVol?.value, 10) || 85) / 100;
+            gainNode.gain.value = audioVol.valueAsNumber / 100;
             gainNode.connect(audioCtx.destination);
         }
         if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
@@ -812,7 +844,8 @@
         audioEnabled = true;
         btnAudio?.classList.add('active');
         setLabel(btnAudio, 'Audio ON');
-        audioVol?.classList.remove('hidden');
+        btnAudio?.setAttribute('aria-pressed', 'true');
+        audioSlider.classList.remove('hidden');
     }
 
     function stopAudio() {
@@ -821,7 +854,8 @@
         audioWs = null;
         btnAudio?.classList.remove('active');
         setLabel(btnAudio, 'Muted');
-        audioVol?.classList.add('hidden');
+        btnAudio?.setAttribute('aria-pressed', 'false');
+        audioSlider.classList.add('hidden');
     }
 
     on(btnAudio, 'click', () => {
@@ -830,7 +864,10 @@
         collapseMenu();
     });
     on(audioVol, 'input', () => {
-        if (gainNode) gainNode.gain.value = (parseInt(audioVol.value, 10) || 0) / 100;
+        const value = audioVol.valueAsNumber;
+        audioSlider.style.setProperty('--fraction', `${value}%`);
+        audioSlider.querySelector('.slider-value').textContent = `${value}%`;
+        if (gainNode) gainNode.gain.value = value / 100;
     });
 
     // --- BINARY & JSON INPUT HELPERS ---
@@ -955,8 +992,8 @@
     }, { passive: false });
 
     on(window, 'keydown', (e) => {
-        if (isModalOpen()) return;
-        if (document.activeElement === canvas && ['Tab', 'ArrowUp', 'ArrowDown', 'Space', 'Backspace'].includes(e.code)) {
+        if (isModalOpen() || document.activeElement !== canvas) return;
+        if (['Tab', 'ArrowUp', 'ArrowDown', 'Space', 'Backspace'].includes(e.code)) {
             e.preventDefault();
         }
         const code = keyMap[e.code];
@@ -967,10 +1004,8 @@
     });
 
     on(window, 'keyup', (e) => {
-        if (isModalOpen()) return;
         const code = keyMap[e.code];
-        if (code) {
-            activeKeys.delete(code);
+        if (activeKeys.delete(code)) {
             sendBin3(3, code, false);
         }
     });
@@ -1015,7 +1050,6 @@
 
     on(document, 'fullscreenchange', () => {
         const fs = !!document.fullscreenElement;
-        btnToggleMenu?.classList.toggle('active', fs);
         btnFullscreen?.classList.toggle('active', fs);
         setLabel(btnFullscreen, fs ? 'Exit Fullscreen' : 'Fullscreen');
         requestAnimationFrame(refreshCanvasRect);
@@ -1026,15 +1060,20 @@
     });
 
     let collapseTimer = null;
+    const setMenuExpanded = (expanded) => {
+        controlBar.classList.toggle('collapsed', !expanded);
+        btnToggleMenu.classList.toggle('active', expanded);
+        btnToggleMenu.setAttribute('aria-expanded', String(expanded));
+    };
     const expandMenu = () => {
         clearTimeout(collapseTimer);
-        controlBar?.classList.remove('collapsed');
+        setMenuExpanded(true);
     };
     const collapseMenu = () => {
         clearTimeout(collapseTimer);
         collapseTimer = setTimeout(() => {
-            if (controlBar && !isModalOpen() && isHidden(filesDrawer)) {
-                controlBar.classList.add('collapsed');
+            if (!controlBar.contains(document.activeElement) && !isModalOpen() && isHidden(filesDrawer)) {
+                setMenuExpanded(false);
             }
         }, 2500);
     };
@@ -1042,7 +1081,7 @@
     on(btnToggleMenu, 'click', (e) => {
         e.stopPropagation();
         if (controlBar.classList.contains('collapsed')) expandMenu();
-        else controlBar.classList.add('collapsed');
+        else setMenuExpanded(false);
     });
     on(controlBar, 'mouseenter', expandMenu);
     on(controlBar, 'mouseleave', collapseMenu);
@@ -1087,7 +1126,7 @@
 
                 const meta = document.createElement('div');
                 meta.className = 'file-meta';
-                const nameEl = document.createElement('div');
+                const nameEl = document.createElement(entry.is_dir ? 'button' : 'div');
                 nameEl.className = entry.is_dir ? 'file-name dir' : 'file-name';
                 nameEl.textContent = entry.is_dir ? `${entry.name}/` : entry.name;
                 if (entry.is_dir) on(nameEl, 'click', () => loadFiles(relPath));
@@ -1140,9 +1179,9 @@
             xhr.open('POST', `/api/files/upload?dir=${encodeURIComponent(targetDir)}`);
             xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
             xhr.upload.onprogress = (ev) => {
-                if (ev.lengthComputable && filesProgressFill) {
+                if (ev.lengthComputable) {
                     const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
-                    filesProgressFill.style.width = `${pct}%`;
+                    setFilesProgress(pct);
                 }
             };
             xhr.onload = () => {
@@ -1160,7 +1199,7 @@
     async function uploadFileList(fileList, targetDir = 'Downloads') {
         filesProgress?.classList.remove('hidden');
         for (const file of fileList) {
-            if (filesProgressFill) filesProgressFill.style.width = '4%';
+            setFilesProgress(0);
             showToast(`Uploading ${file.name} (${fmtBytes(file.size)})...`, 60000);
             try {
                 const { ok, status, json } = await uploadSingleFile(file, targetDir);
@@ -1172,7 +1211,7 @@
             }
         }
         filesProgress?.classList.add('hidden');
-        if (filesProgressFill) filesProgressFill.style.width = '0%';
+        setFilesProgress(0);
         if (!isHidden(filesDrawer)) loadFiles(currentFilesDir);
     }
 
@@ -1180,12 +1219,18 @@
         const opening = isHidden(filesDrawer);
         filesDrawer?.classList.toggle('hidden', !opening);
         btnFiles.classList.toggle('active', opening);
-        if (opening) loadFiles(currentFilesDir);
-        else collapseMenu();
+        if (opening) {
+            setMenuExpanded(false);
+            $('btn-files-close').focus();
+            loadFiles(currentFilesDir);
+        } else {
+            collapseMenu();
+        }
     });
     on($('btn-files-close'), 'click', () => {
         filesDrawer?.classList.add('hidden');
         btnFiles?.classList.remove('active');
+        btnToggleMenu.focus();
         collapseMenu();
     });
     on($('btn-files-up'), 'click', () => {

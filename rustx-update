@@ -24,21 +24,33 @@ esac
 
 fetch_remote_sha() {
     local sha=""
-    sha=$(curl -fsSL --max-time 8 "https://api.github.com/repos/${REPO}/commits/${BRANCH}" 2>/dev/null \
+    sha=$(curl -fsSL --max-time 8 "https://api.github.com/repos/${REPO}/commits/$1" 2>/dev/null \
         | sed -n 's/^[[:space:]]*"sha":[[:space:]]*"\([0-9a-f]\{7,40\}\)".*/\1/p' | head -n1 || true)
-    if [ -n "$sha" ]; then
-        echo "${sha:0:12}"
+    if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "$sha"
     fi
 }
+
+ARCH="$(uname -m)"
+UPDATE_REF="$BRANCH"
+if [ "$ARCH" = "aarch64" ]; then
+    UPDATE_REF="$(curl -fsSL --max-time 8 "https://api.github.com/repos/${REPO}/releases/latest" \
+        | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([A-Za-z0-9._-][A-Za-z0-9._-]*\)".*/\1/p' || true)"
+    if [ -z "$UPDATE_REF" ]; then
+        echo "Could not find the latest ARM64 release (${REPO})" >&2
+        exit 2
+    fi
+fi
 
 LOCAL_VER="$(cat "$VER_FILE" 2>/dev/null | tr -d '[:space:]' || true)"
 
 if [ "$MODE" = "check" ]; then
-    REMOTE_SHA="$(fetch_remote_sha)"
+    REMOTE_SHA="$(fetch_remote_sha "$UPDATE_REF")"
     if [ -z "$REMOTE_SHA" ]; then
         echo "Could not check GitHub (${REPO})" >&2
         exit 2
     fi
+    REMOTE_SHA="${REMOTE_SHA:0:12}"
     if [ -n "$LOCAL_VER" ] && [ "$LOCAL_VER" = "$REMOTE_SHA" ]; then
         echo "Up to date (${REMOTE_SHA})"
         exit 0
@@ -53,7 +65,12 @@ if [ "$(id -u)" -ne 0 ]; then
     exec sudo -n "$0" --apply
 fi
 
-ARCH="$(uname -m)"
+REMOTE_SHA="$(fetch_remote_sha "$UPDATE_REF")"
+if [ -z "$REMOTE_SHA" ]; then
+    echo "Could not resolve GitHub revision (${REPO}:${UPDATE_REF})" >&2
+    exit 2
+fi
+RAW_BASE="https://raw.githubusercontent.com/${REPO}/${REMOTE_SHA}"
 TMP_DIR="$(mktemp -d /tmp/rustx-update.XXXXXX)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -68,11 +85,11 @@ INSTALL_BINS=()
 
 if [ "$ARCH" = "x86_64" ]; then
     for b in "${BINS[@]}"; do
-        curl -fsSL "https://raw.githubusercontent.com/${REPO}/${BRANCH}/bin/${b}" -o "${TMP_DIR}/${b}"
+        curl -fsSL "${RAW_BASE}/bin/${b}" -o "${TMP_DIR}/${b}"
     done
     INSTALL_BINS=("${BINS[@]}")
 elif [ "$ARCH" = "aarch64" ]; then
-    curl -fsSL "https://github.com/${REPO}/releases/latest/download/rustx-web-linux-aarch64-musl.tar.gz" \
+    curl -fsSL "https://github.com/${REPO}/releases/download/${UPDATE_REF}/rustx-web-linux-aarch64-musl.tar.gz" \
         | tar -xz -C "${TMP_DIR}"
     for b in "${CORE_BINS[@]}"; do
         if [ ! -s "${TMP_DIR}/${b}" ]; then
@@ -100,9 +117,9 @@ for b in "${INSTALL_BINS[@]}"; do
     fi
 done
 
-curl -fsSL "https://raw.githubusercontent.com/${REPO}/${BRANCH}/icons.tar.gz" -o "${TMP_DIR}/icons.tar.gz"
-curl -fsSL "https://raw.githubusercontent.com/${REPO}/${BRANCH}/rustx-update" -o "${TMP_DIR}/rustx-update" || true
-curl -fsSL "https://raw.githubusercontent.com/${REPO}/${BRANCH}/rustx" -o "${TMP_DIR}/rustx" || true
+curl -fsSL "${RAW_BASE}/icons.tar.gz" -o "${TMP_DIR}/icons.tar.gz"
+curl -fsSL "${RAW_BASE}/rustx-update" -o "${TMP_DIR}/rustx-update" || true
+curl -fsSL "${RAW_BASE}/rustx" -o "${TMP_DIR}/rustx" || true
 
 mkdir -p /usr/local/bin /usr/local/share/rustx-icons /etc/rustx-web /usr/share/applications
 for b in "${INSTALL_BINS[@]}"; do
@@ -267,8 +284,7 @@ StartupWMClass=rustx-calc
 Categories=Utility;Calculator;
 EOF
 
-REMOTE_SHA="$(fetch_remote_sha)"
-[ -n "$REMOTE_SHA" ] && echo "$REMOTE_SHA" > "$VER_FILE"
+echo "${REMOTE_SHA:0:12}" > "$VER_FILE"
 
 if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
     systemctl --no-block restart rustx-web
@@ -276,4 +292,4 @@ elif command -v rc-service >/dev/null 2>&1; then
     rc-service rustx-web restart
 fi
 
-echo "Updated rustx-web (${REMOTE_SHA:-latest})"
+echo "Updated rustx-web (${REMOTE_SHA:0:12})"

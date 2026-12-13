@@ -1079,6 +1079,10 @@ async fn main() -> Result<()> {
         .route("/favicon.svg", get(serve_favicon))
         .route("/player.js", get(serve_js))
         .route("/style.css", get(serve_css))
+        .route("/m3e-tokens.css", get(serve_tokens))
+        .route("/gsflex-regular.ttf", get(serve_regular_font))
+        .route("/gsflex-semibold.ttf", get(serve_semibold_font))
+        .route("/ui-version", get(serve_ui_version))
         .route("/api/status", get(api_status))
         .route("/api/files", get(files::list_files).delete(files::delete_file))
         .route(
@@ -1137,8 +1141,42 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn serve_index() -> Html<&'static str> {
-    Html(include_str!("../../web-client/index.html"))
+const UI_VERSION: &str = env!("RUSTX_UI_VERSION");
+
+async fn serve_index() -> impl IntoResponse {
+    let mut html = include_str!("../../web-client/index.html").to_owned();
+    for asset in ["m3e-tokens.css", "style.css", "player.js", "favicon.svg"] {
+        html = html.replace(&format!("/{asset}\""), &format!("/{asset}?v={UI_VERSION}\""));
+    }
+    (
+        [("cache-control", "no-store")],
+        Html(html.replace("__UI_VERSION__", UI_VERSION)),
+    )
+}
+
+async fn serve_ui_version() -> impl IntoResponse {
+    ([("cache-control", "no-store")], UI_VERSION)
+}
+
+async fn serve_tokens() -> impl IntoResponse {
+    (
+        [("content-type", "text/css"), ("cache-control", "no-cache")],
+        include_str!("../../web-client/m3e-tokens.css"),
+    )
+}
+
+async fn serve_regular_font() -> impl IntoResponse {
+    (
+        [("content-type", "font/ttf"), ("cache-control", "no-cache")],
+        &include_bytes!("../../shell/assets/gsflex-regular.ttf")[..],
+    )
+}
+
+async fn serve_semibold_font() -> impl IntoResponse {
+    (
+        [("content-type", "font/ttf"), ("cache-control", "no-cache")],
+        &include_bytes!("../../shell/assets/gsflex-semibold.ttf")[..],
+    )
 }
 
 async fn serve_favicon() -> Response {
@@ -1151,7 +1189,7 @@ async fn serve_favicon() -> Response {
 
 async fn serve_js() -> Response {
     (
-        [("content-type", "application/javascript")],
+        [("content-type", "application/javascript"), ("cache-control", "no-cache")],
         include_str!("../../web-client/player.js"),
     )
         .into_response()
@@ -1159,7 +1197,7 @@ async fn serve_js() -> Response {
 
 async fn serve_css() -> Response {
     (
-        [("content-type", "text/css")],
+        [("content-type", "text/css"), ("cache-control", "no-cache")],
         include_str!("../../web-client/style.css"),
     )
         .into_response()

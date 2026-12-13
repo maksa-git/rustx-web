@@ -16,7 +16,7 @@ use chrono::{Datelike, Local, Timelike};
 use glass::{apply_rounded_shape, BackdropBlur};
 use launcher::{
     draw_launcher, LAUNCHER_H, LAUNCHER_LIST_Y, LAUNCHER_MAX_ROWS, LAUNCHER_RADIUS, LAUNCHER_ROW_H,
-    LAUNCHER_W, PIN_BTN_W, PIN_BTN_X, SB_X,
+    LAUNCHER_W, PIN_BTN_H, PIN_BTN_W, PIN_BTN_X, PIN_BTN_Y, SB_X,
 };
 use notify::{draw_toast, LiveToast, NotifyServer, ToastEvent, TOAST_H, TOAST_RADIUS, TOAST_W};
 use panel::{
@@ -152,7 +152,11 @@ fn set_root_wallpaper(
     if !loaded_custom {
         wallpaper::draw_preset(&mut wp, preset);
     }
-    let seed = th::extract_wallpaper_seed(&wp.data, w, h);
+    let seed = if preset == 0 && !loaded_custom {
+        th::DAWN_SEED
+    } else {
+        th::extract_wallpaper_seed(&wp.data, w, h)
+    };
     let backdrop = BackdropBlur::from_wallpaper(&wp);
 
     let Ok(pixmap) = conn.generate_id() else { return (backdrop, seed) };
@@ -971,6 +975,7 @@ fn main() {
     let mut slider_drag = false;
     let mut scale_apply_req: Option<f32> = None;
     let mut update_status = String::new();
+    let mut update_started = None::<Instant>;
     let mut update_ready = false;
 
     let mut bar_hover = BarHit::None;
@@ -1543,6 +1548,7 @@ fn main() {
         }
 
         while let Ok(msg) = upd_rx.try_recv() {
+            update_started = None;
             match msg {
                 UpdateWorkerMsg::Checked(Ok((ready, txt))) => {
                     update_ready = ready;
@@ -2082,7 +2088,7 @@ fn main() {
                                 }
                                 let row_y_in = y - (row as i32) * LAUNCHER_ROW_H;
                                 if (PIN_BTN_X..=PIN_BTN_X + PIN_BTN_W).contains(&ex)
-                                    && (5..=39).contains(&row_y_in)
+                                    && (PIN_BTN_Y..PIN_BTN_Y + PIN_BTN_H).contains(&row_y_in)
                                 {
                                     new_pin_hover = Some(row);
                                 }
@@ -3312,6 +3318,10 @@ fn main() {
                                 }
                             }
                             SettingsHit::AboutUpdateBtn => {
+                                if update_started.is_some() {
+                                    continue;
+                                }
+                                update_started = Some(Instant::now());
                                 update_status = if update_ready {
                                     "Installing rustx-web update...".to_string()
                                 } else {
@@ -3360,7 +3370,7 @@ fn main() {
                             if row < LAUNCHER_MAX_ROWS {
                                 if let Some(app) = filtered.get(eff_scroll + row) {
                                     let clicked_pin = (PIN_BTN_X..=PIN_BTN_X + PIN_BTN_W).contains(&ex)
-                                        && (5..=39).contains(&row_y_in);
+                                        && (PIN_BTN_Y..PIN_BTN_Y + PIN_BTN_H).contains(&row_y_in);
                                     if clicked_pin {
                                         let id = app.app_id();
                                         if let Some(pos) = pinned_apps.iter().position(|p| ids_match(&p.id, &id)) {
@@ -3987,7 +3997,9 @@ fn main() {
         }
 
         if settings_open {
-            if settings_dirty || (settings_expose.is_some() && settings_canvas.is_none()) {
+            if settings_dirty || (settings_tab == SettingsTab::About && update_started.is_some())
+                || (settings_expose.is_some() && settings_canvas.is_none())
+            {
                 let sc = settings_canvas.get_or_insert_with(|| Canvas::new(phys_settings_w, phys_settings_h));
                 sc.resize(phys_settings_w, phys_settings_h);
                 let wt = wp_thumbs.get_or_insert_with(|| WallpaperThumbs::new(settings_scale));
@@ -4012,6 +4024,7 @@ fn main() {
                     kbd_add_scroll,
                     &update_status,
                     update_ready,
+                    update_started.map(|started| started.elapsed().as_secs_f32()),
                     settings_hover,
                     &sys_info,
                 );
@@ -4079,6 +4092,9 @@ fn main() {
         let mut timeout_ms = next_min_ms.min(next_ram_ms).clamp(250, 10_000);
         if wm.has_pending_drag() {
             timeout_ms = timeout_ms.min(16);
+        }
+        if update_started.is_some() {
+            timeout_ms = timeout_ms.min(80);
         }
         if let Some(min_exp) = live_toasts.iter().map(|t| t.expires_at).min() {
             let rem = min_exp.saturating_duration_since(Instant::now()).as_millis() as i32;
