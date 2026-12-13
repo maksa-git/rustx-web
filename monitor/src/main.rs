@@ -4,7 +4,7 @@ mod ui_other;
 mod ui_perf;
 mod ui_procs;
 
-use rustx_common::app::{AppFrame, AppWindow, WindowEvent};
+use rustx_common::app::{AppCursor, AppFrame, AppWindow, WindowEvent};
 use rustx_common::gfx::{FontCache, ScaledCanvas};
 use rustx_common::ui::{draw_btn, draw_status_bar, Rect};
 use std::time::{Duration, Instant};
@@ -38,6 +38,37 @@ fn nav_width(width: i32, collapsed: bool) -> i32 {
 
 fn nav_row(width: i32, index: usize) -> Rect {
     Rect::new(6, HEADER + 8 + index as i32 * 44, width - 12, 38)
+}
+
+fn nav_toggle(width: i32) -> Rect {
+    Rect::new(0, 0, width, HEADER)
+}
+
+impl Shell {
+    fn cursor_at(&self, stats: &SysMonitorState, (w, h): (i32, i32)) -> AppCursor {
+        let (x, y) = self.pointer;
+        let nav = nav_width(w, self.collapsed);
+        let body = Rect::new(nav, HEADER, w - nav, h - HEADER - STATUS);
+        if self.section == 1 && self.procs.overlay_open() {
+            return self.procs.cursor_at(body, (w, h), self.pointer);
+        }
+        if nav_toggle(nav).contains(x, y)
+            || (0..SECTIONS.len()).any(|i| nav_row(nav, i).contains(x, y))
+            || header_controls(w).iter().any(|r| r.contains(x, y))
+        {
+            return AppCursor::Pointer;
+        }
+        if body.contains(x, y) {
+            match self.section {
+                0 if self.perf.has_control_at(stats, body, self.pointer) => {
+                    return AppCursor::Pointer
+                }
+                1 => return self.procs.cursor_at(body, (w, h), self.pointer),
+                _ => {}
+            }
+        }
+        AppCursor::Default
+    }
 }
 
 fn header_controls(width: i32) -> [Rect; 3] {
@@ -107,7 +138,11 @@ fn main() {
         });
     let mut canvas = win.init_canvas();
     let mut fonts = FontCache::new();
-    let mut shell = Shell::default();
+    let mut shell = Shell {
+        pointer: (-1, -1),
+        ..Shell::default()
+    };
+    let mut cursor = AppCursor::Default;
     let mut stats = SysMonitorState::new();
     shell.procs.rebuild(&stats);
     let mut interval = 1;
@@ -140,10 +175,11 @@ fn main() {
                 }
                 Event::ButtonPress(e) => {
                     let (x, y) = win.to_logical(e.event_x, e.event_y);
+                    shell.pointer = (x, y);
                     let controls = header_controls(w);
                     if shell.section == 1 && shell.procs.overlay_open() {
                         shell.procs.click(&stats, body, (w, h), (x, y), e.detail);
-                    } else if e.detail == 1 && x < nav && y < HEADER {
+                    } else if e.detail == 1 && nav_toggle(nav).contains(x, y) {
                         shell.collapsed = !shell.collapsed;
                     } else if e.detail == 1 && controls[0].contains(x, y) {
                         interval = (interval + 1) % INTERVALS.len();
@@ -198,6 +234,11 @@ fn main() {
             shell.procs.rebuild(&stats);
             last_tick = Instant::now();
             frame.invalidate();
+        }
+        let next_cursor = shell.cursor_at(&stats, win.logical_size(&canvas));
+        if next_cursor != cursor {
+            win.set_cursor(next_cursor);
+            cursor = next_cursor;
         }
         frame.present(&win, &mut canvas, |canvas| {
             let (w, h) = win.logical_size(canvas);
@@ -258,10 +299,10 @@ fn main() {
                 15.0,
                 a.text_primary,
             );
-            for (r, label) in header_controls(w).into_iter().zip([
-                INTERVALS[interval].1,
-                if shell.paused { "Resume" } else { "Pause" },
-                "Refresh",
+            for (r, (label, active)) in header_controls(w).into_iter().zip([
+                (INTERVALS[interval].1, false),
+                (if shell.paused { "Resume" } else { "Pause" }, shell.paused),
+                ("Refresh", false),
             ]) {
                 draw_btn(
                     &mut sc,
@@ -272,7 +313,7 @@ fn main() {
                     r.height,
                     label,
                     r.contains(shell.pointer.0, shell.pointer.1),
-                    false,
+                    active,
                     a,
                 );
             }
