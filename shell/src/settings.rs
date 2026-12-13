@@ -1,4 +1,5 @@
 use crate::apps::IconCache;
+use rustx_common::app::{draw_btn, draw_primary_btn, draw_vscrollbar};
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 use rustx_common::theme::{self as th, ACCENTS};
 use std::fs;
@@ -75,20 +76,136 @@ pub fn slider_frac(phys_x: i32, scale: f32) -> f32 {
     ((x - SLIDER_X as f32) / SLIDER_W as f32).clamp(0.0, 1.0)
 }
 
-pub const KEYBOARD_LAYOUTS: [(&str, &str); 12] = [
+pub const AVAILABLE_KEYBOARD_LAYOUTS: [(&str, &str); 26] = [
     ("us", "English (US)"),
     ("gb", "English (UK)"),
     ("de", "German"),
     ("fr", "French"),
     ("es", "Spanish"),
     ("it", "Italian"),
-    ("pl", "Polish"),
     ("pt", "Portuguese"),
     ("br", "Portuguese (BR)"),
+    ("pl", "Polish"),
+    ("nl", "Dutch"),
     ("se", "Swedish"),
+    ("no", "Norwegian"),
+    ("dk", "Danish"),
+    ("fi", "Finnish"),
+    ("cz", "Czech"),
+    ("sk", "Slovak"),
+    ("hu", "Hungarian"),
+    ("ro", "Romanian"),
+    ("tr", "Turkish"),
+    ("gr", "Greek"),
     ("ua", "Ukrainian"),
     ("ru", "Russian"),
+    ("il", "Hebrew"),
+    ("ara", "Arabic"),
+    ("jp", "Japanese"),
+    ("kr", "Korean"),
 ];
+
+pub fn keyboard_layout_label(code: &str) -> &'static str {
+    let lc = code.trim().to_ascii_lowercase();
+    AVAILABLE_KEYBOARD_LAYOUTS
+        .iter()
+        .find(|&&(c, _)| c == lc)
+        .map(|&(_, lbl)| lbl)
+        .unwrap_or("Custom Layout")
+}
+
+pub fn keyboard_short_code(code: &str) -> String {
+    let upper = code.trim().to_ascii_uppercase();
+    if upper == "ARA" {
+        return "AR".to_string();
+    }
+    if upper.is_empty() {
+        "US".to_string()
+    } else {
+        upper.chars().take(3).collect()
+    }
+}
+
+pub fn available_keyboard_additions(configured: &[String]) -> Vec<(&'static str, &'static str)> {
+    AVAILABLE_KEYBOARD_LAYOUTS
+        .iter()
+        .copied()
+        .filter(|&(code, _)| !configured.iter().any(|c| c.eq_ignore_ascii_case(code)))
+        .collect()
+}
+
+pub fn normalize_keyboard_state(layouts: &mut Vec<String>, active: &mut String) {
+    let mut clean: Vec<String> = Vec::new();
+    for code in layouts.iter() {
+        let c = code.trim().to_ascii_lowercase();
+        if !c.is_empty() && c.chars().all(|ch| ch.is_ascii_alphanumeric()) && !clean.contains(&c) {
+            clean.push(c);
+            if clean.len() >= 12 {
+                break;
+            }
+        }
+    }
+    let act = active.trim().to_ascii_lowercase();
+    if clean.is_empty() {
+        if !act.is_empty() && act.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+            clean.push(act.clone());
+        } else {
+            clean.push("us".to_string());
+        }
+    }
+    *layouts = clean;
+    if !act.is_empty() && layouts.iter().any(|c| c == &act) {
+        *active = act;
+    } else {
+        *active = layouts[0].clone();
+    }
+}
+
+pub fn add_keyboard_layout(layouts: &mut Vec<String>, active: &mut String, code: &str) -> bool {
+    let clean = code.trim().to_ascii_lowercase();
+    if clean.is_empty()
+        || !clean.chars().all(|ch| ch.is_ascii_alphanumeric())
+        || layouts.iter().any(|c| c == &clean)
+        || layouts.len() >= 12
+    {
+        return false;
+    }
+    layouts.push(clean.clone());
+    *active = clean;
+    true
+}
+
+pub fn remove_keyboard_layout(
+    layouts: &mut Vec<String>,
+    active: &mut String,
+    idx: usize,
+) -> Option<String> {
+    if layouts.len() <= 1 || idx >= layouts.len() {
+        return None;
+    }
+    let removed = layouts.remove(idx);
+    if *active == removed {
+        *active = layouts[0].clone();
+        return Some(active.clone());
+    }
+    Some(String::new())
+}
+
+pub fn set_primary_keyboard_layout(
+    layouts: &mut Vec<String>,
+    active: &mut String,
+    idx: usize,
+) -> Option<String> {
+    if idx >= layouts.len() {
+        return None;
+    }
+    if idx > 0 {
+        let item = layouts.remove(idx);
+        layouts.insert(0, item);
+    }
+    *active = layouts[0].clone();
+    Some(active.clone())
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -102,8 +219,10 @@ pub enum SettingsTab {
 pub struct ShellSettings {
     pub wallpaper: usize,
     pub custom_wallpaper: Option<String>,
+    pub custom_wallpapers: Vec<String>,
     pub scale: f32,
     pub keyboard_layout: String,
+    pub keyboard_layouts: Vec<String>,
     pub accent: usize,
 }
 
@@ -226,14 +345,20 @@ fn config_path() -> PathBuf {
 }
 
 pub fn load_shell_settings() -> ShellSettings {
+    load_shell_settings_from(&config_path())
+}
+
+pub fn load_shell_settings_from(path: &Path) -> ShellSettings {
     let mut cfg = ShellSettings {
         wallpaper: 0,
         custom_wallpaper: None,
+        custom_wallpapers: Vec::new(),
         scale: 1.0,
         keyboard_layout: "us".to_string(),
+        keyboard_layouts: Vec::new(),
         accent: 0,
     };
-    if let Ok(content) = fs::read_to_string(config_path()) {
+    if let Ok(content) = fs::read_to_string(path) {
         for line in content.lines() {
             let line = line.trim();
             if let Some(v) = line.strip_prefix("WALLPAPER=") {
@@ -247,6 +372,17 @@ pub fn load_shell_settings() -> ShellSettings {
                 if !trimmed.is_empty() && Path::new(trimmed).is_file() {
                     cfg.custom_wallpaper = Some(trimmed.to_string());
                 }
+            } else if let Some(v) = line.strip_prefix("CUSTOM_WALLPAPERS=") {
+                for part in v.split('|') {
+                    let s = part.trim();
+                    if !s.is_empty()
+                        && Path::new(s).is_file()
+                        && !cfg.custom_wallpapers.iter().any(|x| x == s)
+                        && cfg.custom_wallpapers.len() < 6
+                    {
+                        cfg.custom_wallpapers.push(s.to_string());
+                    }
+                }
             } else if let Some(v) = line.strip_prefix("SCALE=") {
                 if let Ok(sc) = v.trim().parse::<f32>() {
                     if sc.is_finite() {
@@ -258,6 +394,13 @@ pub fn load_shell_settings() -> ShellSettings {
                 if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_alphanumeric()) {
                     cfg.keyboard_layout = trimmed;
                 }
+            } else if let Some(v) = line.strip_prefix("KEYBOARD_LAYOUTS=") {
+                for part in v.split(',') {
+                    let code = part.trim().to_ascii_lowercase();
+                    if !code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric()) {
+                        cfg.keyboard_layouts.push(code);
+                    }
+                }
             } else if let Some(v) = line.strip_prefix("ACCENT=") {
                 if let Ok(idx) = v.trim().parse::<usize>() {
                     if idx < ACCENTS.len() {
@@ -267,22 +410,43 @@ pub fn load_shell_settings() -> ShellSettings {
             }
         }
     }
+    normalize_keyboard_state(&mut cfg.keyboard_layouts, &mut cfg.keyboard_layout);
     cfg
 }
 
 pub fn save_shell_settings(cfg: &ShellSettings) {
-    let path = config_path();
+    save_shell_settings_to(&config_path(), cfg);
+}
+
+pub fn save_shell_settings_to(path: &Path, cfg: &ShellSettings) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    let mut layouts = cfg.keyboard_layouts.clone();
+    let mut active_kbd = cfg.keyboard_layout.clone();
+    normalize_keyboard_state(&mut layouts, &mut active_kbd);
     let scale = cfg.scale.clamp(1.0, 2.0);
     let accent = if cfg.accent < ACCENTS.len() { cfg.accent } else { 0 };
     let mut text = format!(
-        "WALLPAPER={}\nSCALE={:.2}\nKEYBOARD_LAYOUT={}\nACCENT={}\n",
-        cfg.wallpaper, scale, cfg.keyboard_layout, accent
+        "WALLPAPER={}\nSCALE={:.2}\nKEYBOARD_LAYOUT={}\nKEYBOARD_LAYOUTS={}\nACCENT={}\n",
+        cfg.wallpaper,
+        scale,
+        active_kbd,
+        layouts.join(","),
+        accent
     );
     if let Some(custom) = &cfg.custom_wallpaper {
         text.push_str(&format!("CUSTOM_WALLPAPER={}\n", custom));
+    }
+    let clean_wps: Vec<&str> = cfg
+        .custom_wallpapers
+        .iter()
+        .map(String::as_str)
+        .filter(|p| !p.is_empty() && Path::new(p).is_file())
+        .take(6)
+        .collect();
+    if !clean_wps.is_empty() {
+        text.push_str(&format!("CUSTOM_WALLPAPERS={}\n", clean_wps.join("|")));
     }
     let _ = fs::write(path, text);
 }
@@ -325,7 +489,7 @@ pub fn discover_custom_wallpapers() -> Vec<(String, String)> {
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            if !matches!(ext.as_str(), "png" | "jpg" | "jpeg") {
+            if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif") {
                 continue;
             }
             let name = p
@@ -340,6 +504,40 @@ pub fn discover_custom_wallpapers() -> Vec<(String, String)> {
                 return out;
             }
         }
+    }
+    out
+}
+
+pub fn build_custom_wallpaper_list(
+    active: Option<&str>,
+    saved: &[String],
+) -> Vec<(String, String, bool)> {
+    let mut out: Vec<(String, String, bool)> = Vec::new();
+    let mut push_path = |raw: &str, user_saved: bool| {
+        if out.len() >= 6 || raw.is_empty() {
+            return;
+        }
+        let p = Path::new(raw);
+        if !p.is_file() || out.iter().any(|(_, existing, _)| existing == raw) {
+            return;
+        }
+        let name = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("wallpaper")
+            .to_string();
+        out.push((name, raw.to_string(), user_saved));
+    };
+
+    if let Some(act) = active {
+        let is_saved = saved.iter().any(|s| s == act);
+        push_path(act, is_saved);
+    }
+    for s in saved {
+        push_path(s, true);
+    }
+    for (_, path) in discover_custom_wallpapers() {
+        push_path(&path, false);
     }
     out
 }
@@ -467,13 +665,28 @@ pub enum SettingsHit {
     Accent(usize),
     Wallpaper(usize),
     UseAurora,
+    ChooseCustomWallpaper,
     CustomWallpaper(usize),
+    RemoveCustomWallpaper(usize),
     ScaleSlider,
     ResSlider,
     QualitySlider,
     ApplyResolution,
-    KeyboardLayout(usize),
+    AddKeyboardBtn,
+    AddKeyboardOption(usize),
+    SelectKeyboard(usize),
+    SetPrimaryKeyboard(usize),
+    RemoveKeyboard(usize),
     AboutUpdateBtn,
+}
+
+pub const KBD_ADD_POP_W: i32 = 236;
+pub const KBD_ADD_POP_H: i32 = 264;
+pub const KBD_ADD_ROW_H: i32 = 30;
+pub const KBD_ADD_VISIBLE_ROWS: usize = 8;
+
+pub fn kbd_add_popover_rect(content_x: i32, content_w: i32) -> (i32, i32, i32, i32) {
+    (content_x + content_w - KBD_ADD_POP_W, 60, KBD_ADD_POP_W, KBD_ADD_POP_H)
 }
 
 fn accent_swatch_rect(idx: usize, content_x: i32, content_w: i32) -> (i32, i32, i32, i32) {
@@ -485,12 +698,16 @@ fn accent_swatch_rect(idx: usize, content_x: i32, content_w: i32) -> (i32, i32, 
     (x0 + (idx as i32) * (sw_w + gap), 78, sw_w, sw_h)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn hit_test(
     tab: SettingsTab,
     phys_x: i32,
     phys_y: i32,
     scale: f32,
-    custom_wp_count: usize,
+    custom_wps: &[(String, String, bool)],
+    kbd_layouts: &[String],
+    kbd_add_open: bool,
+    kbd_add_scroll: usize,
 ) -> SettingsHit {
     let x = ((phys_x as f32) / scale).floor() as i32;
     let y = ((phys_y as f32) / scale).floor() as i32;
@@ -538,18 +755,30 @@ pub fn hit_test(
                 }
             }
 
-            // Custom wallpaper section
+            // Custom wallpaper section buttons ("Choose Image..." & "Use Aurora")
             let reset_x = content_x + content_w - 14 - 88;
             if x >= reset_x && x <= reset_x + 88 && y >= 370 && y <= 392 {
                 return SettingsHit::UseAurora;
             }
+            let choose_x = reset_x - 8 - 108;
+            if x >= choose_x && x <= choose_x + 108 && y >= 370 && y <= 392 {
+                return SettingsHit::ChooseCustomWallpaper;
+            }
             let chip_w = (content_w - 40) / 3;
             let chip_h = 34;
-            for i in 0..custom_wp_count.min(6) {
+            for (i, (_, _, is_saved)) in custom_wps.iter().take(6).enumerate() {
                 let col = (i % 3) as i32;
                 let row = (i / 3) as i32;
                 let cx = content_x + 12 + col * (chip_w + 8);
                 let cy = 404 + row * (chip_h + 8);
+                if *is_saved
+                    && x >= cx + chip_w - 22
+                    && x <= cx + chip_w - 2
+                    && y >= cy + 6
+                    && y <= cy + chip_h - 6
+                {
+                    return SettingsHit::RemoveCustomWallpaper(i);
+                }
                 if x >= cx && x <= cx + chip_w && y >= cy && y <= cy + chip_h {
                     return SettingsHit::CustomWallpaper(i);
                 }
@@ -575,17 +804,46 @@ pub fn hit_test(
             }
         }
         SettingsTab::Keyboard => {
-            let card_w = 112;
-            let card_h = 96;
-            let gap = 12;
-            let start_y = 88;
-            for i in 0..KEYBOARD_LAYOUTS.len() {
-                let col = (i % 4) as i32;
-                let row = (i / 4) as i32;
-                let cx = content_x + col * (card_w + gap);
-                let cy = start_y + row * (card_h + gap);
-                if x >= cx && x <= cx + card_w && y >= cy && y <= cy + card_h {
-                    return SettingsHit::KeyboardLayout(i);
+            let add_btn_x = content_x + content_w - 130;
+            if x >= add_btn_x && x <= add_btn_x + 130 && y >= 26 && y <= 54 {
+                return SettingsHit::AddKeyboardBtn;
+            }
+            if kbd_add_open {
+                let (px, py, pw, ph) = kbd_add_popover_rect(content_x, content_w);
+                if x >= px && x <= px + pw && y >= py && y <= py + ph {
+                    let avail = available_keyboard_additions(kbd_layouts);
+                    let list_y = py + 8;
+                    let rel = y - list_y;
+                    if rel >= 0 && x < px + pw - 14 {
+                        let row = (rel / KBD_ADD_ROW_H) as usize;
+                        if row < KBD_ADD_VISIBLE_ROWS && kbd_add_scroll + row < avail.len() {
+                            return SettingsHit::AddKeyboardOption(kbd_add_scroll + row);
+                        }
+                    }
+                    return SettingsHit::None;
+                }
+                return SettingsHit::None;
+            }
+
+            let row_h = 44;
+            let gap = 8;
+            let start_y = 84;
+            for i in 0..kbd_layouts.len().min(8) {
+                let ry = start_y + (i as i32) * (row_h + gap);
+                if y >= ry && y <= ry + row_h && x >= content_x && x <= content_x + content_w {
+                    if kbd_layouts.len() > 1 {
+                        let rx = content_x + content_w - 34;
+                        if x >= rx && x <= rx + 24 && y >= ry + 10 && y <= ry + row_h - 10 {
+                            return SettingsHit::RemoveKeyboard(i);
+                        }
+                    }
+                    if i > 0 {
+                        let sp_x = content_x + content_w - if kbd_layouts.len() > 1 { 126 } else { 98 };
+                        if x >= sp_x && x <= sp_x + 84 && y >= ry + 10 && y <= ry + row_h - 10 {
+                            return SettingsHit::SetPrimaryKeyboard(i);
+                        }
+                    }
+                    return SettingsHit::SelectKeyboard(i);
                 }
             }
         }
@@ -626,7 +884,7 @@ pub fn draw_settings(
     active_wp: usize,
     active_accent: usize,
     custom_wp: Option<&str>,
-    custom_wps: &[(String, String)],
+    custom_wps: &[(String, String, bool)],
     scale: f32,
     active_scale: f32,
     scale_preview: f32,
@@ -636,6 +894,9 @@ pub fn draw_settings(
     applying_res: bool,
     live_randr: bool,
     active_kbd: &str,
+    kbd_layouts: &[String],
+    kbd_add_open: bool,
+    kbd_add_scroll: usize,
     update_status: &str,
     update_ready: bool,
     status_err: Option<&str>,
@@ -823,9 +1084,22 @@ pub fn draw_settings(
             // Custom Image Wallpapers section
             sc.fill_vgradient_rounded_rect(content_x, 362, content_w, 132, 12, th::SURFACE_ELEVATED, th::BG_HEADER, 255);
             sc.stroke_rounded_rect(content_x, 362, content_w, 132, 12, th::BORDER_SUBTLE, 255);
-            sc.draw_text_bold(fonts, "Custom Image Wallpapers", content_x + 14, 385, 12.5, th::TEXT_PRIMARY);
+            sc.draw_text_bold(fonts, "Custom Wallpapers", content_x + 14, 385, 12.5, th::TEXT_PRIMARY);
 
             let reset_x = content_x + content_w - 14 - 88;
+            let choose_x = reset_x - 8 - 108;
+            draw_primary_btn(
+                &mut sc,
+                fonts,
+                choose_x,
+                370,
+                108,
+                22,
+                "Choose Image...",
+                hover == SettingsHit::ChooseCustomWallpaper,
+                accent,
+            );
+
             let reset_col = if custom_wp.is_none() { accent.soft_bg } else { accent.dark };
             let reset_hov = hover == SettingsHit::UseAurora;
             sc.fill_rounded_rect(
@@ -844,7 +1118,7 @@ pub fn draw_settings(
             if custom_wps.is_empty() {
                 sc.draw_text(
                     fonts,
-                    "Add PNG/JPG files to ~/Pictures or ~/Downloads (or drag onto browser)",
+                    "Click Choose Image... or add PNG/JPG/WEBP to ~/Pictures or ~/Downloads",
                     content_x + 14,
                     432,
                     11.5,
@@ -853,13 +1127,14 @@ pub fn draw_settings(
             } else {
                 let chip_w = (content_w - 40) / 3;
                 let chip_h = 34;
-                for (i, (cname, cpath)) in custom_wps.iter().take(6).enumerate() {
+                for (i, (cname, cpath, is_saved)) in custom_wps.iter().take(6).enumerate() {
                     let col = (i % 3) as i32;
                     let row = (i / 3) as i32;
                     let cx = content_x + 12 + col * (chip_w + 8);
                     let cy = 404 + row * (chip_h + 8);
                     let is_act = custom_wp == Some(cpath.as_str());
-                    let is_hov = hover == SettingsHit::CustomWallpaper(i);
+                    let is_rm_hov = hover == SettingsHit::RemoveCustomWallpaper(i);
+                    let is_hov = hover == SettingsHit::CustomWallpaper(i) || is_rm_hov;
                     let bg = if is_act {
                         accent.soft_bg
                     } else if is_hov {
@@ -873,21 +1148,32 @@ pub fn draw_settings(
                     if is_act {
                         sc.fill_circle(cx + 11, cy + 17, 3.0, th::SUCCESS, 255);
                     }
-                    let short: String = if cname.chars().count() > 14 {
-                        let mut s: String = cname.chars().take(13).collect();
-                        s.push('…');
-                        s
-                    } else {
-                        cname.clone()
-                    };
+                    let text_max = chip_w - if is_act { 24 } else { 14 } - if *is_saved { 22 } else { 4 };
+                    let disp = sc.truncate_text(fonts, cname, 11.0, text_max.max(40));
                     sc.draw_text(
                         fonts,
-                        &short,
+                        &disp,
                         cx + if is_act { 20 } else { 10 },
                         cy + 21,
                         11.0,
                         th::TEXT_PRIMARY,
                     );
+                    if *is_saved {
+                        let rx = cx + chip_w - 22;
+                        let ry = cy + 7;
+                        if is_rm_hov {
+                            sc.fill_rounded_rect(rx, ry, 18, 20, 5, th::DANGER, 220);
+                        }
+                        let xw = sc.measure_text_bold(fonts, "×", 12.0);
+                        sc.draw_text_bold(
+                            fonts,
+                            "×",
+                            rx + (18 - xw) / 2,
+                            ry + 14,
+                            12.0,
+                            if is_rm_hov { 0xFFFFFF } else { th::TEXT_MUTED },
+                        );
+                    }
                 }
             }
         }
@@ -1053,61 +1339,146 @@ pub fn draw_settings(
             }
         }
         SettingsTab::Keyboard => {
-            sc.draw_text_bold(fonts, "Keyboard Layout", content_x, 40, 18.0, th::TEXT_PRIMARY);
+            sc.draw_text_bold(fonts, "Keyboard & Languages", content_x, 40, 18.0, th::TEXT_PRIMARY);
             sc.draw_text(
                 fonts,
-                "Click any layout card to switch the active X11 keymap immediately",
+                "Row 1 is Primary · Click a language to switch, or use the top-bar menu",
                 content_x,
                 61,
                 11.5,
                 th::TEXT_SECONDARY,
             );
 
-            let card_w = 112;
-            let card_h = 96;
-            let gap = 12;
-            let start_y = 88;
+            let avail = available_keyboard_additions(kbd_layouts);
+            let add_btn_x = content_x + content_w - 130;
+            draw_primary_btn(
+                &mut sc,
+                fonts,
+                add_btn_x,
+                26,
+                130,
+                28,
+                if kbd_add_open { "Close Menu" } else { "+ Add Language" },
+                hover == SettingsHit::AddKeyboardBtn,
+                accent,
+            );
 
-            for (i, &(code, label)) in KEYBOARD_LAYOUTS.iter().enumerate() {
-                let col = (i % 4) as i32;
-                let row = (i / 4) as i32;
-                let cx = content_x + col * (card_w + gap);
-                let cy = start_y + row * (card_h + gap);
+            let row_h = 44;
+            let gap = 8;
+            let start_y = 84;
+            for (i, code) in kbd_layouts.iter().take(8).enumerate() {
+                let ry = start_y + (i as i32) * (row_h + gap);
                 let is_active = active_kbd.eq_ignore_ascii_case(code);
-                let is_hover = hover == SettingsHit::KeyboardLayout(i);
+                let is_row_hov = hover == SettingsHit::SelectKeyboard(i);
+                let is_sp_hov = hover == SettingsHit::SetPrimaryKeyboard(i);
+                let is_rm_hov = hover == SettingsHit::RemoveKeyboard(i);
 
                 let (top, bot, border) = if is_active {
                     (accent.soft_bg, th::SURFACE, accent.primary)
-                } else if is_hover {
+                } else if is_row_hov || is_sp_hov || is_rm_hov {
                     (th::SURFACE_ACTIVE, th::SURFACE, th::BORDER_STRONG)
                 } else {
                     (th::SURFACE_ELEVATED, th::BG_HEADER, th::BORDER_HAIRLINE)
                 };
-                sc.fill_vgradient_rounded_rect(cx, cy, card_w, card_h, 11, top, bot, 255);
-                sc.stroke_rounded_rect(cx, cy, card_w, card_h, 11, border, 230);
+                sc.fill_vgradient_rounded_rect(content_x, ry, content_w, row_h, 10, top, bot, 255);
+                sc.stroke_rounded_rect(content_x, ry, content_w, row_h, 10, border, 230);
 
+                // Code badge
+                let bx = content_x + 12;
+                let by = ry + 9;
+                sc.fill_rounded_rect(bx, by, 42, 26, 7, th::BG_SIDEBAR, 255);
+                sc.stroke_rounded_rect(bx, by, 42, 26, 7, if is_active { accent.primary } else { th::BORDER_SUBTLE }, 220);
+                let short = keyboard_short_code(code);
+                let sw_t = sc.measure_text_bold(fonts, &short, 12.0);
+                sc.draw_text_bold(fonts, &short, bx + (42 - sw_t) / 2, by + 17, 12.0, th::TEXT_PRIMARY);
+
+                let label = keyboard_layout_label(code);
+                let lx = content_x + 66;
                 if is_active {
-                    sc.fill_circle(cx + 12, cy + 14, 3.2, th::SUCCESS, 255);
+                    sc.fill_circle(lx + 4, ry + 22, 3.2, th::SUCCESS, 255);
                 }
-                let up = code.to_ascii_uppercase();
-                let uw = sc.measure_text_bold(fonts, &up, 18.0);
-                sc.draw_text_bold(
-                    fonts,
-                    &up,
-                    cx + (card_w - uw) / 2,
-                    cy + 48,
-                    18.0,
-                    if is_active { 0xFFFFFF } else { th::TEXT_PRIMARY },
-                );
-                let lw = sc.measure_text(fonts, label, 10.5);
-                sc.draw_text(
+                sc.draw_text_w(
                     fonts,
                     label,
-                    cx + (card_w - lw) / 2,
-                    cy + 72,
-                    10.5,
-                    if is_active { accent.soft_fg } else { th::TEXT_SECONDARY },
+                    lx + if is_active { 14 } else { 0 },
+                    ry + 27,
+                    13.0,
+                    if is_active { 0xFFFFFF } else { th::TEXT_PRIMARY },
+                    is_active,
                 );
+
+                let can_remove = kbd_layouts.len() > 1;
+                if i == 0 {
+                    let px = content_x + content_w - if can_remove { 112 } else { 84 };
+                    sc.fill_rounded_rect(px, ry + 11, 70, 22, 11, accent.soft_bg, 255);
+                    sc.stroke_rounded_rect(px, ry + 11, 70, 22, 11, accent.primary, 200);
+                    let pw_t = sc.measure_text_bold(fonts, "Primary", 10.5);
+                    sc.draw_text_bold(fonts, "Primary", px + (70 - pw_t) / 2, ry + 26, 10.5, accent.soft_fg);
+                } else {
+                    let sp_x = content_x + content_w - if can_remove { 126 } else { 98 };
+                    draw_btn(&mut sc, fonts, sp_x, ry + 11, 84, 22, "Set Primary", is_sp_hov, false, accent);
+                }
+
+                if can_remove {
+                    let rx = content_x + content_w - 34;
+                    let ry_b = ry + 10;
+                    sc.fill_rounded_rect(
+                        rx,
+                        ry_b,
+                        24,
+                        24,
+                        6,
+                        if is_rm_hov { th::DANGER } else { th::SURFACE },
+                        230,
+                    );
+                    let xw = sc.measure_text_bold(fonts, "×", 13.0);
+                    sc.draw_text_bold(
+                        fonts,
+                        "×",
+                        rx + (24 - xw) / 2,
+                        ry_b + 16,
+                        13.0,
+                        if is_rm_hov { 0xFFFFFF } else { th::TEXT_SECONDARY },
+                    );
+                }
+            }
+
+            if kbd_add_open {
+                let (px, py, pw, ph) = kbd_add_popover_rect(content_x, content_w);
+                sc.fill_vgradient_rounded_rect(px, py, pw, ph, 11, th::BG_HEADER, th::BG_SIDEBAR, 252);
+                sc.stroke_rounded_rect(px, py, pw, ph, 11, th::BORDER_STRONG, 255);
+                if avail.is_empty() {
+                    let empty = "All layouts added";
+                    let ew = sc.measure_text(fonts, empty, 12.0);
+                    sc.draw_text(fonts, empty, px + (pw - ew) / 2, py + ph / 2, 12.0, th::TEXT_MUTED);
+                } else {
+                    let max_scroll = avail.len().saturating_sub(KBD_ADD_VISIBLE_ROWS);
+                    let scroll = kbd_add_scroll.min(max_scroll);
+                    for row in 0..KBD_ADD_VISIBLE_ROWS {
+                        let idx = scroll + row;
+                        let Some(&(code, lbl)) = avail.get(idx) else { break };
+                        let ry = py + 8 + (row as i32) * KBD_ADD_ROW_H;
+                        let hov = hover == SettingsHit::AddKeyboardOption(idx);
+                        if hov {
+                            sc.fill_rounded_rect(px + 6, ry, pw - 20, KBD_ADD_ROW_H - 2, 7, accent.soft_bg, 255);
+                            sc.stroke_rounded_rect(px + 6, ry, pw - 20, KBD_ADD_ROW_H - 2, 7, accent.primary, 180);
+                        }
+                        let scode = keyboard_short_code(code);
+                        sc.draw_text_bold(fonts, &scode, px + 14, ry + 19, 11.0, accent.soft_fg);
+                        let disp = sc.truncate_text(fonts, lbl, 12.0, pw - 74);
+                        sc.draw_text(fonts, &disp, px + 50, ry + 19, 12.0, th::TEXT_PRIMARY);
+                    }
+                    draw_vscrollbar(
+                        &mut sc,
+                        px + pw - 9,
+                        py + 8,
+                        KBD_ADD_VISIBLE_ROWS as i32 * KBD_ADD_ROW_H,
+                        avail.len() as i32,
+                        KBD_ADD_VISIBLE_ROWS as i32,
+                        scroll as i32,
+                        accent,
+                    );
+                }
             }
         }
         SettingsTab::About => {
@@ -1221,4 +1592,61 @@ fn draw_sidebar_tab(
         if active { 0xFFFFFF } else { th::TEXT_PRIMARY },
         active,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn keyboard_add_remove_primary_and_persistence_work() {
+        let mut layouts = vec!["us".to_string()];
+        let mut active = "us".to_string();
+
+        assert!(!add_keyboard_layout(&mut layouts, &mut active, "us"));
+        assert!(add_keyboard_layout(&mut layouts, &mut active, "de"));
+        assert!(add_keyboard_layout(&mut layouts, &mut active, "ru"));
+        assert_eq!(layouts, vec!["us", "de", "ru"]);
+        assert_eq!(active, "ru");
+
+        // Promote 'de' to Primary
+        let swapped = set_primary_keyboard_layout(&mut layouts, &mut active, 1);
+        assert_eq!(swapped.as_deref(), Some("de"));
+        assert_eq!(layouts, vec!["de", "us", "ru"]);
+        assert_eq!(active, "de");
+
+        // Remove Primary ('de'): promotes next ('us') and updates active because active was 'de'
+        let res = remove_keyboard_layout(&mut layouts, &mut active, 0);
+        assert_eq!(res.as_deref(), Some("us"));
+        assert_eq!(layouts, vec!["us", "ru"]);
+        assert_eq!(active, "us");
+
+        // Remove non-active ('ru'): keeps active 'us'
+        let res2 = remove_keyboard_layout(&mut layouts, &mut active, 1);
+        assert_eq!(res2.as_deref(), Some(""));
+        assert_eq!(layouts, vec!["us"]);
+
+        // Cannot remove final remaining layout
+        assert!(remove_keyboard_layout(&mut layouts, &mut active, 0).is_none());
+
+        // Settings load/save backward compatibility & roundtrip
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("rustx_settings_test_{}", nanos));
+        fs::create_dir_all(&dir).unwrap();
+        let conf = dir.join("settings.conf");
+        fs::write(&conf, "WALLPAPER=1\nSCALE=1.25\nKEYBOARD_LAYOUT=fr\nACCENT=2\n").unwrap();
+        let loaded = load_shell_settings_from(&conf);
+        assert_eq!(loaded.keyboard_layout, "fr");
+        assert_eq!(loaded.keyboard_layouts, vec!["fr"]);
+
+        let mut updated = loaded.clone();
+        updated.keyboard_layouts = vec!["de".to_string(), "fr".to_string()];
+        updated.keyboard_layout = "fr".to_string();
+        save_shell_settings_to(&conf, &updated);
+        let reloaded = load_shell_settings_from(&conf);
+        assert_eq!(reloaded.keyboard_layouts, vec!["de", "fr"]);
+        assert_eq!(reloaded.keyboard_layout, "fr");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -24,23 +24,27 @@ use panel::{
     draw_dock_tooltip, draw_top_bar, hit_dock_slot, top_bar_hit, BarHit, CtxAction, CtxMenuItem,
     CtxMenuState, DockLayout, DockSlot, DockSlotKind, CTX_HEADER_H, CTX_RADIUS, CTX_ROW_H, CTX_W,
     DOCK_H, DOCK_MARGIN_B, DOCK_RADIUS, DOCK_TILE, SURFACE_BOT, TOOLTIP_H, TOOLTIP_RADIUS,
-    TOP_BAR_BOT, TOP_BAR_H,
+    TOP_APPS_W, TOP_BAR_BOT, TOP_BAR_H, TOP_KBD_W, TOP_POW_W,
 };
 use popups::{
-    draw_popup, popup_logical_size, winmenu_snap_for_row, TopPopup, CAL_W, POPUP_RADIUS,
-    POW_ROW_H, POW_W, POWER_ITEMS, SW_FOOT_H, SW_HEAD_H, SW_ROW_H, SW_W, WINMENU_HEAD_H,
-    WINMENU_ITEMS, WINMENU_ROW_H,
+    draw_popup, popup_logical_size, winmenu_snap_for_row, TopPopup, CAL_W, KBD_FOOT_H,
+    KBD_HEAD_H, KBD_POPUP_W, KBD_ROW_H, POPUP_RADIUS, POW_ROW_H, POW_W, POWER_ITEMS, SW_FOOT_H,
+    SW_HEAD_H, SW_ROW_H, SW_W, WINMENU_HEAD_H, WINMENU_ITEMS, WINMENU_ROW_H,
 };
-use rustx_common::gfx::{scale_i32, scale_u32, union_expose_rect, Canvas, FontCache};
+use rustx_common::app::{FileDialog, FileDialogMode, FileDialogOutcome, KeymapCache};
+use rustx_common::gfx::{scale_i32, scale_u32, union_expose_rect, Canvas, FontCache, ScaledCanvas};
+use rustx_common::notify::send_toast;
 use rustx_common::theme as th;
+use rustx_common::trash::{trash_count, trash_empty};
 use settings::{
-    apply_display_resolution, apply_keyboard_layout, apply_stream_quality, load_stream_quality,
-    quality_from_frac, res_from_frac, scale_from_frac, slider_frac, discover_custom_wallpapers, draw_settings,
-    has_live_xrandr, hit_test, load_shell_settings, save_shell_settings, KEYBOARD_LAYOUTS,
-    SETTINGS_H, SETTINGS_W, SettingsHit, SettingsTab, ShellSettings, SystemInfo,
-    WallpaperThumbs,
+    add_keyboard_layout, apply_display_resolution, apply_keyboard_layout, apply_stream_quality,
+    available_keyboard_additions, build_custom_wallpaper_list, draw_settings, has_live_xrandr,
+    hit_test, load_shell_settings, load_stream_quality, normalize_keyboard_state,
+    quality_from_frac, remove_keyboard_layout, res_from_frac, save_shell_settings,
+    scale_from_frac, set_primary_keyboard_layout, slider_frac, SettingsHit, SettingsTab,
+    ShellSettings, SystemInfo, WallpaperThumbs, KBD_ADD_VISIBLE_ROWS, SETTINGS_H, SETTINGS_W,
 };
-use signal_hook::consts::SIGUSR1;
+use signal_hook::consts::{SIGUSR1, SIGUSR2};
 use std::fs;
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
@@ -330,14 +334,76 @@ fn keycode_to_char(conn: &RustConnection, keycode: u8, shift: bool) -> Option<ch
     }
 }
 
-fn save_current_settings(wp: usize, custom: &Option<String>, scale: f32, kbd: &str, accent: usize) {
+fn save_current_settings(
+    wp: usize,
+    custom: &Option<String>,
+    custom_wallpapers: &[String],
+    scale: f32,
+    kbd: &str,
+    kbd_layouts: &[String],
+    accent: usize,
+) {
     save_shell_settings(&ShellSettings {
         wallpaper: wp,
         custom_wallpaper: custom.clone(),
+        custom_wallpapers: custom_wallpapers.to_vec(),
         scale,
         keyboard_layout: kbd.to_string(),
+        keyboard_layouts: kbd_layouts.to_vec(),
         accent,
     });
+}
+
+fn open_rustx_trash() {
+    let cmd = if Path::new("/usr/local/bin/rustx-files").is_file() {
+        "/usr/local/bin/rustx-files --trash"
+    } else {
+        "rustx-files --trash"
+    };
+    launch_command(cmd, false);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refresh_desktop_backdrop(
+    conn: &RustConnection,
+    root: Window,
+    depth: u8,
+    sw: u32,
+    sh: u32,
+    xrootpmap_atom: Atom,
+    active_wp: usize,
+    custom_wp: Option<&str>,
+    prev_wp_pixmap: &mut Option<Pixmap>,
+    fonts: &mut FontCache,
+    icons: &mut IconCache,
+    live_toasts: &mut [LiveToast],
+    ui_scale: f32,
+    active_accent: usize,
+) -> BackdropBlur {
+    let backdrop = set_root_wallpaper(
+        conn,
+        root,
+        depth,
+        sw,
+        sh,
+        xrootpmap_atom,
+        active_wp,
+        custom_wp,
+        prev_wp_pixmap,
+    );
+    let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
+    redraw_toasts_at(
+        conn,
+        depth,
+        fonts,
+        icons,
+        &backdrop,
+        live_toasts,
+        &all_idx,
+        ui_scale,
+        th::accent_by_idx(active_accent),
+    );
+    backdrop
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -545,6 +611,8 @@ fn spawn_update_cmd(apply: bool, tx: mpsc::Sender<UpdateWorkerMsg>) {
 fn main() {
     let toggle_signal = Arc::new(AtomicBool::new(false));
     let _ = signal_hook::flag::register(SIGUSR1, Arc::clone(&toggle_signal));
+    let reload_signal = Arc::new(AtomicBool::new(false));
+    let _ = signal_hook::flag::register(SIGUSR2, Arc::clone(&reload_signal));
 
     let (conn, screen_num) = {
         let mut attempt = 0;
@@ -580,10 +648,17 @@ fn main() {
     let shell_cfg = load_shell_settings();
     let mut active_wp = shell_cfg.wallpaper;
     let mut custom_wp = shell_cfg.custom_wallpaper;
+    let mut custom_wp_saved = shell_cfg.custom_wallpapers;
     let mut ui_scale = shell_cfg.scale;
     let mut active_kbd = shell_cfg.keyboard_layout;
+    let mut kbd_layouts = shell_cfg.keyboard_layouts;
     let mut active_accent = shell_cfg.accent;
-    let mut custom_wps = discover_custom_wallpapers();
+    let mut custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
+    let mut kbd_add_open = false;
+    let mut kbd_add_scroll = 0usize;
+    let mut wp_dialog: Option<FileDialog> = None;
+    let mut current_trash_count = trash_count();
+    let keymap_cache = KeymapCache::load(&conn);
     let mut live_randr = has_live_xrandr();
 
     apply_xft_dpi(&conn, screen.root, ui_scale);
@@ -779,7 +854,7 @@ fn main() {
     wm.adopt_existing_windows(&conn, &mut fonts);
     wm.sync_client_icons(&conn, &mut fonts, &all_apps);
 
-    let mut dock_slots = build_dock_slots(&pinned_apps, &all_apps, &wm);
+    let mut dock_slots = build_dock_slots(&pinned_apps, &all_apps, &wm, current_trash_count);
     let mut dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
     let mut phys_dock_w = scale_u32(dock_layout.pill_w as u32, ui_scale);
     let mut dock_x = ((sw as i32 - phys_dock_w as i32) / 2).max(8);
@@ -1176,80 +1251,96 @@ fn main() {
                          work_h: u32,
                          ui_scale: f32,
                          sw: u32,
-                         wm: &WindowManager| {
+                         wm: &WindowManager,
+                         trash_items_count: usize| {
         let mut items = Vec::new();
-        if !slot.windows.is_empty() {
-            let top_target = wm
-                .clients
-                .iter()
-                .rev()
-                .find(|c| slot.windows.contains(&c.client) && !c.minimized)
-                .or_else(|| wm.clients.iter().rev().find(|c| slot.windows.contains(&c.client)))
-                .map(|c| c.client)
-                .unwrap_or(slot.windows[0]);
-            if slot.all_minimized {
+        if slot.kind == DockSlotKind::Trash {
+            items.push(CtxMenuItem {
+                label: "Open Trash".to_string(),
+                action: CtxAction::OpenTrash,
+                danger: false,
+            });
+            if trash_items_count > 0 {
                 items.push(CtxMenuItem {
-                    label: "Restore".to_string(),
-                    action: CtxAction::FocusOrRestore(top_target),
+                    label: format!("Empty Trash ({})", trash_items_count),
+                    action: CtxAction::EmptyTrash,
+                    danger: true,
+                });
+            }
+        } else {
+            if !slot.windows.is_empty() {
+                let top_target = wm
+                    .clients
+                    .iter()
+                    .rev()
+                    .find(|c| slot.windows.contains(&c.client) && !c.minimized)
+                    .or_else(|| wm.clients.iter().rev().find(|c| slot.windows.contains(&c.client)))
+                    .map(|c| c.client)
+                    .unwrap_or(slot.windows[0]);
+                if slot.all_minimized {
+                    items.push(CtxMenuItem {
+                        label: "Restore".to_string(),
+                        action: CtxAction::FocusOrRestore(top_target),
+                        danger: false,
+                    });
+                } else if !slot.has_focused {
+                    items.push(CtxMenuItem {
+                        label: "Focus".to_string(),
+                        action: CtxAction::FocusOrRestore(top_target),
+                        danger: false,
+                    });
+                }
+                if !slot.all_minimized {
+                    let min_target = wm
+                        .active
+                        .filter(|a| slot.windows.contains(a))
+                        .unwrap_or(top_target);
+                    items.push(CtxMenuItem {
+                        label: "Minimize".to_string(),
+                        action: CtxAction::Minimize(min_target),
+                        danger: false,
+                    });
+                }
+            }
+            if slot.id != "__rustx_settings__" && slot.exec.is_some() {
+                items.push(CtxMenuItem {
+                    label: if slot.windows.is_empty() {
+                        "Open".to_string()
+                    } else {
+                        "New Window".to_string()
+                    },
+                    action: CtxAction::NewWindow,
                     danger: false,
                 });
-            } else if !slot.has_focused {
+            } else if slot.id == "__rustx_settings__" && slot.windows.is_empty() {
                 items.push(CtxMenuItem {
-                    label: "Focus".to_string(),
-                    action: CtxAction::FocusOrRestore(top_target),
+                    label: "Open".to_string(),
+                    action: CtxAction::NewWindow,
                     danger: false,
                 });
             }
-            if !slot.all_minimized {
-                let min_target = wm
-                    .active
-                    .filter(|a| slot.windows.contains(a))
-                    .unwrap_or(top_target);
+            if slot.pinned || slot.exec.is_some() || slot.id == "__rustx_settings__" {
                 items.push(CtxMenuItem {
-                    label: "Minimize".to_string(),
-                    action: CtxAction::Minimize(min_target),
+                    label: if slot.pinned {
+                        "Unpin from Dock".to_string()
+                    } else {
+                        "Pin to Dock".to_string()
+                    },
+                    action: CtxAction::TogglePin,
                     danger: false,
                 });
             }
-        }
-        if slot.id != "__rustx_settings__" && slot.exec.is_some() {
-            items.push(CtxMenuItem {
-                label: if slot.windows.is_empty() {
-                    "Open".to_string()
-                } else {
-                    "New Window".to_string()
-                },
-                action: CtxAction::NewWindow,
-                danger: false,
-            });
-        } else if slot.id == "__rustx_settings__" && slot.windows.is_empty() {
-            items.push(CtxMenuItem {
-                label: "Open".to_string(),
-                action: CtxAction::NewWindow,
-                danger: false,
-            });
-        }
-        if slot.pinned || slot.exec.is_some() || slot.id == "__rustx_settings__" {
-            items.push(CtxMenuItem {
-                label: if slot.pinned {
-                    "Unpin from Dock".to_string()
-                } else {
-                    "Pin to Dock".to_string()
-                },
-                action: CtxAction::TogglePin,
-                danger: false,
-            });
-        }
-        if !slot.windows.is_empty() {
-            items.push(CtxMenuItem {
-                label: if slot.windows.len() == 1 {
-                    "Close Window".to_string()
-                } else {
-                    format!("Close All ({})", slot.windows.len())
-                },
-                action: CtxAction::CloseAll,
-                danger: true,
-            });
+            if !slot.windows.is_empty() {
+                items.push(CtxMenuItem {
+                    label: if slot.windows.len() == 1 {
+                        "Close Window".to_string()
+                    } else {
+                        format!("Close All ({})", slot.windows.len())
+                    },
+                    action: CtxAction::CloseAll,
+                    danger: true,
+                });
+            }
         }
         if items.is_empty() {
             return;
@@ -1316,7 +1407,10 @@ fn main() {
             applying_res = false;
             res_error = None;
             live_randr = has_live_xrandr();
-            custom_wps = discover_custom_wallpapers();
+            custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
+            kbd_add_open = false;
+            kbd_add_scroll = 0;
+            wp_dialog = None;
             settings_open = true;
             settings_dirty = true;
             wm.open_internal_window(&conn, &mut fonts, settings_win);
@@ -1326,6 +1420,41 @@ fn main() {
     let mut event_batch: Vec<x11rb::protocol::Event> = Vec::with_capacity(32);
 
     loop {
+        if reload_signal.swap(false, Ordering::SeqCst) {
+            let new_trash = trash_count();
+            if new_trash != current_trash_count {
+                current_trash_count = new_trash;
+                force_dock_sync = true;
+            }
+            let reloaded = load_shell_settings();
+            if reloaded.custom_wallpaper != custom_wp || reloaded.custom_wallpapers != custom_wp_saved {
+                custom_wp = reloaded.custom_wallpaper;
+                custom_wp_saved = reloaded.custom_wallpapers;
+                custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
+                backdrop = refresh_desktop_backdrop(
+                    &conn,
+                    screen.root,
+                    depth,
+                    sw,
+                    sh,
+                    xrootpmap_atom,
+                    active_wp,
+                    custom_wp.as_deref(),
+                    &mut prev_wp_pixmap,
+                    &mut fonts,
+                    &mut icons,
+                    &mut live_toasts,
+                    ui_scale,
+                    active_accent,
+                );
+                bar_dirty = true;
+                dock_dirty = true;
+                if settings_open {
+                    settings_dirty = true;
+                }
+            }
+        }
+
         if toggle_signal.swap(false, Ordering::SeqCst) {
             hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
             close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &wm);
@@ -1699,6 +1828,29 @@ fn main() {
                                 }
                                 pointer_cur = row.is_some() || hl;
                             }
+                            TopPopup::Keyboard {
+                                layouts,
+                                hover,
+                                hover_settings,
+                                ..
+                            } => {
+                                let n_rows = layouts.len().min(10);
+                                let row = if inside
+                                    && py >= KBD_HEAD_H + 4
+                                    && py < KBD_HEAD_H + 4 + (n_rows as i32) * KBD_ROW_H
+                                {
+                                    Some(((py - (KBD_HEAD_H + 4)) / KBD_ROW_H) as usize)
+                                } else {
+                                    None
+                                };
+                                let hs = inside && py >= lh - KBD_FOOT_H + 2 && py <= lh - 4;
+                                if row != *hover || hs != *hover_settings {
+                                    *hover = row;
+                                    *hover_settings = hs;
+                                    changed = true;
+                                }
+                                pointer_cur = row.is_some() || hs;
+                            }
                             TopPopup::Power { hover } => {
                                 let nh = if inside && py >= 7 && py < 7 + (POWER_ITEMS.len() as i32) * POW_ROW_H {
                                     Some(((py - 7) / POW_ROW_H) as usize)
@@ -1914,13 +2066,33 @@ fn main() {
                             _ => {}
                         }
                         settings_dirty = true;
+                    } else if e.event == settings_win && settings_open && wp_dialog.is_some() {
+                        if let Some(ref mut dlg) = wp_dialog {
+                            let lx = to_logical_i32(e.event_x, settings_scale);
+                            let ly = to_logical_i32(e.event_y, settings_scale);
+                            if dlg.handle_motion(lx, ly, SETTINGS_W as i32, SETTINGS_H as i32) {
+                                settings_dirty = true;
+                            }
+                            set_win_cursor(
+                                &conn,
+                                settings_win,
+                                if dlg.hover != rustx_common::app::DialogHover::None {
+                                    cur_pointer
+                                } else {
+                                    cur_default
+                                },
+                            );
+                        }
                     } else if e.event == settings_win && settings_open {
                         let new_hit = hit_test(
                             settings_tab,
                             e.event_x as i32,
                             e.event_y as i32,
                             settings_scale,
-                            custom_wps.len(),
+                            &custom_wps,
+                            &kbd_layouts,
+                            kbd_add_open,
+                            kbd_add_scroll,
                         );
                         if new_hit != settings_hover {
                             settings_hover = new_hit;
@@ -1978,6 +2150,8 @@ fn main() {
                             FocusWin(Window),
                             CloseWin(Window),
                             OpenLauncher,
+                            SwitchKeyboard(String),
+                            OpenKbdSettings,
                             PowerRow(usize),
                             WinSnap(Window, SnapZone),
                             WinMax(Window),
@@ -2026,6 +2200,18 @@ fn main() {
                                         } else {
                                             act = PopExec::FocusWin(ent.client);
                                         }
+                                    } else {
+                                        act = PopExec::CloseOnly;
+                                    }
+                                }
+                            }
+                            TopPopup::Keyboard { layouts, .. } => {
+                                if py >= lh - KBD_FOOT_H + 2 && py <= lh - 4 {
+                                    act = PopExec::OpenKbdSettings;
+                                } else if py >= KBD_HEAD_H + 4 {
+                                    let row = ((py - (KBD_HEAD_H + 4)) / KBD_ROW_H) as usize;
+                                    if let Some(code) = layouts.get(row) {
+                                        act = PopExec::SwitchKeyboard(code.clone());
                                     } else {
                                         act = PopExec::CloseOnly;
                                     }
@@ -2108,14 +2294,37 @@ fn main() {
                                     cur_default,
                                 );
                             }
+                            PopExec::SwitchKeyboard(code) => {
+                                active_kbd = code;
+                                normalize_keyboard_state(&mut kbd_layouts, &mut active_kbd);
+                                apply_keyboard_layout(&active_kbd);
+                                save_current_settings(
+                                    active_wp,
+                                    &custom_wp,
+                                    &custom_wp_saved,
+                                    ui_scale,
+                                    &active_kbd,
+                                    &kbd_layouts,
+                                    active_accent,
+                                );
+                                bar_dirty = true;
+                                if settings_open {
+                                    settings_dirty = true;
+                                }
+                            }
+                            PopExec::OpenKbdSettings => {
+                                settings_tab = SettingsTab::Keyboard;
+                                open_settings!();
+                            }
                             PopExec::PowerRow(row) => match row {
                                 0 => open_settings!(),
                                 1 => launch_command("/usr/local/bin/rustx-store", false),
                                 2 => {
-                                    custom_wps = discover_custom_wallpapers();
+                                    custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
+                                    current_trash_count = trash_count();
                                     apps_mtime = (None, None);
                                     all_apps = load_all_apps();
-                                    backdrop = set_root_wallpaper(
+                                    backdrop = refresh_desktop_backdrop(
                                         &conn,
                                         screen.root,
                                         depth,
@@ -2125,18 +2334,11 @@ fn main() {
                                         active_wp,
                                         custom_wp.as_deref(),
                                         &mut prev_wp_pixmap,
-                                    );
-                                    let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
-                                    redraw_toasts_at(
-                                        &conn,
-                                        depth,
                                         &mut fonts,
                                         &mut icons,
-                                        &backdrop,
                                         &mut live_toasts,
-                                        &all_idx,
                                         ui_scale,
-                                        th::accent_by_idx(active_accent),
+                                        active_accent,
                                     );
                                     force_dock_sync = true;
                                     bar_dirty = true;
@@ -2204,7 +2406,7 @@ fn main() {
                                 let dmx = ((rx - dock_x) as f32 / ui_scale).floor() as i32;
                                 if let Some(idx) = hit_dock_slot(&dock_layout, dmx) {
                                     if let Some(slot) = dock_slots.get(idx) {
-                                        if slot.kind == DockSlotKind::App {
+                                        if slot.kind == DockSlotKind::App || slot.kind == DockSlotKind::Trash {
                                             if let Some(slot_x) = dock_layout.item_xs.get(idx).copied().flatten() {
                                                 open_ctx_menu(
                                                     &conn,
@@ -2222,6 +2424,7 @@ fn main() {
                                                     ui_scale,
                                                     sw,
                                                     &wm,
+                                                    current_trash_count,
                                                 );
                                             }
                                         }
@@ -2287,7 +2490,23 @@ fn main() {
                                             settings_open = false;
                                             settings_canvas = None;
                                             wp_thumbs = None;
+                                            wp_dialog = None;
+                                            kbd_add_open = false;
                                         }
+                                    }
+                                }
+                                CtxAction::OpenTrash => open_rustx_trash(),
+                                CtxAction::EmptyTrash => {
+                                    if let Ok(n) = trash_empty() {
+                                        current_trash_count = 0;
+                                        force_dock_sync = true;
+                                        send_toast(
+                                            "RustX Trash",
+                                            "rustx-trash",
+                                            "Trash Emptied",
+                                            &format!("Permanently removed {} item{}", n, if n == 1 { "" } else { "s" }),
+                                            2400,
+                                        );
                                     }
                                 }
                             }
@@ -2301,7 +2520,7 @@ fn main() {
                     let mx = to_logical_i32(e.event_x, ui_scale);
                     if let Some(idx) = hit_dock_slot(&dock_layout, mx) {
                         if let Some(slot) = dock_slots.get(idx) {
-                            if slot.kind == DockSlotKind::App {
+                            if slot.kind == DockSlotKind::App || slot.kind == DockSlotKind::Trash {
                                 if launcher_open {
                                     close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &wm);
                                 }
@@ -2322,6 +2541,7 @@ fn main() {
                                         ui_scale,
                                         sw,
                                         &wm,
+                                        current_trash_count,
                                     );
                                 }
                             }
@@ -2370,6 +2590,26 @@ fn main() {
                         launch_scroll = next_s;
                         launcher_pin_hover = None;
                         launch_dirty = true;
+                    }
+                }
+                x11rb::protocol::Event::ButtonPress(e) if e.event == settings_win && settings_open && (e.detail == 4 || e.detail == 5) => {
+                    if let Some(ref mut dlg) = wp_dialog {
+                        let d = if e.detail == 4 { -3 } else { 3 };
+                        if dlg.handle_wheel(d, SETTINGS_H as i32) {
+                            settings_dirty = true;
+                        }
+                    } else if settings_tab == SettingsTab::Keyboard && kbd_add_open {
+                        let avail = available_keyboard_additions(&kbd_layouts);
+                        let max_s = avail.len().saturating_sub(KBD_ADD_VISIBLE_ROWS);
+                        let next_s = if e.detail == 4 {
+                            kbd_add_scroll.saturating_sub(2)
+                        } else {
+                            (kbd_add_scroll + 2).min(max_s)
+                        };
+                        if next_s != kbd_add_scroll {
+                            kbd_add_scroll = next_s;
+                            settings_dirty = true;
+                        }
                     }
                 }
                 x11rb::protocol::Event::ButtonPress(e) if e.detail == 1 => {
@@ -2479,6 +2719,39 @@ fn main() {
                             BarHit::Term => {
                                 launch_command(&detect_terminal_cmd(), false);
                             }
+                            BarHit::Keyboard => {
+                                hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
+                                if launcher_open {
+                                    close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &wm);
+                                }
+                                let log_sw = ((sw as f32) / ui_scale).round() as i32;
+                                let kbd_x = log_sw - 8 - TOP_POW_W - 6 - TOP_APPS_W - 6 - TOP_KBD_W;
+                                let px = scale_i32(kbd_x + TOP_KBD_W - KBD_POPUP_W, ui_scale);
+                                open_popup_at(
+                                    &conn,
+                                    popup_win,
+                                    &mut active_popup,
+                                    &mut popup_scale,
+                                    &mut popup_x,
+                                    &mut popup_y,
+                                    &mut popup_w,
+                                    &mut popup_h,
+                                    &mut popup_dirty,
+                                    &mut bar_dirty,
+                                    TopPopup::Keyboard {
+                                        layouts: kbd_layouts.clone(),
+                                        active: active_kbd.clone(),
+                                        hover: None,
+                                        hover_settings: false,
+                                    },
+                                    px,
+                                    bar_h as i32 + 6,
+                                    sw,
+                                    sh,
+                                    work_h,
+                                    ui_scale,
+                                );
+                            }
                             BarHit::Apps => {
                                 hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
                                 if launcher_open {
@@ -2581,6 +2854,12 @@ fn main() {
                                             );
                                         }
                                     }
+                                    DockSlotKind::Trash => {
+                                        if launcher_open {
+                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &wm);
+                                        }
+                                        open_rustx_trash();
+                                    }
                                     DockSlotKind::App => {
                                         if launcher_open {
                                             close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &wm);
@@ -2627,41 +2906,117 @@ fn main() {
                                 }
                             }
                         }
+                    } else if e.event == settings_win && settings_open && wp_dialog.is_some() {
+                        let lx = to_logical_i32(e.event_x, settings_scale);
+                        let ly = to_logical_i32(e.event_y, settings_scale);
+                        let outcome = wp_dialog
+                            .as_mut()
+                            .map(|d| d.handle_click(lx, ly, SETTINGS_W as i32, SETTINGS_H as i32))
+                            .unwrap_or(FileDialogOutcome::None);
+                        match outcome {
+                            FileDialogOutcome::Confirmed(path) => {
+                                if path.is_file() {
+                                    let path_str = path.to_string_lossy().into_owned();
+                                    custom_wp = Some(path_str.clone());
+                                    custom_wp_saved.retain(|p| p != &path_str);
+                                    custom_wp_saved.insert(0, path_str);
+                                    custom_wp_saved.truncate(6);
+                                    custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
+                                    save_current_settings(
+                                        active_wp,
+                                        &custom_wp,
+                                        &custom_wp_saved,
+                                        ui_scale,
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
+                                    );
+                                    backdrop = refresh_desktop_backdrop(
+                                        &conn,
+                                        screen.root,
+                                        depth,
+                                        sw,
+                                        sh,
+                                        xrootpmap_atom,
+                                        active_wp,
+                                        custom_wp.as_deref(),
+                                        &mut prev_wp_pixmap,
+                                        &mut fonts,
+                                        &mut icons,
+                                        &mut live_toasts,
+                                        ui_scale,
+                                        active_accent,
+                                    );
+                                    bar_dirty = true;
+                                    dock_dirty = true;
+                                }
+                                wp_dialog = None;
+                                settings_dirty = true;
+                            }
+                            FileDialogOutcome::Cancelled => {
+                                wp_dialog = None;
+                                settings_dirty = true;
+                            }
+                            FileDialogOutcome::None => {
+                                settings_dirty = true;
+                            }
+                        }
                     } else if e.event == settings_win && settings_open {
-                        match hit_test(
+                        let hit = hit_test(
                             settings_tab,
                             e.event_x as i32,
                             e.event_y as i32,
                             settings_scale,
-                            custom_wps.len(),
-                        ) {
+                            &custom_wps,
+                            &kbd_layouts,
+                            kbd_add_open,
+                            kbd_add_scroll,
+                        );
+                        if kbd_add_open && !matches!(hit, SettingsHit::AddKeyboardBtn | SettingsHit::AddKeyboardOption(_)) {
+                            kbd_add_open = false;
+                            settings_dirty = true;
+                        }
+                        match hit {
                             SettingsHit::TabAppearance => {
-                                custom_wps = discover_custom_wallpapers();
+                                custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
                                 settings_tab = SettingsTab::Appearance;
+                                kbd_add_open = false;
                                 res_error = None;
                                 settings_dirty = true;
                             }
                             SettingsHit::TabDisplay => {
                                 live_randr = has_live_xrandr();
                                 settings_tab = SettingsTab::Display;
+                                kbd_add_open = false;
                                 res_error = None;
                                 settings_dirty = true;
                             }
                             SettingsHit::TabKeyboard => {
                                 settings_tab = SettingsTab::Keyboard;
+                                kbd_add_open = false;
+                                kbd_add_scroll = 0;
                                 res_error = None;
                                 settings_dirty = true;
                             }
                             SettingsHit::TabAbout => {
                                 sys_info = SystemInfo::collect(sw, sh, ui_scale);
                                 settings_tab = SettingsTab::About;
+                                kbd_add_open = false;
                                 res_error = None;
                                 settings_dirty = true;
                             }
                             SettingsHit::Accent(idx) => {
                                 if idx < th::ACCENTS.len() && idx != active_accent {
                                     active_accent = idx;
-                                    save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd, active_accent);
+                                    save_current_settings(
+                                        active_wp,
+                                        &custom_wp,
+                                        &custom_wp_saved,
+                                        ui_scale,
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
+                                    );
                                     let accent = th::accent_by_idx(active_accent);
                                     wm.set_accent(&conn, &mut fonts, accent);
                                     for t in &mut live_toasts {
@@ -2683,39 +3038,16 @@ fn main() {
                                 if custom_wp.is_some() || idx != active_wp {
                                     custom_wp = None;
                                     active_wp = idx;
-                                    save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd, active_accent);
-                                    backdrop = set_root_wallpaper(
-                                        &conn,
-                                        screen.root,
-                                        depth,
-                                        sw,
-                                        sh,
-                                        xrootpmap_atom,
+                                    save_current_settings(
                                         active_wp,
-                                        custom_wp.as_deref(),
-                                        &mut prev_wp_pixmap,
-                                    );
-                                    let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
-                                    redraw_toasts_at(
-                                        &conn,
-                                        depth,
-                                        &mut fonts,
-                                        &mut icons,
-                                        &backdrop,
-                                        &mut live_toasts,
-                                        &all_idx,
+                                        &custom_wp,
+                                        &custom_wp_saved,
                                         ui_scale,
-                                        th::accent_by_idx(active_accent),
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
                                     );
-                                    bar_dirty = true;
-                                    dock_dirty = true;
-                                    settings_dirty = true;
-                                }
-                            }
-                            SettingsHit::UseAurora => {
-                                if custom_wp.take().is_some() {
-                                    save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd, active_accent);
-                                    backdrop = set_root_wallpaper(
+                                    backdrop = refresh_desktop_backdrop(
                                         &conn,
                                         screen.root,
                                         depth,
@@ -2725,29 +3057,79 @@ fn main() {
                                         active_wp,
                                         None,
                                         &mut prev_wp_pixmap,
-                                    );
-                                    let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
-                                    redraw_toasts_at(
-                                        &conn,
-                                        depth,
                                         &mut fonts,
                                         &mut icons,
-                                        &backdrop,
                                         &mut live_toasts,
-                                        &all_idx,
                                         ui_scale,
-                                        th::accent_by_idx(active_accent),
+                                        active_accent,
                                     );
                                     bar_dirty = true;
                                     dock_dirty = true;
                                     settings_dirty = true;
                                 }
                             }
+                            SettingsHit::UseAurora => {
+                                if custom_wp.take().is_some() {
+                                    save_current_settings(
+                                        active_wp,
+                                        &custom_wp,
+                                        &custom_wp_saved,
+                                        ui_scale,
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
+                                    );
+                                    backdrop = refresh_desktop_backdrop(
+                                        &conn,
+                                        screen.root,
+                                        depth,
+                                        sw,
+                                        sh,
+                                        xrootpmap_atom,
+                                        active_wp,
+                                        None,
+                                        &mut prev_wp_pixmap,
+                                        &mut fonts,
+                                        &mut icons,
+                                        &mut live_toasts,
+                                        ui_scale,
+                                        active_accent,
+                                    );
+                                    bar_dirty = true;
+                                    dock_dirty = true;
+                                    settings_dirty = true;
+                                }
+                            }
+                            SettingsHit::ChooseCustomWallpaper => {
+                                let home = std::env::var("HOME").unwrap_or_else(|_| "/home/desk".to_string());
+                                let pics = Path::new(&home).join("Pictures");
+                                let start_dir = if pics.is_dir() {
+                                    pics
+                                } else {
+                                    Path::new(&home).to_path_buf()
+                                };
+                                wp_dialog = Some(FileDialog::open(
+                                    FileDialogMode::OpenFile,
+                                    "Choose Wallpaper Image",
+                                    &start_dir,
+                                    "",
+                                    &["png", "jpg", "jpeg", "webp", "bmp", "gif"],
+                                ));
+                                settings_dirty = true;
+                            }
                             SettingsHit::CustomWallpaper(idx) => {
-                                if let Some((_, path)) = custom_wps.get(idx) {
-                                    custom_wp = Some(path.clone());
-                                    save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd, active_accent);
-                                    backdrop = set_root_wallpaper(
+                                if let Some((_, path, _)) = custom_wps.get(idx).cloned() {
+                                    custom_wp = Some(path);
+                                    save_current_settings(
+                                        active_wp,
+                                        &custom_wp,
+                                        &custom_wp_saved,
+                                        ui_scale,
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
+                                    );
+                                    backdrop = refresh_desktop_backdrop(
                                         &conn,
                                         screen.root,
                                         depth,
@@ -2757,29 +3139,131 @@ fn main() {
                                         active_wp,
                                         custom_wp.as_deref(),
                                         &mut prev_wp_pixmap,
-                                    );
-                                    let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
-                                    redraw_toasts_at(
-                                        &conn,
-                                        depth,
                                         &mut fonts,
                                         &mut icons,
-                                        &backdrop,
                                         &mut live_toasts,
-                                        &all_idx,
                                         ui_scale,
-                                        th::accent_by_idx(active_accent),
+                                        active_accent,
                                     );
                                     bar_dirty = true;
                                     dock_dirty = true;
                                     settings_dirty = true;
                                 }
                             }
-                            SettingsHit::KeyboardLayout(idx) => {
-                                if let Some(&(code, _)) = KEYBOARD_LAYOUTS.get(idx) {
-                                    active_kbd = code.to_string();
+                            SettingsHit::RemoveCustomWallpaper(idx) => {
+                                if let Some((_, path, true)) = custom_wps.get(idx).cloned() {
+                                    custom_wp_saved.retain(|p| p != &path);
+                                    let was_active = custom_wp.as_deref() == Some(path.as_str());
+                                    if was_active {
+                                        custom_wp = None;
+                                    }
+                                    custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
+                                    save_current_settings(
+                                        active_wp,
+                                        &custom_wp,
+                                        &custom_wp_saved,
+                                        ui_scale,
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
+                                    );
+                                    if was_active {
+                                        backdrop = refresh_desktop_backdrop(
+                                            &conn,
+                                            screen.root,
+                                            depth,
+                                            sw,
+                                            sh,
+                                            xrootpmap_atom,
+                                            active_wp,
+                                            None,
+                                            &mut prev_wp_pixmap,
+                                            &mut fonts,
+                                            &mut icons,
+                                            &mut live_toasts,
+                                            ui_scale,
+                                            active_accent,
+                                        );
+                                        bar_dirty = true;
+                                        dock_dirty = true;
+                                    }
+                                    settings_dirty = true;
+                                }
+                            }
+                            SettingsHit::AddKeyboardBtn => {
+                                kbd_add_open = !kbd_add_open;
+                                kbd_add_scroll = 0;
+                                settings_dirty = true;
+                            }
+                            SettingsHit::AddKeyboardOption(idx) => {
+                                let avail = available_keyboard_additions(&kbd_layouts);
+                                if let Some(&(code, _)) = avail.get(idx) {
+                                    if add_keyboard_layout(&mut kbd_layouts, &mut active_kbd, code) {
+                                        apply_keyboard_layout(&active_kbd);
+                                        save_current_settings(
+                                            active_wp,
+                                            &custom_wp,
+                                            &custom_wp_saved,
+                                            ui_scale,
+                                            &active_kbd,
+                                            &kbd_layouts,
+                                            active_accent,
+                                        );
+                                        bar_dirty = true;
+                                    }
+                                }
+                                kbd_add_open = false;
+                                kbd_add_scroll = 0;
+                                settings_dirty = true;
+                            }
+                            SettingsHit::SelectKeyboard(idx) => {
+                                if let Some(code) = kbd_layouts.get(idx).cloned() {
+                                    active_kbd = code;
                                     apply_keyboard_layout(&active_kbd);
-                                    save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd, active_accent);
+                                    save_current_settings(
+                                        active_wp,
+                                        &custom_wp,
+                                        &custom_wp_saved,
+                                        ui_scale,
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
+                                    );
+                                    bar_dirty = true;
+                                    settings_dirty = true;
+                                }
+                            }
+                            SettingsHit::SetPrimaryKeyboard(idx) => {
+                                if let Some(new_act) = set_primary_keyboard_layout(&mut kbd_layouts, &mut active_kbd, idx) {
+                                    apply_keyboard_layout(&new_act);
+                                    save_current_settings(
+                                        active_wp,
+                                        &custom_wp,
+                                        &custom_wp_saved,
+                                        ui_scale,
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
+                                    );
+                                    bar_dirty = true;
+                                    settings_dirty = true;
+                                }
+                            }
+                            SettingsHit::RemoveKeyboard(idx) => {
+                                if let Some(changed) = remove_keyboard_layout(&mut kbd_layouts, &mut active_kbd, idx) {
+                                    if !changed.is_empty() {
+                                        apply_keyboard_layout(&changed);
+                                    }
+                                    save_current_settings(
+                                        active_wp,
+                                        &custom_wp,
+                                        &custom_wp_saved,
+                                        ui_scale,
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
+                                    );
+                                    bar_dirty = true;
                                     settings_dirty = true;
                                 }
                             }
@@ -2898,11 +3382,71 @@ fn main() {
                     }
                 }
                 x11rb::protocol::Event::KeyPress(e) if e.event == settings_win && settings_open => {
-                    if keysym_of(&conn, e.detail) == 0xFF1B {
-                        settings_open = false;
-                        settings_canvas = None;
-                        wp_thumbs = None;
-                        wm.hide_internal_window(&conn, &mut fonts, settings_win);
+                    if wp_dialog.is_some() {
+                        let shift = u16::from(e.state) & u16::from(KeyButMask::SHIFT) != 0;
+                        let (sym, ch) = keymap_cache.keycode_to_key(e.detail, shift);
+                        let outcome = wp_dialog
+                            .as_mut()
+                            .map(|d| d.handle_key(sym, ch))
+                            .unwrap_or(FileDialogOutcome::None);
+                        match outcome {
+                            FileDialogOutcome::Confirmed(path) => {
+                                if path.is_file() {
+                                    let path_str = path.to_string_lossy().into_owned();
+                                    custom_wp = Some(path_str.clone());
+                                    custom_wp_saved.retain(|p| p != &path_str);
+                                    custom_wp_saved.insert(0, path_str);
+                                    custom_wp_saved.truncate(6);
+                                    custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
+                                    save_current_settings(
+                                        active_wp,
+                                        &custom_wp,
+                                        &custom_wp_saved,
+                                        ui_scale,
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
+                                    );
+                                    backdrop = refresh_desktop_backdrop(
+                                        &conn,
+                                        screen.root,
+                                        depth,
+                                        sw,
+                                        sh,
+                                        xrootpmap_atom,
+                                        active_wp,
+                                        custom_wp.as_deref(),
+                                        &mut prev_wp_pixmap,
+                                        &mut fonts,
+                                        &mut icons,
+                                        &mut live_toasts,
+                                        ui_scale,
+                                        active_accent,
+                                    );
+                                    bar_dirty = true;
+                                    dock_dirty = true;
+                                }
+                                wp_dialog = None;
+                                settings_dirty = true;
+                            }
+                            FileDialogOutcome::Cancelled => {
+                                wp_dialog = None;
+                                settings_dirty = true;
+                            }
+                            FileDialogOutcome::None => {
+                                settings_dirty = true;
+                            }
+                        }
+                    } else if keysym_of(&conn, e.detail) == 0xFF1B {
+                        if kbd_add_open {
+                            kbd_add_open = false;
+                            settings_dirty = true;
+                        } else {
+                            settings_open = false;
+                            settings_canvas = None;
+                            wp_thumbs = None;
+                            wm.hide_internal_window(&conn, &mut fonts, settings_win);
+                        }
                     }
                 }
                 x11rb::protocol::Event::KeyPress(e) if launcher_open => {
@@ -3094,7 +3638,7 @@ fn main() {
                 bar_dirty = true;
             }
 
-            let new_slots = build_dock_slots(&pinned_apps, &all_apps, &wm);
+            let new_slots = build_dock_slots(&pinned_apps, &all_apps, &wm, current_trash_count);
             if force_dock_sync || new_slots != dock_slots {
                 force_dock_sync = false;
                 dock_slots = new_slots;
@@ -3137,6 +3681,27 @@ fn main() {
                 ram_str = new_ram;
                 bar_dirty = true;
             }
+            let nt = trash_count();
+            if nt != current_trash_count {
+                current_trash_count = nt;
+                dock_slots = build_dock_slots(&pinned_apps, &all_apps, &wm, current_trash_count);
+                dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
+                sync_dock_window(
+                    &conn,
+                    dock_win,
+                    &dock_layout,
+                    &mut dock_canvas,
+                    sw,
+                    sh,
+                    dock_h,
+                    ui_scale,
+                    &mut dock_x,
+                    &mut dock_y,
+                    &mut phys_dock_w,
+                    false,
+                );
+                dock_dirty = true;
+            }
             last_ram_tick = Instant::now();
         }
 
@@ -3152,11 +3717,13 @@ fn main() {
                 launcher_open,
                 matches!(active_popup, TopPopup::Switcher { .. }),
                 matches!(active_popup, TopPopup::Calendar { .. }),
+                matches!(active_popup, TopPopup::Keyboard { .. }),
                 matches!(active_popup, TopPopup::Power { .. }),
                 wm.current_workspace,
                 last_ws_occ,
                 &last_clock,
                 &ram_str,
+                &active_kbd,
                 last_active_title.as_deref(),
                 last_active_icon.as_deref(),
                 last_min_count,
@@ -3182,6 +3749,7 @@ fn main() {
                 ui_scale,
                 dock_hover,
                 launcher_open,
+                current_trash_count,
                 accent,
             );
             dock_canvas.put_to_x11(&conn, dock_win, gc, depth);
@@ -3291,7 +3859,15 @@ fn main() {
         if let Some(new_scale) = scale_apply_req.take() {
                 if (new_scale - ui_scale).abs() > 0.001 {
                     ui_scale = new_scale;
-                    save_current_settings(active_wp, &custom_wp, ui_scale, &active_kbd, active_accent);
+                    save_current_settings(
+                        active_wp,
+                        &custom_wp,
+                        &custom_wp_saved,
+                        ui_scale,
+                        &active_kbd,
+                        &kbd_layouts,
+                        active_accent,
+                    );
                     apply_xft_dpi(&conn, screen.root, ui_scale);
 
                     bar_h = scale_u32(TOP_BAR_H, ui_scale);
@@ -3415,12 +3991,25 @@ fn main() {
                     applying_res,
                     live_randr,
                     &active_kbd,
+                    &kbd_layouts,
+                    kbd_add_open,
+                    kbd_add_scroll,
                     &update_status,
                     update_ready,
                     res_error.as_deref(),
                     settings_hover,
                     &sys_info,
                 );
+                if let Some(ref dlg) = wp_dialog {
+                    let mut sc_dlg = ScaledCanvas::new(sc, settings_scale);
+                    dlg.draw(
+                        &mut sc_dlg,
+                        &mut fonts,
+                        SETTINGS_W as i32,
+                        SETTINGS_H as i32,
+                        th::accent_by_idx(active_accent),
+                    );
+                }
                 sc.put_to_x11(&conn, settings_win, gc, depth);
                 settings_dirty = false;
                 settings_expose = None;
@@ -3450,6 +4039,8 @@ fn main() {
         if !settings_open {
             settings_canvas = None;
             wp_thumbs = None;
+            wp_dialog = None;
+            kbd_add_open = false;
             settings_expose = None;
         }
 

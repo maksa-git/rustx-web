@@ -4,8 +4,9 @@ use rustx_common::app::{
     KEY_RIGHT, KEY_SPACE,
 };
 use rustx_common::gfx::{union_expose_rect, Canvas, FontCache, ScaledCanvas};
-use rustx_common::notify::send_toast;
+use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
 use rustx_common::theme::{self as th, AccentPalette};
+use rustx_common::trash::trash_move;
 use rustx_media::classify::is_image_ext;
 use rustx_media::image_decode::{
     decode_image_file, flip_horizontal, flip_vertical, rotate_90_ccw, rotate_90_cw, save_rgba_png,
@@ -112,22 +113,19 @@ pub fn compute_fit_zoom(img_w: u32, img_h: u32, view_w: i32, view_h: i32) -> f32
     zw.min(zh).min(1.0).clamp(0.05, 8.0)
 }
 
-fn write_custom_wallpaper_conf(path: &Path) -> Result<(), String> {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let conf_path = PathBuf::from(home).join(".config/rustx-shell/settings.conf");
-    if let Some(parent) = conf_path.parent() {
-        let _ = fs::create_dir_all(parent);
+fn apply_photo_as_wallpaper(
+    p: &Path,
+    img: Option<&DecodedImage>,
+    modified_pixels: bool,
+) -> Result<(), String> {
+    if modified_pixels {
+        if let Some(decoded) = img {
+            let wp_out = p.with_file_name("rustx-wallpaper.png");
+            save_rgba_png(&wp_out, decoded)?;
+            return write_custom_wallpaper_setting(&wp_out);
+        }
     }
-    let existing = fs::read_to_string(&conf_path).unwrap_or_default();
-    let mut lines: Vec<String> = existing
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("CUSTOM_WALLPAPER="))
-        .map(|l| l.to_string())
-        .collect();
-    lines.push(format!("CUSTOM_WALLPAPER={}", path.display()));
-    let mut out = lines.join("\n");
-    out.push('\n');
-    fs::write(&conf_path, out).map_err(|e| format!("Failed saving wallpaper config: {}", e))
+    write_custom_wallpaper_setting(p)
 }
 
 struct PhotoApp {
@@ -168,10 +166,10 @@ impl PhotoApp {
             let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
             let y0 = by + bh - 46;
             if ly >= y0 && ly <= y0 + 30 {
-                if lx >= bx + bw - 96 && lx <= bx + bw - 16 {
+                if lx >= bx + bw - 120 && lx <= bx + bw - 16 {
                     return HoverZone::ModalOk;
                 }
-                if lx >= bx + bw - 184 && lx <= bx + bw - 106 {
+                if lx >= bx + bw - 208 && lx <= bx + bw - 130 {
                     return HoverZone::ModalCancel;
                 }
             }
@@ -337,12 +335,13 @@ fn draw_app(
         let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
         sc.fill_vgradient_rounded_rect(bx, by, bw, bh, 12, th::SURFACE_ELEVATED, th::BG_BASE, 255);
         sc.stroke_rounded_rect(bx, by, bw, bh, 12, th::BORDER_STRONG, 255);
-        sc.draw_text_bold(fonts, "Delete Image?", bx + 18, by + 32, 14.5, th::TEXT_PRIMARY);
+        sc.draw_text_bold(fonts, "Move to Trash?", bx + 18, by + 32, 14.5, th::TEXT_PRIMARY);
         let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("image");
-        sc.draw_text(fonts, &format!("Delete \"{}\" permanently?", fname), bx + 18, by + 68, 12.0, th::TEXT_SECONDARY);
+        let msg = sc.truncate_text(fonts, &format!("Move \"{}\" to Trash?", fname), 12.0, bw - 36);
+        sc.draw_text(fonts, &msg, bx + 18, by + 68, 12.0, th::TEXT_SECONDARY);
         let y0 = by + bh - 46;
-        draw_btn(&mut sc, fonts, bx + bw - 184, y0, 78, 30, "Cancel", app.hover == HoverZone::ModalCancel, false, accent);
-        draw_danger_btn(&mut sc, fonts, bx + bw - 96, y0, 80, 30, "Delete", app.hover == HoverZone::ModalOk);
+        draw_btn(&mut sc, fonts, bx + bw - 208, y0, 78, 30, "Cancel", app.hover == HoverZone::ModalCancel, false, accent);
+        draw_danger_btn(&mut sc, fonts, bx + bw - 120, y0, 104, 30, "Move to Trash", app.hover == HoverZone::ModalOk);
     }
 }
 
@@ -589,9 +588,12 @@ fn main() {
                                 }
                                 5 => {
                                     if let Some(ref p) = app.current_path {
-                                        if write_custom_wallpaper_conf(p).is_ok() {
-                                            send_toast("RustX Photo", "rustx-photo", "Wallpaper Saved", "Open Settings -> Appearance to refresh if needed", 2800);
-                                            app.status_msg = Some("Wallpaper updated in settings".into());
+                                        match apply_photo_as_wallpaper(p, app.image.as_ref(), app.modified_pixels) {
+                                            Ok(()) => {
+                                                send_toast("RustX Photo", "rustx-photo", "Wallpaper Set", "Applied to desktop", 2600);
+                                                app.status_msg = Some("Wallpaper applied to desktop".into());
+                                            }
+                                            Err(err) => app.status_msg = Some(err),
                                         }
                                     }
                                 }
@@ -619,7 +621,7 @@ fn main() {
                                 ("Rotate 90° Right".into(), 3, true),
                                 ("Flip Horizontal".into(), 4, true),
                                 ("Set as Wallpaper".into(), 5, true),
-                                ("Delete File".into(), 6, true),
+                                ("Move to Trash".into(), 6, true),
                             ],
                             lx,
                             ly,
@@ -636,7 +638,7 @@ fn main() {
                             HoverZone::ModalCancel => app.confirm_delete = None,
                             HoverZone::ModalOk => {
                                 if let Some(p) = app.confirm_delete.take() {
-                                    if fs::remove_file(&p).is_ok() {
+                                    if trash_move(&p).is_ok() {
                                         app.gallery.retain(|x| x != &p);
                                         if app.gallery.is_empty() {
                                             app.image = None;
@@ -645,7 +647,7 @@ fn main() {
                                             let next = app.gallery_idx.min(app.gallery.len() - 1);
                                             open_gallery_idx(&mut app, next, &win);
                                         }
-                                        app.status_msg = Some("Deleted image".into());
+                                        app.status_msg = Some("Moved to Trash".into());
                                     }
                                 }
                             }
@@ -716,17 +718,13 @@ fn main() {
                                 }
                                 Some("Wallpaper") => {
                                     if let Some(ref p) = app.current_path {
-                                        if app.modified_pixels {
-                                            if let Some(ref img) = app.image {
-                                                let wp_out = p.with_file_name("rustx-wallpaper.png");
-                                                let _ = save_rgba_png(&wp_out, img);
-                                                let _ = write_custom_wallpaper_conf(&wp_out);
+                                        match apply_photo_as_wallpaper(p, app.image.as_ref(), app.modified_pixels) {
+                                            Ok(()) => {
+                                                app.status_msg = Some("Wallpaper applied to desktop".into());
+                                                send_toast("RustX Photo", "rustx-photo", "Wallpaper Set", "Applied to desktop", 2600);
                                             }
-                                        } else {
-                                            let _ = write_custom_wallpaper_conf(p);
+                                            Err(err) => app.status_msg = Some(err),
                                         }
-                                        app.status_msg = Some("Set as custom wallpaper".into());
-                                        send_toast("RustX Photo", "rustx-photo", "Wallpaper Set", "Applied to desktop config", 2800);
                                     }
                                 }
                                 Some("Slide") => {

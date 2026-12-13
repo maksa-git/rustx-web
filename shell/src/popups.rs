@@ -15,6 +15,10 @@ pub const SW_HEAD_H: i32 = 38;
 pub const SW_FOOT_H: i32 = 44;
 pub const POW_W: i32 = 212;
 pub const POW_ROW_H: i32 = 34;
+pub const KBD_POPUP_W: i32 = 232;
+pub const KBD_HEAD_H: i32 = 32;
+pub const KBD_ROW_H: i32 = 34;
+pub const KBD_FOOT_H: i32 = 38;
 pub const WINMENU_W: i32 = 204;
 pub const WINMENU_ROW_H: i32 = 28;
 pub const WINMENU_HEAD_H: i32 = 32;
@@ -33,6 +37,12 @@ pub enum TopPopup {
         hover_row: Option<usize>,
         hover_close: Option<usize>,
         hover_launcher: bool,
+    },
+    Keyboard {
+        layouts: Vec<String>,
+        active: String,
+        hover: Option<usize>,
+        hover_settings: bool,
     },
     Power {
         hover: Option<usize>,
@@ -87,6 +97,10 @@ pub fn popup_logical_size(popup: &TopPopup) -> (i32, i32) {
         TopPopup::Switcher { entries, .. } => {
             let rows = entries.len().clamp(1, 8) as i32;
             (SW_W, SW_HEAD_H + rows * SW_ROW_H + SW_FOOT_H + 8)
+        }
+        TopPopup::Keyboard { layouts, .. } => {
+            let rows = layouts.len().clamp(1, 10) as i32;
+            (KBD_POPUP_W, KBD_HEAD_H + rows * KBD_ROW_H + KBD_FOOT_H + 8)
         }
         TopPopup::Power { .. } => (POW_W, 14 + (POWER_ITEMS.len() as i32) * POW_ROW_H),
         TopPopup::WinMenu { .. } => {
@@ -314,6 +328,80 @@ pub fn draw_popup(
             let lbl = "Open App Launcher";
             let lbw = sc.measure_text_bold(fonts, lbl, 12.5);
             sc.draw_text_bold(fonts, lbl, (lw - lbw) / 2, fy + 22, 12.5, 0xFFFFFF);
+        }
+        TopPopup::Keyboard {
+            layouts,
+            active,
+            hover,
+            hover_settings,
+        } => {
+            sc.draw_text_bold(fonts, "Keyboard Layout", 14, 22, 12.5, th::TEXT_PRIMARY);
+            sc.fill_rect(10, KBD_HEAD_H - 1, lw - 20, 1, 0xFFFFFF, 22);
+
+            for (i, code) in layouts.iter().take(10).enumerate() {
+                let ry = KBD_HEAD_H + 4 + (i as i32) * KBD_ROW_H;
+                let is_active = active.eq_ignore_ascii_case(code);
+                let is_hov = *hover == Some(i);
+                if is_active || is_hov {
+                    let (bg, alpha, bd) = if is_hov {
+                        (0xFFFFFF, 30, 0xFFFFFF)
+                    } else {
+                        (accent.primary, 42, accent.border)
+                    };
+                    sc.fill_rounded_rect(7, ry + 1, lw - 14, KBD_ROW_H - 3, 9, bg, alpha);
+                    sc.stroke_rounded_rect(7, ry + 1, lw - 14, KBD_ROW_H - 3, 9, bd, if is_active { 170 } else { 52 });
+                }
+
+                let short = crate::settings::keyboard_short_code(code);
+                sc.fill_rounded_rect(14, ry + 7, 32, 20, 6, 0x0B0F18, 175);
+                let sw_t = sc.measure_text_bold(fonts, &short, 10.5);
+                sc.draw_text_bold(fonts, &short, 14 + (32 - sw_t) / 2, ry + 20, 10.5, accent.soft_fg);
+
+                let lbl = crate::settings::keyboard_layout_label(code);
+                let max_lw = if i == 0 { lw - 122 } else { lw - 76 };
+                let disp = truncate_width(fonts, lbl, 12.0 * scale, scale_i32(max_lw, scale), is_active);
+                sc.draw_text_w(
+                    fonts,
+                    &disp,
+                    54,
+                    ry + 21,
+                    12.0,
+                    if is_active { 0xFFFFFF } else { th::TEXT_PRIMARY },
+                    is_active,
+                );
+
+                if i == 0 {
+                    sc.fill_rounded_rect(lw - 64, ry + 8, 46, 17, 8, accent.primary, 44);
+                    let pw_t = sc.measure_text(fonts, "Primary", 9.5);
+                    sc.draw_text(fonts, "Primary", lw - 64 + (46 - pw_t) / 2, ry + 20, 9.5, accent.soft_fg);
+                } else if is_active {
+                    sc.fill_circle(lw - 18, ry + 17, 3.2, th::SUCCESS, 255);
+                }
+            }
+
+            let fy = lh - KBD_FOOT_H + 2;
+            sc.fill_rect(10, fy - 4, lw - 20, 1, 0xFFFFFF, 22);
+            sc.fill_rounded_rect(
+                8,
+                fy + 2,
+                lw - 16,
+                28,
+                8,
+                if *hover_settings { accent.primary } else { 0xFFFFFF },
+                if *hover_settings { 64 } else { 18 },
+            );
+            sc.stroke_rounded_rect(
+                8,
+                fy + 2,
+                lw - 16,
+                28,
+                8,
+                if *hover_settings { accent.border } else { 0xFFFFFF },
+                if *hover_settings { 180 } else { 36 },
+            );
+            let flbl = "Language Settings...";
+            let fw = sc.measure_text(fonts, flbl, 12.0);
+            sc.draw_text(fonts, flbl, (lw - fw) / 2, fy + 20, 12.0, accent.soft_fg);
         }
         TopPopup::Power { hover } => {
             for (i, &(label, danger)) in POWER_ITEMS.iter().enumerate() {

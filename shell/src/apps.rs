@@ -84,6 +84,7 @@ pub fn glyph_for_name(name: &str, icon_name: &str) -> String {
         "__rustx_video__" | "rustx-video" => return "VD".to_string(),
         "__rustx_photo__" | "rustx-photo" => return "PH".to_string(),
         "__rustx_audio__" | "rustx-audio" => return "AU".to_string(),
+        "__rustx_trash__" | "__rustx_trash_full__" | "rustx-trash" | "rustx-trash-full" => return "TR".to_string(),
         _ => {}
     }
     name.chars()
@@ -232,6 +233,8 @@ fn canonical_icon_aliases(icon_name: &str) -> Vec<String> {
         "__rustx_video__" => Some("rustx-video"),
         "__rustx_photo__" => Some("rustx-photo"),
         "__rustx_audio__" => Some("rustx-audio"),
+        "__rustx_trash__" | "user-trash" => Some("rustx-trash"),
+        "__rustx_trash_full__" | "user-trash-full" => Some("rustx-trash-full"),
         "__rustx_settings__" => Some("preferences-system"),
         "__rustx_launcher__" | "view-app-grid" | "applications-all" => Some("rustx-launcher"),
         "gvim" => Some("vim"),
