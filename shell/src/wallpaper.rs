@@ -120,7 +120,155 @@ pub fn draw_preset(canvas: &mut Canvas, preset: usize) {
     }
 }
 
-/// Decodes a local PNG, JPEG, WEBP, BMP or GIF image and bilinearly aspect-fills it into `canvas`.
+#[inline]
+fn catmull_rom_weights(t: f32) -> [f32; 4] {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    [
+        -0.5 * t + t2 - 0.5 * t3,
+        1.0 - 2.5 * t2 + 1.5 * t3,
+        0.5 * t + 2.0 * t2 - 1.5 * t3,
+        -0.5 * t2 + 0.5 * t3,
+    ]
+}
+
+/// Separable Catmull-Rom aspect-fill + soft-thresholded 3x3 unsharp mask + ordered dithering.
+fn resample_and_sharpen_bgra(
+    rgba: &[u8],
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+    out_bgra: &mut [u8],
+) {
+    let dw_f = dst_w as f32;
+    let dh_f = dst_h as f32;
+    let scale = (dw_f / src_w as f32).max(dh_f / src_h as f32);
+    let crop_w = dw_f / scale;
+    let crop_h = dh_f / scale;
+    let off_x = (src_w as f32 - crop_w) * 0.5;
+    let off_y = (src_h as f32 - crop_h) * 0.5;
+    let sw_max = (src_w - 1) as i32;
+    let sh_max = (src_h - 1) as i32;
+
+    let sy_first = off_y + (0.5 / dh_f) * crop_h - 0.5;
+    let sy_last = off_y + ((dh_f - 0.5) / dh_f) * crop_h - 0.5;
+    let y_start = (sy_first.floor() as i32 - 1).clamp(0, sh_max);
+    let y_end = (sy_last.floor() as i32 + 2).clamp(0, sh_max);
+    let band_h = (y_end - y_start + 1) as usize;
+
+    let mut x_taps = Vec::with_capacity(dst_w as usize);
+    for dx in 0..dst_w {
+        let sx = off_x + ((dx as f32 + 0.5) / dw_f) * crop_w - 0.5;
+        let xi = sx.floor() as i32;
+        let fx = (sx - xi as f32).clamp(0.0, 1.0);
+        let idx = [
+            (xi - 1).clamp(0, sw_max) as usize,
+            xi.clamp(0, sw_max) as usize,
+            (xi + 1).clamp(0, sw_max) as usize,
+            (xi + 2).clamp(0, sw_max) as usize,
+        ];
+        x_taps.push((idx, catmull_rom_weights(fx)));
+    }
+
+    // Pass 1: horizontal Catmull-Rom over the active source row band into RGB f32.
+    let mut horiz = vec![0.0f32; band_h * dst_w as usize * 3];
+    for (by, sy) in (y_start..=y_end).enumerate() {
+        let src_row = (sy as u32 * src_w) as usize;
+        let dst_row = by * dst_w as usize * 3;
+        for (dx, &(ix, wx)) in x_taps.iter().enumerate() {
+            let p0 = (src_row + ix[0]) * 4;
+            let p1 = (src_row + ix[1]) * 4;
+            let p2 = (src_row + ix[2]) * 4;
+            let p3 = (src_row + ix[3]) * 4;
+            let out = dst_row + dx * 3;
+            for c in 0..3 {
+                horiz[out + c] = rgba[p0 + c] as f32 * wx[0]
+                    + rgba[p1 + c] as f32 * wx[1]
+                    + rgba[p2 + c] as f32 * wx[2]
+                    + rgba[p3 + c] as f32 * wx[3];
+            }
+        }
+    }
+
+    // Pass 2: vertical Catmull-Rom into destination-sized RGB f32 buffer.
+    let row_stride = dst_w as usize * 3;
+    let mut scaled = vec![0.0f32; dst_h as usize * row_stride];
+    for dy in 0..dst_h {
+        let sy = off_y + ((dy as f32 + 0.5) / dh_f) * crop_h - 0.5;
+        let yi = sy.floor() as i32;
+        let fy = (sy - yi as f32).clamp(0.0, 1.0);
+        let wy = catmull_rom_weights(fy);
+        let r0 = ((yi - 1).clamp(y_start, y_end) - y_start) as usize * row_stride;
+        let r1 = (yi.clamp(y_start, y_end) - y_start) as usize * row_stride;
+        let r2 = ((yi + 1).clamp(y_start, y_end) - y_start) as usize * row_stride;
+        let r3 = ((yi + 2).clamp(y_start, y_end) - y_start) as usize * row_stride;
+        let out_row = dy as usize * row_stride;
+        for x in 0..row_stride {
+            scaled[out_row + x] = (horiz[r0 + x] * wy[0]
+                + horiz[r1 + x] * wy[1]
+                + horiz[r2 + x] * wy[2]
+                + horiz[r3 + x] * wy[3])
+                .clamp(0.0, 255.0);
+        }
+    }
+
+    // Pass 3: soft-thresholded 3x3 unsharp mask + ordered dithering -> BGRA.
+    const SHARPEN_AMOUNT: f32 = 0.28;
+    const SHARPEN_THRESHOLD: f32 = 5.0;
+    let dw_usize = dst_w as usize;
+    let dh_usize = dst_h as usize;
+
+    for dy in 0..dh_usize {
+        let ym = dy.saturating_sub(1);
+        let yp = (dy + 1).min(dh_usize - 1);
+        for dx in 0..dw_usize {
+            let xm = dx.saturating_sub(1);
+            let xp = (dx + 1).min(dw_usize - 1);
+
+            let i_tl = (ym * dw_usize + xm) * 3;
+            let i_t = (ym * dw_usize + dx) * 3;
+            let i_tr = (ym * dw_usize + xp) * 3;
+            let i_l = (dy * dw_usize + xm) * 3;
+            let i_c = (dy * dw_usize + dx) * 3;
+            let i_r = (dy * dw_usize + xp) * 3;
+            let i_bl = (yp * dw_usize + xm) * 3;
+            let i_b = (yp * dw_usize + dx) * 3;
+            let i_br = (yp * dw_usize + xp) * 3;
+
+            let h = (dx as u32)
+                .wrapping_mul(374761393)
+                .wrapping_add((dy as u32).wrapping_mul(668265263));
+            let dither = (((h ^ (h >> 13)) & 3) as f32) * 0.25 - 0.375;
+
+            let di = (dy * dw_usize + dx) * 4;
+            for c in 0..3 {
+                let center = scaled[i_c + c];
+                let blur = (scaled[i_tl + c]
+                    + 2.0 * scaled[i_t + c]
+                    + scaled[i_tr + c]
+                    + 2.0 * scaled[i_l + c]
+                    + 4.0 * center
+                    + 2.0 * scaled[i_r + c]
+                    + scaled[i_bl + c]
+                    + 2.0 * scaled[i_b + c]
+                    + scaled[i_br + c])
+                    * (1.0 / 16.0);
+                let diff = center - blur;
+                let sharp = if diff.abs() > SHARPEN_THRESHOLD {
+                    center + (diff - diff.signum() * SHARPEN_THRESHOLD) * SHARPEN_AMOUNT
+                } else {
+                    center
+                };
+                out_bgra[di + (2 - c)] = (sharp + dither).round().clamp(0.0, 255.0) as u8;
+            }
+            out_bgra[di + 3] = 255;
+        }
+    }
+}
+
+/// Decodes a local PNG, JPEG, WEBP, BMP or GIF image and aspect-fills it into `canvas`
+/// using separable Catmull-Rom scaling, soft-thresholded unsharp masking, and ordered dithering.
 pub fn draw_custom(canvas: &mut Canvas, path: &Path) -> Result<(), String> {
     let bytes = fs::read(path).map_err(|e| format!("Failed reading image: {}", e))?;
     let img = image::load_from_memory(&bytes)
@@ -133,48 +281,72 @@ pub fn draw_custom(canvas: &mut Canvas, path: &Path) -> Result<(), String> {
         return Err("Invalid image dimensions".to_string());
     }
 
-    let dst_w = canvas.width as f32;
-    let dst_h = canvas.height as f32;
-    let scale = (dst_w / src_w as f32).max(dst_h / src_h as f32);
-    let crop_w = dst_w / scale;
-    let crop_h = dst_h / scale;
-    let off_x = (src_w as f32 - crop_w) * 0.5;
-    let off_y = (src_h as f32 - crop_h) * 0.5;
-    let sw_max = (src_w - 1) as i32;
-    let sh_max = (src_h - 1) as i32;
+    resample_and_sharpen_bgra(
+        &rgba,
+        src_w,
+        src_h,
+        canvas.width,
+        canvas.height,
+        &mut canvas.data,
+    );
+    Ok(())
+}
 
-    for dy in 0..canvas.height {
-        let sy = off_y + ((dy as f32 + 0.5) / dst_h) * crop_h - 0.5;
-        let y0 = (sy.floor() as i32).clamp(0, sh_max);
-        let y1 = (y0 + 1).min(sh_max);
-        let fy = (sy - y0 as f32).clamp(0.0, 1.0);
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        for dx in 0..canvas.width {
-            let sx = off_x + ((dx as f32 + 0.5) / dst_w) * crop_w - 0.5;
-            let x0 = (sx.floor() as i32).clamp(0, sw_max);
-            let x1 = (x0 + 1).min(sw_max);
-            let fx = (sx - x0 as f32).clamp(0.0, 1.0);
-
-            let i00 = ((y0 as u32 * src_w + x0 as u32) * 4) as usize;
-            let i10 = ((y0 as u32 * src_w + x1 as u32) * 4) as usize;
-            let i01 = ((y1 as u32 * src_w + x0 as u32) * 4) as usize;
-            let i11 = ((y1 as u32 * src_w + x1 as u32) * 4) as usize;
-
-            let w00 = (1.0 - fx) * (1.0 - fy);
-            let w10 = fx * (1.0 - fy);
-            let w01 = (1.0 - fx) * fy;
-            let w11 = fx * fy;
-
-            let r = (rgba[i00] as f32 * w00 + rgba[i10] as f32 * w10 + rgba[i01] as f32 * w01 + rgba[i11] as f32 * w11).round() as u8;
-            let g = (rgba[i00 + 1] as f32 * w00 + rgba[i10 + 1] as f32 * w10 + rgba[i01 + 1] as f32 * w01 + rgba[i11 + 1] as f32 * w11).round() as u8;
-            let b = (rgba[i00 + 2] as f32 * w00 + rgba[i10 + 2] as f32 * w10 + rgba[i01 + 2] as f32 * w01 + rgba[i11 + 2] as f32 * w11).round() as u8;
-
-            let di = ((dy * canvas.width + dx) * 4) as usize;
-            canvas.data[di] = b;
-            canvas.data[di + 1] = g;
-            canvas.data[di + 2] = r;
-            canvas.data[di + 3] = 255;
+    #[test]
+    fn catmull_rom_weights_sum_to_one() {
+        for i in 0..=10 {
+            let t = i as f32 / 10.0;
+            let w = catmull_rom_weights(t);
+            let sum: f32 = w.iter().sum();
+            assert!((sum - 1.0).abs() < 1e-5, "t={t} sum={sum}");
         }
     }
-    Ok(())
+
+    #[test]
+    fn resample_and_sharpen_preserves_smooth_gradients_and_boosts_edges() {
+        let (sw, sh) = (32u32, 16u32);
+        let (dw, dh) = (64u32, 32u32);
+        let mut rgba = vec![0u8; (sw * sh * 4) as usize];
+        for y in 0..sh {
+            for x in 0..sw {
+                let i = ((y * sw + x) * 4) as usize;
+                // Top half: smooth gradient; bottom half: sharp step edge at x == sw / 2.
+                let v = if y < sh / 2 {
+                    (60 + x * 3) as u8
+                } else if x < sw / 2 {
+                    50
+                } else {
+                    200
+                };
+                rgba[i] = v;
+                rgba[i + 1] = v;
+                rgba[i + 2] = v;
+                rgba[i + 3] = 255;
+            }
+        }
+
+        let mut bgra = vec![0u8; (dw * dh * 4) as usize];
+        resample_and_sharpen_bgra(&rgba, sw, sh, dw, dh, &mut bgra);
+
+        // Alpha is always 255.
+        assert!(bgra.chunks_exact(4).all(|px| px[3] == 255));
+
+        // Smooth top-half gradient stays monotonic within ±1 dither tolerance, no overshoot.
+        let smooth_row = 4 * dw as usize;
+        for x in 1..(dw as usize - 1) {
+            let prev = bgra[(smooth_row + x - 1) * 4 + 2] as i32;
+            let curr = bgra[(smooth_row + x) * 4 + 2] as i32;
+            assert!(curr + 2 >= prev, "unexpected drop at x={x}: {prev} -> {curr}");
+        }
+
+        // Sharp bottom-half edge retains full contrast across the transition.
+        let edge_row = (dh as usize * 3 / 4) * dw as usize;
+        let left = bgra[(edge_row + dw as usize / 2 - 4) * 4 + 2];
+        let right = bgra[(edge_row + dw as usize / 2 + 4) * 4 + 2];
+        assert!(left <= 55 && right >= 195, "edge contrast lost: {left}..{right}");
+    }
 }

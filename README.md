@@ -6,7 +6,7 @@
 
 **Pure-Rust Linux desktop environment with a Material 3 Expressive dynamic wallpaper UI (`rustx-shell` + `rustx-wm`), 12 built-in pure-Rust apps, 102-app Store, and a low-latency TurboJPEG web portal.**
 
-Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Picom · 3.7 ms Wakeup Stream · WebGL1 Deband Filter · 14 Static `musl` Binaries (`46.11 MB` Total) · `118 MB` Live LXC RAM
+Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Picom · 3.7 ms Wakeup Stream · WebGL1 Deband Filter · 14 Static `musl` Binaries (`46.08 MB` Total) · `118 MB` Live LXC RAM
 
 [![CI](https://github.com/maksa-git/rustx-web/actions/workflows/ci.yml/badge.svg)](https://github.com/maksa-git/rustx-web/actions/workflows/ci.yml)
 [![Release](https://github.com/maksa-git/rustx-web/actions/workflows/release.yml/badge.svg)](https://github.com/maksa-git/rustx-web/actions/workflows/release.yml)
@@ -86,11 +86,11 @@ rustx-files --trash
 
 ---
 
-## Built-In Pure-Rust Desktop Suite (`46.11 MB` Total)
+## Built-In Pure-Rust Desktop Suite (`46.08 MB` Total)
 
 | App / Binary | `musl` Size | Key Features |
 |---|---:|---|
-| **`rustx-shell`** *(DE + WM + Settings)* | `4.02 MB` | Dynamic wallpaper M3 palette (`RustX.seed`), `20 px` `SHAPE` frames, `BackdropBlur`, pill dock + Trash, `[US ▾]` language switcher, custom wallpaper picker, Display Scale slider |
+| **`rustx-shell`** *(DE + WM + Settings)* | `3.99 MB` | Dynamic wallpaper M3 palette (`RustX.seed`), `20 px` `SHAPE` frames, `BackdropBlur`, Catmull-Rom + thresholded sharpen wallpaper filter, pill dock + Trash, `[US ▾]` language switcher, custom wallpaper picker, Display Scale slider |
 | **`rustx-web-daemon`** *(Stream + Portal)* | `5.32 MB` | X11 `poll()`, `inotify` `JPEG_QUALITY` & `THEME_SEED` live sync, strip TurboJPEG + PNG tiles, WebGL1 shader, ADPCM audio, `/api/files*`, `rustls` |
 | **`rustx-documents`** *(Document Suite)* | `11.11 MB` | `hayro` PDF (search/copy/unlock/Night Invert), `DOCX`/`ODT`/`PPTX`/`ODP`/`RTF`, `calamine` spreadsheets + CSV export, `EPUB`/`FB2`/`CBZ`/`XPS`/Markdown |
 | **`rustx-shot`** *(Screenshot + Studio)* | `3.94 MB` | Fullscreen, Region (**4× Loupe**) & Window capture + non-destructive Studio (Arrows, Steps `#1..#N`, Highlight, Pixelate, Redact, Beautify, PNG clipboard) |
@@ -121,7 +121,7 @@ rustx-files --trash
 ### Workspace Layout
 - `common/` (`rustx-common`: M3 theme, `Google Sans Flex` + `Inter` fallback, `AppWindow` widgets, `rustx-cram`, XDG Trash, XRandR)
 - `media/` (`rustx-media`: file routing, `PcmSink`, image/audio/video decoders)
-- `daemon/`, `shell/`, `web-client/`, `bin/` (14 stripped static `musl` PIE binaries, `46.11 MB` total), `docs/` (GitHub Pages)
+- `daemon/`, `shell/`, `web-client/`, `bin/` (14 stripped static `musl` PIE binaries, `46.08 MB` total), `docs/` (GitHub Pages)
 
 </details>
 
