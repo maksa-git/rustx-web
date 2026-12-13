@@ -4,6 +4,7 @@ mod pty;
 use fontdue::{Font, FontSettings};
 use grid::{TermGrid, DEFAULT_BG, DEFAULT_FG, FLAG_BOLD, FLAG_DIM, FLAG_INVERSE, FLAG_UNDERLINE};
 use pty::Pty;
+use rustx_common::app::{read_ui_scale, KeymapCache};
 use rustx_common::theme::{
     accent_by_idx, load_saved_accent, load_saved_theme_seed, parse_seed_hex, AccentPalette,
 };
@@ -88,58 +89,6 @@ impl FontAtlas {
         let px = self.px;
         let font = if bold { &self.bold } else { &self.reg };
         self.glyphs.entry((ch, bold)).or_insert_with(|| font.rasterize(ch, px))
-    }
-}
-
-struct KeymapCache {
-    min_kc: u8,
-    max_kc: u8,
-    per: usize,
-    syms: Vec<u32>,
-}
-
-impl KeymapCache {
-    fn load(conn: &RustConnection) -> Self {
-        let min_kc = conn.setup().min_keycode;
-        let max_kc = conn.setup().max_keycode;
-        let count = max_kc.saturating_sub(min_kc).saturating_add(1);
-        let reply = conn
-            .get_keyboard_mapping(min_kc, count)
-            .ok()
-            .and_then(|c| c.reply().ok());
-        if let Some(r) = reply {
-            Self {
-                min_kc,
-                max_kc,
-                per: r.keysyms_per_keycode as usize,
-                syms: r.keysyms,
-            }
-        } else {
-            Self {
-                min_kc,
-                max_kc,
-                per: 0,
-                syms: Vec::new(),
-            }
-        }
-    }
-
-    fn lookup(&self, kc: u8, shift: bool) -> u32 {
-        if kc < self.min_kc || kc > self.max_kc || self.per == 0 {
-            return 0;
-        }
-        let base = (kc - self.min_kc) as usize * self.per;
-        let s0 = self.syms.get(base).copied().unwrap_or(0);
-        let s1 = if self.per > 1 {
-            self.syms.get(base + 1).copied().unwrap_or(0)
-        } else {
-            0
-        };
-        if shift && s1 != 0 {
-            s1
-        } else {
-            s0
-        }
     }
 }
 
@@ -1223,52 +1172,6 @@ fn wait_fds(x11_fd: i32, pty_fd: i32, timeout_ms: i32) -> (bool, bool, bool) {
     let x_in = (fds[0].revents & POLLIN) != 0;
     let p_in = (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0;
     (x_in, p_in, x_err)
-}
-
-fn read_ui_scale(conn: &RustConnection, root: Window) -> f32 {
-    if let Ok(cookie) = conn.get_property(
-        false,
-        root,
-        AtomEnum::RESOURCE_MANAGER,
-        AtomEnum::STRING,
-        0,
-        65536,
-    ) {
-        if let Ok(reply) = cookie.reply() {
-            let txt = String::from_utf8_lossy(&reply.value);
-            for line in txt.lines() {
-                if let Some(val) = line.trim().strip_prefix("Xft.dpi:") {
-                    if let Ok(dpi) = val.trim().parse::<f32>() {
-                        if dpi.is_finite() && dpi >= 48.0 {
-                            return (dpi / 96.0).clamp(0.75, 2.5);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let cfg = format!("{}/.config/rustx-shell/settings.conf", home);
-        if let Ok(content) = std::fs::read_to_string(cfg) {
-            for line in content.lines() {
-                if let Some(val) = line.trim().strip_prefix("SCALE=") {
-                    if let Ok(sc) = val.trim().parse::<f32>() {
-                        if sc.is_finite() {
-                            return sc.clamp(0.75, 2.5);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if let Ok(val) = std::env::var("RUSTX_SCALE") {
-        if let Ok(sc) = val.trim().parse::<f32>() {
-            if sc.is_finite() {
-                return sc.clamp(0.75, 2.5);
-            }
-        }
-    }
-    1.0
 }
 
 fn load_term_accent(conn: &RustConnection, root: Window) -> AccentPalette {

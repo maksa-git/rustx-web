@@ -2,19 +2,24 @@ mod buffer;
 
 use buffer::{tokenize_line, TextBuffer};
 use rustx_common::app::{
-    draw_btn, draw_danger_btn, draw_input, draw_primary_btn, draw_status_bar, draw_vscrollbar,
-    wait_x11_or_pipe, AppCursor, AppWindow, ContextMenu, FileDialog, FileDialogMode,
-    FileDialogOutcome, KEY_BACKSPACE, KEY_DELETE, KEY_DOWN, KEY_END, KEY_ESCAPE, KEY_HOME,
-    KEY_KP_ENTER, KEY_LEFT, KEY_PAGE_DOWN, KEY_PAGE_UP, KEY_RETURN, KEY_RIGHT, KEY_TAB, KEY_UP,
+    AppCursor, AppFrame, AppWindow, WindowEvent, KEY_BACKSPACE, KEY_DELETE, KEY_DOWN, KEY_END,
+    KEY_ESCAPE, KEY_HOME, KEY_KP_ENTER, KEY_LEFT, KEY_PAGE_DOWN, KEY_PAGE_UP, KEY_RETURN,
+    KEY_RIGHT, KEY_TAB, KEY_UP,
 };
-use rustx_common::gfx::{scale_i32, union_expose_rect, Canvas, FontCache, MonoFontCache, ScaledCanvas};
+use rustx_common::gfx::{scale_i32, Canvas, FontCache, MonoFontCache, ScaledCanvas};
 use rustx_common::icons::{draw_symbol, Symbol};
 use rustx_common::notify::send_toast;
-use rustx_common::theme::{self as th, AccentPalette};
+use rustx_common::theme::AccentPalette;
+use rustx_common::ui::{
+    draw_btn, draw_danger_btn, draw_input, draw_modal_surface, draw_primary_btn, draw_status_bar,
+    draw_tonal_segment, draw_toolbar_background, draw_vscrollbar, toolbar_hit, ContextMenu,
+    FileDialog, FileDialogMode, FileDialogOutcome, Rect, ToolbarButton, ToolbarLayout,
+};
 use std::path::PathBuf;
-use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
+
+const CLOSE_MODAL_SIZE: (i32, i32) = (360, 152);
 
 const TOOLBAR_H: i32 = 38;
 const TABBAR_H: i32 = 30;
@@ -159,10 +164,8 @@ impl NotepadApp {
 
     fn hit_test(&self, lx: i32, ly: i32, win_w: i32, win_h: i32) -> HoverZone {
         if self.close_confirm.is_some() {
-            let bw = 360;
-            let bh = 152;
-            let bx = (win_w - bw) / 2;
-            let by = (win_h - bh) / 2;
+            let (bw, bh) = CLOSE_MODAL_SIZE;
+            let Rect { x: bx, y: by, .. } = Rect::centered((win_w, win_h), (bw, bh));
             let y0 = by + bh - 46;
             if ly >= y0 && ly <= y0 + 30 {
                 if lx >= bx + bw - 92 && lx <= bx + bw - 16 {
@@ -179,13 +182,8 @@ impl NotepadApp {
         }
 
         if ly < TOOLBAR_H {
-            let btns = tool_buttons(win_w);
-            for (i, (bx, by, bw, bh, _)) in btns.iter().enumerate() {
-                if lx >= *bx && lx <= *bx + *bw && ly >= *by && ly <= *by + *bh {
-                    return HoverZone::ToolBtn(i);
-                }
-            }
-            return HoverZone::None;
+            return toolbar_hit(&tool_buttons(win_w), lx, ly)
+                .map_or(HoverZone::None, HoverZone::ToolBtn);
         }
 
         if ly < TOOLBAR_H + TABBAR_H {
@@ -243,26 +241,23 @@ const TOOL_SYMBOLS: [Option<Symbol>; 10] = [
 const TOOL_GROUP_STARTS: [usize; 4] = [0, 4, 6, 8];
 const FIND_ACTIONS: [(&str, i32); 5] = [("Prev", 44), ("Next", 44), ("Replace", 62), ("All", 38), ("x", 26)];
 
-fn tool_buttons(win_w: i32) -> Vec<(i32, i32, i32, i32, &'static str)> {
-    let mut x = 10;
-    let mut out = Vec::new();
-    for (i, &lbl) in TOOL_LABELS.iter().enumerate() {
-        if i != 0 {
-            x += if TOOL_GROUP_STARTS.contains(&i) { 10 } else { 2 };
+fn tool_buttons(win_w: i32) -> Vec<ToolbarButton<usize, &'static str>> {
+    let mut layout = ToolbarLayout::new(Rect::new(10, 6, win_w - 18, 26), 2);
+    let mut buttons = Vec::new();
+    for (id, &label) in TOOL_LABELS.iter().enumerate() {
+        if id != 0 && TOOL_GROUP_STARTS.contains(&id) {
+            layout.advance(8);
         }
-        let w = match lbl {
+        let width = match label {
             "Save As" => 66,
             "A-" | "A+" => 34,
             "Wrap" => 50,
             _ => 62,
         };
-        if x + w > win_w - 8 {
-            break;
-        }
-        out.push((x, 6, w, 26, lbl));
-        x += w;
+        let Some(bounds) = layout.place(width) else { break };
+        buttons.push(ToolbarButton::new(id, bounds, label));
     }
-    out
+    buttons
 }
 
 fn new_tab_rect(tab_count: usize, win_w: i32) -> (i32, i32, i32, i32) {
@@ -284,23 +279,19 @@ fn draw_app(
     let mut sc = ScaledCanvas::new(canvas, scale);
 
     // Toolbar
-    sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_header, 255);
-    sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, accent.border_hairline, 255);
+    draw_toolbar_background(&mut sc, win_w, TOOLBAR_H, accent);
     let buttons = tool_buttons(win_w);
-    for (i, &(bx, by, bw, bh, lbl)) in buttons.iter().enumerate() {
+    for button in &buttons {
+        let i = button.action;
+        let lbl = button.label;
+        let Rect { x: bx, y: by, width: bw, height: bh } = button.bounds;
         let hov = app.hover == HoverZone::ToolBtn(i);
         let active = (lbl == "Find" && app.find_open)
             || (lbl == "Wrap" && app.wrap)
             || (lbl == "Save" && app.cur().dirty);
-        let (fill, text) = if active {
-            (accent.primary, accent.on_primary)
-        } else {
-            (accent.secondary_bg, accent.secondary_fg)
-        };
-        let fill = if hov { th::state_layer(fill, text, 8) } else { fill };
         let left = if TOOL_GROUP_STARTS.contains(&i) { bh / 2 } else { 4 };
         let right = if i + 1 == buttons.len() || TOOL_GROUP_STARTS.contains(&(i + 1)) { bh / 2 } else { 4 };
-        sc.fill_rounded_rect_corners(bx, by, bw, bh, left, right, right, left, fill, 255);
+        let text = draw_tonal_segment(&mut sc, button.bounds, (left, right), hov, active, accent);
         let tw = sc.measure_text_bold(fonts, lbl, 11.5);
         let tx = if let Some(symbol) = TOOL_SYMBOLS[i] {
             let start = bx + (bw - tw - 17) / 2;
@@ -532,13 +523,9 @@ fn draw_app(
         dlg.draw(&mut sc, fonts, win_w, win_h, accent);
     }
     if app.close_confirm.is_some() {
-        sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 175);
-        let bw = 360;
-        let bh = 152;
-        let bx = (win_w - bw) / 2;
-        let by = (win_h - bh) / 2;
-        sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
-        sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
+        let bounds = Rect::centered((win_w, win_h), CLOSE_MODAL_SIZE);
+        draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
+        let Rect { x: bx, y: by, width: bw, height: bh } = bounds;
         sc.draw_text_bold(fonts, "Unsaved Changes", bx + 18, by + 32, 14.5, accent.text_primary);
         sc.draw_text(
             fonts,
@@ -600,14 +587,13 @@ fn main() {
     };
     win.set_title(&format!("{} — RustX Notepad", app.cur().title()));
 
-    let mut dirty = true;
-    let mut expose_rect: Option<(i32, i32, i32, i32)> = None;
+    let mut frame = AppFrame::default();
 
     loop {
         let mut x11_broken = false;
         let mut should_exit = false;
         loop {
-            let ev = match win.conn.poll_for_event() {
+            let ev = match win.poll_event() {
                 Ok(v) => v,
                 Err(_) => {
                     x11_broken = true;
@@ -615,43 +601,20 @@ fn main() {
                 }
             };
             let Some(event) = ev else { break };
-            match event {
-                Event::Expose(e) => {
-                    expose_rect = union_expose_rect(
-                        expose_rect,
-                        e.x as i32,
-                        e.y as i32,
-                        e.width as i32,
-                        e.height as i32,
-                    );
+            match frame.handle_event(&mut win, &mut canvas, &event) {
+                WindowEvent::CloseRequested if app.tabs.iter().any(|tab| tab.dirty) => {
+                    app.close_confirm = Some(CloseIntent::Window);
+                    frame.invalidate();
+                    continue;
                 }
-                Event::ConfigureNotify(e) => {
-                    let nw = e.width as u32;
-                    let nh = e.height as u32;
-                    if nw != canvas.width || nh != canvas.height {
-                        canvas.resize(nw, nh);
-                        dirty = true;
-                    }
-                }
-                Event::PropertyNotify(e) if e.window == win.screen.root => {
-                    if win.refresh_scale_and_accent() {
-                        dirty = true;
-                    }
-                }
-                Event::ClientMessage(e) if win.is_close_msg(&e) => {
-                    if app.tabs.iter().any(|t| t.dirty) {
-                        app.close_confirm = Some(CloseIntent::Window);
-                        dirty = true;
-                    } else {
-                        should_exit = true;
-                        break;
-                    }
-                }
-                Event::DestroyNotify(e) if e.window == win.win => {
+                WindowEvent::CloseRequested | WindowEvent::Destroyed => {
                     should_exit = true;
                     break;
                 }
-                Event::SelectionRequest(req) => win.handle_selection_request(&req),
+                WindowEvent::Unhandled => {}
+                _ => continue,
+            }
+            match event {
                 Event::SelectionNotify(ev) => {
                     if let Some(txt) = win.take_selection_notify(&ev) {
                         if app.find_focus == 1 {
@@ -663,7 +626,7 @@ fn main() {
                             let (lw, lh) = win.logical_size(&canvas);
                             app.ensure_cursor_visible(lw, lh, &mut mono, win.win_scale);
                         }
-                        dirty = true;
+                        frame.invalidate();
                     }
                 }
                 Event::MotionNotify(e) => {
@@ -671,13 +634,13 @@ fn main() {
                     let (lw, lh) = win.logical_size(&canvas);
                     if let Some(ref mut dlg) = app.dialog {
                         if dlg.handle_motion(lx, ly, lw, lh) {
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
                     if let Some(ref mut menu) = app.ctx_menu {
                         if menu.set_hover(lx, ly) {
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
@@ -685,7 +648,7 @@ fn main() {
                         let pos = app.pos_from_point(lx, ly, &mut mono, win.win_scale);
                         if pos != app.cur().cursor {
                             app.cur_mut().cursor = pos;
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
@@ -700,7 +663,7 @@ fn main() {
                             _ => AppCursor::Pointer,
                         };
                         win.set_cursor(cur);
-                        dirty = true;
+                        frame.invalidate();
                     }
                 }
                 Event::ButtonRelease(e) if e.detail == 1 => {
@@ -713,15 +676,15 @@ fn main() {
                     if let Some(ref mut dlg) = app.dialog {
                         if e.detail == 4 || e.detail == 5 {
                             if dlg.handle_wheel(if e.detail == 4 { -1 } else { 1 }, lh) {
-                                dirty = true;
+                                frame.invalidate();
                             }
                         } else if e.detail == 1 {
                             match dlg.handle_click(lx, ly, lw, lh) {
-                                FileDialogOutcome::None => dirty = true,
+                                FileDialogOutcome::None => frame.invalidate(),
                                 FileDialogOutcome::Cancelled => {
                                     app.dialog = None;
                                     app.dialog_save_tab = None;
-                                    dirty = true;
+                                    frame.invalidate();
                                 }
                                 FileDialogOutcome::Confirmed(path) => {
                                     let save_idx = app.dialog_save_tab.take();
@@ -754,7 +717,7 @@ fn main() {
                                             Err(err) => app.status_flash = Some(err),
                                         }
                                     }
-                                    dirty = true;
+                                    frame.invalidate();
                                 }
                             }
                         }
@@ -770,7 +733,7 @@ fn main() {
                         };
                         if next != app.cur().scroll_line {
                             app.cur_mut().scroll_line = next;
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
@@ -805,10 +768,10 @@ fn main() {
                                 }
                                 _ => {}
                             }
-                            dirty = true;
+                            frame.invalidate();
                             continue;
                         }
-                        dirty = true;
+                        frame.invalidate();
                         if e.detail == 1 && !menu.contains(lx, ly) {
                             // fall through
                         } else {
@@ -833,7 +796,7 @@ fn main() {
                             lw,
                             lh,
                         ));
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
 
@@ -843,7 +806,7 @@ fn main() {
                         match hit {
                             HoverZone::ModalCancel => {
                                 app.close_confirm = None;
-                                dirty = true;
+                                frame.invalidate();
                             }
                             HoverZone::ModalDiscard => {
                                 if let Some(intent) = app.close_confirm.take() {
@@ -856,7 +819,7 @@ fn main() {
                                     }
                                 }
                                 win.set_title(&format!("{} — RustX Notepad", app.cur().title()));
-                                dirty = true;
+                                frame.invalidate();
                             }
                             HoverZone::ModalSave => {
                                 if let Some(intent) = app.close_confirm.take() {
@@ -884,7 +847,7 @@ fn main() {
                                         ));
                                     }
                                 }
-                                dirty = true;
+                                frame.invalidate();
                             }
                             HoverZone::ToolBtn(i) => {
                                 match TOOL_LABELS.get(i).copied() {
@@ -967,31 +930,31 @@ fn main() {
                                     }
                                     _ => {}
                                 }
-                                dirty = true;
+                                frame.invalidate();
                             }
                             HoverZone::Tab(idx) => {
                                 app.active_tab = idx;
                                 win.set_title(&format!("{} — RustX Notepad", app.cur().title()));
-                                dirty = true;
+                                frame.invalidate();
                             }
                             HoverZone::TabClose(idx) => {
                                 app.close_tab_or_confirm(idx);
                                 win.set_title(&format!("{} — RustX Notepad", app.cur().title()));
-                                dirty = true;
+                                frame.invalidate();
                             }
                             HoverZone::NewTab => {
                                 app.tabs.push(TextBuffer::new_empty());
                                 app.active_tab = app.tabs.len() - 1;
                                 win.set_title(&format!("{} — RustX Notepad", app.cur().title()));
-                                dirty = true;
+                                frame.invalidate();
                             }
                             HoverZone::FindInput => {
                                 app.find_focus = 1;
-                                dirty = true;
+                                frame.invalidate();
                             }
                             HoverZone::ReplaceInput => {
                                 app.find_focus = 2;
-                                dirty = true;
+                                frame.invalidate();
                             }
                             HoverZone::FindAction(i) => {
                                 let hits = app.cur().find_all(&app.find_query, false);
@@ -1027,7 +990,7 @@ fn main() {
                                     }
                                     _ => {}
                                 }
-                                dirty = true;
+                                frame.invalidate();
                             }
                             HoverZone::Editor => {
                                 app.find_focus = 0;
@@ -1045,7 +1008,7 @@ fn main() {
                                     app.cur_mut().anchor = Some(pos);
                                     app.dragging_sel = true;
                                 }
-                                dirty = true;
+                                frame.invalidate();
                             }
                             HoverZone::None => {}
                         }
@@ -1059,11 +1022,11 @@ fn main() {
 
                     if let Some(ref mut dlg) = app.dialog {
                         match dlg.handle_key(sym, ch) {
-                            FileDialogOutcome::None => dirty = true,
+                            FileDialogOutcome::None => frame.invalidate(),
                             FileDialogOutcome::Cancelled => {
                                 app.dialog = None;
                                 app.dialog_save_tab = None;
-                                dirty = true;
+                                frame.invalidate();
                             }
                             FileDialogOutcome::Confirmed(path) => {
                                 let save_idx = app.dialog_save_tab.take();
@@ -1080,7 +1043,7 @@ fn main() {
                                     app.active_tab = app.tabs.len() - 1;
                                     win.set_title(&format!("{} — RustX Notepad", app.cur().title()));
                                 }
-                                dirty = true;
+                                frame.invalidate();
                             }
                         }
                         continue;
@@ -1090,12 +1053,12 @@ fn main() {
                         if sym == KEY_ESCAPE {
                             app.find_open = false;
                             app.find_focus = 0;
-                            dirty = true;
+                            frame.invalidate();
                             continue;
                         }
                         if sym == KEY_TAB {
                             app.find_focus = if app.find_focus == 1 { 2 } else { 1 };
-                            dirty = true;
+                            frame.invalidate();
                             continue;
                         }
                         if sym == KEY_RETURN || sym == KEY_KP_ENTER {
@@ -1107,7 +1070,7 @@ fn main() {
                                 app.cur_mut().cursor = (h.0, h.1 + h.2);
                                 app.ensure_cursor_visible(lw, lh, &mut mono, win.win_scale);
                             }
-                            dirty = true;
+                            frame.invalidate();
                             continue;
                         }
                         let target = if app.find_focus == 1 {
@@ -1117,13 +1080,13 @@ fn main() {
                         };
                         if sym == KEY_BACKSPACE {
                             target.pop();
-                            dirty = true;
+                            frame.invalidate();
                             continue;
                         } else if !ctrl {
                             if let Some(c) = ch {
                                 if !c.is_control() {
                                     target.push(c);
-                                    dirty = true;
+                                    frame.invalidate();
                                     continue;
                                 }
                             }
@@ -1150,27 +1113,27 @@ fn main() {
                                         &[],
                                     ));
                                 }
-                                dirty = true;
+                                frame.invalidate();
                             }
                             Some('o') => {
                                 let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/tmp"));
                                 app.dialog = Some(FileDialog::open(FileDialogMode::OpenFile, "Open Text File", &home, "", &[]));
-                                dirty = true;
+                                frame.invalidate();
                             }
                             Some('n') => {
                                 app.tabs.push(TextBuffer::new_empty());
                                 app.active_tab = app.tabs.len() - 1;
                                 win.set_title(&format!("{} — RustX Notepad", app.cur().title()));
-                                dirty = true;
+                                frame.invalidate();
                             }
                             Some('f') => {
                                 app.find_open = true;
                                 app.find_focus = 1;
-                                dirty = true;
+                                frame.invalidate();
                             }
                             Some('a') => {
                                 app.cur_mut().select_all();
-                                dirty = true;
+                                frame.invalidate();
                             }
                             Some('c') => {
                                 let s = app.cur().selected_text();
@@ -1183,18 +1146,18 @@ fn main() {
                                 if !s.is_empty() {
                                     win.copy_to_clipboard(s);
                                     app.cur_mut().delete_selection();
-                                    dirty = true;
+                                    frame.invalidate();
                                 }
                             }
                             Some('v') => win.request_clipboard(),
                             Some('z') => {
                                 if app.cur_mut().undo() {
-                                    dirty = true;
+                                    frame.invalidate();
                                 }
                             }
                             Some('y') => {
                                 if app.cur_mut().redo() {
-                                    dirty = true;
+                                    frame.invalidate();
                                 }
                             }
                             _ => {}
@@ -1238,7 +1201,7 @@ fn main() {
                     }
                     if edited {
                         app.ensure_cursor_visible(lw, lh, &mut mono, win.win_scale);
-                        dirty = true;
+                        frame.invalidate();
                     }
                 }
                 _ => {}
@@ -1248,17 +1211,11 @@ fn main() {
         if x11_broken || should_exit {
             break;
         }
-        if dirty {
-            let (lw, lh) = win.logical_size(&canvas);
-            draw_app(&mut canvas, &mut fonts, &mut mono, &app, lw, lh, win.win_scale, win.accent);
-        }
-        if dirty || expose_rect.is_some() {
-            win.present(&canvas, dirty, expose_rect);
-            dirty = false;
-            expose_rect = None;
-        }
-        let (_, _, x_err) = wait_x11_or_pipe(win.x11_fd, -1, -1);
-        if x_err {
+        frame.present(&win, &mut canvas, |canvas| {
+            let (lw, lh) = win.logical_size(canvas);
+            draw_app(canvas, &mut fonts, &mut mono, &app, lw, lh, win.win_scale, win.accent);
+        });
+        if win.wait_for_work(None, -1).is_none() {
             break;
         }
     }

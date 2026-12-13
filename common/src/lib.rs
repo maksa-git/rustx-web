@@ -8,4 +8,6 @@ pub mod icons;
 pub mod notify;
 pub mod theme;
 pub mod trash;
+#[cfg(feature = "gfx")]
+pub mod ui;
 pub mod xrandr;

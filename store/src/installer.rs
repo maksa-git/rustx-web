@@ -1,10 +1,10 @@
 use crate::catalog::{installed_dpkg_set, Catalog, StoreApp};
+use rustx_common::app::SelfPipe;
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
 use std::thread;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,67 +64,9 @@ fn send_desktop_toast(summary: &str, body: &str) {
     rustx_common::notify::send_toast("RustX Store", "rustx-store", summary, body, 5000);
 }
 
-struct SelfPipeInner {
-    rd: i32,
-    wr: i32,
-}
-
-impl Drop for SelfPipeInner {
-    fn drop(&mut self) {
-        unsafe {
-            libc::close(self.rd);
-            libc::close(self.wr);
-        }
-    }
-}
-
-#[derive(Clone)]
-pub struct SelfPipe {
-    inner: Arc<SelfPipeInner>,
-}
-
-impl SelfPipe {
-    pub fn new() -> Result<Self, String> {
-        let mut fds = [0i32; 2];
-        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-            return Err("Failed to create notification pipe".to_string());
-        }
-        unsafe {
-            for fd in fds {
-                let flags = libc::fcntl(fd, libc::F_GETFL);
-                libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK | libc::O_CLOEXEC);
-            }
-        }
-        Ok(Self {
-            inner: Arc::new(SelfPipeInner { rd: fds[0], wr: fds[1] }),
-        })
-    }
-
-    pub fn rd(&self) -> i32 {
-        self.inner.rd
-    }
-
-    pub fn notify(&self) {
-        let b: [u8; 1] = [1];
-        unsafe {
-            libc::write(self.inner.wr, b.as_ptr() as *const libc::c_void, 1);
-        }
-    }
-
-    pub fn drain(&self) {
-        let mut buf = [0u8; 64];
-        loop {
-            let n = unsafe { libc::read(self.inner.rd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
-            if n <= 0 {
-                break;
-            }
-        }
-    }
-}
-
 fn send_msg(tx: &Sender<WorkerMsg>, pipe: &SelfPipe, msg: WorkerMsg) {
     let _ = tx.send(msg);
-    pipe.notify();
+    pipe.wake();
 }
 
 fn run_streaming_shell(script: &str, tx: &Sender<WorkerMsg>, pipe: &SelfPipe) -> Result<(), String> {

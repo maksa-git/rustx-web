@@ -32,11 +32,12 @@ use popups::{
     KBD_HEAD_H, KBD_POPUP_W, KBD_ROW_H, POW_ROW_H, POW_W, POWER_ITEMS, SW_FOOT_H,
     SW_HEAD_H, SW_ROW_H, SW_W, WINMENU_HEAD_H, WINMENU_ITEMS, WINMENU_ROW_H,
 };
-use rustx_common::app::{FileDialog, FileDialogMode, FileDialogOutcome, KeymapCache};
+use rustx_common::app::KeymapCache;
 use rustx_common::gfx::{scale_i32, scale_u32, union_expose_rect, Canvas, FontCache, ScaledCanvas};
 use rustx_common::notify::send_toast;
 use rustx_common::theme as th;
 use rustx_common::trash::{trash_count, trash_empty};
+use rustx_common::ui::{FileDialog, FileDialogMode, FileDialogOutcome};
 use settings::{
     add_keyboard_layout, apply_keyboard_layout, available_keyboard_additions,
     build_custom_wallpaper_list, draw_settings, hit_test, load_shell_settings,
@@ -2211,7 +2212,7 @@ fn main() {
                             set_win_cursor(
                                 &conn,
                                 settings_win,
-                                if dlg.hover != rustx_common::app::DialogHover::None {
+                                if dlg.hover != rustx_common::ui::DialogHover::None {
                                     cur_pointer
                                 } else {
                                     cur_default

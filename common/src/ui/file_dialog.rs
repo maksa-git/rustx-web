@@ -1,0 +1,484 @@
+use super::{draw_btn, draw_input, draw_outlined_btn, draw_primary_btn, draw_vscrollbar};
+use crate::app::{fmt_bytes, KEY_BACKSPACE, KEY_ESCAPE, KEY_KP_ENTER, KEY_RETURN};
+use crate::gfx::{FontCache, ScaledCanvas};
+use crate::theme::{self as th, AccentPalette};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FileDialogMode {
+    OpenFile,
+    SaveFile,
+    PickDir,
+}
+
+#[derive(Clone)]
+pub struct DialogEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+pub enum FileDialogOutcome {
+    None,
+    Cancelled,
+    Confirmed(PathBuf),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DialogHover {
+    None,
+    Place(usize),
+    UpBtn,
+    Row(usize),
+    Input,
+    Confirm,
+    Cancel,
+}
+
+pub struct FileDialog {
+    pub mode: FileDialogMode,
+    pub title: String,
+    pub dir: PathBuf,
+    pub filename: String,
+    pub ext_filter: Vec<String>,
+    pub entries: Vec<DialogEntry>,
+    pub places: Vec<(String, PathBuf)>,
+    pub selected: Option<usize>,
+    pub scroll: usize,
+    pub input_focused: bool,
+    pub hover: DialogHover,
+    pub last_click: Option<(usize, std::time::Instant)>,
+}
+
+impl FileDialog {
+    pub fn open(
+        mode: FileDialogMode,
+        title: &str,
+        start_dir: &Path,
+        default_name: &str,
+        ext_filter: &[&str],
+    ) -> Self {
+        let home = std::env::var("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("/tmp"));
+        let candidates = [
+            ("Home", home.clone()),
+            ("Desktop", home.join("Desktop")),
+            ("Documents", home.join("Documents")),
+            ("Downloads", home.join("Downloads")),
+            ("Pictures", home.join("Pictures")),
+            ("Music", home.join("Music")),
+            ("Videos", home.join("Videos")),
+            ("Root /", PathBuf::from("/")),
+        ];
+        let places: Vec<(String, PathBuf)> = candidates
+            .into_iter()
+            .filter(|(_, p)| p.is_dir())
+            .map(|(s, p)| (s.to_string(), p))
+            .collect();
+
+        let dir = if start_dir.is_dir() {
+            start_dir.to_path_buf()
+        } else {
+            home
+        };
+        let mut dlg = Self {
+            mode,
+            title: title.to_string(),
+            dir,
+            filename: default_name.to_string(),
+            ext_filter: ext_filter.iter().map(|s| s.to_ascii_lowercase()).collect(),
+            entries: Vec::new(),
+            places,
+            selected: None,
+            scroll: 0,
+            input_focused: mode == FileDialogMode::SaveFile,
+            hover: DialogHover::None,
+            last_click: None,
+        };
+        dlg.reload();
+        dlg
+    }
+
+    pub fn reload(&mut self) {
+        self.entries = list_dialog_entries(&self.dir, &self.ext_filter, self.mode == FileDialogMode::PickDir);
+        self.selected = None;
+        self.scroll = 0;
+    }
+
+    fn box_rect(win_w: i32, win_h: i32) -> (i32, i32, i32, i32) {
+        let bw = (win_w - 64).clamp(440, 660);
+        let bh = (win_h - 60).clamp(340, 460);
+        ((win_w - bw) / 2, (win_h - bh) / 2, bw, bh)
+    }
+
+    fn visible_rows(bh: i32) -> usize {
+        ((bh - 148) / 26).max(4) as usize
+    }
+
+    pub fn hit_test(&self, lx: i32, ly: i32, win_w: i32, win_h: i32) -> DialogHover {
+        let (bx, by, bw, bh) = Self::box_rect(win_w, win_h);
+        if lx < bx || lx >= bx + bw || ly < by || ly >= by + bh {
+            return DialogHover::None;
+        }
+        let sb_w = 136;
+        if lx >= bx + 12 && lx <= bx + sb_w - 8 && ly >= by + 54 {
+            let idx = ((ly - (by + 54)) / 30) as usize;
+            if idx < self.places.len() {
+                return DialogHover::Place(idx);
+            }
+        }
+        let up_x = bx + sb_w + 8;
+        let up_y = by + 48;
+        if lx >= up_x && lx <= up_x + 48 && ly >= up_y && ly <= up_y + 26 {
+            return DialogHover::UpBtn;
+        }
+        let list_x = bx + sb_w + 8;
+        let list_y = by + 82;
+        let list_w = bw - sb_w - 22;
+        let vis = Self::visible_rows(bh);
+        let list_h = (vis as i32) * 26;
+        if lx >= list_x && lx <= list_x + list_w && ly >= list_y && ly < list_y + list_h {
+            let row = ((ly - list_y) / 26) as usize;
+            if self.scroll + row < self.entries.len() {
+                return DialogHover::Row(self.scroll + row);
+            }
+        }
+        let foot_y = by + bh - 46;
+        if self.mode == FileDialogMode::SaveFile {
+            let in_x = bx + 14;
+            let in_w = bw - 210;
+            if lx >= in_x && lx <= in_x + in_w && ly >= foot_y + 4 && ly <= foot_y + 34 {
+                return DialogHover::Input;
+            }
+        }
+        let ok_x = bx + bw - 96;
+        let can_x = ok_x - 86;
+        if ly >= foot_y + 4 && ly <= foot_y + 34 {
+            if lx >= ok_x && lx <= ok_x + 82 {
+                return DialogHover::Confirm;
+            }
+            if lx >= can_x && lx <= can_x + 78 {
+                return DialogHover::Cancel;
+            }
+        }
+        DialogHover::None
+    }
+
+    pub fn handle_motion(&mut self, lx: i32, ly: i32, win_w: i32, win_h: i32) -> bool {
+        let h = self.hit_test(lx, ly, win_w, win_h);
+        if h != self.hover {
+            self.hover = h;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn handle_wheel(&mut self, delta: i32, win_h: i32) -> bool {
+        let (_, _, _, bh) = Self::box_rect(660, win_h);
+        let vis = Self::visible_rows(bh);
+        let max_s = self.entries.len().saturating_sub(vis);
+        let next = if delta < 0 {
+            self.scroll.saturating_sub(2)
+        } else {
+            (self.scroll + 2).min(max_s)
+        };
+        if next != self.scroll {
+            self.scroll = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn handle_click(&mut self, lx: i32, ly: i32, win_w: i32, win_h: i32) -> FileDialogOutcome {
+        let hit = self.hit_test(lx, ly, win_w, win_h);
+        self.input_focused = hit == DialogHover::Input;
+        match hit {
+            DialogHover::Place(idx) => {
+                if let Some((_, p)) = self.places.get(idx) {
+                    self.dir = p.clone();
+                    self.reload();
+                }
+            }
+            DialogHover::UpBtn => {
+                if let Some(parent) = self.dir.parent() {
+                    self.dir = parent.to_path_buf();
+                    self.reload();
+                }
+            }
+            DialogHover::Row(idx) => {
+                let now = std::time::Instant::now();
+                let dbl = self
+                    .last_click
+                    .map(|(prev, t)| prev == idx && now.duration_since(t).as_millis() < 420)
+                    .unwrap_or(false);
+                self.last_click = Some((idx, now));
+                if let Some(entry) = self.entries.get(idx).cloned() {
+                    if entry.is_dir {
+                        if dbl {
+                            self.dir = entry.path;
+                            self.reload();
+                        } else {
+                            self.selected = Some(idx);
+                            if self.mode == FileDialogMode::PickDir {
+                                self.filename = entry.name;
+                            }
+                        }
+                    } else {
+                        self.selected = Some(idx);
+                        self.filename = entry.name.clone();
+                        if dbl && self.mode == FileDialogMode::OpenFile {
+                            return FileDialogOutcome::Confirmed(entry.path);
+                        }
+                    }
+                }
+            }
+            DialogHover::Cancel => return FileDialogOutcome::Cancelled,
+            DialogHover::Confirm => return self.try_confirm(),
+            DialogHover::Input | DialogHover::None => {}
+        }
+        FileDialogOutcome::None
+    }
+
+    fn try_confirm(&mut self) -> FileDialogOutcome {
+        match self.mode {
+            FileDialogMode::PickDir => {
+                if let Some(idx) = self.selected {
+                    if let Some(e) = self.entries.get(idx) {
+                        if e.is_dir {
+                            return FileDialogOutcome::Confirmed(e.path.clone());
+                        }
+                    }
+                }
+                FileDialogOutcome::Confirmed(self.dir.clone())
+            }
+            FileDialogMode::OpenFile => {
+                if let Some(idx) = self.selected {
+                    if let Some(e) = self.entries.get(idx).cloned() {
+                        if e.is_dir {
+                            self.dir = e.path;
+                            self.reload();
+                            return FileDialogOutcome::None;
+                        }
+                        return FileDialogOutcome::Confirmed(e.path);
+                    }
+                }
+                FileDialogOutcome::None
+            }
+            FileDialogMode::SaveFile => {
+                let name = self.filename.trim();
+                if name.is_empty() {
+                    return FileDialogOutcome::None;
+                }
+                FileDialogOutcome::Confirmed(self.dir.join(name))
+            }
+        }
+    }
+
+    pub fn handle_key(&mut self, sym: u32, ch: Option<char>) -> FileDialogOutcome {
+        if sym == KEY_ESCAPE {
+            return FileDialogOutcome::Cancelled;
+        }
+        if sym == KEY_RETURN || sym == KEY_KP_ENTER {
+            return self.try_confirm();
+        }
+        if self.mode == FileDialogMode::SaveFile && self.input_focused {
+            if sym == KEY_BACKSPACE {
+                self.filename.pop();
+            } else if let Some(c) = ch {
+                if !c.is_control() && c != '/' {
+                    self.filename.push(c);
+                }
+            }
+        }
+        FileDialogOutcome::None
+    }
+
+    pub fn draw(&self, sc: &mut ScaledCanvas, fonts: &mut FontCache, win_w: i32, win_h: i32, accent: AccentPalette) {
+        sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 140);
+        let (bx, by, bw, bh) = Self::box_rect(win_w, win_h);
+        let radius = th::m3e::SHAPE_EXTRA_LARGE;
+        sc.fill_rounded_rect(bx, by, bw, bh, radius, accent.surface_elevated, 255);
+        sc.stroke_rounded_rect(bx, by, bw, bh, radius, accent.border_subtle, 255);
+
+        sc.draw_text_bold(fonts, &self.title, bx + 20, by + 28, 15.0, accent.text_primary);
+        sc.fill_rect(bx + 14, by + 40, bw - 28, 1, accent.border_hairline, 255);
+
+        let sb_w = 136;
+        sc.fill_rounded_rect(bx + 8, by + 46, sb_w - 12, bh - 104, 16, accent.bg_sidebar, 255);
+        for (i, (label, path)) in self.places.iter().enumerate() {
+            let py = by + 54 + (i as i32) * 30;
+            let act = self.dir == *path;
+            let hov = self.hover == DialogHover::Place(i);
+            if act {
+                sc.fill_rounded_rect(bx + 12, py, sb_w - 20, 26, 13, accent.soft_bg, 255);
+            } else if hov {
+                sc.fill_rounded_rect(bx + 12, py, sb_w - 20, 26, 13, accent.surface_active, 255);
+            }
+            sc.draw_text_w(
+                fonts,
+                label,
+                bx + 22,
+                py + 17,
+                11.5,
+                if act { accent.soft_fg } else { accent.text_primary },
+                act,
+            );
+        }
+
+        let up_x = bx + sb_w + 8;
+        let up_y = by + 48;
+        draw_btn(sc, fonts, up_x, up_y, 48, 26, "Up", self.hover == DialogHover::UpBtn, false, accent);
+        let dir_str = self.dir.to_string_lossy();
+        let path_disp = sc.truncate_text(fonts, &dir_str, 11.5, bw - sb_w - 84);
+        sc.fill_rounded_rect(up_x + 56, up_y, bw - sb_w - 78, 26, 13, accent.input_bg, 255);
+        sc.draw_text(fonts, &path_disp, up_x + 68, up_y + 17, 11.5, accent.text_secondary);
+
+        let list_x = bx + sb_w + 8;
+        let list_y = by + 82;
+        let list_w = bw - sb_w - 22;
+        let vis = Self::visible_rows(bh);
+        let list_h = (vis as i32) * 26;
+        sc.fill_rounded_rect(list_x, list_y, list_w, list_h, 16, accent.input_bg, 255);
+        sc.stroke_rounded_rect(list_x, list_y, list_w, list_h, 16, accent.border_hairline, 255);
+
+        for row in 0..vis {
+            let idx = self.scroll + row;
+            let Some(e) = self.entries.get(idx) else { break };
+            let ry = list_y + (row as i32) * 26;
+            let sel = self.selected == Some(idx);
+            let hov = self.hover == DialogHover::Row(idx);
+            if sel {
+                sc.fill_rounded_rect(list_x + 4, ry + 1, list_w - 14, 24, 12, accent.soft_bg, 255);
+            } else if hov {
+                sc.fill_rounded_rect(list_x + 4, ry + 1, list_w - 14, 24, 12, accent.surface_active, 255);
+            }
+            let tag_col = if e.is_dir { accent.primary } else { accent.text_muted };
+            sc.fill_rounded_rect(list_x + 12, ry + 7, 12, 12, 6, tag_col, 235);
+            let name_disp = sc.truncate_text(fonts, &e.name, 11.5, list_w - 96);
+            sc.draw_text_w(
+                fonts,
+                &name_disp,
+                list_x + 30,
+                ry + 17,
+                11.5,
+                if sel { accent.soft_fg } else { accent.text_primary },
+                e.is_dir || sel,
+            );
+            if !e.is_dir {
+                let sz = fmt_bytes(e.size);
+                let sw = sc.measure_text(fonts, &sz, 10.5);
+                sc.draw_text(fonts, &sz, list_x + list_w - sw - 16, ry + 17, 10.5, accent.text_muted);
+            }
+        }
+        draw_vscrollbar(
+            sc,
+            list_x + list_w - 7,
+            list_y + 6,
+            list_h - 12,
+            self.entries.len() as i32,
+            vis as i32,
+            self.scroll as i32,
+            accent,
+        );
+
+        let foot_y = by + bh - 46;
+        sc.fill_rect(bx + 14, foot_y - 6, bw - 28, 1, accent.border_hairline, 255);
+        if self.mode == FileDialogMode::SaveFile {
+            draw_input(
+                sc,
+                fonts,
+                bx + 14,
+                foot_y + 4,
+                bw - 210,
+                30,
+                &self.filename,
+                "Enter file name...",
+                self.input_focused,
+                accent,
+            );
+        }
+        let ok_lbl = match self.mode {
+            FileDialogMode::OpenFile => "Open",
+            FileDialogMode::SaveFile => "Save",
+            FileDialogMode::PickDir => "Select",
+        };
+        let ok_x = bx + bw - 96;
+        let can_x = ok_x - 86;
+        draw_outlined_btn(sc, fonts, can_x, foot_y + 4, 78, 30, "Cancel", self.hover == DialogHover::Cancel, accent);
+        draw_primary_btn(sc, fonts, ok_x, foot_y + 4, 82, 30, ok_lbl, self.hover == DialogHover::Confirm, accent);
+    }
+}
+
+pub fn list_dialog_entries(dir: &Path, ext_filter: &[String], dirs_only: bool) -> Vec<DialogEntry> {
+    let mut out = Vec::new();
+    let Ok(rd) = fs::read_dir(dir) else {
+        return out;
+    };
+    for item in rd.flatten() {
+        let name = item.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = item.path();
+        let Ok(meta) = item.metadata() else { continue };
+        let is_dir = meta.is_dir();
+        if dirs_only && !is_dir {
+            continue;
+        }
+        if !is_dir && !ext_filter.is_empty() {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            if !ext_filter.iter().any(|f| f == &ext) {
+                continue;
+            }
+        }
+        out.push(DialogEntry {
+            name,
+            path,
+            is_dir,
+            size: meta.len(),
+        });
+    }
+    out.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_dialog_lists_and_filters_entries() {
+        let dir = PathBuf::from(format!("/tmp/rustx-dlg-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(dir.join("sub"));
+        fs::write(dir.join("notes.txt"), b"hello").unwrap();
+        fs::write(dir.join("photo.png"), b"png").unwrap();
+
+        let all = list_dialog_entries(&dir, &[], false);
+        assert_eq!(all[0].name, "sub");
+        assert!(all[0].is_dir);
+        assert_eq!(all.len(), 3);
+
+        let txt_only = list_dialog_entries(&dir, &["txt".to_string()], false);
+        assert_eq!(txt_only.len(), 2);
+        assert_eq!(txt_only[1].name, "notes.txt");
+
+        let dirs_only = list_dialog_entries(&dir, &[], true);
+        assert_eq!(dirs_only.len(), 1);
+        assert_eq!(dirs_only[0].name, "sub");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

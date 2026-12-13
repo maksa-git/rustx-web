@@ -1,8 +1,10 @@
 use crate::apps::IconCache;
-use rustx_common::app::{draw_btn, draw_outlined_btn, draw_primary_btn, draw_vscrollbar, draw_wavy_progress};
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_symbol, Symbol};
 use rustx_common::theme::{self as th, AccentPalette, ACCENT_COUNT, ACCENT_PRESETS};
+use rustx_common::ui::{
+    draw_btn, draw_outlined_btn, draw_primary_btn, draw_vscrollbar, draw_wavy_progress,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

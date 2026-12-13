@@ -1,10 +1,14 @@
 use rustx_common::app::{
-    draw_btn, draw_pill, draw_primary_btn, draw_slider, draw_status_bar, draw_wavy_slider,
-    fmt_duration, wait_x11_or_pipe, AppCursor, AppWindow, ContextMenu, FileDialog, FileDialogMode,
-    FileDialogOutcome, SelfPipe, KEY_LEFT, KEY_RIGHT, KEY_SPACE,
+    fmt_duration, AppCursor, AppFrame, AppWindow, SelfPipe, WindowEvent, KEY_LEFT, KEY_RIGHT,
+    KEY_SPACE,
 };
-use rustx_common::gfx::{scale_i32, scale_u32, union_expose_rect, Canvas, FontCache, ScaledCanvas};
+use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 use rustx_common::theme::AccentPalette;
+use rustx_common::ui::{
+    draw_btn, draw_pill, draw_primary_btn, draw_slider, draw_status_bar, draw_toolbar_background,
+    draw_wavy_slider, toolbar_hit, ButtonStyle, ContextMenu, FileDialog, FileDialogMode,
+    FileDialogOutcome, Rect, ToolbarButton,
+};
 use rustx_media::classify::{is_video_ext, spawn_pkg_install};
 use rustx_media::video_decode::{
     fit_letterbox, has_ffmpeg, probe_video, VideoMeta, VideoPlayer, VideoState,
@@ -12,7 +16,6 @@ use rustx_media::video_decode::{
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 
@@ -133,27 +136,20 @@ impl VideoApp {
         }
     }
 
+    fn toolbar_buttons(win_w: i32, speed_label: &str) -> [ToolbarButton<HoverZone, &str>; 6] {
+        [
+            ToolbarButton::new(HoverZone::OpenBtn, Rect::new(10, 7, 56, 26), "Open"),
+            ToolbarButton::new(HoverZone::PrevBtn, Rect::new(72, 7, 46, 26), "Prev"),
+            ToolbarButton::new(HoverZone::NextBtn, Rect::new(124, 7, 46, 26), "Next"),
+            ToolbarButton::new(HoverZone::SpeedBtn, Rect::new(win_w - 196, 7, 56, 26), speed_label),
+            ToolbarButton::new(HoverZone::LoopBtn, Rect::new(win_w - 134, 7, 52, 26), "Loop"),
+            ToolbarButton::new(HoverZone::InfoBtn, Rect::new(win_w - 76, 7, 64, 26), "Info"),
+        ]
+    }
+
     fn hit_test(&self, lx: i32, ly: i32, win_w: i32, win_h: i32) -> HoverZone {
         if ly < TOPBAR_H {
-            if lx >= 10 && lx <= 66 && ly >= 7 && ly <= 33 {
-                return HoverZone::OpenBtn;
-            }
-            if lx >= 72 && lx <= 118 && ly >= 7 && ly <= 33 {
-                return HoverZone::PrevBtn;
-            }
-            if lx >= 124 && lx <= 170 && ly >= 7 && ly <= 33 {
-                return HoverZone::NextBtn;
-            }
-            if lx >= win_w - 196 && lx <= win_w - 140 && ly >= 7 && ly <= 33 {
-                return HoverZone::SpeedBtn;
-            }
-            if lx >= win_w - 134 && lx <= win_w - 82 && ly >= 7 && ly <= 33 {
-                return HoverZone::LoopBtn;
-            }
-            if lx >= win_w - 76 && lx <= win_w - 12 && ly >= 7 && ly <= 33 {
-                return HoverZone::InfoBtn;
-            }
-            return HoverZone::None;
+            return toolbar_hit(&Self::toolbar_buttons(win_w, ""), lx, ly).unwrap_or(HoverZone::None);
         }
 
         let dock_y = win_h - STATUS_H - DOCK_H;
@@ -232,12 +228,7 @@ fn draw_app(
     let mut sc = ScaledCanvas::new(canvas, scale);
 
     // Top bar (flat M3 header)
-    sc.fill_rect(0, 0, win_w, TOPBAR_H, accent.bg_header, 255);
-    sc.fill_rect(0, TOPBAR_H - 1, win_w, 1, accent.border_hairline, 255);
-    draw_btn(&mut sc, fonts, 10, 7, 56, 26, "Open", app.hover == HoverZone::OpenBtn, false, accent);
-    draw_btn(&mut sc, fonts, 72, 7, 46, 26, "Prev", app.hover == HoverZone::PrevBtn, false, accent);
-    draw_btn(&mut sc, fonts, 124, 7, 46, 26, "Next", app.hover == HoverZone::NextBtn, false, accent);
-
+    draw_toolbar_background(&mut sc, win_w, TOPBAR_H, accent);
     if let Some(ref m) = app.meta {
         let mid_txt = format!("{}  ·  {}×{}  ·  {:.0} FPS  ·  {}", m.title, m.width, m.height, m.fps, m.vcodec);
         let mt = sc.truncate_text(fonts, &mid_txt, 11.5, (win_w - 390).max(80));
@@ -245,9 +236,15 @@ fn draw_app(
     }
 
     let sp_lbl = format!("{:.2}x", app.speed_x100 as f32 / 100.0).replace(".00x", ".0x");
-    draw_btn(&mut sc, fonts, win_w - 196, 7, 56, 26, &sp_lbl, app.hover == HoverZone::SpeedBtn, app.speed_x100 != 100, accent);
-    draw_btn(&mut sc, fonts, win_w - 134, 7, 52, 26, "Loop", app.hover == HoverZone::LoopBtn, app.looping, accent);
-    draw_btn(&mut sc, fonts, win_w - 76, 7, 64, 26, "Info", app.hover == HoverZone::InfoBtn, app.show_info, accent);
+    for button in VideoApp::toolbar_buttons(win_w, &sp_lbl) {
+        let selected = match button.action {
+            HoverZone::SpeedBtn => app.speed_x100 != 100,
+            HoverZone::LoopBtn => app.looping,
+            HoverZone::InfoBtn => app.show_info,
+            _ => false,
+        };
+        button.draw(&mut sc, fonts, app.hover == button.action, ButtonStyle::Tonal { selected }, accent);
+    }
 
     // Missing FFmpeg or Empty Welcome Card (M3 22px flat tonal surface)
     if !app.ffmpeg_ok {
@@ -410,14 +407,13 @@ fn main() {
         app.open_video(p, lw, lh, win.win_scale, &pipe, &win);
     }
 
-    let mut dirty = true;
-    let mut expose_rect: Option<(i32, i32, i32, i32)> = None;
+    let mut frame = AppFrame::default();
 
     loop {
         let mut x11_broken = false;
         let mut should_exit = false;
         loop {
-            let ev = match win.conn.poll_for_event() {
+            let ev = match win.poll_event() {
                 Ok(v) => v,
                 Err(_) => {
                     x11_broken = true;
@@ -425,55 +421,36 @@ fn main() {
                 }
             };
             let Some(event) = ev else { break };
+            match frame.handle_event(&mut win, &mut canvas, &event) {
+                WindowEvent::Resized => {
+                    if let Some(ref m) = app.meta {
+                        let (lw, lh) = win.logical_size(&canvas);
+                        let bw = scale_u32(lw.max(64) as u32, win.win_scale);
+                        let bh = scale_u32((lh - TOPBAR_H - DOCK_H - STATUS_H).max(64) as u32, win.win_scale);
+                        app.player.update_target_fit(m.width, m.height, bw, bh);
+                    }
+                    continue;
+                }
+                WindowEvent::CloseRequested | WindowEvent::Destroyed => {
+                    should_exit = true;
+                    break;
+                }
+                WindowEvent::Unhandled => {}
+                _ => continue,
+            }
             match event {
-                Event::Expose(e) => {
-                    expose_rect = union_expose_rect(
-                        expose_rect,
-                        e.x as i32,
-                        e.y as i32,
-                        e.width as i32,
-                        e.height as i32,
-                    );
-                }
-                Event::ConfigureNotify(e) => {
-                    let nw = e.width as u32;
-                    let nh = e.height as u32;
-                    if nw != canvas.width || nh != canvas.height {
-                        canvas.resize(nw, nh);
-                        if let Some(ref m) = app.meta {
-                            let (lw, lh) = win.logical_size(&canvas);
-                            let bw = scale_u32(lw.max(64) as u32, win.win_scale);
-                            let bh = scale_u32((lh - TOPBAR_H - DOCK_H - STATUS_H).max(64) as u32, win.win_scale);
-                            app.player.update_target_fit(m.width, m.height, bw, bh);
-                        }
-                        dirty = true;
-                    }
-                }
-                Event::PropertyNotify(e) if e.window == win.screen.root => {
-                    if win.refresh_scale_and_accent() {
-                        dirty = true;
-                    }
-                }
-                Event::ClientMessage(e) if win.is_close_msg(&e) => {
-                    should_exit = true;
-                    break;
-                }
-                Event::DestroyNotify(e) if e.window == win.win => {
-                    should_exit = true;
-                    break;
-                }
                 Event::MotionNotify(e) => {
                     let (lx, ly) = win.to_logical(e.event_x, e.event_y);
                     let (lw, lh) = win.logical_size(&canvas);
                     if let Some(ref mut dlg) = app.dialog {
                         if dlg.handle_motion(lx, ly, lw, lh) {
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
                     if let Some(ref mut menu) = app.ctx_menu {
                         if menu.set_hover(lx, ly) {
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
@@ -481,7 +458,7 @@ fn main() {
                         let frac = ((lx - 64) as f64 / (lw - 134).max(60) as f64).clamp(0.0, 1.0);
                         let ms = (frac * app.player.duration_secs() * 1000.0).round() as u64;
                         app.player.seek_ms(ms);
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
                     if app.dragging_vol {
@@ -490,7 +467,7 @@ fn main() {
                         let frac = ((lx - vol_x) as f32 / vol_w as f32).clamp(0.0, 1.0);
                         app.volume = (frac * 100.0).round() as u8;
                         app.player.set_volume(app.volume);
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
                     let nh = app.hit_test(lx, ly, lw, lh);
@@ -500,7 +477,7 @@ fn main() {
                             HoverZone::None => AppCursor::Default,
                             _ => AppCursor::Pointer,
                         });
-                        dirty = true;
+                        frame.invalidate();
                     }
                 }
                 Event::ButtonRelease(e) if e.detail == 1 => {
@@ -514,19 +491,19 @@ fn main() {
                     if let Some(ref mut dlg) = app.dialog {
                         if e.detail == 4 || e.detail == 5 {
                             if dlg.handle_wheel(if e.detail == 4 { -1 } else { 1 }, lh) {
-                                dirty = true;
+                                frame.invalidate();
                             }
                         } else if e.detail == 1 {
                             match dlg.handle_click(lx, ly, lw, lh) {
-                                FileDialogOutcome::None => dirty = true,
+                                FileDialogOutcome::None => frame.invalidate(),
                                 FileDialogOutcome::Cancelled => {
                                     app.dialog = None;
-                                    dirty = true;
+                                    frame.invalidate();
                                 }
                                 FileDialogOutcome::Confirmed(path) => {
                                     app.dialog = None;
                                     app.open_video(path, lw, lh, win.win_scale, &pipe, &win);
-                                    dirty = true;
+                                    frame.invalidate();
                                 }
                             }
                         }
@@ -537,7 +514,7 @@ fn main() {
                         let delta: i32 = if e.detail == 4 { 5 } else { -5 };
                         app.volume = (app.volume as i32 + delta).clamp(0, 100) as u8;
                         app.player.set_volume(app.volume);
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
 
@@ -556,10 +533,10 @@ fn main() {
                                 4 => app.show_info = !app.show_info,
                                 _ => {}
                             }
-                            dirty = true;
+                            frame.invalidate();
                             continue;
                         }
-                        dirty = true;
+                        frame.invalidate();
                         if menu.contains(lx, ly) {
                             continue;
                         }
@@ -578,7 +555,7 @@ fn main() {
                             lw,
                             lh,
                         ));
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
 
@@ -672,7 +649,7 @@ fn main() {
                             }
                             _ => {}
                         }
-                        dirty = true;
+                        frame.invalidate();
                     }
                 }
                 Event::KeyPress(e) => {
@@ -688,24 +665,24 @@ fn main() {
                                 app.open_video(path, lw, lh, win.win_scale, &pipe, &win);
                             }
                         }
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
                     match sym {
                         KEY_SPACE => {
                             app.player.toggle_pause();
-                            dirty = true;
+                            frame.invalidate();
                         }
                         KEY_LEFT => {
                             let cur = app.player.position_secs();
                             app.player.seek_ms(((cur - 5.0).max(0.0) * 1000.0).round() as u64);
-                            dirty = true;
+                            frame.invalidate();
                         }
                         KEY_RIGHT => {
                             let cur = app.player.position_secs();
                             let dur = app.player.duration_secs();
                             app.player.seek_ms(((cur + 5.0).min(dur) * 1000.0).round() as u64);
-                            dirty = true;
+                            frame.invalidate();
                         }
                         _ => {}
                     }
@@ -721,37 +698,30 @@ fn main() {
                 Ok(()) => app.status_msg = Some("FFmpeg installed — open any video file".into()),
                 Err(err) => app.status_msg = Some(err),
             }
-            dirty = true;
+            frame.invalidate();
         }
 
         if app.player.take_ended() {
-            dirty = true;
+            frame.invalidate();
         }
 
         if x11_broken || should_exit {
             break;
         }
-        if dirty {
-            let (lw, lh) = win.logical_size(&canvas);
-            draw_app(&mut canvas, &mut fonts, &app, lw, lh, win.win_scale, win.accent);
-        }
-        if dirty || expose_rect.is_some() {
-            win.present(&canvas, dirty, expose_rect);
-            dirty = false;
-            expose_rect = None;
-        }
+        frame.present(&win, &mut canvas, |canvas| {
+            let (lw, lh) = win.logical_size(canvas);
+            draw_app(canvas, &mut fonts, &app, lw, lh, win.win_scale, win.accent);
+        });
 
         let timeout_ms = if app.player.state() == VideoState::Playing { 80 } else { -1 };
-        let (_, pipe_in, x_err) = wait_x11_or_pipe(win.x11_fd, pipe.fd(), timeout_ms);
+        let Some(pipe_in) = win.wait_for_work(Some(&pipe), timeout_ms) else {
+            break;
+        };
         if pipe_in {
-            pipe.drain();
-            dirty = true;
+            frame.invalidate();
         }
         if app.player.state() == VideoState::Playing {
-            dirty = true;
-        }
-        if x_err {
-            break;
+            frame.invalidate();
         }
     }
 }
