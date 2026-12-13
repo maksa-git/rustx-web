@@ -4,15 +4,15 @@
 
 # rustx-web
 
-**Pure-Rust Linux desktop environment with a Material 3 Expressive dynamic wallpaper UI (`rustx-shell` + `rustx-wm`), 12 built-in pure-Rust apps, 102-app Store, and a low-latency TurboJPEG web portal.**
+**Pure-Rust Linux desktop environment with a Material 3 Expressive dynamic wallpaper UI (`rustx-shell` + `rustx-wm`), 12 built-in pure-Rust apps, 103-app Store, and a low-latency TurboJPEG web portal.**
 
-Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Picom · 3.7 ms Wakeup Stream · WebGL1 Deband Filter · 14 Static `musl` Binaries (`46.08 MB` Total) · `118 MB` Live LXC RAM
+Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Picom · 3.7 ms Wakeup Stream · WebGL1 Deband Filter · 14 Static `musl` Binaries (`46.04 MB` Total) · `118 MB` Live LXC RAM
 
 [![CI](https://github.com/maksa-git/rustx-web/actions/workflows/ci.yml/badge.svg)](https://github.com/maksa-git/rustx-web/actions/workflows/ci.yml)
 [![Release](https://github.com/maksa-git/rustx-web/actions/workflows/release.yml/badge.svg)](https://github.com/maksa-git/rustx-web/actions/workflows/release.yml)
 [![Website](https://img.shields.io/badge/Website-GitHub%20Pages-3B82F6?style=flat-square)](https://maksa-git.github.io/rustx-web/)
 [![Desktop Suite](https://img.shields.io/badge/Pure--Rust%20Apps-12%20Built--In-6366F1?style=flat-square)](#built-in-pure-rust-desktop-suite)
-[![RustX Store](https://img.shields.io/badge/RustX%20Store-102%20Apps%20%C2%B7%205%20Bundles-10B981?style=flat-square)](#highlights)
+[![RustX Store](https://img.shields.io/badge/RustX%20Store-103%20Apps%20%C2%B7%205%20Bundles-10B981?style=flat-square)](#highlights)
 [![License: MIT](https://img.shields.io/badge/License-MIT-334155?style=flat-square)](LICENSE)
 
 </div>
@@ -24,7 +24,7 @@ Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Picom · 3.7 ms Wakeup Stream ·
 - **Material 3 Expressive Dynamic UI (`Google Sans Flex`):** Extracts the dominant hue from your active or custom wallpaper (`Auto` mode + 5 presets), generates contrast-calibrated pastel accents (`on_primary` / `on_tertiary`) and tonal dark surfaces, and syncs live across `rustx-wm`, `rustx-shell`, all 12 apps, `rustx-terminal`, and the browser portal (`RustX.seed` + WebSocket `type: "theme"`).
 - **Zero-Compositor Glass & Mouse-First Controls:** `20 px` X11 `SHAPE` rounded windows, precomputed 1/4-res `BackdropBlur` glass, `66 px` floating pill dock with XDG Trash, 4 workspaces, 7-zone drag snapping, GNOME-style top-bar `[US ▾]` language switcher, and continuous Display Scale (`100%–200%`) with automatic browser Auto-Fit.
 - **Low-Latency Hybrid Stream (`3.7 ms` wakeup RTT):** Event-driven `poll()` X11 capture, parallel strip TurboJPEG + lossless PNG UI tiles, `4:4:4` idle refine, `rustx-cram` LZ4 memory compression, PulseAudio ADPCM audio, drag-drop `/api/files*`, and WebGL1 deband/deblock filter.
-- **102-App Store (`rustx-store`):** 5 one-click bundles (incl. `AI Coding Suite`: Codex, Claude, Antigravity, OpenCode 2), `134` icons, APT Search, and System Updates.
+- **103-App Store (`rustx-store`):** 5 one-click bundles (incl. `AI Coding Suite`: Codex, Claude, Antigravity, OpenCode 2), `135` icons, APT Search, and System Updates.
 
 ---
 
@@ -86,7 +86,7 @@ rustx-files --trash
 
 ---
 
-## Built-In Pure-Rust Desktop Suite (`46.08 MB` Total)
+## Built-In Pure-Rust Desktop Suite (`46.04 MB` Total)
 
 | App / Binary | `musl` Size | Key Features |
 |---|---:|---|
@@ -95,7 +95,7 @@ rustx-files --trash
 | **`rustx-documents`** *(Document Suite)* | `11.11 MB` | `hayro` PDF (search/copy/unlock/Night Invert), `DOCX`/`ODT`/`PPTX`/`ODP`/`RTF`, `calamine` spreadsheets + CSV export, `EPUB`/`FB2`/`CBZ`/`XPS`/Markdown |
 | **`rustx-shot`** *(Screenshot + Studio)* | `3.94 MB` | Fullscreen, Region (**4× Loupe**) & Window capture + non-destructive Studio (Arrows, Steps `#1..#N`, Highlight, Pixelate, Redact, Beautify, PNG clipboard) |
 | **`rustx-photo`** *(Image Viewer)* | `3.59 MB` | Async `image`/`resvg`/`ffmpeg` decode, gallery nav, wheel zoom, rotate/flip, live `Set as Wallpaper` (updates M3 theme), Move to Trash, slideshow |
-| **`rustx-store`** *(102-App Store)* | `3.30 MB` | 102 curated apps, 5 bundles, `134` icons, `--no-sandbox` LXC patching, Installed versions, APT Search & System Updates |
+| **`rustx-store`** *(103-App Store)* | `3.26 MB` | 103 curated apps (incl. Helium, Brave, Chrome, Firefox ESR), 5 bundles, `135` icons, `--no-sandbox` LXC patching, Installed versions, APT Search & System Updates |
 | **`rustx-audio`** *(Audio Player)* | `2.99 MB` | `symphonia`/`ffmpeg` + PulseAudio, 24-band Goertzel spectrum, animated **wavy M3 scrubber**, morphing Play squircle, thick volume slider, queue |
 | **`rustx-notepad`** *(Text & Code Editor)* | `2.13 MB` | Multi-tab pill editor, syntax highlighting, line numbers, undo/redo, Find & Replace, X11 clipboard, unsaved guard |
 | **`rustx-archive`** *(Archive Manager)* | `2.03 MB` | Pure-Rust `zip`/`tar`/`flate2` + `7z`/`unrar`/`bsdtar`, zip-slip guard, `--extract-*`/`--compress` CLI hooks for Files |
@@ -121,7 +121,7 @@ rustx-files --trash
 ### Workspace Layout
 - `common/` (`rustx-common`: M3 theme, `Google Sans Flex` + `Inter` fallback, `AppWindow` widgets, `rustx-cram`, XDG Trash, XRandR)
 - `media/` (`rustx-media`: file routing, `PcmSink`, image/audio/video decoders)
-- `daemon/`, `shell/`, `web-client/`, `bin/` (14 stripped static `musl` PIE binaries, `46.08 MB` total), `docs/` (GitHub Pages)
+- `daemon/`, `shell/`, `web-client/`, `bin/` (14 stripped static `musl` PIE binaries, `46.04 MB` total), `docs/` (GitHub Pages)
 
 </details>
 
