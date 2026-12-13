@@ -316,9 +316,14 @@ pub fn send_signal(pid: i32, sig: i32) -> Result<(), String> {
     }
 }
 
+pub struct CoreUsage {
+    pub id: u32,
+    pub history: VecDeque<f32>,
+    times: CpuTimes,
+}
+
 pub struct SysMonitorState {
     prev_total_cpu: CpuTimes,
-    prev_core_cpus: Vec<CpuTimes>,
     prev_net: (u64, u64),
     prev_disk: (u64, u64),
     prev_proc_jiffies: HashMap<i32, u64>,
@@ -326,7 +331,7 @@ pub struct SysMonitorState {
     uid_map: HashMap<u32, String>,
 
     pub cpu_pct: f32,
-    pub core_pcts: Vec<f32>,
+    pub cores: Vec<CoreUsage>,
     pub mem: MemStats,
     pub net_rx_bps: f64,
     pub net_tx_bps: f64,
@@ -345,14 +350,13 @@ impl SysMonitorState {
     pub fn new() -> Self {
         let mut me = Self {
             prev_total_cpu: CpuTimes::default(),
-            prev_core_cpus: Vec::new(),
             prev_net: read_net_totals(),
             prev_disk: read_disk_sectors(),
             prev_proc_jiffies: HashMap::new(),
             last_sample_at: Instant::now(),
             uid_map: read_uid_map(),
             cpu_pct: 0.0,
-            core_pcts: Vec::new(),
+            cores: Vec::new(),
             mem: MemStats::default(),
             net_rx_bps: 0.0,
             net_tx_bps: 0.0,
@@ -374,8 +378,17 @@ impl SysMonitorState {
         self.last_sample_at = Instant::now();
 
         let mut total_delta = 1u64;
+        let mut host_cores = self.summary.cores;
         if let Ok(stat_raw) = fs::read_to_string("/proc/stat") {
+            let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+            let allowed = status.lines().find_map(|line| line.strip_prefix("Cpus_allowed_list:"));
+            let ranges: Vec<_> = allowed.unwrap_or_default().trim().split(',').filter_map(|range| {
+                let (first, last) = range.split_once('-').unwrap_or((range, range));
+                Some(first.parse::<u32>().ok()?..=last.parse::<u32>().ok()?)
+            }).collect();
+            let mut previous: HashMap<_, _> = self.cores.drain(..).map(|core| (core.id, core)).collect();
             let mut next_cores = Vec::new();
+            host_cores = 0;
             for line in stat_raw.lines() {
                 let Some((lbl, ct)) = parse_proc_stat_line(line) else {
                     continue;
@@ -388,28 +401,26 @@ impl SysMonitorState {
                         total_delta = td;
                     }
                     self.prev_total_cpu = ct;
-                } else {
-                    next_cores.push(ct);
+                } else if let Ok(id) = lbl[3..].parse::<u32>() {
+                    host_cores += 1;
+                    if !ranges.is_empty() && !ranges.iter().any(|range| range.contains(&id)) {
+                        continue;
+                    }
+                    let mut core = previous.remove(&id).unwrap_or_else(|| CoreUsage {
+                        id,
+                        history: VecDeque::from(vec![0.0; 60]),
+                        times: ct,
+                    });
+                    let total = ct.total.saturating_sub(core.times.total);
+                    let idle = ct.idle.saturating_sub(core.times.idle);
+                    let pct = total.saturating_sub(idle) as f32 * 100.0 / total.max(1) as f32;
+                    core.history.pop_front();
+                    core.history.push_back(pct);
+                    core.times = ct;
+                    next_cores.push(core);
                 }
             }
-            if next_cores.len() == self.prev_core_cpus.len() {
-                self.core_pcts = next_cores
-                    .iter()
-                    .zip(self.prev_core_cpus.iter())
-                    .map(|(cur, prev)| {
-                        let td = cur.total.saturating_sub(prev.total);
-                        let id = cur.idle.saturating_sub(prev.idle);
-                        if td == 0 {
-                            0.0
-                        } else {
-                            ((td.saturating_sub(id)) as f32 * 100.0) / td as f32
-                        }
-                    })
-                    .collect();
-            } else {
-                self.core_pcts = vec![0.0; next_cores.len()];
-            }
-            self.prev_core_cpus = next_cores;
+            self.cores = next_cores;
         }
 
         if let Ok(mem_raw) = fs::read_to_string("/proc/meminfo") {
@@ -428,7 +439,7 @@ impl SysMonitorState {
 
         let mut next_jiffies = HashMap::new();
         let mut procs = Vec::new();
-        let n_cores = self.core_pcts.len().max(1) as f32;
+        let n_cores = host_cores.max(1) as f32;
         if let Ok(rd) = fs::read_dir("/proc") {
             for ent in rd.flatten() {
                 let fname = ent.file_name();

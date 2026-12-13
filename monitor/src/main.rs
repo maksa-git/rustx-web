@@ -15,6 +15,15 @@ use x11rb::protocol::Event;
 const HEADER_H: i32 = 44;
 const STATUS_H: i32 = 24;
 const ROW_H: i32 = 28;
+const OVERVIEW_CHART_Y: i32 = HEADER_H + 112;
+const CORE_ROW_H: i32 = 58;
+
+fn overview_core_grid(w: i32, h: i32, count: usize) -> (i32, usize, usize) {
+    let chart_h = (h - OVERVIEW_CHART_Y - STATUS_H - 134).clamp(65, 210);
+    let cols = (((w - 64) / 150).clamp(1, 6) as usize).min(count.max(1));
+    let rows = ((h - STATUS_H - 64 - OVERVIEW_CHART_Y - chart_h) / CORE_ROW_H).max(0);
+    (chart_h, cols, rows as usize)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MonTab {
@@ -50,6 +59,7 @@ struct MonitorApp {
     sorted_procs: Vec<ProcEntry>,
     selected_pid: Option<i32>,
     scroll: usize,
+    core_scroll: usize,
     status_msg: Option<String>,
     hover: HoverZone,
     ctx_menu: Option<ContextMenu>,
@@ -256,12 +266,12 @@ fn draw_app(
 
     let st = &app.stats;
     match app.tab {
-        MonTab::Overview => {
+        MonTab::Overview => 'overview: {
             let pad = 16;
             let card_w = (win_w - pad * 5) / 4;
             let cy = HEADER_H + 14;
             let cards = [
-                ("CPU Usage", format!("{:.1}%", st.cpu_pct), format!("{} vCPU", st.summary.cores), accent.primary),
+                ("CPU Usage", format!("{:.1}%", st.cpu_pct), format!("{} available vCPU", st.cores.len()), accent.primary),
                 (
                     "Memory",
                     format!("{:.1}%", st.mem.used_pct()),
@@ -293,8 +303,8 @@ fn draw_app(
             }
 
             let half_w = (win_w - pad * 3) / 2;
-            let chart_y = cy + 98;
-            let chart_h = ((win_h - chart_y - STATUS_H - 120) / 1).clamp(130, 210);
+            let chart_y = OVERVIEW_CHART_Y;
+            let (chart_h, cols, rows) = overview_core_grid(win_w, win_h, st.cores.len());
 
             // CPU History Card
             sc.fill_rounded_rect(pad, chart_y, half_w, chart_h, 20, accent.surface, 255);
@@ -313,10 +323,20 @@ fn draw_app(
 
             // Per-Core + Swap Card
             let bot_y = chart_y + chart_h + 14;
-            let bot_h = (win_h - bot_y - STATUS_H - 12).max(90);
+            let bot_h = win_h - bot_y - STATUS_H - 12;
+            if bot_h < 38 {
+                break 'overview;
+            }
             sc.fill_rounded_rect(pad, bot_y, win_w - pad * 2, bot_h, 20, accent.surface, 255);
             sc.stroke_rounded_rect(pad, bot_y, win_w - pad * 2, bot_h, 20, accent.border_hairline, 200);
-            sc.draw_text_bold(fonts, "Per-Core Utilization & Swap", pad + 16, bot_y + 24, 13.0, accent.text_primary);
+            let total_rows = st.cores.len().div_ceil(cols);
+            let first_row = app.core_scroll.min(total_rows.saturating_sub(rows));
+            let title = if total_rows > rows {
+                "Per-CPU History (scroll for more)"
+            } else {
+                "Per-CPU History"
+            };
+            sc.draw_text_bold(fonts, title, pad + 16, bot_y + 24, 13.0, accent.text_primary);
             let swap_lbl = if st.mem.swap_total_kb > 0 {
                 format!(
                     "Swap: {} / {}  ·  Cached: {}",
@@ -327,26 +347,24 @@ fn draw_app(
             } else {
                 format!("Cached: {}", fmt_bytes(st.mem.cached_kb * 1024))
             };
+            let swap_lbl = sc.truncate_text(fonts, &swap_lbl, 11.0, (win_w - 320).max(0));
             let sw = sc.measure_text(fonts, &swap_lbl, 11.0);
             sc.draw_text(fonts, &swap_lbl, win_w - pad - 16 - sw, bot_y + 24, 11.0, accent.text_secondary);
 
-            let cols = st.core_pcts.len().clamp(1, 4);
-            let bar_w = ((win_w - pad * 2 - 28 - (cols as i32 - 1) * 14) / cols as i32).max(60);
-            for (i, &pct) in st.core_pcts.iter().take(12).enumerate() {
+            let cell_w = (win_w - pad * 2 - 40) / cols as i32;
+            for (i, core) in st.cores.iter().skip(first_row * cols).take(rows * cols).enumerate() {
                 let c = (i % cols) as i32;
                 let r = (i / cols) as i32;
-                let bx = pad + 16 + c * (bar_w + 14);
-                let by = bot_y + 38 + r * 26;
-                if by + 20 > bot_y + bot_h {
-                    break;
-                }
-                sc.draw_text(fonts, &format!("Core {}  {:.0}%", i, pct), bx, by + 11, 10.5, accent.text_secondary);
-                sc.fill_rounded_rect(bx + 76, by + 2, bar_w - 82, 10, 5, accent.bg_deep, 255);
-                let fw = (((bar_w - 82) as f32) * (pct / 100.0).clamp(0.0, 1.0)).round() as i32;
-                if fw > 0 {
-                    let bcol = if pct > 80.0 { accent.danger } else { accent.primary };
-                    sc.fill_rounded_rect(bx + 76, by + 2, fw.max(5), 10, 5, bcol, 255);
-                }
+                let bx = pad + 16 + c * cell_w;
+                let by = bot_y + 38 + r * CORE_ROW_H;
+                let pct = core.history.back().copied().unwrap_or_default();
+                sc.draw_text(fonts, &format!("CPU {}  {:.0}%", core.id, pct), bx, by + 11, 10.5, accent.text_secondary);
+                let samples: Vec<_> = core.history.iter().copied().collect();
+                sc.fill_sparkline(bx, by + 16, cell_w - 12, 32, &samples, 100.0, accent.hover, accent.primary);
+            }
+            if rows > 0 && total_rows > rows {
+                draw_vscrollbar(&mut sc, win_w - pad - 10, bot_y + 38, rows as i32 * CORE_ROW_H - 4,
+                    total_rows as i32, rows as i32, first_row as i32, accent);
             }
         }
         MonTab::Processes => {
@@ -572,6 +590,7 @@ fn main() {
         sorted_procs: Vec::new(),
         selected_pid: None,
         scroll: 0,
+        core_scroll: 0,
         status_msg: None,
         hover: HoverZone::None,
         ctx_menu: None,
@@ -652,7 +671,18 @@ fn main() {
                     let (lw, lh) = win.logical_size(&canvas);
 
                     if e.detail == 4 || e.detail == 5 {
-                        if app.tab == MonTab::Processes {
+                        if app.tab == MonTab::Overview {
+                            let count = app.stats.cores.len();
+                            let (_, cols, rows) = overview_core_grid(lw, lh, count);
+                            let max_scroll = count.div_ceil(cols).saturating_sub(rows);
+                            let current = app.core_scroll.min(max_scroll);
+                            app.core_scroll = if e.detail == 4 {
+                                current.saturating_sub(1)
+                            } else {
+                                (current + 1).min(max_scroll)
+                            };
+                            dirty = true;
+                        } else if app.tab == MonTab::Processes {
                             let vis = MonitorApp::visible_proc_rows(lh);
                             let max_s = app.sorted_procs.len().saturating_sub(vis);
                             let next = if e.detail == 4 {
