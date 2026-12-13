@@ -231,7 +231,7 @@
         "helium-browser",
         "helium"
       ],
-      "upstream_cmd": "mkdir -p /usr/share/keyrings && (command -v gpg >/dev/null 2>&1 || (apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gnupg)) && curl -fsSL \"https://raw.githubusercontent.com/imputnet/helium-linux/main/pubkey.asc\" | gpg --dearmor --yes -o /usr/share/keyrings/helium.gpg && echo \"deb [signed-by=/usr/share/keyrings/helium.gpg] https://pkg.helium.computer/deb stable main\" > /etc/apt/sources.list.d/helium.list && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y helium-bin",
+      "upstream_cmd": "mkdir -p /usr/share/keyrings && rm -f /usr/share/keyrings/helium.gpg && curl -fsSLo /usr/share/keyrings/helium.asc \"https://raw.githubusercontent.com/imputnet/helium-linux/main/pubkey.asc\" && echo \"deb [signed-by=/usr/share/keyrings/helium.asc] https://pkg.helium.computer/deb stable main\" > /etc/apt/sources.list.d/helium.list && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y helium-bin",
       "remove_cmd": "",
       "icon": "helium.svg"
     },
