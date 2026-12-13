@@ -188,6 +188,7 @@ pub struct ShellSettings {
     pub keyboard_layouts: Vec<String>,
     pub accent: usize,
     pub theme_seed: Option<u32>,
+    pub transparency: bool,
 }
 
 pub struct SystemInfo {
@@ -322,6 +323,7 @@ pub fn load_shell_settings_from(path: &Path) -> ShellSettings {
         keyboard_layouts: Vec::new(),
         accent: 0,
         theme_seed: None,
+        transparency: true,
     };
     if let Ok(content) = fs::read_to_string(path) {
         for line in content.lines() {
@@ -374,6 +376,8 @@ pub fn load_shell_settings_from(path: &Path) -> ShellSettings {
                 }
             } else if let Some(v) = line.strip_prefix("THEME_SEED=") {
                 cfg.theme_seed = th::parse_seed_hex(v);
+            } else if let Some(v) = line.strip_prefix("TRANSPARENCY=") {
+                cfg.transparency = v.trim() != "0";
             }
         }
     }
@@ -405,6 +409,7 @@ pub fn save_shell_settings_to(path: &Path, cfg: &ShellSettings) {
     if let Some(seed) = cfg.theme_seed {
         text.push_str(&format!("THEME_SEED={:06X}\n", seed & 0xFFFFFF));
     }
+    text.push_str(&format!("TRANSPARENCY={}\n", u8::from(cfg.transparency)));
     if let Some(custom) = &cfg.custom_wallpaper {
         text.push_str(&format!("CUSTOM_WALLPAPER={}\n", custom));
     }
@@ -538,6 +543,7 @@ pub enum SettingsHit {
     TabDisplay,
     TabKeyboard,
     TabAbout,
+    Transparency,
     Accent(usize),
     Wallpaper(usize),
     UseAurora,
@@ -606,6 +612,9 @@ pub fn hit_test(
 
     match tab {
         SettingsTab::Appearance => {
+            if (content_x..content_x + content_w).contains(&x) && (502..534).contains(&y) {
+                return SettingsHit::Transparency;
+            }
             for i in 0..ACCENT_COUNT {
                 let (ax, ay, aw, ah) = accent_swatch_rect(i, content_x, content_w);
                 if x >= ax && x <= ax + aw && y >= ay && y <= ay + ah {
@@ -727,6 +736,7 @@ pub fn draw_settings(
     active_wp: usize,
     active_accent: usize,
     accent: AccentPalette,
+    transparency: bool,
     custom_wp: Option<&str>,
     custom_wps: &[(String, String, bool)],
     scale: f32,
@@ -762,7 +772,7 @@ pub fn draw_settings(
         sc.fill_rounded_rect(16, 18, 28, 28, 12, accent.primary, 255);
         sc.draw_text_bold(fonts, "RX", 21, 37, 12.0, accent.on_primary);
     }
-    sc.draw_text_bold(fonts, "Settings", 52, 38, 16.0, accent.text_primary);
+    sc.draw_text_bold(fonts, "RustX Settings", 52, 39, 21.0, accent.text_primary);
 
     draw_sidebar_tab(
         &mut sc,
@@ -828,7 +838,7 @@ pub fn draw_settings(
 
     match tab {
         SettingsTab::Appearance => {
-            sc.draw_text_bold(fonts, "Backdrop & Theme", content_x, 38, 18.0, accent.text_primary);
+            sc.draw_text_bold(fonts, "Backdrop & Theme", content_x, 39, 24.0, accent.text_primary);
             sc.draw_text(
                 fonts,
                 "Dynamic wallpaper palette or custom Material 3 theme & backdrop",
@@ -1034,9 +1044,17 @@ pub fn draw_settings(
                     }
                 }
             }
+            let fill = if hover == SettingsHit::Transparency { accent.surface_active } else { accent.surface };
+            sc.fill_rounded_rect(content_x, 502, content_w, 32, 16, fill, 255);
+            sc.draw_text_bold(fonts, "Desktop transparency", content_x + 16, 523, 12.5, accent.text_primary);
+            let sx = content_x + content_w - 58;
+            let track = if transparency { accent.primary } else { accent.surface_active };
+            sc.fill_rounded_rect(sx, 507, 42, 22, 11, track, 255);
+            let (cx, thumb) = if transparency { (sx + 31, accent.on_primary) } else { (sx + 11, accent.text_secondary) };
+            sc.fill_circle(cx, 518, 7.0, thumb, 255);
         }
         SettingsTab::Display => {
-            sc.draw_text_bold(fonts, "Display & Scaling", content_x, 40, 18.0, accent.text_primary);
+            sc.draw_text_bold(fonts, "Display & Scaling", content_x, 42, 26.0, accent.text_primary);
             sc.draw_text(
                 fonts,
                 "Adjust UI scale — resolution & stream quality are handled automatically",
@@ -1059,9 +1077,7 @@ pub fn draw_settings(
 
             // --- Display Scale M3 thick slider ---
             sc.fill_rounded_rect(content_x, 78, content_w, 120, 20, accent.surface, 255);
-            sc.stroke_rounded_rect(content_x, 78, content_w, 120, 20, accent.border_hairline, 200);
-
-            sc.draw_text_bold(fonts, "Display Scale", content_x + 16, 104, 13.5, accent.text_primary);
+            sc.draw_text_bold(fonts, "Display Scale", content_x + 16, 105, 17.0, accent.text_primary);
             let prev_pct = (scale_preview * 100.0).round() as u32;
             let prev_dpi = (96.0 * scale_preview).round() as u32;
             let live_lbl = format!("{}% · {} DPI", prev_pct, prev_dpi);
@@ -1084,9 +1100,7 @@ pub fn draw_settings(
 
             // --- Read-only Auto-Fit Resolution status card ---
             sc.fill_rounded_rect(content_x, 214, content_w, 78, 20, accent.surface, 255);
-            sc.stroke_rounded_rect(content_x, 214, content_w, 78, 20, accent.border_hairline, 200);
-
-            sc.draw_text_bold(fonts, "Display Resolution", content_x + 16, 242, 13.5, accent.text_primary);
+            sc.draw_text_bold(fonts, "Display Resolution", content_x + 16, 242, 17.0, accent.text_primary);
             let af_lbl = "Auto-Fit Active";
             let afw = sc.measure_text_bold(fonts, af_lbl, 11.5);
             sc.draw_text_bold(fonts, af_lbl, content_x + content_w - 16 - afw, 242, 11.5, accent.success);
@@ -1103,7 +1117,7 @@ pub fn draw_settings(
             );
         }
         SettingsTab::Keyboard => {
-            sc.draw_text_bold(fonts, "Keyboard & Languages", content_x, 40, 18.0, accent.text_primary);
+            sc.draw_text_bold(fonts, "Keyboard & Languages", content_x, 42, 24.0, accent.text_primary);
             sc.draw_text(
                 fonts,
                 "Row 1 is Primary · Click a language to switch, or use the top-bar menu",
@@ -1243,8 +1257,8 @@ pub fn draw_settings(
             }
         }
         SettingsTab::About => {
-            let card = if update_ready { accent.tertiary_bg } else { accent.surface_elevated };
-            let heading = if update_ready { accent.tertiary_fg } else { accent.text_primary };
+            let card = if update_ready { th::m3e::TERTIARY_CONTAINER } else { accent.surface_elevated };
+            let heading = if update_ready { th::m3e::ON_TERTIARY_CONTAINER } else { accent.text_primary };
             sc.fill_rounded_rect(content_x, 24, content_w, 78, th::m3e::SHAPE_LARGE_INCREASED, card, 255);
             if let Some(ico) = icons.get("rustx-logo", a_ico_px) {
                 sc.blit_rgba_scaled(content_x + 17, 40, ico.width, ico.height, &ico.data);
@@ -1254,8 +1268,8 @@ pub fn draw_settings(
             }
             let bx = content_x + content_w - 128;
             let available = bx - (content_x + 78) - 12;
-            let hostname = sc.truncate_text_bold(fonts, &sys.hostname, 17.0, available);
-            sc.draw_text_bold(fonts, &hostname, content_x + 78, 55, 17.0, heading);
+            let hostname = sc.truncate_text_bold(fonts, &sys.hostname, 25.0, available);
+            sc.draw_text_bold(fonts, &hostname, content_x + 78, 57, 25.0, heading);
             let sub = if update_status.is_empty() {
                 "rustx-web · Material 3 Expressive Desktop"
             } else {
@@ -1291,10 +1305,12 @@ pub fn draw_settings(
                     }
                 }
             } else if update_ready {
-                let bg = if btn_hov { th::state_layer(accent.tertiary, accent.on_tertiary, 8) } else { accent.tertiary };
+                let fill = th::m3e::TERTIARY;
+                let on_fill = th::m3e::ON_TERTIARY;
+                let bg = if btn_hov { th::state_layer(fill, on_fill, 8) } else { fill };
                 sc.fill_rounded_rect(bx, 49, 114, 28, 14, bg, 255);
                 let ulw = sc.measure_text_bold(fonts, ulabel, 11.0);
-                sc.draw_text_bold(fonts, ulabel, bx + (114 - ulw) / 2, 67, 11.0, accent.on_tertiary);
+                sc.draw_text_bold(fonts, ulabel, bx + (114 - ulw) / 2, 67, 11.0, on_fill);
             } else {
                 draw_primary_btn(&mut sc, fonts, bx, 49, 114, 28, ulabel, btn_hov, accent);
             }
@@ -1310,12 +1326,12 @@ pub fn draw_settings(
             ];
 
             let list_y = 118;
-            let row_h = 56;
+            let row_h = 54;
             let outer = th::m3e::SHAPE_LARGE_INCREASED;
             let inner = th::m3e::SHAPE_EXTRA_SMALL;
 
             for (idx, (k, v)) in rows.iter().enumerate() {
-                let ry = list_y + (idx as i32) * (row_h + 2);
+                let ry = list_y + (idx as i32) * (row_h + 4);
                 let top = if idx == 0 { outer } else { inner };
                 let bottom = if idx + 1 == rows.len() { outer } else { inner };
                 sc.fill_rounded_rect_corners(content_x, ry, content_w, row_h, top, top, bottom, bottom, accent.surface_elevated, 255);

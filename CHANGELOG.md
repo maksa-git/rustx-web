@@ -2,6 +2,12 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## v2.3.1 — Window Snapping & Native Expressive Polish
+
+- Preserved the native half, quarter, and maximize snap zones and restored reliable drag-to-snap previews and drops, including when dragging an already snapped window.
+- Added segmented rows to Settings and the Launcher, connected Notepad toolbar groups, and more prominent headings and borderless tonal cards in Store. Fixed the clipped titlebar icon visible when opening Notepad over another app.
+- Added **Desktop transparency** in **RustX Settings → Appearance**, on by default. The top bar, dock, calendar, and launcher sample the cached wallpaper blur.
+
 ## v2.3.0 — Twilight Material 3 Expressive
 
 - Shared the twilight-blue and sunrise-amber palette between the browser client and native tools. Updated the desktop chrome, launcher, Settings, Files, Store, and shared controls.

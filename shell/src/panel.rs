@@ -460,6 +460,7 @@ pub fn draw_top_bar(
     fonts: &mut FontCache,
     icons: &mut IconCache,
     backdrop: &BackdropBlur,
+    transparency: bool,
     scale: f32,
     hover: BarHit,
     launcher_open: bool,
@@ -481,7 +482,7 @@ pub fn draw_top_bar(
     let phys_h = canvas.height as i32;
     let border_h = scale_i32(1, scale).max(1);
 
-    backdrop.fill_frosted_bar(canvas, 0, 0, accent.bg_header, accent.bg_deep, 255);
+    backdrop.fill_frosted_bar(canvas, 0, 0, accent.bg_header, accent.bg_deep, crate::glass::desktop_tint_alpha(transparency));
     canvas.fill_rect(0, phys_h - border_h, phys_w, border_h, accent.border_hairline, 95);
 
     let act_w = top_bar_act_w(fonts, scale);
@@ -667,6 +668,7 @@ pub fn draw_dock(
     fonts: &mut FontCache,
     icons: &mut IconCache,
     backdrop: &BackdropBlur,
+    transparency: bool,
     win_x: i32,
     win_y: i32,
     slots: &[DockSlot],
@@ -684,7 +686,7 @@ pub fn draw_dock(
         scale_i32(DOCK_RADIUS, scale),
         accent.surface,
         accent.bg_deep,
-        255,
+        crate::glass::desktop_tint_alpha(transparency),
         accent.border_subtle,
         130,
         0,

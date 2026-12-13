@@ -15,7 +15,7 @@ use apps::{
 use chrono::{Datelike, Local, Timelike};
 use glass::{apply_rounded_shape, BackdropBlur};
 use launcher::{
-    draw_launcher, LAUNCHER_H, LAUNCHER_LIST_Y, LAUNCHER_MAX_ROWS, LAUNCHER_RADIUS, LAUNCHER_ROW_H,
+    draw_launcher, LAUNCHER_CARD_H, LAUNCHER_H, LAUNCHER_LIST_Y, LAUNCHER_MAX_ROWS, LAUNCHER_RADIUS, LAUNCHER_ROW_H,
     LAUNCHER_W, PIN_BTN_H, PIN_BTN_W, PIN_BTN_X, PIN_BTN_Y, SB_X,
 };
 use notify::{draw_toast, LiveToast, NotifyServer, ToastEvent, TOAST_H, TOAST_RADIUS, TOAST_W};
@@ -371,6 +371,7 @@ fn save_current_settings(
         keyboard_layouts: kbd_layouts.to_vec(),
         accent,
         theme_seed,
+        transparency: load_shell_settings().transparency,
     });
 }
 
@@ -673,6 +674,7 @@ fn main() {
         .unwrap_or(0);
 
     let shell_cfg = load_shell_settings();
+    let mut transparency = shell_cfg.transparency;
     let mut active_wp = shell_cfg.wallpaper;
     let mut custom_wp = shell_cfg.custom_wallpaper;
     let mut custom_wp_saved = shell_cfg.custom_wallpapers;
@@ -1458,6 +1460,14 @@ fn main() {
                 force_dock_sync = true;
             }
             let reloaded = load_shell_settings();
+            if transparency != reloaded.transparency {
+                transparency = reloaded.transparency;
+                bar_dirty = true;
+                dock_dirty = true;
+                launch_dirty = true;
+                popup_dirty = true;
+                settings_dirty = true;
+            }
             if reloaded.custom_wallpaper != custom_wp || reloaded.custom_wallpapers != custom_wp_saved {
                 custom_wp = reloaded.custom_wallpaper;
                 custom_wp_saved = reloaded.custom_wallpapers;
@@ -2068,7 +2078,8 @@ fn main() {
 
                         if (20..=64).contains(&ey) {
                             set_win_cursor(&conn, launch_win, cur_text);
-                        } else if on_sb || (ey >= LAUNCHER_LIST_Y && ey < list_bot) {
+                        } else if on_sb || (ey >= LAUNCHER_LIST_Y && ey < list_bot
+                            && (ey - LAUNCHER_LIST_Y) % LAUNCHER_ROW_H < LAUNCHER_CARD_H) {
                             set_win_cursor(&conn, launch_win, cur_pointer);
                         } else {
                             set_win_cursor(&conn, launch_win, cur_default);
@@ -2076,7 +2087,7 @@ fn main() {
 
                         let y = ey - LAUNCHER_LIST_Y;
                         let mut new_pin_hover = None;
-                        if y >= 0 && !on_sb {
+                        if y >= 0 && y % LAUNCHER_ROW_H < LAUNCHER_CARD_H && !on_sb {
                             let row = (y / LAUNCHER_ROW_H) as usize;
                             let max_scroll = count.saturating_sub(LAUNCHER_MAX_ROWS);
                             let eff_scroll = launch_scroll.min(max_scroll);
@@ -3033,6 +3044,17 @@ fn main() {
                                 kbd_add_open = false;
                                 settings_dirty = true;
                             }
+                            SettingsHit::Transparency => {
+                                transparency = !transparency;
+                                let mut cfg = load_shell_settings();
+                                cfg.transparency = transparency;
+                                save_shell_settings(&cfg);
+                                bar_dirty = true;
+                                dock_dirty = true;
+                                launch_dirty = true;
+                                popup_dirty = true;
+                                settings_dirty = true;
+                            }
                             SettingsHit::Accent(idx) => {
                                 if idx < th::ACCENT_COUNT && idx != active_accent {
                                     active_accent = idx;
@@ -3362,7 +3384,7 @@ fn main() {
                             continue;
                         }
                         let y = ey - LAUNCHER_LIST_Y;
-                        if y >= 0 {
+                        if y >= 0 && y % LAUNCHER_ROW_H < LAUNCHER_CARD_H {
                             let row = (y / LAUNCHER_ROW_H) as usize;
                             let row_y_in = y - (row as i32) * LAUNCHER_ROW_H;
                             let max_scroll = filtered.len().saturating_sub(LAUNCHER_MAX_ROWS);
@@ -3739,6 +3761,7 @@ fn main() {
                 &mut fonts,
                 &mut icons,
                 &backdrop,
+                transparency,
                 ui_scale,
                 bar_hover,
                 launcher_open,
@@ -3769,6 +3792,7 @@ fn main() {
                 &mut fonts,
                 &mut icons,
                 &backdrop,
+                transparency,
                 dock_x,
                 dock_y as i32,
                 &dock_slots,
@@ -3828,6 +3852,7 @@ fn main() {
                     &mut fonts,
                     &mut icons,
                     &backdrop,
+                    transparency,
                     lx as i32,
                     ly as i32,
                     launch_scale,
@@ -3873,7 +3898,7 @@ fn main() {
             if popup_dirty || (popup_expose.is_some() && popup_canvas.is_none()) {
                 let pc = popup_canvas.get_or_insert_with(|| Canvas::new(popup_w, popup_h));
                 pc.resize(popup_w, popup_h);
-                draw_popup(pc, &mut fonts, &mut icons, &backdrop, popup_x, popup_y, &active_popup, popup_scale, accent);
+                draw_popup(pc, &mut fonts, &mut icons, &backdrop, transparency, popup_x, popup_y, &active_popup, popup_scale, accent);
                 pc.put_to_x11(&conn, popup_win, gc, depth);
                 popup_dirty = false;
                 popup_expose = None;
@@ -4012,6 +4037,7 @@ fn main() {
                     active_wp,
                     active_accent,
                     active_theme,
+                    transparency,
                     custom_wp.as_deref(),
                     &custom_wps,
                     settings_scale,

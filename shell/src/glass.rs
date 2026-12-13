@@ -72,7 +72,11 @@ pub fn apply_rounded_shape(conn: &RustConnection, win: Window, w: u32, h: u32, r
     let _ = conn.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::YX_BANDED, win, 0, 0, &rects);
 }
 
-/// Cached 1/4-resolution Gaussian-blurred wallpaper backdrop for zero-overhead frosted glass surfaces.
+pub fn desktop_tint_alpha(transparency: bool) -> u8 {
+    if transparency { 202 } else { 255 }
+}
+
+/// Cached 1/4-resolution Gaussian-blurred wallpaper backdrop.
 pub struct BackdropBlur {
     sw: u32,
     sh: u32,
@@ -181,6 +185,10 @@ impl BackdropBlur {
         tint_bot: u32,
         tint_alpha: u8,
     ) {
+        if tint_alpha == 255 {
+            dst.fill_vgradient_rect(0, 0, dst.width as i32, dst.height as i32, tint_top, tint_bot, 255);
+            return;
+        }
         let w = dst.width as i32;
         let h = dst.height as i32;
         if w <= 0 || h <= 0 {
