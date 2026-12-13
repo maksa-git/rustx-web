@@ -6,7 +6,7 @@
 
 **Pure-Rust Linux desktop environment, X11 `SHAPE` rounded window manager (`rustx-wm`), frosted wallpaper glass shell (`rustx-shell`), 7 built-in core desktop apps (`Notepad`, `Files`, `Archive`, `Monitor`, `Photo`, `Audio`, `Video`), 102-app Store (`rustx-store`), lightweight terminal (`rustx-terminal`), and TurboJPEG web portal streamed straight to your browser.**
 
-Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Picom · 3.7 ms Wakeup Stream · WebGL1 Deband Filter + Lossless PNG Tiles · 11 Static `musl` Binaries (`30.51 MB` Total Suite, `x86_64` + `aarch64`) · `118 MB` Live LXC RAM
+Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Picom · 3.7 ms Wakeup Stream · WebGL1 Deband Filter + Lossless PNG Tiles · 11 Static `musl` Binaries (`30.50 MB` Total Suite, `x86_64` + `aarch64`) · `118 MB` Live LXC RAM
 
 [![CI](https://github.com/maksa-git/rustx-web/actions/workflows/ci.yml/badge.svg)](https://github.com/maksa-git/rustx-web/actions/workflows/ci.yml)
 [![Release](https://github.com/maksa-git/rustx-web/actions/workflows/release.yml/badge.svg)](https://github.com/maksa-git/rustx-web/actions/workflows/release.yml)
@@ -24,10 +24,10 @@ Zero Openbox · Zero XFCE/GTK Bloat · Zero VNC/Picom · 3.7 ms Wakeup Stream ·
 
 **rustx-web** is a complete Linux desktop environment written from scratch in pure Rust and streamed straight to any web browser. Instead of wrapping heavy toolkits (GTK/Qt) or legacy VNC/compositor stacks, every component is custom-built for minimal idle RAM (`118 MB` LXC) and low CPU usage — running smoothly even on low-power Celerons:
 
-- **Custom Desktop & WM (`rustx-shell` + `rustx-wm`):** Frosted wallpaper glass UI, X11 `SHAPE` rounded windows, 7-zone drag snapping, dock Trash & app launcher, 4 workspaces, GNOME-style top-bar language switcher, custom image wallpaper picker, and continuous Display Scale, Resolution, and live `JPEG_QUALITY` sliders.
+- **Custom Desktop & WM (`rustx-shell` + `rustx-wm`):** Frosted wallpaper glass UI, X11 `SHAPE` rounded windows, 7-zone drag snapping, dock Trash & app launcher, 4 workspaces, GNOME-style top-bar language switcher, custom image wallpaper picker, and live **Display Scale** slider (with automatic browser Auto-Fit resolution).
 - **Full 9-App Built-In Desktop Suite:** Ships ready to use out of the box with **`rustx-files`**, **`rustx-notepad`**, **`rustx-archive`**, **`rustx-monitor`**, **`rustx-photo`**, **`rustx-audio`**, **`rustx-video`**, **`rustx-terminal`**, and **`rustx-store`** (`102` curated apps + AI Coding Suite, `131` embedded icons) backed by proven libraries/tools (`zip`, `tar`, `flate2`, `image`, `resvg`, `symphonia`, `7z`/`unrar`/`ffmpeg`).
 - **Custom Low-Latency Stream (`rustx-web-daemon`):** Event-driven `poll()` X11 capture, persistent parallel TurboJPEG + lossless PNG tiles, `rustx-cram` LZ4 memory compression, and a single-pass WebGL1 deband/deblock browser portal with Auto-Fit and Crisp mode active immediately on connect.
-- **Deploy Anywhere:** 11 static `musl` binaries (`30.51 MB` total suite on disk, `0 MB` RAM for closed apps) with 1-command installers for Proxmox VE (`pve-install.sh`), Arch/CachyOS (`arch-install.sh` + `rustx` CLI), Debian/Ubuntu/Fedora/Alpine (`install.sh`), and Docker.
+- **Deploy Anywhere:** 11 static `musl` binaries (`30.50 MB` total suite on disk, `0 MB` RAM for closed apps) with 1-command installers for Proxmox VE (`pve-install.sh`), Arch/CachyOS (`arch-install.sh` + `rustx` CLI), Debian/Ubuntu/Fedora/Alpine (`install.sh`), and Docker.
 
 ---
 
@@ -58,12 +58,12 @@ Every desktop app shares the lightweight X11 widget toolkit in [`common/src/app.
 - **Native `rustx-cram` Memory Compression & Host ZRAM (`common/src/cram.rs`, `pve-install.sh`):**
   - Pure-Rust **LZ4** (`lz4_flex`) in-memory compression for older `rustx-terminal` scrollback (`4,000` lines capacity in 32-row compressed chunks) and evicted `rustx-store` decoded icon caches (`28`-icon hot cache).
   - Event-driven `process_madvise(MADV_PAGEOUT / MADV_COLD)` cold-page reclamation in `rustx-wm` when minimizing windows or switching workspaces `1`–`4` (paired with default Host ZRAM `lz4`/`zstd` toggle + `1024 MB` CT swap in `pve-install.sh`).
-- **Built-in `rustx-wm`, Frosted Shell, Trash, Notifications & Settings (`rustx-shell`, `4.16 MB`, ~25 MB RSS)** — Pure-Rust X11 window manager and desktop environment:
+- **Built-in `rustx-wm`, Frosted Shell, Trash, Notifications & Settings (`rustx-shell`, `4.14 MB`, ~25 MB RSS)** — Pure-Rust X11 window manager and desktop environment:
   - **True X11 `SHAPE` Rounded Windows** (`WIN_RADIUS = 10` outer frame + curved top titlebar and bottom corner rims with metallic highlights — zero GPU or compositing daemon required).
   - **Precomputed Frosted Wallpaper Glass (`BackdropBlur`)** — 1/4-res 3-pass Gaussian blur of the active wallpaper computed once on wallpaper/resize change for zero per-frame blur cost across the top panel, floating pill dock, hover tooltips, Spotlight launcher (`600x476`), popups, context menus, and notification toasts.
   - **Borderless-at-Rest Top Bar & Floating Pill Dock** (`Activities` switcher, segmented **4-workspace capsule** `1`–`4`, centered Clock Calendar popup, GNOME-style **`[US ▾]`** top-bar keyboard layout switcher, hollow vector icons, dynamic **Floating Pill Dock** pinning Terminal, Store, Files & Notepad plus empty/full XDG **Trash Can** next to Applications).
   - **7-Zone Quarter / Half / Max Drag Snapping** (48 px corner quarter snaps + left/right half + top maximize), hover-revealed titlebar window buttons, right-click actions menu (`Move to Workspace 1–4`, `Maximize`, `Minimize`, `Close`), and 8-edge resize.
-  - **4-Tab RustX Settings** (`Appearance` with live 5-accent switcher, 6 **Silk-Ribbon** presets, **Choose Image...** picker for `PNG`/`JPEG`/`WEBP`/`BMP`/`GIF` wallpapers with live `SIGUSR2` reload & removable saved chips; `Display` with continuous **Display Scale** `100%–200%`, **Resolution** `1280x720–3840x2160` 16:9 slider + live XRandR Apply, and live **Quality** `40–95` slider; `Keyboard & Languages` with **+ Add Language**, **Primary** management & removal; `About System` with 1-click `rustx-update`).
+  - **4-Tab RustX Settings** (`Appearance` with live 5-accent switcher, 6 **Silk-Ribbon** presets, **Choose Image...** picker for `PNG`/`JPEG`/`WEBP`/`BMP`/`GIF` wallpapers with live `SIGUSR2` reload & removable saved chips; `Display` with continuous **Display Scale** `100%–200%` slider and read-only **Auto-Fit Active** viewport status; `Keyboard & Languages` with **+ Add Language**, **Primary** management & removal; `About System` with 1-click `rustx-update`).
 - **Hybrid Streaming Engine & Celeron-Safe WebGL1 Filter (`rustx-web-daemon`, `5.29 MB`, ~4.6–5.4 MB idle / ~19 MB active RSS):**
   - **Zero-Friction Stream Defaults:** Auto-Fit (`devicePixelRatio`-exact XRandR resize), Crisp mode (`set_quality: crisp` respecting your `JPEG_QUALITY` slider), and the Smart WebGL1 deband/deblock/IGN-dither fragment shader activate automatically on connect, keeping the bottom-right HUD compact (`Muted/Audio ON`, `Files`, `Clipboard`, `Desktop/FPS`, `Fullscreen`, `Lock`).
   - **Low Input Latency (`3.66 ms` wakeup RTT):** Event-driven X11 FD `poll()` with wakeup pipe, `XFixesCursorNotify` event-driven cursors, `TCP_NODELAY`, leading-edge pointer coalescing, atomic scroll wheel packets, multi-threaded horizontal strip TurboJPEG + Hybrid Lossless PNG UI tiles, accurate-DCT `4:4:4` progressive refine (`180 ms` after motion stops), and ACK flow control (`<= 3` frames in flight).
@@ -82,7 +82,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/mast
 ```
 
 - Interactive `whiptail` wizard configures storage, disk size, CPU cores, RAM, display resolution, and network (or pick **Quick Default**).
-- Enforces **unprivileged LXC + `nesting=1`**, enables **Host ZRAM** (`lz4` on `<=2` cores, `zstd` on `4+` cores, opt-out via `--no-zram`) paired with `rustx-cram`, installs all **11 static `rustx-web` binaries** (`30.51 MB`) + `131` icons + `C.UTF-8` locale, and writes the portal URL to Proxmox container **Notes**.
+- Enforces **unprivileged LXC + `nesting=1`**, enables **Host ZRAM** (`lz4` on `<=2` cores, `zstd` on `4+` cores, opt-out via `--no-zram`) paired with `rustx-cram`, installs all **11 static `rustx-web` binaries** (`30.50 MB`) + `131` icons + `C.UTF-8` locale, and writes the portal URL to Proxmox container **Notes**.
 
 ### Option 2 — Arch Linux / CachyOS Desktop (One-Liner + `rustx` CLI)
 
@@ -148,7 +148,7 @@ http://<CONTAINER_IP>:8080
 | Corner / Edge Drag Snap | Drag titlebar into any 48 px screen corner (quarter-screen) or left/right/top edge; double-click titlebar to maximize |
 | Trash & Safe Delete | Click **Trash** in the dock or Files sidebar (`Open Trash`, `Restore`, `Empty Trash`); `Move to Trash` from Files or Photo |
 | Switch Input Language | Click top-right **`[US ▾]`** layout indicator (`Primary` & active layouts) or configure in **Settings -> Keyboard** |
-| Change Theme / Scale / Quality | Open **Settings -> Appearance** (5 accents, presets, **Choose Image...** wallpaper) or **Settings -> Display** (**Display Scale**, **Resolution** & live **Quality** sliders) |
+| Change Theme / Scale | Open **Settings -> Appearance** (5 accents, presets, **Choose Image...** wallpaper) or **Settings -> Display** (**Display Scale** slider) |
 | Calendar & Power Actions | Click centered **Clock** pill (Calendar) or rightmost **Power** icon (`Settings`, `Store`, `Reload`, `Restart`, `Reboot`) |
 | Terminal Copy / Paste / Zoom | Highlight text (auto-copies on release), double-click word, middle-click paste, or right-click menu |
 | Browser Audio, Files & Stream | Expand bottom-right web HUD (`Muted/Audio ON`, `Files` / drag-drop onto canvas, `Clipboard`, `Desktop/FPS`, `Fullscreen`, `Lock`); Auto-Fit, Crisp mode & Smart WebGL1 filter activate automatically on connect |
@@ -159,7 +159,7 @@ http://<CONTAINER_IP>:8080
 
 | Component | Static Binary (`musl`) | Memory Footprint | Notes |
 |---|---:|---:|---|
-| `bin/rustx-shell` *(DE + `rustx-wm`)* | `4.16 MB` | ~25 MB | `4,358,984 B` · X11 `SHAPE` frames, `BackdropBlur` glass, Trash dock, top-bar language menu, custom wallpaper picker |
+| `bin/rustx-shell` *(DE + `rustx-wm`)* | `4.14 MB` | ~25 MB | `4,342,600 B` · X11 `SHAPE` frames, `BackdropBlur` glass, Trash dock, top-bar language menu, custom wallpaper picker, Display Scale slider |
 | `bin/rustx-web-daemon` *(Stream + Portal)* | `5.29 MB` | ~4.6 MB idle / ~19 MB stream | `5,548,672 B` · X11 `poll()`, live `JPEG_QUALITY` `inotify` reload, strip TurboJPEG, PNG tiles, WebGL1 shader, `rustls` |
 | `bin/rustx-terminal` *(PTY + VTE)* | `1.43 MB` | ~22 MB open | `1,495,728 B` · 0 GTK/VTE deps, `4,000`-line LZ4 `rustx-cram` scrollback, procedural Braille/Box glyphs |
 | `bin/rustx-store` *(102-App Store)* | `3.40 MB` | 0 MB closed / ~29 MB open | `3,564,328 B` · 131 SVG/PNG icons, AI Coding Suite (`OpenCode 2` + more), `Updates` & APT search |
@@ -170,7 +170,7 @@ http://<CONTAINER_IP>:8080
 | `bin/rustx-photo` *(Image Viewer)* | `3.64 MB` | 0 MB closed (on-demand) | `3,814,232 B` · Async `image`/`resvg`/`ffmpeg` decode, zoom/pan, live wallpaper, Move to Trash & slideshow |
 | `bin/rustx-audio` *(Audio Player)* | `3.13 MB` | 0 MB closed (on-demand) | `3,278,440 B` · `symphonia`/`ffmpeg` + PulseAudio `PcmSink`, 24-band spectrum & playlist queue |
 | `bin/rustx-video` *(Video Player)* | `1.76 MB` | 0 MB closed (on-demand) | `1,848,104 B` · `ffprobe` + dual-pipe `ffmpeg` theater viewport, scrubber, speed, loop & FFmpeg prompt |
-| **Total 11 Static `musl` Binaries** | **`30.51 MB`** | **118 MB booted LXC RAM** | `31,992,968 B` total on disk · Idle LXC (`shell` + `daemon` + `Xorg` `58.1 MB` + `pulseaudio` + `systemd`) = `118 MB` (`free -m`) |
+| **Total 11 Static `musl` Binaries** | **`30.50 MB`** | **118 MB booted LXC RAM** | `31,976,584 B` total on disk · Idle LXC (`shell` + `daemon` + `Xorg` `58.1 MB` + `pulseaudio` + `systemd`) = `118 MB` (`free -m`) |
 
 ---
 
@@ -231,8 +231,8 @@ unprivileged: 1
 ```text
 rustx-web/
 ├── Cargo.toml                  # Unified 13-crate Rust workspace & release LTO profile
-├── bin/                        # 11 stripped static x86_64 musl PIE binaries (30.51 MB total)
-│   ├── rustx-shell             # Static musl pure-Rust DE + rustx-wm + Settings (4.16 MB)
+├── bin/                        # 11 stripped static x86_64 musl PIE binaries (30.50 MB total)
+│   ├── rustx-shell             # Static musl pure-Rust DE + rustx-wm + Settings (4.14 MB)
 │   ├── rustx-store             # Static musl bulk 102-app Store & APT Search UI (3.40 MB)
 │   ├── rustx-terminal          # Static musl X11/PTY/VTE terminal w/ procedural glyphs (1.43 MB)
 │   ├── rustx-web-daemon        # Static musl TurboJPEG + ADPCM audio + Files + TLS (5.29 MB)
