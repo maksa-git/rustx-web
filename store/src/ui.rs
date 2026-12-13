@@ -235,17 +235,22 @@ impl StoreState {
 }
 
 fn search_box_rect(win_w: i32) -> (i32, i32, i32, i32) {
-    let sx = SIDEBAR_W + 16;
-    let sw = (win_w - sx - 116).max(160);
+    let (rx, _, _, _) = refresh_btn_rect(win_w);
+    let sx = (SIDEBAR_W + 16).min(rx);
+    let sw = (rx - sx - 12).max(0);
     (sx, 14, sw, 36)
 }
 
 fn refresh_btn_rect(win_w: i32) -> (i32, i32, i32, i32) {
-    (win_w - 104, 14, 88, 36)
+    let right = (win_w - 16).max(0);
+    let width = (right - SIDEBAR_W).clamp(0, 88);
+    (right - width, 14, width, 36)
 }
 
 fn sub_action_rect(win_w: i32) -> (i32, i32, i32, i32) {
-    (win_w - 168, HEADER_H + 8, 152, 28)
+    let right = (win_w - 16).max(0);
+    let width = (right - SIDEBAR_W).clamp(0, 152);
+    (right - width, HEADER_H + 8, width, 28)
 }
 
 fn cat_row_rect(idx: usize) -> (i32, i32, i32, i32) {
@@ -771,32 +776,37 @@ pub fn draw_ui(
 
     // Search pill
     let (sx, sy, sw, sh) = search_box_rect(w);
-    sc.fill_rounded_rect(sx, sy, sw, sh, 18, accent.input_bg, 255);
-    if state.search_focused {
-        sc.stroke_rounded_rect(sx, sy, sw, sh, 18, accent.primary, 220);
-    }
-    draw_symbol(&mut sc, Symbol::Search, sx + 18, sy + 18, 17, accent.text_secondary);
-    if state.query.is_empty() {
-        let ph_owned;
-        let ph = if state.category == Category::AptSearch {
-            "Search full Debian APT repository & press Enter..."
-        } else {
-            ph_owned = format!("Search {} apps by name, keyword, or tool...", state.catalog.apps.len());
-            &ph_owned
-        };
-        let ph = sc.truncate_text(fonts, ph, 12.5, sw - 48);
-        sc.draw_text(fonts, &ph, sx + 34, sy + 23, 12.5, accent.text_muted);
-    } else {
-        let disp = sc.truncate_text(fonts, &format!("{}|", state.query), 12.5, sw - 48);
-        sc.draw_text(fonts, &disp, sx + 34, sy + 23, 12.5, accent.text_primary);
+    if sw > 0 {
+        sc.fill_rounded_rect(sx, sy, sw, sh, 18, accent.input_bg, 255);
+        if state.search_focused {
+            sc.stroke_rounded_rect(sx, sy, sw, sh, 18, accent.primary, 220);
+        }
+        if sw >= 32 {
+            draw_symbol(&mut sc, Symbol::Search, sx + 18, sy + 18, 17, accent.text_secondary);
+        }
+        if sw > 48 {
+            let (text, color) = if !state.query.is_empty() {
+                (format!("{}|", state.query), accent.text_primary)
+            } else if state.category == Category::AptSearch {
+                ("Search full Debian APT repository & press Enter...".to_string(), accent.text_muted)
+            } else {
+                (format!("Search {} apps by name, keyword, or tool...", state.catalog.apps.len()), accent.text_muted)
+            };
+            let text = sc.truncate_text(fonts, &text, 12.5, sw - 48);
+            sc.draw_text(fonts, &text, sx + 34, sy + 23, 12.5, color);
+        }
     }
 
     // Refresh pill button
     let (rx, ry, rw, rh) = refresh_btn_rect(w);
     let r_hov = state.hover == HitZone::RefreshBtn;
     sc.fill_rounded_rect(rx, ry, rw, rh, 18, if r_hov { accent.surface_active } else { accent.secondary_bg }, 255);
-    draw_symbol(&mut sc, Symbol::Refresh, rx + 18, ry + rh / 2, 16, accent.secondary_fg);
-    sc.draw_text(fonts, "Refresh", rx + 31, ry + 22, 12.0, accent.secondary_fg);
+    if rw >= 32 {
+        draw_symbol(&mut sc, Symbol::Refresh, rx + 18, ry + rh / 2, 16, accent.secondary_fg);
+    }
+    if rw >= 88 {
+        sc.draw_text(fonts, "Refresh", rx + 31, ry + 22, 12.0, accent.secondary_fg);
+    }
 
     // Sub-bar label & action
     let sub_title = match state.category {
@@ -836,8 +846,11 @@ pub fn draw_ui(
         _ => "Queue All Shown",
     };
     sc.fill_rounded_rect(ax, ay, aw, ah, ah / 2, if sub_hov { accent.surface_active } else { accent.surface_elevated }, 255);
-    let alw = sc.measure_text(fonts, sub_btn_label, 11.5);
-    sc.draw_text(fonts, sub_btn_label, ax + (aw - alw) / 2, ay + 17, 11.5, accent.soft_fg);
+    if aw > 12 {
+        let label = sc.truncate_text(fonts, sub_btn_label, 11.5, aw - 12);
+        let alw = sc.measure_text(fonts, &label, 11.5);
+        sc.draw_text(fonts, &label, ax + (aw - alw) / 2, ay + 17, 11.5, accent.soft_fg);
+    }
 
     // 4. Sidebar (M3 Navigation Drawer)
     sc.fill_rect(0, 0, SIDEBAR_W, h, accent.bg_sidebar, 255);
