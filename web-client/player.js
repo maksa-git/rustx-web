@@ -9,6 +9,151 @@
     };
     const isHidden = (el) => !el || el.classList.contains('hidden');
 
+    function parseHexRgb(hex) {
+        if (typeof hex !== 'string') return null;
+        const clean = hex.trim().replace(/^#/, '');
+        if (!/^[0-9a-fA-F]{6}$/.test(clean)) return null;
+        return [
+            parseInt(clean.slice(0, 2), 16),
+            parseInt(clean.slice(2, 4), 16),
+            parseInt(clean.slice(4, 6), 16),
+        ];
+    }
+
+    function srgbToLin(c) {
+        const v = c / 255.0;
+        return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    }
+
+    function relLum(rgb) {
+        return 0.2126 * srgbToLin(rgb[0]) + 0.7152 * srgbToLin(rgb[1]) + 0.0722 * srgbToLin(rgb[2]);
+    }
+
+    function contrastRatio(a, b) {
+        const la = relLum(a);
+        const lb = relLum(b);
+        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    }
+
+    function rgbToHsl(rgb) {
+        const r = rgb[0] / 255.0;
+        const g = rgb[1] / 255.0;
+        const b = rgb[2] / 255.0;
+        const max = Math.max(r, g, b);
+        const min = Math.min(r, g, b);
+        const l = (max + min) * 0.5;
+        if (Math.abs(max - min) < 1e-5) return [0, 0, l];
+        const d = max - min;
+        const s = l > 0.5 ? d / (2.0 - max - min) : d / (max + min);
+        let h;
+        if (Math.abs(max - r) < 1e-5) h = (g - b) / d + (g < b ? 6 : 0);
+        else if (Math.abs(max - g) < 1e-5) h = (b - r) / d + 2;
+        else h = (r - g) / d + 4;
+        return [((h * 60) % 360 + 360) % 360, s, l];
+    }
+
+    function hue2rgb(p, q, t) {
+        if (t < 0) t += 1;
+        if (t > 1) t -= 1;
+        if (t < 1 / 6) return p + (q - p) * 6 * t;
+        if (t < 0.5) return q;
+        if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+        return p;
+    }
+
+    function hslToRgb(hDeg, s, l) {
+        const h = (((hDeg % 360) + 360) % 360) / 360;
+        const sc = Math.max(0, Math.min(1, s));
+        const lc = Math.max(0, Math.min(1, l));
+        let r, g, b;
+        if (sc < 1e-5) {
+            r = g = b = lc;
+        } else {
+            const q = lc < 0.5 ? lc * (1 + sc) : lc + sc - lc * sc;
+            const p = 2 * lc - q;
+            r = hue2rgb(p, q, h + 1 / 3);
+            g = hue2rgb(p, q, h);
+            b = hue2rgb(p, q, h - 1 / 3);
+        }
+        return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
+    }
+
+    function rgbHex(rgb) {
+        return '#' + rgb.map((v) => v.toString(16).padStart(2, '0')).join('');
+    }
+
+    function hslHex(h, s, l) {
+        return rgbHex(hslToRgb(h, s, l));
+    }
+
+    function calibrateBrightAccent(h, s, targetLum) {
+        let lo = 0.45;
+        let hi = 0.94;
+        for (let i = 0; i < 16; i++) {
+            const mid = (lo + hi) * 0.5;
+            if (relLum(hslToRgb(h, s, mid)) < targetLum) lo = mid;
+            else hi = mid;
+        }
+        return hslToRgb(h, s, (lo + hi) * 0.5);
+    }
+
+    function calibrateDarkOn(h, s, fgRgb, minContrast) {
+        let lo = 0.04;
+        let hi = 0.30;
+        for (let i = 0; i < 16; i++) {
+            const mid = (lo + hi) * 0.5;
+            if (contrastRatio(fgRgb, hslToRgb(h, s, mid)) >= minContrast) lo = mid;
+            else hi = mid;
+        }
+        return hslToRgb(h, s, lo);
+    }
+
+    function applyM3Theme(seedHex) {
+        const rgb = parseHexRgb(seedHex);
+        if (!rgb) return;
+        const [h, rawS] = rgbToHsl(rgb);
+        const neutral = rawS < 0.12;
+        const surfS = neutral ? 0.06 : Math.max(0.14, Math.min(0.28, rawS * 0.36));
+        const accS = neutral ? 0.22 : Math.max(0.58, Math.min(0.90, rawS));
+        const effH = neutral ? 225.0 : h;
+        const hTert = (effH >= 340 || effH <= 25) ? (effH + 44) % 360 : (effH + 56) % 360;
+        const tertS = Math.max(0.42, Math.min(0.88, accS * 0.92));
+
+        const primaryRgb = calibrateBrightAccent(effH, accS, 0.52);
+        const onPrimaryRgb = calibrateDarkOn(effH, Math.min(0.65, accS * 0.68), primaryRgb, 7.5);
+        const hoverRgb = calibrateBrightAccent(effH, Math.max(0.20, accS * 0.94), 0.62);
+        const tertRgb = calibrateBrightAccent(hTert, tertS, 0.50);
+        const onTertRgb = calibrateDarkOn(hTert, tertS * 0.65, tertRgb, 7.5);
+
+        const vars = {
+            '--m3-bg-deep': hslHex(effH, surfS * 0.95, 0.075),
+            '--m3-bg-base': hslHex(effH, surfS, 0.105),
+            '--m3-bg-sidebar': hslHex(effH, surfS, 0.128),
+            '--m3-bg-header': hslHex(effH, surfS * 0.95, 0.155),
+            '--m3-surface': hslHex(effH, surfS * 0.95, 0.165),
+            '--m3-surface-elevated': hslHex(effH, surfS * 0.90, 0.210),
+            '--m3-surface-active': hslHex(effH, surfS * 0.85, 0.265),
+            '--m3-border-hairline': hslHex(effH, surfS * 0.72, 0.285),
+            '--m3-border-subtle': hslHex(effH, surfS * 0.72, 0.360),
+            '--m3-text-primary': hslHex(effH, surfS * 0.55, 0.930),
+            '--m3-text-secondary': hslHex(effH, surfS * 0.65, 0.760),
+            '--m3-text-muted': hslHex(effH, surfS * 0.60, 0.580),
+            '--m3-primary': rgbHex(primaryRgb),
+            '--m3-on-primary': rgbHex(onPrimaryRgb),
+            '--m3-primary-hover': rgbHex(hoverRgb),
+            '--m3-soft-bg': hslHex(effH, Math.max(0.16, accS * 0.58), 0.265),
+            '--m3-soft-fg': rgbHex(calibrateBrightAccent(effH, Math.max(0.22, accS * 0.95), 0.72)),
+            '--m3-tertiary': rgbHex(tertRgb),
+            '--m3-on-tertiary': rgbHex(onTertRgb),
+        };
+        const rootStyle = document.documentElement.style;
+        for (const [k, v] of Object.entries(vars)) {
+            rootStyle.setProperty(k, v);
+        }
+    }
+
+    applyM3Theme('#7ba3ff');
+
     let canvas = $('screen-canvas');
     const viewport = $('viewport');
     const controlBar = $('control-bar');
@@ -394,6 +539,9 @@
                 triggerAutoFitResize();
             }
             if (msg.auth_enabled) btnLogout?.classList.remove('hidden');
+            if (typeof msg.theme_seed === 'string') applyM3Theme(msg.theme_seed);
+        } else if (msg.type === 'theme' && typeof msg.seed === 'string') {
+            applyM3Theme(msg.seed);
         } else if (msg.type === 'cursor' && !isFpsMode && msg.cursor) {
             if (msg.cursor !== lastCursorCss) {
                 lastCursorCss = msg.cursor;

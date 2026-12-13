@@ -4,8 +4,9 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt, Drawable, Gcontext, ImageFormat};
 use x11rb::rust_connection::RustConnection;
 
-const FONT_REG_BYTES: &[u8] = include_bytes!("../../shell/assets/font-regular.ttf");
-const FONT_BOLD_BYTES: &[u8] = include_bytes!("../../shell/assets/font-semibold.ttf");
+const FONT_REG_BYTES: &[u8] = include_bytes!("../../shell/assets/gsflex-regular.ttf");
+const FONT_BOLD_BYTES: &[u8] = include_bytes!("../../shell/assets/gsflex-semibold.ttf");
+const FONT_FALLBACK_BYTES: &[u8] = include_bytes!("../../shell/assets/font-regular.ttf");
 #[cfg(feature = "mono")]
 const MONO_REG_BYTES: &[u8] = include_bytes!("../../terminal/assets/mono.ttf");
 #[cfg(feature = "mono")]
@@ -114,6 +115,7 @@ impl MonoFontCache {
 pub struct FontCache {
     reg: Font,
     bold: Font,
+    fallback: Font,
     glyphs: HashMap<(char, u32, bool), (fontdue::Metrics, Vec<u8>)>,
 }
 
@@ -126,22 +128,30 @@ impl Default for FontCache {
 impl FontCache {
     pub fn new() -> Self {
         let reg = Font::from_bytes(FONT_REG_BYTES, FontSettings::default())
-            .expect("Failed to load embedded regular font");
+            .expect("Failed to load embedded Google Sans Flex regular font");
         let bold = Font::from_bytes(FONT_BOLD_BYTES, FontSettings::default())
-            .expect("Failed to load embedded semibold font");
+            .expect("Failed to load embedded Google Sans Flex semibold font");
+        let fallback = Font::from_bytes(FONT_FALLBACK_BYTES, FontSettings::default())
+            .expect("Failed to load embedded fallback font");
         Self {
             reg,
             bold,
+            fallback,
             glyphs: HashMap::new(),
         }
     }
 
     pub fn rasterize_w(&mut self, ch: char, px: f32, bold: bool) -> &(fontdue::Metrics, Vec<u8>) {
         let key = (ch, (px * 10.0) as u32, bold);
-        let font = if bold { &self.bold } else { &self.reg };
-        self.glyphs
-            .entry(key)
-            .or_insert_with(|| font.rasterize(ch, px))
+        let primary = if bold { &self.bold } else { &self.reg };
+        let fallback = &self.fallback;
+        self.glyphs.entry(key).or_insert_with(|| {
+            if primary.lookup_glyph_index(ch) != 0 {
+                primary.rasterize(ch, px)
+            } else {
+                fallback.rasterize(ch, px)
+            }
+        })
     }
 
     pub fn rasterize(&mut self, ch: char, px: f32) -> &(fontdue::Metrics, Vec<u8>) {
@@ -246,6 +256,100 @@ impl Canvas {
         alpha: u8,
     ) {
         self.fill_vgradient_rounded_rect(x, y, w, h, radius, color, color, alpha);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_rounded_rect_corners(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        r_tl: i32,
+        r_tr: i32,
+        r_br: i32,
+        r_bl: i32,
+        color: u32,
+        alpha: u8,
+    ) {
+        if w <= 0 || h <= 0 || alpha == 0 {
+            return;
+        }
+        let max_r = (w / 2).min(h / 2).max(0);
+        let tl = r_tl.clamp(0, max_r) as f32;
+        let tr = r_tr.clamp(0, max_r) as f32;
+        let br = r_br.clamp(0, max_r) as f32;
+        let bl = r_bl.clamp(0, max_r) as f32;
+        let (r, g, b) = unpack_rgb(color);
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = (x + w).min(self.width as i32);
+        let y1 = (y + h).min(self.height as i32);
+
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let cov = rounded_rect_corners_coverage(px - x, py - y, w, h, tl, tr, br, bl);
+                if cov > 0.0 {
+                    let a = if cov >= 1.0 {
+                        alpha
+                    } else {
+                        ((alpha as f32) * cov) as u8
+                    };
+                    self.blend_pixel(px, py, r, g, b, a);
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_wavy_segment(
+        &mut self,
+        x0: i32,
+        x1: i32,
+        cy: i32,
+        amp: f32,
+        wavelength: f32,
+        phase: f32,
+        thickness: f32,
+        color: u32,
+        alpha: u8,
+    ) {
+        if x1 <= x0 || alpha == 0 {
+            return;
+        }
+        let (r, g, b) = unpack_rgb(color);
+        let wl = wavelength.max(4.0);
+        let k = std::f32::consts::TAU / wl;
+        let half_t = (thickness * 0.5).max(0.5);
+        let pad_y = (amp.abs() + half_t + 2.0).ceil() as i32;
+        let px_start = x0.max(0);
+        let px_end = x1.min(self.width as i32 - 1);
+        let py_start = (cy - pad_y).max(0);
+        let py_end = (cy + pad_y).min(self.height as i32 - 1);
+
+        for px in px_start..=px_end {
+            let dx = (px - x0) as f32 + 0.5;
+            let ang = phase + dx * k;
+            let wy = cy as f32 + 0.5 + amp * ang.sin();
+            let slope = amp * k * ang.cos();
+            let norm = (1.0 + slope * slope).sqrt();
+            // Round endcaps at x0 and x1
+            let cap_dx = if dx < half_t {
+                half_t - dx
+            } else if px as f32 + 0.5 > x1 as f32 - half_t {
+                (px as f32 + 0.5) - (x1 as f32 - half_t)
+            } else {
+                0.0
+            };
+            for py in py_start..=py_end {
+                let dy = (py as f32 + 0.5 - wy) / norm;
+                let dist = (dy * dy + cap_dx * cap_dx).sqrt();
+                let cov = (half_t + 0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.blend_pixel(px, py, r, g, b, ((alpha as f32) * cov) as u8);
+                }
+            }
+        }
     }
 
     pub fn fill_vgradient_rect(
@@ -868,24 +972,30 @@ impl Canvas {
 }
 
 #[inline]
-fn rounded_rect_coverage(local_x: i32, local_y: i32, w: i32, h: i32, rad: f32) -> f32 {
+fn rounded_rect_corners_coverage(
+    local_x: i32,
+    local_y: i32,
+    w: i32,
+    h: i32,
+    r_tl: f32,
+    r_tr: f32,
+    r_br: f32,
+    r_bl: f32,
+) -> f32 {
     let lx = local_x as f32 + 0.5;
     let ly = local_y as f32 + 0.5;
-    let dx = if lx < rad {
-        rad - lx
-    } else if lx > w as f32 - rad {
-        lx - (w as f32 - rad)
+    let (dx, dy, rad) = if lx < r_tl && ly < r_tl {
+        (r_tl - lx, r_tl - ly, r_tl)
+    } else if lx > w as f32 - r_tr && ly < r_tr {
+        (lx - (w as f32 - r_tr), r_tr - ly, r_tr)
+    } else if lx < r_bl && ly > h as f32 - r_bl {
+        (r_bl - lx, ly - (h as f32 - r_bl), r_bl)
+    } else if lx > w as f32 - r_br && ly > h as f32 - r_br {
+        (lx - (w as f32 - r_br), ly - (h as f32 - r_br), r_br)
     } else {
-        0.0
+        return 1.0;
     };
-    let dy = if ly < rad {
-        rad - ly
-    } else if ly > h as f32 - rad {
-        ly - (h as f32 - rad)
-    } else {
-        0.0
-    };
-    if dx == 0.0 && dy == 0.0 {
+    if rad <= 0.0 {
         return 1.0;
     }
     let dist = (dx * dx + dy * dy).sqrt();
@@ -896,6 +1006,11 @@ fn rounded_rect_coverage(local_x: i32, local_y: i32, w: i32, h: i32, rad: f32) -
     } else {
         0.0
     }
+}
+
+#[inline]
+fn rounded_rect_coverage(local_x: i32, local_y: i32, w: i32, h: i32, rad: f32) -> f32 {
+    rounded_rect_corners_coverage(local_x, local_y, w, h, rad, rad, rad, rad)
 }
 
 #[inline]
@@ -953,6 +1068,62 @@ impl<'a> ScaledCanvas<'a> {
         let (sy, sh) = self.span(y, h);
         let sr = self.s(radius).max(1);
         self.inner.fill_rounded_rect(sx, sy, sw, sh, sr, color, alpha);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_rounded_rect_corners(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        r_tl: i32,
+        r_tr: i32,
+        r_br: i32,
+        r_bl: i32,
+        color: u32,
+        alpha: u8,
+    ) {
+        let (sx, sw) = self.span(x, w);
+        let (sy, sh) = self.span(y, h);
+        self.inner.fill_rounded_rect_corners(
+            sx,
+            sy,
+            sw,
+            sh,
+            self.s(r_tl),
+            self.s(r_tr),
+            self.s(r_br),
+            self.s(r_bl),
+            color,
+            alpha,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_wavy_segment(
+        &mut self,
+        x0: i32,
+        x1: i32,
+        cy: i32,
+        amp: f32,
+        wavelength: f32,
+        phase: f32,
+        thickness: f32,
+        color: u32,
+        alpha: u8,
+    ) {
+        self.inner.draw_wavy_segment(
+            self.s(x0),
+            self.s(x1),
+            self.s(cy),
+            amp * self.scale,
+            wavelength * self.scale,
+            phase,
+            thickness * self.scale,
+            color,
+            alpha,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1247,5 +1418,19 @@ mod tests {
         assert_eq!(r2, Some((10, 20, 50, 40)));
         let r3 = union_expose_rect(r2, 40, 10, 30, 80);
         assert_eq!(r3, Some((10, 10, 60, 80)));
+    }
+
+    #[test]
+    fn gsflex_fonts_and_fallback_glyphs_load() {
+        let mut fc = FontCache::new();
+        let (ma, ba) = fc.rasterize_w('A', 16.0, false);
+        assert!(ma.advance_width > 0.0 && !ba.is_empty());
+        let (mb, bb) = fc.rasterize_w('9', 24.0, true);
+        assert!(mb.advance_width > 0.0 && !bb.is_empty());
+        // Symbols outside small subset fall back to Inter cleanly
+        let (mpi, bpi) = fc.rasterize_w('π', 16.0, false);
+        assert!(mpi.advance_width > 0.0 && !bpi.is_empty());
+        let (mbs, bbs) = fc.rasterize_w('⌫', 16.0, true);
+        assert!(mbs.advance_width > 0.0 && !bbs.is_empty());
     }
 }

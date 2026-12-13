@@ -5,7 +5,7 @@ use rustx_common::app::{
 };
 use rustx_common::gfx::{union_expose_rect, Canvas, FontCache, ScaledCanvas};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
-use rustx_common::theme::{self as th, AccentPalette};
+use rustx_common::theme::AccentPalette;
 use rustx_common::trash::trash_move;
 use rustx_media::classify::is_image_ext;
 use rustx_media::image_decode::{
@@ -211,12 +211,12 @@ fn draw_app(
     scale: f32,
     accent: AccentPalette,
 ) {
-    canvas.clear(0x090B10);
+    canvas.clear(accent.bg_deep);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
     // Toolbar
-    sc.fill_vgradient_rect(0, 0, win_w, TOOLBAR_H, th::BG_HEADER, th::BG_SIDEBAR, 255);
-    sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_header, 255);
+    sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, accent.border_hairline, 255);
     for (i, &(bx, by, bw, bh, lbl)) in tool_buttons(win_w).iter().enumerate() {
         let hov = app.hover == HoverZone::ToolBtn(i);
         let act = (lbl == "Fit" && app.fit_mode)
@@ -233,7 +233,7 @@ fn draw_app(
     let view_h = (win_h - TOOLBAR_H - STATUS_H).max(40);
 
     if app.loading {
-        sc.draw_text_bold(fonts, "Decoding image...", win_w / 2 - 64, view_y + view_h / 2, 14.0, th::TEXT_SECONDARY);
+        sc.draw_text_bold(fonts, "Decoding image...", win_w / 2 - 64, view_y + view_h / 2, 14.0, accent.text_secondary);
     } else if let Some(ref img) = app.image {
         let dw = ((img.width as f32) * app.zoom).round().max(1.0) as i32;
         let dh = ((img.height as f32) * app.zoom).round().max(1.0) as i32;
@@ -241,23 +241,23 @@ fn draw_app(
         let dy = view_y + (view_h - dh) / 2 + app.pan_y.round() as i32;
         sc.blit_rgba_scaled_fit(dx, dy, dw, dh, img.width, img.height, &img.rgba, true);
     } else {
-        sc.fill_vgradient_rounded_rect(win_w / 2 - 190, view_y + view_h / 2 - 58, 380, 116, 14, th::SURFACE_ELEVATED, th::BG_HEADER, 255);
-        sc.stroke_rounded_rect(win_w / 2 - 190, view_y + view_h / 2 - 58, 380, 116, 14, th::BORDER_SUBTLE, 255);
-        sc.draw_text_bold(fonts, "RustX Photo Viewer", win_w / 2 - 74, view_y + view_h / 2 - 12, 15.5, th::TEXT_PRIMARY);
+        sc.fill_rounded_rect(win_w / 2 - 190, view_y + view_h / 2 - 58, 380, 116, 22, accent.surface_elevated, 255);
+        sc.stroke_rounded_rect(win_w / 2 - 190, view_y + view_h / 2 - 58, 380, 116, 22, accent.border_hairline, 220);
+        sc.draw_text_bold(fonts, "RustX Photo Viewer", win_w / 2 - 74, view_y + view_h / 2 - 12, 15.5, accent.text_primary);
         sc.draw_text(
             fonts,
             "Click Open to view PNG, JPEG, WebP, GIF, SVG, TIFF, BMP & more",
             win_w / 2 - 166,
             view_y + view_h / 2 + 18,
             11.0,
-            th::TEXT_SECONDARY,
+            accent.text_secondary,
         );
     }
 
     // Re-draw toolbar and status bar margins cleanly in case image panned over them
     if app.image.is_some() {
-        sc.fill_vgradient_rect(0, 0, win_w, TOOLBAR_H, th::BG_HEADER, th::BG_SIDEBAR, 255);
-        sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, th::BORDER_HAIRLINE, 255);
+        sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_header, 255);
+        sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, accent.border_hairline, 255);
         for (i, &(bx, by, bw, bh, lbl)) in tool_buttons(win_w).iter().enumerate() {
             let hov = app.hover == HoverZone::ToolBtn(i);
             let act = (lbl == "Fit" && app.fit_mode)
@@ -277,9 +277,9 @@ fn draw_app(
             let ih = 152;
             let ix = win_w - iw - 14;
             let iy = TOOLBAR_H + 12;
-            sc.fill_vgradient_rounded_rect(ix, iy, iw, ih, 10, th::SURFACE_ELEVATED, th::BG_SIDEBAR, 240);
-            sc.stroke_rounded_rect(ix, iy, iw, ih, 10, th::BORDER_STRONG, 255);
-            sc.draw_text_bold(fonts, "Image Details", ix + 14, iy + 24, 12.5, th::TEXT_PRIMARY);
+            sc.fill_rounded_rect(ix, iy, iw, ih, 20, accent.bg_sidebar, 245);
+            sc.stroke_rounded_rect(ix, iy, iw, ih, 20, accent.border_subtle, 230);
+            sc.draw_text_bold(fonts, "Image Details", ix + 16, iy + 24, 12.5, accent.text_primary);
             let mp = (img.width as f64 * img.height as f64) / 1_000_000.0;
             let rows = [
                 ("Format", img.format.clone()),
@@ -289,9 +289,9 @@ fn draw_app(
             ];
             for (r, (k, v)) in rows.iter().enumerate() {
                 let ry = iy + 50 + (r as i32) * 24;
-                sc.draw_text(fonts, k, ix + 14, ry, 11.0, th::TEXT_SECONDARY);
+                sc.draw_text(fonts, k, ix + 16, ry, 11.0, accent.text_secondary);
                 let vw = sc.measure_text_bold(fonts, v, 11.0);
-                sc.draw_text_bold(fonts, v, ix + iw - 14 - vw, ry, 11.0, th::TEXT_PRIMARY);
+                sc.draw_text_bold(fonts, v, ix + iw - 16 - vw, ry, 11.0, accent.text_primary);
             }
         }
     }
@@ -330,15 +330,15 @@ fn draw_app(
         dlg.draw(&mut sc, fonts, win_w, win_h, accent);
     }
     if let Some(ref p) = app.confirm_delete {
-        sc.fill_rect(0, 0, win_w, win_h, 0x040609, 175);
+        sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 175);
         let (bw, bh) = (360, 152);
         let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
-        sc.fill_vgradient_rounded_rect(bx, by, bw, bh, 12, th::SURFACE_ELEVATED, th::BG_BASE, 255);
-        sc.stroke_rounded_rect(bx, by, bw, bh, 12, th::BORDER_STRONG, 255);
-        sc.draw_text_bold(fonts, "Move to Trash?", bx + 18, by + 32, 14.5, th::TEXT_PRIMARY);
+        sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
+        sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
+        sc.draw_text_bold(fonts, "Move to Trash?", bx + 18, by + 32, 14.5, accent.text_primary);
         let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("image");
         let msg = sc.truncate_text(fonts, &format!("Move \"{}\" to Trash?", fname), 12.0, bw - 36);
-        sc.draw_text(fonts, &msg, bx + 18, by + 68, 12.0, th::TEXT_SECONDARY);
+        sc.draw_text(fonts, &msg, bx + 18, by + 68, 12.0, accent.text_secondary);
         let y0 = by + bh - 46;
         draw_btn(&mut sc, fonts, bx + bw - 208, y0, 78, 30, "Cancel", app.hover == HoverZone::ModalCancel, false, accent);
         draw_danger_btn(&mut sc, fonts, bx + bw - 120, y0, 104, 30, "Move to Trash", app.hover == HoverZone::ModalOk);

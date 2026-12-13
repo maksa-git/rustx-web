@@ -1,0 +1,11 @@
+Embedded UI Fonts
+
+- Google Sans Flex (Regular 400 & SemiBold 600):
+  Copyright 2025 The Google Sans Project Authors (https://github.com/googlefonts/googlesans)
+  Licensed under the SIL Open Font License, Version 1.1 (https://openfontlicense.org).
+
+- Inter Regular (glyph fallback for extended math/arrows/Cyrillic/Greek):
+  Licensed under the SIL Open Font License, Version 1.1.
+
+- DejaVu Sans Mono (terminal monospace):
+  Licensed under the Bitstream Vera / DejaVu Fonts license.

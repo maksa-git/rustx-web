@@ -1,7 +1,7 @@
 use crate::annotate::sample_pixel_hex;
 use rustx_common::app::{KeymapCache, KEY_ESCAPE, KEY_KP_ENTER, KEY_RETURN};
 use rustx_common::gfx::{Canvas, FontCache};
-use rustx_common::theme::{self as th, AccentPalette};
+use rustx_common::theme::AccentPalette;
 use rustx_media::image_decode::DecodedImage;
 use x11rb::connection::Connection;
 use x11rb::protocol::xfixes::ConnectionExt as XFixesExt;
@@ -424,8 +424,8 @@ fn draw_loupe(
     }
     .max(8);
 
-    canvas.fill_rounded_rect(lx - 2, ly - 2, lw + 4, lh + 4, 10, th::SURFACE_ELEVATED, 245);
-    canvas.stroke_rounded_rect(lx - 2, ly - 2, lw + 4, lh + 4, 10, accent.primary, 255);
+    canvas.fill_rounded_rect(lx - 2, ly - 2, lw + 4, lh + 4, 16, accent.surface_elevated, 245);
+    canvas.stroke_rounded_rect(lx - 2, ly - 2, lw + 4, lh + 4, 16, accent.primary, 255);
 
     // 4x zoom of 26x26 pixels around cursor
     let box_sz = 104;
@@ -451,9 +451,9 @@ fn draw_loupe(
     let sy = my.clamp(0, frozen.height as i32 - 1) as u32;
     let (r, g, b, hex) = sample_pixel_hex(frozen, sx, sy);
     let sw_col = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
-    canvas.fill_rounded_rect(lx + 6, ly + 113, 16, 16, 4, sw_col, 255);
-    canvas.stroke_rounded_rect(lx + 6, ly + 113, 16, 16, 4, th::BORDER_STRONG, 255);
-    canvas.draw_text_bold(fonts, &hex, lx + 28, ly + 125, 11.5, th::TEXT_PRIMARY);
+    canvas.fill_rounded_rect(lx + 6, ly + 113, 16, 16, 8, sw_col, 255);
+    canvas.stroke_rounded_rect(lx + 6, ly + 113, 16, 16, 8, accent.border_subtle, 255);
+    canvas.draw_text_bold(fonts, &hex, lx + 28, ly + 125, 11.5, accent.text_primary);
 }
 
 fn action_bar_rect(sx: i32, sy: i32, sw: i32, sh: i32, cw: i32, ch: i32) -> (i32, i32, i32, i32) {
@@ -511,34 +511,34 @@ pub fn run_region_selector_overlay(
 
                 let badge = format!("{} × {}  ({}, {})", sw, sh, sx, sy);
                 let py = (sy - 28).max(8);
-                canvas.fill_rounded_rect(sx.clamp(8, canvas.width as i32 - 190), py, 180, 22, 6, th::BG_DEEP, 235);
-                canvas.draw_text_bold(&mut fonts, &badge, sx.clamp(8, canvas.width as i32 - 190) + 10, py + 15, 11.5, th::TEXT_PRIMARY);
+                canvas.fill_rounded_rect(sx.clamp(8, canvas.width as i32 - 190), py, 180, 22, 11, accent.bg_deep, 235);
+                canvas.draw_text_bold(&mut fonts, &badge, sx.clamp(8, canvas.width as i32 - 190) + 10, py + 15, 11.5, accent.text_primary);
 
                 if drag == DragAction::None && sw >= 16 && sh >= 16 {
                     let (ax, ay, aw, ah) = action_bar_rect(sx, sy, sw, sh, canvas.width as i32, canvas.height as i32);
-                    canvas.fill_vgradient_rounded_rect(ax, ay, aw, ah, 9, th::SURFACE_ELEVATED, th::BG_HEADER, 250);
-                    canvas.stroke_rounded_rect(ax, ay, aw, ah, 9, th::BORDER_STRONG, 255);
+                    canvas.fill_rounded_rect(ax, ay, aw, ah, 18, accent.bg_header, 250);
+                    canvas.stroke_rounded_rect(ax, ay, aw, ah, 18, accent.border_subtle, 235);
                     let labels = ["Edit", "Copy", "Save", "Cancel"];
                     for (i, lbl) in labels.iter().enumerate() {
                         let bx = ax + 6 + (i as i32) * 61;
                         let hov = hover_btn == Some(i);
-                        let bg = if i == 0 {
-                            if hov { accent.hover } else { accent.primary }
+                        let (bg, fg) = if i == 0 {
+                            (if hov { accent.hover } else { accent.primary }, accent.on_primary)
                         } else if hov {
-                            th::SURFACE_ACTIVE
+                            (accent.surface_active, accent.text_primary)
                         } else {
-                            th::SURFACE
+                            (accent.surface, accent.text_primary)
                         };
-                        canvas.fill_rounded_rect(bx, ay + 5, 57, 26, 6, bg, 255);
-                        canvas.draw_text_bold(&mut fonts, lbl, bx + 13, ay + 22, 11.0, 0xFFFFFF);
+                        canvas.fill_rounded_rect(bx, ay + 5, 57, 26, 13, bg, 255);
+                        canvas.draw_text_bold(&mut fonts, lbl, bx + 13, ay + 22, 11.0, fg);
                     }
                 }
             } else {
                 let banner = "Drag to select region · Click right button or Esc to cancel";
                 let bx = (canvas.width as i32 - 380) / 2;
-                canvas.fill_rounded_rect(bx, 20, 380, 30, 8, th::BG_DEEP, 230);
-                canvas.stroke_rounded_rect(bx, 20, 380, 30, 8, th::BORDER_STRONG, 230);
-                canvas.draw_text_bold(&mut fonts, banner, bx + 20, 39, 11.5, th::TEXT_PRIMARY);
+                canvas.fill_rounded_rect(bx, 20, 380, 30, 15, accent.bg_deep, 230);
+                canvas.stroke_rounded_rect(bx, 20, 380, 30, 15, accent.border_subtle, 220);
+                canvas.draw_text_bold(&mut fonts, banner, bx + 20, 39, 11.5, accent.text_primary);
             }
 
             if drag != DragAction::None || sel.is_none() {
@@ -710,12 +710,12 @@ pub fn run_window_picker_overlay(
                 let bw = 420.min(canvas.width as i32 - 24);
                 let bx = (w.x + (w.w as i32 - bw) / 2).clamp(12, canvas.width as i32 - bw - 12);
                 let by = (w.y + 14).clamp(12, canvas.height as i32 - 44);
-                canvas.fill_rounded_rect(bx, by, bw, 32, 8, th::BG_DEEP, 240);
-                canvas.stroke_rounded_rect(bx, by, bw, 32, 8, accent.primary, 255);
-                canvas.draw_text_bold(&mut fonts, &label, bx + 14, by + 21, 12.0, th::TEXT_PRIMARY);
+                canvas.fill_rounded_rect(bx, by, bw, 32, 16, accent.bg_deep, 240);
+                canvas.stroke_rounded_rect(bx, by, bw, 32, 16, accent.primary, 255);
+                canvas.draw_text_bold(&mut fonts, &label, bx + 14, by + 21, 12.0, accent.text_primary);
             } else {
-                canvas.fill_rounded_rect(24, 24, 340, 32, 8, th::BG_DEEP, 235);
-                canvas.draw_text_bold(&mut fonts, "Hover any window and click · Esc to cancel", 38, 45, 11.5, th::TEXT_PRIMARY);
+                canvas.fill_rounded_rect(24, 24, 340, 32, 16, accent.bg_deep, 235);
+                canvas.draw_text_bold(&mut fonts, "Hover any window and click · Esc to cancel", 38, 45, 11.5, accent.text_primary);
             }
             canvas.put_to_x11(&conn, ov_win, gc, screen.root_depth);
             dirty = false;

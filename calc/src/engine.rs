@@ -39,22 +39,9 @@ impl AngleMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NumFormat {
     Auto,
-    Sci,
-    Eng,
-    Fix(usize),
 }
 
-impl NumFormat {
-    pub fn label(self) -> String {
-        match self {
-            NumFormat::Auto => "AUTO".into(),
-            NumFormat::Sci => "SCI".into(),
-            NumFormat::Eng => "ENG".into(),
-            NumFormat::Fix(n) => format!("FIX{}", n),
-        }
-    }
-}
-
+#[derive(Clone)]
 pub struct CalcEnv {
     pub angle: AngleMode,
     pub format: NumFormat,
@@ -444,22 +431,60 @@ pub fn eval_expr(input: &str, env: &mut CalcEnv) -> Result<(f64, Option<String>)
     Ok((v, None))
 }
 
-pub fn eval_with_x(expr: &str, x: f64, env: &CalcEnv) -> Result<f64, String> {
-    let toks = tokenize(expr.trim())?;
-    let mut tmp = CalcEnv {
-        angle: env.angle,
-        format: env.format,
-        vars: env.vars.clone(),
-        memory: env.memory,
-        ans: env.ans,
-    };
-    tmp.vars.insert("x".into(), x);
-    let mut p = Parser { toks, pos: 0, env: &tmp };
-    let v = p.parse_bitor()?;
-    if p.pos != p.toks.len() {
-        return Err("Unexpected trailing tokens".into());
+pub fn close_open_parens(input: &str) -> String {
+    let mut depth = 0usize;
+    for ch in input.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
     }
-    Ok(v)
+    let mut out = input.trim().to_string();
+    for _ in 0..depth {
+        out.push(')');
+    }
+    out
+}
+
+pub fn eval_forgiving(input: &str, env: &mut CalcEnv) -> Result<(f64, Option<String>), String> {
+    let mut preview_env = env.clone();
+    let closed = close_open_parens(input);
+    if let Ok(res) = eval_expr(&closed, &mut preview_env) {
+        return Ok(res);
+    }
+
+    let mut stripped = input.trim_end().to_string();
+    loop {
+        let before = stripped.len();
+        stripped = stripped.trim_end().to_string();
+        let lower = stripped.to_ascii_lowercase();
+        if lower.ends_with("mod") && stripped.len() > 3 {
+            let prev = stripped.chars().nth(stripped.chars().count() - 4).unwrap_or(' ');
+            if prev.is_whitespace() || prev.is_ascii_digit() || prev == ')' {
+                stripped.truncate(stripped.len() - 3);
+                continue;
+            }
+        }
+        if stripped.ends_with("<<") || stripped.ends_with(">>") {
+            stripped.truncate(stripped.len() - 2);
+            continue;
+        }
+        if let Some(last) = stripped.chars().last() {
+            if matches!(last, '+' | '-' | '−' | '*' | '×' | '/' | '÷' | '^' | '&' | '|' | '~' | '(' | ',') {
+                stripped.pop();
+                continue;
+            }
+        }
+        if stripped.len() == before {
+            break;
+        }
+    }
+    let fallback = close_open_parens(&stripped);
+    if fallback.is_empty() {
+        return Err("Empty expression".into());
+    }
+    eval_expr(&fallback, &mut preview_env)
 }
 
 fn is_reserved_const(name: &str) -> bool {
@@ -691,42 +716,6 @@ fn eval_builtin_fn(name: &str, args: &[f64], angle: AngleMode) -> Result<f64, St
     }
 }
 
-pub fn approx_fraction(val: f64, max_denom: i64) -> Option<(i64, i64)> {
-    if !val.is_finite() || val.abs() > 1e7 || val.fract().abs() < 1e-11 {
-        return None;
-    }
-    let sign = if val < 0.0 { -1 } else { 1 };
-    let mut x = val.abs();
-    let (mut h0, mut h1) = (0i64, 1i64);
-    let (mut k0, mut k1) = (1i64, 0i64);
-    for _ in 0..32 {
-        let a = x.floor() as i64;
-        let next_k = a.saturating_mul(k1).saturating_add(k0);
-        if next_k > max_denom {
-            break;
-        }
-        let next_h = a.saturating_mul(h1).saturating_add(h0);
-        h0 = h1;
-        h1 = next_h;
-        k0 = k1;
-        k1 = next_k;
-        let rem = x - a as f64;
-        if rem < 1e-12 {
-            break;
-        }
-        x = 1.0 / rem;
-    }
-    if k1 <= 1 || k1 > max_denom {
-        return None;
-    }
-    let approx = (sign * h1) as f64 / k1 as f64;
-    if (approx - val).abs() < 1e-9 {
-        Some((sign * h1, k1))
-    } else {
-        None
-    }
-}
-
 pub fn format_number(val: f64, fmt: NumFormat) -> String {
     if val.is_nan() {
         return "NaN".into();
@@ -736,18 +725,6 @@ pub fn format_number(val: f64, fmt: NumFormat) -> String {
     }
     let v = if val.abs() < 1e-14 { 0.0 } else { val };
     match fmt {
-        NumFormat::Sci => format!("{:.6e}", v),
-        NumFormat::Eng => {
-            if v == 0.0 {
-                return "0.000e0".into();
-            }
-            let exp = (v.abs().log10().floor() as i32).div_euclid(3) * 3;
-            let mant = v / 10f64.powi(exp);
-            let s = format!("{:.6}", mant);
-            let m_clean = s.trim_end_matches('0').trim_end_matches('.');
-            format!("{}e{}", m_clean, exp)
-        }
-        NumFormat::Fix(n) => format!("{:.*}", n.min(12), v),
         NumFormat::Auto => {
             if v == 0.0 {
                 return "0".into();
@@ -767,7 +744,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn precedence_trig_gamma_bitwise_and_fraction() {
+    fn precedence_trig_gamma_bitwise_and_forgiving() {
         let mut env = CalcEnv::default();
         let (v, _) = eval_expr("sin(30) + sqrt(16) + 2^3", &mut env).unwrap();
         assert!((v - 12.5).abs() < 1e-9);
@@ -788,7 +765,11 @@ mod tests {
         let (area, _) = eval_expr("2r", &mut env).unwrap();
         assert_eq!(area, 20.0);
 
-        assert_eq!(approx_fraction(0.75, 1000), Some((3, 4)));
-        assert_eq!(approx_fraction(1.0 / 3.0, 1000), Some((1, 3)));
+        let (fp, _) = eval_forgiving("sqrt(9", &mut env).unwrap();
+        assert_eq!(fp, 3.0);
+        let (fp2, _) = eval_forgiving("12 + 3 *", &mut env).unwrap();
+        assert_eq!(fp2, 15.0);
+        // Live forgiving preview must not clobber ans
+        assert_eq!(env.ans, 20.0);
     }
 }

@@ -2,7 +2,7 @@ use crate::apps::IconCache;
 use crate::glass::BackdropBlur;
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 pub use rustx_common::notify::NOTIFY_SOCK_PATH;
-use rustx_common::theme::{self as th, AccentPalette};
+use rustx_common::theme::AccentPalette;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::io::AsRawFd;
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 pub const TOAST_W: i32 = 340;
 pub const TOAST_H: i32 = 76;
-pub const TOAST_RADIUS: i32 = 14;
+pub const TOAST_RADIUS: i32 = 24;
 
 #[derive(Clone)]
 pub struct ToastEvent {
@@ -680,33 +680,36 @@ pub fn draw_toast(
         toast.x,
         toast.y,
         scale_i32(TOAST_RADIUS, scale),
-        0x161B28,
-        0x0E121B,
-        226,
-        0xFFFFFF,
-        44,
-        36,
+        accent.bg_header,
+        accent.bg_sidebar,
+        235,
+        accent.border_subtle,
+        155,
+        0,
     );
 
     let ico_px = scale_u32(34, scale);
     let mut sc = ScaledCanvas::new(&mut toast.canvas, scale);
-    sc.fill_rounded_rect(6, 12, 3, TOAST_H - 24, 1, accent.primary, 255);
+    sc.fill_rounded_rect(8, 14, 4, TOAST_H - 28, 2, accent.primary, 255);
     if let Some(ico) = icons.get(&toast.icon_name, ico_px) {
-        sc.blit_rgba_scaled(14, 21, ico.width, ico.height, &ico.data);
+        sc.blit_rgba_scaled(16, 21, ico.width, ico.height, &ico.data);
     } else if let Some(ico) = icons.get("preferences-system", ico_px) {
-        sc.blit_rgba_scaled(14, 21, ico.width, ico.height, &ico.data);
+        sc.blit_rgba_scaled(16, 21, ico.width, ico.height, &ico.data);
     }
 
     let sum = truncate_chars(&toast.summary, 30);
-    sc.draw_text_bold(fonts, &sum, 58, 30, 13.0, th::TEXT_PRIMARY);
+    sc.draw_text_bold(fonts, &sum, 58, 30, 13.0, accent.text_primary);
 
     let body = truncate_chars(&toast.body, 40);
-    sc.draw_text(fonts, &body, 58, 52, 11.5, th::TEXT_SECONDARY);
+    sc.draw_text(fonts, &body, 58, 52, 11.5, accent.text_secondary);
 
     // Close button
     let cx = TOAST_W - 20;
     let cy = 18;
-    let col = if toast.close_hover { th::DANGER_SOFT } else { th::TEXT_MUTED };
+    let col = if toast.close_hover { accent.danger } else { accent.text_muted };
+    if toast.close_hover {
+        sc.fill_circle(cx, cy, 9.0, accent.danger_bg, 220);
+    }
     for d in -4i32..=4 {
         sc.draw_stroke_dot(cx + d, cy + d, col, 255);
         sc.draw_stroke_dot(cx + d, cy - d, col, 255);

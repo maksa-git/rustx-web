@@ -67,7 +67,7 @@ fn keysym_of(conn: &RustConnection, keycode: u8) -> u32 {
         .unwrap_or(0)
 }
 
-fn apply_xft_dpi(conn: &RustConnection, root: Window, scale: f32) {
+fn publish_x11_resources(conn: &RustConnection, root: Window, scale: f32, seed: u32) {
     let dpi = (96.0 * scale).round() as u32;
     let existing = conn
         .get_property(
@@ -86,13 +86,17 @@ fn apply_xft_dpi(conn: &RustConnection, root: Window, scale: f32) {
     let mut out = String::new();
     for line in existing.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("Xft.dpi:") {
+        if trimmed.is_empty()
+            || trimmed.starts_with("Xft.dpi:")
+            || trimmed.starts_with("RustX.seed:")
+        {
             continue;
         }
         out.push_str(line);
         out.push('\n');
     }
     out.push_str(&format!("Xft.dpi: {}\n", dpi));
+    out.push_str(&format!("RustX.seed: #{:06X}\n", seed & 0xFFFFFF));
     let _ = conn.change_property8(
         PropMode::REPLACE,
         root,
@@ -105,6 +109,15 @@ fn apply_xft_dpi(conn: &RustConnection, root: Window, scale: f32) {
     let scale_str = format!("{:.2}", scale);
     std::env::set_var("RUSTX_SCALE", &scale_str);
     std::env::set_var("QT_SCALE_FACTOR", &scale_str);
+}
+
+#[inline]
+fn resolve_active_theme(active_accent: usize, wp_seed: u32) -> th::AccentPalette {
+    if active_accent == 0 {
+        th::AccentPalette::from_seed(wp_seed, "Auto")
+    } else {
+        th::accent_by_idx(active_accent)
+    }
 }
 
 #[inline]
@@ -131,7 +144,7 @@ fn set_root_wallpaper(
     preset: usize,
     custom_wp: Option<&str>,
     prev_pixmap: &mut Option<Pixmap>,
-) -> BackdropBlur {
+) -> (BackdropBlur, u32) {
     let mut wp = Canvas::new(w, h);
     let loaded_custom = custom_wp
         .and_then(|p| wallpaper::draw_custom(&mut wp, Path::new(p)).ok())
@@ -139,12 +152,13 @@ fn set_root_wallpaper(
     if !loaded_custom {
         wallpaper::draw_preset(&mut wp, preset);
     }
+    let seed = th::extract_wallpaper_seed(&wp.data, w, h);
     let backdrop = BackdropBlur::from_wallpaper(&wp);
 
-    let Ok(pixmap) = conn.generate_id() else { return backdrop };
-    let Ok(gc) = conn.generate_id() else { return backdrop };
+    let Ok(pixmap) = conn.generate_id() else { return (backdrop, seed) };
+    let Ok(gc) = conn.generate_id() else { return (backdrop, seed) };
     if conn.create_pixmap(depth, pixmap, root, w as u16, h as u16).is_err() {
-        return backdrop;
+        return (backdrop, seed);
     }
     let _ = conn.create_gc(gc, pixmap, &CreateGCAux::new());
     wp.put_to_x11(conn, pixmap, gc, depth);
@@ -168,7 +182,7 @@ fn set_root_wallpaper(
         let _ = conn.free_pixmap(old);
     }
     let _ = conn.flush();
-    backdrop
+    (backdrop, seed)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -333,6 +347,7 @@ fn keycode_to_char(conn: &RustConnection, keycode: u8, shift: bool) -> Option<ch
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn save_current_settings(
     wp: usize,
     custom: &Option<String>,
@@ -341,6 +356,7 @@ fn save_current_settings(
     kbd: &str,
     kbd_layouts: &[String],
     accent: usize,
+    theme_seed: Option<u32>,
 ) {
     save_shell_settings(&ShellSettings {
         wallpaper: wp,
@@ -350,6 +366,7 @@ fn save_current_settings(
         keyboard_layout: kbd.to_string(),
         keyboard_layouts: kbd_layouts.to_vec(),
         accent,
+        theme_seed,
     });
 }
 
@@ -378,8 +395,11 @@ fn refresh_desktop_backdrop(
     live_toasts: &mut [LiveToast],
     ui_scale: f32,
     active_accent: usize,
+    wp_seed: &mut u32,
+    active_theme: &mut th::AccentPalette,
+    wm: &mut WindowManager,
 ) -> BackdropBlur {
-    let backdrop = set_root_wallpaper(
+    let (backdrop, seed) = set_root_wallpaper(
         conn,
         root,
         depth,
@@ -390,6 +410,10 @@ fn refresh_desktop_backdrop(
         custom_wp,
         prev_wp_pixmap,
     );
+    *wp_seed = seed;
+    *active_theme = resolve_active_theme(active_accent, seed);
+    publish_x11_resources(conn, root, ui_scale, active_theme.seed);
+    wm.set_accent(conn, fonts, *active_theme);
     let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
     redraw_toasts_at(
         conn,
@@ -400,7 +424,7 @@ fn refresh_desktop_backdrop(
         live_toasts,
         &all_idx,
         ui_scale,
-        th::accent_by_idx(active_accent),
+        *active_theme,
     );
     backdrop
 }
@@ -659,10 +683,9 @@ fn main() {
     let mut current_trash_count = trash_count();
     let keymap_cache = KeymapCache::load(&conn);
 
-    apply_xft_dpi(&conn, screen.root, ui_scale);
     apply_keyboard_layout(&active_kbd);
     let mut prev_wp_pixmap: Option<Pixmap> = None;
-    let mut backdrop = set_root_wallpaper(
+    let (mut backdrop, mut wp_seed) = set_root_wallpaper(
         &conn,
         screen.root,
         depth,
@@ -673,6 +696,20 @@ fn main() {
         custom_wp.as_deref(),
         &mut prev_wp_pixmap,
     );
+    let mut active_theme = resolve_active_theme(active_accent, wp_seed);
+    publish_x11_resources(&conn, screen.root, ui_scale, active_theme.seed);
+    if shell_cfg.theme_seed != Some(active_theme.seed) {
+        save_current_settings(
+            active_wp,
+            &custom_wp,
+            &custom_wp_saved,
+            ui_scale,
+            &active_kbd,
+            &kbd_layouts,
+            active_accent,
+            Some(active_theme.seed),
+        );
+    }
 
     let mut fonts = FontCache::new();
     let mut icons = IconCache::new();
@@ -700,7 +737,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    wm.set_accent(&conn, &mut fonts, th::accent_by_idx(active_accent));
+    wm.set_accent(&conn, &mut fonts, active_theme);
 
     let ctx_win = conn.generate_id().unwrap();
     let popup_win = conn.generate_id().unwrap();
@@ -1435,6 +1472,19 @@ fn main() {
                     &mut live_toasts,
                     ui_scale,
                     active_accent,
+                    &mut wp_seed,
+                    &mut active_theme,
+                    &mut wm,
+                );
+                save_current_settings(
+                    active_wp,
+                    &custom_wp,
+                    &custom_wp_saved,
+                    ui_scale,
+                    &active_kbd,
+                    &kbd_layouts,
+                    active_accent,
+                    Some(active_theme.seed),
                 );
                 bar_dirty = true;
                 dock_dirty = true;
@@ -1550,7 +1600,7 @@ fn main() {
                     sh = nh;
                     cur_res = (sw, sh);
 
-                    backdrop = set_root_wallpaper(
+                    let (new_bd, new_seed) = set_root_wallpaper(
                         &conn,
                         screen.root,
                         depth,
@@ -1561,6 +1611,9 @@ fn main() {
                         custom_wp.as_deref(),
                         &mut prev_wp_pixmap,
                     );
+                    backdrop = new_bd;
+                    wp_seed = new_seed;
+                    active_theme = resolve_active_theme(active_accent, wp_seed);
                     hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
 
                     work_h = sh.saturating_sub(bar_h + dock_reserve_h).max(200);
@@ -1649,7 +1702,7 @@ fn main() {
                         &mut live_toasts,
                         &all_idx,
                         ui_scale,
-                        th::accent_by_idx(active_accent),
+                        active_theme,
                     );
                     sys_info = SystemInfo::collect(sw, sh, ui_scale);
                     bar_dirty = true;
@@ -2086,7 +2139,7 @@ fn main() {
                         let nh = tx >= TOAST_W - 34 && ty <= 34;
                         if nh != t.close_hover {
                             t.close_hover = nh;
-                            draw_toast(t, &mut fonts, &mut icons, &backdrop, ui_scale, th::accent_by_idx(active_accent));
+                            draw_toast(t, &mut fonts, &mut icons, &backdrop, ui_scale, active_theme);
                             t.canvas.put_to_x11(&conn, t.win, gc, depth);
                             let _ = conn.flush();
                         }
@@ -2283,6 +2336,7 @@ fn main() {
                                     &active_kbd,
                                     &kbd_layouts,
                                     active_accent,
+                                    Some(active_theme.seed),
                                 );
                                 bar_dirty = true;
                                 if settings_open {
@@ -2316,6 +2370,9 @@ fn main() {
                                         &mut live_toasts,
                                         ui_scale,
                                         active_accent,
+                                        &mut wp_seed,
+                                        &mut active_theme,
+                                        &mut wm,
                                     );
                                     force_dock_sync = true;
                                     bar_dirty = true;
@@ -2595,7 +2652,7 @@ fn main() {
                             &mut live_toasts,
                             &moved,
                             ui_scale,
-                            th::accent_by_idx(active_accent),
+                            active_theme,
                         );
                         continue;
                     }
@@ -2888,15 +2945,6 @@ fn main() {
                                     custom_wp_saved.insert(0, path_str);
                                     custom_wp_saved.truncate(6);
                                     custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
-                                    save_current_settings(
-                                        active_wp,
-                                        &custom_wp,
-                                        &custom_wp_saved,
-                                        ui_scale,
-                                        &active_kbd,
-                                        &kbd_layouts,
-                                        active_accent,
-                                    );
                                     backdrop = refresh_desktop_backdrop(
                                         &conn,
                                         screen.root,
@@ -2912,6 +2960,19 @@ fn main() {
                                         &mut live_toasts,
                                         ui_scale,
                                         active_accent,
+                                        &mut wp_seed,
+                                        &mut active_theme,
+                                        &mut wm,
+                                    );
+                                    save_current_settings(
+                                        active_wp,
+                                        &custom_wp,
+                                        &custom_wp_saved,
+                                        ui_scale,
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
+                                        Some(active_theme.seed),
                                     );
                                     bar_dirty = true;
                                     dock_dirty = true;
@@ -2967,8 +3028,10 @@ fn main() {
                                 settings_dirty = true;
                             }
                             SettingsHit::Accent(idx) => {
-                                if idx < th::ACCENTS.len() && idx != active_accent {
+                                if idx < th::ACCENT_COUNT && idx != active_accent {
                                     active_accent = idx;
+                                    active_theme = resolve_active_theme(active_accent, wp_seed);
+                                    publish_x11_resources(&conn, screen.root, ui_scale, active_theme.seed);
                                     save_current_settings(
                                         active_wp,
                                         &custom_wp,
@@ -2977,11 +3040,11 @@ fn main() {
                                         &active_kbd,
                                         &kbd_layouts,
                                         active_accent,
+                                        Some(active_theme.seed),
                                     );
-                                    let accent = th::accent_by_idx(active_accent);
-                                    wm.set_accent(&conn, &mut fonts, accent);
+                                    wm.set_accent(&conn, &mut fonts, active_theme);
                                     for t in &mut live_toasts {
-                                        draw_toast(t, &mut fonts, &mut icons, &backdrop, ui_scale, accent);
+                                        draw_toast(t, &mut fonts, &mut icons, &backdrop, ui_scale, active_theme);
                                         t.canvas.put_to_x11(&conn, t.win, gc, depth);
                                     }
                                     bar_dirty = true;
@@ -2999,15 +3062,6 @@ fn main() {
                                 if custom_wp.is_some() || idx != active_wp {
                                     custom_wp = None;
                                     active_wp = idx;
-                                    save_current_settings(
-                                        active_wp,
-                                        &custom_wp,
-                                        &custom_wp_saved,
-                                        ui_scale,
-                                        &active_kbd,
-                                        &kbd_layouts,
-                                        active_accent,
-                                    );
                                     backdrop = refresh_desktop_backdrop(
                                         &conn,
                                         screen.root,
@@ -3023,6 +3077,19 @@ fn main() {
                                         &mut live_toasts,
                                         ui_scale,
                                         active_accent,
+                                        &mut wp_seed,
+                                        &mut active_theme,
+                                        &mut wm,
+                                    );
+                                    save_current_settings(
+                                        active_wp,
+                                        &custom_wp,
+                                        &custom_wp_saved,
+                                        ui_scale,
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
+                                        Some(active_theme.seed),
                                     );
                                     bar_dirty = true;
                                     dock_dirty = true;
@@ -3031,15 +3098,6 @@ fn main() {
                             }
                             SettingsHit::UseAurora => {
                                 if custom_wp.take().is_some() {
-                                    save_current_settings(
-                                        active_wp,
-                                        &custom_wp,
-                                        &custom_wp_saved,
-                                        ui_scale,
-                                        &active_kbd,
-                                        &kbd_layouts,
-                                        active_accent,
-                                    );
                                     backdrop = refresh_desktop_backdrop(
                                         &conn,
                                         screen.root,
@@ -3055,6 +3113,19 @@ fn main() {
                                         &mut live_toasts,
                                         ui_scale,
                                         active_accent,
+                                        &mut wp_seed,
+                                        &mut active_theme,
+                                        &mut wm,
+                                    );
+                                    save_current_settings(
+                                        active_wp,
+                                        &custom_wp,
+                                        &custom_wp_saved,
+                                        ui_scale,
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
+                                        Some(active_theme.seed),
                                     );
                                     bar_dirty = true;
                                     dock_dirty = true;
@@ -3081,15 +3152,6 @@ fn main() {
                             SettingsHit::CustomWallpaper(idx) => {
                                 if let Some((_, path, _)) = custom_wps.get(idx).cloned() {
                                     custom_wp = Some(path);
-                                    save_current_settings(
-                                        active_wp,
-                                        &custom_wp,
-                                        &custom_wp_saved,
-                                        ui_scale,
-                                        &active_kbd,
-                                        &kbd_layouts,
-                                        active_accent,
-                                    );
                                     backdrop = refresh_desktop_backdrop(
                                         &conn,
                                         screen.root,
@@ -3105,6 +3167,19 @@ fn main() {
                                         &mut live_toasts,
                                         ui_scale,
                                         active_accent,
+                                        &mut wp_seed,
+                                        &mut active_theme,
+                                        &mut wm,
+                                    );
+                                    save_current_settings(
+                                        active_wp,
+                                        &custom_wp,
+                                        &custom_wp_saved,
+                                        ui_scale,
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
+                                        Some(active_theme.seed),
                                     );
                                     bar_dirty = true;
                                     dock_dirty = true;
@@ -3119,15 +3194,6 @@ fn main() {
                                         custom_wp = None;
                                     }
                                     custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
-                                    save_current_settings(
-                                        active_wp,
-                                        &custom_wp,
-                                        &custom_wp_saved,
-                                        ui_scale,
-                                        &active_kbd,
-                                        &kbd_layouts,
-                                        active_accent,
-                                    );
                                     if was_active {
                                         backdrop = refresh_desktop_backdrop(
                                             &conn,
@@ -3144,10 +3210,23 @@ fn main() {
                                             &mut live_toasts,
                                             ui_scale,
                                             active_accent,
+                                            &mut wp_seed,
+                                            &mut active_theme,
+                                            &mut wm,
                                         );
                                         bar_dirty = true;
                                         dock_dirty = true;
                                     }
+                                    save_current_settings(
+                                        active_wp,
+                                        &custom_wp,
+                                        &custom_wp_saved,
+                                        ui_scale,
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
+                                        Some(active_theme.seed),
+                                    );
                                     settings_dirty = true;
                                 }
                             }
@@ -3169,6 +3248,7 @@ fn main() {
                                             &active_kbd,
                                             &kbd_layouts,
                                             active_accent,
+                                            Some(active_theme.seed),
                                         );
                                         bar_dirty = true;
                                     }
@@ -3189,6 +3269,7 @@ fn main() {
                                         &active_kbd,
                                         &kbd_layouts,
                                         active_accent,
+                                        Some(active_theme.seed),
                                     );
                                     bar_dirty = true;
                                     settings_dirty = true;
@@ -3205,6 +3286,7 @@ fn main() {
                                         &active_kbd,
                                         &kbd_layouts,
                                         active_accent,
+                                        Some(active_theme.seed),
                                     );
                                     bar_dirty = true;
                                     settings_dirty = true;
@@ -3223,6 +3305,7 @@ fn main() {
                                         &active_kbd,
                                         &kbd_layouts,
                                         active_accent,
+                                        Some(active_theme.seed),
                                     );
                                     bar_dirty = true;
                                     settings_dirty = true;
@@ -3328,15 +3411,6 @@ fn main() {
                                     custom_wp_saved.insert(0, path_str);
                                     custom_wp_saved.truncate(6);
                                     custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
-                                    save_current_settings(
-                                        active_wp,
-                                        &custom_wp,
-                                        &custom_wp_saved,
-                                        ui_scale,
-                                        &active_kbd,
-                                        &kbd_layouts,
-                                        active_accent,
-                                    );
                                     backdrop = refresh_desktop_backdrop(
                                         &conn,
                                         screen.root,
@@ -3352,6 +3426,19 @@ fn main() {
                                         &mut live_toasts,
                                         ui_scale,
                                         active_accent,
+                                        &mut wp_seed,
+                                        &mut active_theme,
+                                        &mut wm,
+                                    );
+                                    save_current_settings(
+                                        active_wp,
+                                        &custom_wp,
+                                        &custom_wp_saved,
+                                        ui_scale,
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
+                                        Some(active_theme.seed),
                                     );
                                     bar_dirty = true;
                                     dock_dirty = true;
@@ -3516,7 +3603,7 @@ fn main() {
                 sw,
                 bar_h,
                 ui_scale,
-                th::accent_by_idx(active_accent),
+                active_theme,
             );
         }
 
@@ -3543,7 +3630,7 @@ fn main() {
                 &mut live_toasts,
                 &moved,
                 ui_scale,
-                th::accent_by_idx(active_accent),
+                active_theme,
             );
         }
 
@@ -3635,7 +3722,7 @@ fn main() {
             last_ram_tick = Instant::now();
         }
 
-        let accent = th::accent_by_idx(active_accent);
+        let accent = active_theme;
         if bar_dirty {
             draw_top_bar(
                 &mut bar_canvas,
@@ -3701,6 +3788,7 @@ fn main() {
                     tooltip_y,
                     &tooltip_label,
                     ui_scale,
+                    accent,
                 );
                 tc.put_to_x11(&conn, tooltip_win, gc, depth);
                 tooltip_dirty = false;
@@ -3797,8 +3885,9 @@ fn main() {
                         &active_kbd,
                         &kbd_layouts,
                         active_accent,
+                        Some(active_theme.seed),
                     );
-                    apply_xft_dpi(&conn, screen.root, ui_scale);
+                    publish_x11_resources(&conn, screen.root, ui_scale, active_theme.seed);
 
                     bar_h = scale_u32(TOP_BAR_H, ui_scale);
                     dock_h = scale_u32(DOCK_H, ui_scale);
@@ -3887,7 +3976,7 @@ fn main() {
                         &mut live_toasts,
                         &all_idx,
                         ui_scale,
-                        th::accent_by_idx(active_accent),
+                        active_theme,
                     );
                     sys_info = SystemInfo::collect(sw, sh, ui_scale);
                     bar_dirty = true;
@@ -3910,6 +3999,7 @@ fn main() {
                     settings_tab,
                     active_wp,
                     active_accent,
+                    active_theme,
                     custom_wp.as_deref(),
                     &custom_wps,
                     settings_scale,
@@ -3932,7 +4022,7 @@ fn main() {
                         &mut fonts,
                         SETTINGS_W as i32,
                         SETTINGS_H as i32,
-                        th::accent_by_idx(active_accent),
+                        active_theme,
                     );
                 }
                 sc.put_to_x11(&conn, settings_win, gc, depth);

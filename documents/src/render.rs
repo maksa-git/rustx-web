@@ -7,7 +7,7 @@ use rustx_common::app::{
     fmt_bytes, FileDialog,
 };
 use rustx_common::gfx::{FontCache, ScaledCanvas};
-use rustx_common::theme::{self as th, AccentPalette};
+use rustx_common::theme::AccentPalette;
 use rustx_media::image_decode::DecodedImage;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -938,7 +938,7 @@ pub fn draw_app(
     win_h: i32,
     accent: AccentPalette,
 ) {
-    sc.fill_rect(0, 0, win_w, win_h, th::BG_BASE, 255);
+    sc.fill_rect(0, 0, win_w, win_h, accent.bg_base, 255);
     draw_toolbar(sc, fonts, state, win_w, accent);
     if state.find_open {
         draw_findbar(sc, fonts, state, win_w, accent);
@@ -974,8 +974,8 @@ fn draw_toolbar(
     win_w: i32,
     accent: AccentPalette,
 ) {
-    sc.fill_vgradient_rounded_rect(0, 0, win_w, TOOLBAR_H, 0, th::BG_HEADER, th::BG_SIDEBAR, 255);
-    sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_header, 255);
+    sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, accent.border_hairline, 255);
     let btns = toolbar_buttons(win_w, state);
     let total_pages = state
         .doc
@@ -1005,11 +1005,11 @@ fn draw_toolbar(
         draw_btn(sc, fonts, bx, by, bw, bh, lbl, hov, active, accent);
         if id == 2 {
             let px = bx + bw + 5;
-            sc.fill_rounded_rect(px, by, 72, bh, 7, th::INPUT_BG, 255);
-            sc.stroke_rounded_rect(px, by, 72, bh, 7, th::BORDER_HAIRLINE, 255);
+            sc.fill_rounded_rect(px, by, 72, bh, bh / 2, accent.input_bg, 255);
+            sc.stroke_rounded_rect(px, by, 72, bh, bh / 2, accent.border_hairline, 210);
             let txt = format!("{} / {}", cur, total_pages);
             let tw = sc.measure_text(fonts, &txt, 11.0);
-            sc.draw_text(fonts, &txt, px + (72 - tw) / 2, by + 17, 11.0, th::TEXT_PRIMARY);
+            sc.draw_text(fonts, &txt, px + (72 - tw) / 2, by + 17, 11.0, accent.text_primary);
         }
     }
 }
@@ -1021,8 +1021,8 @@ fn draw_findbar(
     win_w: i32,
     accent: AccentPalette,
 ) {
-    sc.fill_rect(0, TOOLBAR_H, win_w, FINDBAR_H, th::BG_SIDEBAR, 255);
-    sc.fill_rect(0, TOOLBAR_H + FINDBAR_H - 1, win_w, 1, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(0, TOOLBAR_H, win_w, FINDBAR_H, accent.bg_sidebar, 255);
+    sc.fill_rect(0, TOOLBAR_H + FINDBAR_H - 1, win_w, 1, accent.border_hairline, 255);
     let fy = TOOLBAR_H + 4;
     draw_input(
         sc,
@@ -1045,7 +1045,7 @@ fn draw_findbar(
     } else {
         format!("Hit {} of {}", state.find_cursor + 1, state.find_hits.len())
     };
-    sc.draw_text(fonts, &summary, 354, fy + 17, 11.5, th::TEXT_SECONDARY);
+    sc.draw_text(fonts, &summary, 354, fy + 17, 11.5, accent.text_secondary);
     draw_btn(sc, fonts, win_w - 68, fy, 56, 26, "Close", state.hover == HoverZone::FindClose, false, accent);
 }
 
@@ -1060,18 +1060,17 @@ fn draw_welcome(
     let cx = (win_w - cw) / 2;
     let cy = TOOLBAR_H + 34;
     let ch = 430;
-    sc.fill_vgradient_rounded_rect(cx, cy, cw, ch, 14, th::SURFACE_ELEVATED, th::BG_HEADER, 255);
-    sc.stroke_rounded_rect(cx, cy, cw, ch, 14, th::BORDER_STRONG, 240);
-    sc.draw_top_specular(cx, cy + 1, cw, 14, 0xFFFFFF, 26);
+    sc.fill_rounded_rect(cx, cy, cw, ch, 24, accent.surface_elevated, 255);
+    sc.stroke_rounded_rect(cx, cy, cw, ch, 24, accent.border_hairline, 210);
 
-    sc.draw_text_bold(fonts, "RustX Documents", cx + 28, cy + 40, 20.0, th::TEXT_PRIMARY);
+    sc.draw_text_bold(fonts, "RustX Documents", cx + 28, cy + 40, 20.0, accent.text_primary);
     sc.draw_text(
         fonts,
         "Pure-Rust universal document, office, spreadsheet, presentation & e-book reader",
         cx + 28,
         cy + 64,
         12.0,
-        th::TEXT_SECONDARY,
+        accent.text_secondary,
     );
     sc.draw_text(
         fonts,
@@ -1082,9 +1081,9 @@ fn draw_welcome(
         accent.soft_fg,
     );
     if let Some(ref err) = state.error_msg {
-        sc.fill_rounded_rect(cx + 28, cy + 102, cw - 56, 24, 6, th::DANGER_BG, 255);
+        sc.fill_rounded_rect(cx + 28, cy + 102, cw - 56, 24, 12, accent.danger_bg, 255);
         let msg = sc.truncate_text(fonts, err, 11.0, cw - 72);
-        sc.draw_text(fonts, &msg, cx + 36, cy + 118, 11.0, th::DANGER_TEXT);
+        sc.draw_text(fonts, &msg, cx + 36, cy + 118, 11.0, accent.danger_fg);
     }
 
     draw_primary_btn(
@@ -1099,10 +1098,10 @@ fn draw_welcome(
         accent,
     );
 
-    sc.draw_text_bold(fonts, "Recent Documents", cx + 28, cy + 188, 12.5, th::TEXT_PRIMARY);
+    sc.draw_text_bold(fonts, "Recent Documents", cx + 28, cy + 188, 12.5, accent.text_primary);
     let rec_y = cy + 198;
     if state.recent.is_empty() {
-        sc.draw_text(fonts, "No recent documents yet.", cx + 28, rec_y + 22, 11.5, th::TEXT_MUTED);
+        sc.draw_text(fonts, "No recent documents yet.", cx + 28, rec_y + 22, 11.5, accent.text_muted);
     } else {
         for (i, p) in state.recent.iter().take(7).enumerate() {
             let ry = rec_y + (i as i32) * 30;
@@ -1112,8 +1111,8 @@ fn draw_welcome(
                 ry,
                 cw - 48,
                 26,
-                7,
-                if hov { th::SURFACE_ACTIVE } else { th::SURFACE },
+                13,
+                if hov { accent.surface_active } else { accent.surface },
                 255,
             );
             let name = std::path::Path::new(p)
@@ -1122,7 +1121,7 @@ fn draw_welcome(
                 .unwrap_or(p);
             let line = format!("{}  —  {}", name, p);
             let disp = sc.truncate_text(fonts, &line, 11.5, cw - 72);
-            sc.draw_text(fonts, &disp, cx + 34, ry + 17, 11.5, th::TEXT_PRIMARY);
+            sc.draw_text(fonts, &disp, cx + 36, ry + 17, 11.5, accent.text_primary);
         }
     }
 }
@@ -1136,8 +1135,8 @@ fn draw_sidebar(
     accent: AccentPalette,
 ) {
     let h = y1 - y0;
-    sc.fill_rect(0, y0, SIDEBAR_W, h, th::BG_SIDEBAR, 255);
-    sc.fill_rect(SIDEBAR_W - 1, y0, 1, h, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(0, y0, SIDEBAR_W, h, accent.bg_sidebar, 255);
+    sc.fill_rect(SIDEBAR_W - 1, y0, 1, h, accent.border_hairline, 255);
 
     let tw = (SIDEBAR_W - 20) / 3;
     let tabs = [
@@ -1194,7 +1193,7 @@ fn draw_sidebar(
     };
 
     if entries.is_empty() {
-        sc.draw_text(fonts, "No items", 18, list_y + 20, 11.5, th::TEXT_MUTED);
+        sc.draw_text(fonts, "No items", 18, list_y + 20, 11.5, accent.text_muted);
         return;
     }
 
@@ -1209,18 +1208,19 @@ fn draw_sidebar(
             SidebarTab::Contents => false,
         };
         if active {
-            sc.fill_rounded_rect(8, ry + 1, SIDEBAR_W - 22, 24, 6, accent.soft_bg, 255);
+            sc.fill_rounded_rect(8, ry + 1, SIDEBAR_W - 22, 24, 12, accent.soft_bg, 255);
+            sc.stroke_rounded_rect(8, ry + 1, SIDEBAR_W - 22, 24, 12, accent.primary, 175);
         } else if hov {
-            sc.fill_rounded_rect(8, ry + 1, SIDEBAR_W - 22, 24, 6, th::SURFACE_ACTIVE, 255);
+            sc.fill_rounded_rect(8, ry + 1, SIDEBAR_W - 22, 24, 12, accent.surface_elevated, 255);
         }
         let disp = sc.truncate_text(fonts, lbl, 11.2, SIDEBAR_W - 36);
         sc.draw_text_w(
             fonts,
             &disp,
-            15,
+            16,
             ry + 17,
             11.2,
-            if active { accent.soft_fg } else { th::TEXT_PRIMARY },
+            if active { accent.soft_fg } else { accent.text_primary },
             active,
         );
     }
@@ -1284,17 +1284,17 @@ fn draw_visual_page(
     vh: i32,
     accent: AccentPalette,
 ) {
-    sc.fill_rect(vx, vy, vw, vh, th::BG_DEEP, 255);
+    sc.fill_rect(vx, vy, vw, vh, accent.bg_deep, 255);
     let key = state.desired_page_key(vw, vh);
     let img = state
         .page_cache
         .get(&key)
         .or_else(|| state.current_cached_image(vw, vh));
     let Some(img) = img else {
-        sc.fill_rounded_rect(vx + vw / 2 - 120, vy + vh / 2 - 22, 240, 44, 10, th::SURFACE_ELEVATED, 255);
+        sc.fill_rounded_rect(vx + vw / 2 - 120, vy + vh / 2 - 22, 240, 44, 22, accent.surface_elevated, 255);
         let msg = format!("Rendering page {}...", state.cur_page + 1);
         let tw = sc.measure_text(fonts, &msg, 12.5);
-        sc.draw_text(fonts, &msg, vx + (vw - tw) / 2, vy + vh / 2 + 5, 12.5, th::TEXT_PRIMARY);
+        sc.draw_text(fonts, &msg, vx + (vw - tw) / 2, vy + vh / 2 + 5, 12.5, accent.text_primary);
         return;
     };
 
@@ -1349,7 +1349,7 @@ fn draw_visual_page(
         vw,
         vh,
     );
-    sc.stroke_rounded_rect(dx.max(vx), dy.max(vy), disp_w.min(vw), disp_h.min(vh), 2, th::BORDER_SUBTLE, 180);
+    sc.stroke_rounded_rect(dx.max(vx), dy.max(vy), disp_w.min(vw), disp_h.min(vh), 2, accent.border_subtle, 180);
 
     if disp_h > vh - 24 {
         draw_vscrollbar(sc, vx + vw - 9, vy + 4, vh - 8, disp_h + 24, vh, state.scroll_y, accent);
@@ -1370,7 +1370,7 @@ fn draw_slide_view(
     vh: i32,
     accent: AccentPalette,
 ) {
-    sc.fill_rect(vx, vy, vw, vh, th::BG_DEEP, 255);
+    sc.fill_rect(vx, vy, vw, vh, accent.bg_deep, 255);
     let has_notes = !slide.notes.trim().is_empty();
     let notes_h = if has_notes { 64 } else { 0 };
     let avail_w = (vw - 44).max(320);
@@ -1383,7 +1383,7 @@ fn draw_slide_view(
     let (bg, brd, fg, fg_dim) = if light_deck {
         (0xF8FAFC, 0xCBD5E1, 0x0F172A, 0x475569)
     } else {
-        (th::SURFACE_ELEVATED, th::BORDER_STRONG, th::TEXT_PRIMARY, th::TEXT_SECONDARY)
+        (accent.surface_elevated, accent.border_subtle, accent.text_primary, accent.text_secondary)
     };
     sc.fill_rounded_rect(sx + 4, sy + 6, sw, sh, 12, 0x040508, 160);
     sc.fill_rounded_rect(sx, sy, sw, sh, 12, bg, 255);
@@ -1455,11 +1455,11 @@ fn draw_slide_view(
 
     if has_notes {
         let ny = vy + vh - notes_h + 4;
-        sc.fill_rounded_rect(vx + 16, ny, vw - 32, notes_h - 10, 8, th::SURFACE, 255);
-        sc.stroke_rounded_rect(vx + 16, ny, vw - 32, notes_h - 10, 8, th::BORDER_HAIRLINE, 255);
+        sc.fill_rounded_rect(vx + 16, ny, vw - 32, notes_h - 10, 14, accent.surface, 255);
+        sc.stroke_rounded_rect(vx + 16, ny, vw - 32, notes_h - 10, 14, accent.border_hairline, 210);
         sc.draw_text_bold(fonts, "Speaker Notes:", vx + 28, ny + 20, 11.0, accent.soft_fg);
         let nd = sc.truncate_text(fonts, &slide.notes.replace('\n', "  "), 11.0, vw - 60);
-        sc.draw_text(fonts, &nd, vx + 28, ny + 40, 11.0, th::TEXT_SECONDARY);
+        sc.draw_text(fonts, &nd, vx + 28, ny + 40, 11.0, accent.text_secondary);
     }
 }
 
@@ -1484,7 +1484,7 @@ fn draw_reflow_view(
     let (bg_outer, bg_sheet, brd, fg_main, fg_dim, code_bg) = if paper {
         (0xDFDCD3, 0xF7F5EE, 0xD0CCC0, 0x1E293B, 0x475569, 0xECE8DD)
     } else {
-        (th::BG_DEEP, th::BG_BASE, th::BORDER_HAIRLINE, th::TEXT_PRIMARY, th::TEXT_SECONDARY, th::INPUT_BG)
+        (accent.bg_deep, accent.bg_base, accent.border_hairline, accent.text_primary, accent.text_secondary, accent.input_bg)
     };
 
     sc.fill_rect(vx, vy, vw, vh, bg_outer, 255);
@@ -1665,8 +1665,8 @@ fn draw_spreadsheet_view(
     accent: AccentPalette,
 ) {
     // Formula / value bar
-    sc.fill_rect(vx, vy, vw, FORMULA_H, th::BG_HEADER, 255);
-    sc.fill_rect(vx, vy + FORMULA_H - 1, vw, 1, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(vx, vy, vw, FORMULA_H, accent.bg_header, 255);
+    sc.fill_rect(vx, vy + FORMULA_H - 1, vw, 1, accent.border_hairline, 255);
     let (sr, sc_col) = state.sel_cell;
     let cell_ref = format!("{}{}", col_alpha_label(sc_col), sr + 1);
     let cell_val = sheet
@@ -1675,10 +1675,10 @@ fn draw_spreadsheet_view(
         .and_then(|r| r.get(sc_col))
         .map(String::as_str)
         .unwrap_or("");
-    sc.fill_rounded_rect(vx + 8, vy + 4, 56, 22, 6, accent.soft_bg, 255);
+    sc.fill_rounded_rect(vx + 8, vy + 4, 56, 22, 11, accent.soft_bg, 255);
     sc.draw_text_bold(fonts, &cell_ref, vx + 16, vy + 19, 11.0, accent.soft_fg);
     let disp_val = sc.truncate_text(fonts, cell_val, 11.5, vw - 90);
-    sc.draw_text(fonts, &disp_val, vx + 74, vy + 19, 11.5, th::TEXT_PRIMARY);
+    sc.draw_text(fonts, &disp_val, vx + 74, vy + 19, 11.5, accent.text_primary);
 
     // Grid
     let gy = vy + FORMULA_H;
@@ -1688,8 +1688,8 @@ fn draw_spreadsheet_view(
     let vis_cols = ((gw + CELL_W - 1) / CELL_W) as usize;
     let vis_rows = (((gh - COL_HEAD_H) + CELL_H - 1) / CELL_H) as usize;
 
-    sc.fill_rect(vx, gy, ROW_NUM_W, COL_HEAD_H, th::SURFACE_ELEVATED, 255);
-    sc.fill_rect(vx, gy + COL_HEAD_H - 1, vw, 1, th::BORDER_STRONG, 255);
+    sc.fill_rect(vx, gy, ROW_NUM_W, COL_HEAD_H, accent.surface_elevated, 255);
+    sc.fill_rect(vx, gy + COL_HEAD_H - 1, vw, 1, accent.border_subtle, 255);
 
     for vc in 0..vis_cols {
         let col_idx = state.sheet_col_scroll + vc;
@@ -1698,11 +1698,11 @@ fn draw_spreadsheet_view(
         if cw <= 0 {
             break;
         }
-        sc.fill_rect(cx, gy, cw, COL_HEAD_H - 1, th::SURFACE_ELEVATED, 255);
-        sc.fill_rect(cx + cw - 1, gy, 1, COL_HEAD_H, th::BORDER_HAIRLINE, 255);
+        sc.fill_rect(cx, gy, cw, COL_HEAD_H - 1, accent.surface_elevated, 255);
+        sc.fill_rect(cx + cw - 1, gy, 1, COL_HEAD_H, accent.border_hairline, 255);
         let lbl = col_alpha_label(col_idx);
         let lw = sc.measure_text_bold(fonts, &lbl, 11.0);
-        sc.draw_text_bold(fonts, &lbl, cx + (cw - lw) / 2, gy + 17, 11.0, th::TEXT_SECONDARY);
+        sc.draw_text_bold(fonts, &lbl, cx + (cw - lw) / 2, gy + 17, 11.0, accent.text_secondary);
     }
 
     let q = state.find_query.trim().to_lowercase();
@@ -1713,10 +1713,10 @@ fn draw_spreadsheet_view(
             break;
         }
         let rh = CELL_H.min(gy + gh - ry);
-        sc.fill_rect(vx, ry, ROW_NUM_W - 1, rh, th::SURFACE, 255);
-        sc.fill_rect(vx, ry + rh - 1, ROW_NUM_W, 1, th::BORDER_HAIRLINE, 255);
-        sc.fill_rect(vx + ROW_NUM_W - 1, ry, 1, rh, th::BORDER_STRONG, 255);
-        sc.draw_text(fonts, &(row_idx + 1).to_string(), vx + 8, ry + 17, 10.5, th::TEXT_MUTED);
+        sc.fill_rect(vx, ry, ROW_NUM_W - 1, rh, accent.surface, 255);
+        sc.fill_rect(vx, ry + rh - 1, ROW_NUM_W, 1, accent.border_hairline, 255);
+        sc.fill_rect(vx + ROW_NUM_W - 1, ry, 1, rh, accent.border_subtle, 255);
+        sc.draw_text(fonts, &(row_idx + 1).to_string(), vx + 8, ry + 17, 10.5, accent.text_muted);
 
         let row_data = sheet.rows.get(row_idx);
         for vc in 0..vis_cols {
@@ -1733,17 +1733,17 @@ fn draw_spreadsheet_view(
             let bg = if is_sel {
                 accent.soft_bg
             } else if is_hit {
-                accent.primary
+                accent.tertiary
             } else if is_hdr {
-                th::SURFACE_ELEVATED
+                accent.surface_elevated
             } else if row_idx % 2 == 1 {
-                th::BG_SIDEBAR
+                accent.bg_sidebar
             } else {
-                th::BG_BASE
+                accent.bg_base
             };
-            sc.fill_rect(cx, ry, cw, rh, bg, if is_hit && !is_sel { 75 } else { 255 });
-            sc.fill_rect(cx + cw - 1, ry, 1, rh, th::BORDER_HAIRLINE, 255);
-            sc.fill_rect(cx, ry + rh - 1, cw, 1, th::BORDER_HAIRLINE, 255);
+            sc.fill_rect(cx, ry, cw, rh, bg, if is_hit && !is_sel { 85 } else { 255 });
+            sc.fill_rect(cx + cw - 1, ry, 1, rh, accent.border_hairline, 255);
+            sc.fill_rect(cx, ry + rh - 1, cw, 1, accent.border_hairline, 255);
             if is_sel {
                 sc.stroke_rounded_rect(cx, ry, cw - 1, rh - 1, 2, accent.primary, 255);
             }
@@ -1755,7 +1755,7 @@ fn draw_spreadsheet_view(
                     cx + 5,
                     ry + 17,
                     11.0,
-                    if is_sel { 0xFFFFFF } else { th::TEXT_PRIMARY },
+                    if is_sel { accent.soft_fg } else { accent.text_primary },
                     is_hdr,
                 );
             }
@@ -1775,8 +1775,8 @@ fn draw_spreadsheet_view(
 
     // Sheet tabs bar
     let ty = vy + vh - SHEET_TABS_H;
-    sc.fill_rect(vx, ty, vw, SHEET_TABS_H, th::BG_SIDEBAR, 255);
-    sc.fill_rect(vx, ty, vw, 1, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(vx, ty, vw, SHEET_TABS_H, accent.bg_sidebar, 255);
+    sc.fill_rect(vx, ty, vw, 1, accent.border_hairline, 255);
     let mut tx = vx + 10;
     for (i, s) in sheets.iter().enumerate() {
         let tw = (s.name.len() as i32 * 8 + 24).clamp(64, 150);
@@ -1799,7 +1799,7 @@ fn draw_spreadsheet_view(
     }
     if let Some(ref note) = sheet.truncated_note {
         let nw = sc.measure_text(fonts, note, 10.5);
-        sc.draw_text(fonts, note, vx + vw - nw - 12, ty + 19, 10.5, th::TEXT_MUTED);
+        sc.draw_text(fonts, note, vx + vw - nw - 12, ty + 19, 10.5, accent.text_muted);
     }
 }
 
@@ -1821,11 +1821,11 @@ fn draw_missing_tool_card(
     let ch = 170;
     let cx = vx + (vw - cw) / 2;
     let cy = vy + (vh - ch) / 2;
-    sc.fill_vgradient_rounded_rect(cx, cy, cw, ch, 12, th::SURFACE_ELEVATED, th::BG_HEADER, 255);
-    sc.stroke_rounded_rect(cx, cy, cw, ch, 12, th::BORDER_STRONG, 255);
-    sc.draw_text_bold(fonts, format, cx + 22, cy + 34, 15.0, th::TEXT_PRIMARY);
+    sc.fill_rounded_rect(cx, cy, cw, ch, 22, accent.surface_elevated, 255);
+    sc.stroke_rounded_rect(cx, cy, cw, ch, 22, accent.border_subtle, 220);
+    sc.draw_text_bold(fonts, format, cx + 22, cy + 34, 15.0, accent.text_primary);
     let disp = sc.truncate_text(fonts, message, 11.5, cw - 44);
-    sc.draw_text(fonts, &disp, cx + 22, cy + 62, 11.5, th::TEXT_SECONDARY);
+    sc.draw_text(fonts, &disp, cx + 22, cy + 62, 11.5, accent.text_secondary);
     let btn_lbl = if installing { "Installing Helper Tool..." } else { "Install Helper Tool" };
     draw_primary_btn(sc, fonts, cx + cw / 2 - 105, vy + vh / 2 + 36, 210, 34, btn_lbl, hover && !installing, accent);
 }
@@ -1890,13 +1890,13 @@ fn draw_info_modal(
     accent: AccentPalette,
 ) {
     let Some(ref doc) = state.doc else { return };
-    sc.fill_rect(0, 0, win_w, win_h, 0x040609, 170);
+    sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 170);
     let (bw, bh) = (440, 320);
     let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
-    sc.fill_vgradient_rounded_rect(bx, by, bw, bh, 12, th::SURFACE_ELEVATED, th::BG_BASE, 255);
-    sc.stroke_rounded_rect(bx, by, bw, bh, 12, th::BORDER_STRONG, 255);
-    sc.draw_text_bold(fonts, "Document Properties", bx + 20, by + 32, 15.0, th::TEXT_PRIMARY);
-    sc.fill_rect(bx + 1, by + 44, bw - 2, 1, th::BORDER_HAIRLINE, 255);
+    sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
+    sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
+    sc.draw_text_bold(fonts, "Document Properties", bx + 20, by + 32, 15.0, accent.text_primary);
+    sc.fill_rect(bx + 1, by + 44, bw - 2, 1, accent.border_hairline, 255);
 
     let meta: &DocMetadata = &doc.meta;
     let mut rows = vec![
@@ -1913,9 +1913,9 @@ fn draw_info_modal(
     }
     for (i, (k, v)) in rows.iter().take(8).enumerate() {
         let ry = by + 68 + (i as i32) * 24;
-        sc.draw_text(fonts, k, bx + 20, ry, 11.5, th::TEXT_SECONDARY);
+        sc.draw_text(fonts, k, bx + 20, ry, 11.5, accent.text_secondary);
         let dv = sc.truncate_text(fonts, v, 11.5, bw - 160);
-        sc.draw_text(fonts, &dv, bx + 135, ry, 11.5, th::TEXT_PRIMARY);
+        sc.draw_text(fonts, &dv, bx + 135, ry, 11.5, accent.text_primary);
     }
     draw_btn(sc, fonts, bx + bw - 96, by + bh - 44, 80, 30, "Close", state.hover == HoverZone::ModalCancel, false, accent);
 }
@@ -1929,17 +1929,17 @@ fn draw_password_modal(
     accent: AccentPalette,
 ) {
     let Some((_, ref pwd, ref err)) = state.password_prompt else { return };
-    sc.fill_rect(0, 0, win_w, win_h, 0x040609, 175);
+    sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 175);
     let (bw, bh) = (380, 180);
     let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
-    sc.fill_vgradient_rounded_rect(bx, by, bw, bh, 12, th::SURFACE_ELEVATED, th::BG_BASE, 255);
-    sc.stroke_rounded_rect(bx, by, bw, bh, 12, th::BORDER_STRONG, 255);
-    sc.draw_text_bold(fonts, "Encrypted PDF", bx + 20, by + 32, 14.5, th::TEXT_PRIMARY);
-    sc.draw_text(fonts, "Enter password to unlock this document:", bx + 20, by + 56, 11.5, th::TEXT_SECONDARY);
+    sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
+    sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
+    sc.draw_text_bold(fonts, "Encrypted PDF", bx + 20, by + 32, 14.5, accent.text_primary);
+    sc.draw_text(fonts, "Enter password to unlock this document:", bx + 20, by + 56, 11.5, accent.text_secondary);
     let masked: String = "•".repeat(pwd.chars().count());
     draw_input(sc, fonts, bx + 20, by + 76, bw - 40, 32, &masked, "Password...", true, accent);
     if let Some(ref e) = err {
-        sc.draw_text(fonts, e, bx + 20, by + 124, 10.5, th::DANGER_TEXT);
+        sc.draw_text(fonts, e, bx + 20, by + 124, 10.5, accent.danger_fg);
     }
     draw_btn(sc, fonts, bx + bw - 196, by + bh - 44, 82, 30, "Cancel", state.hover == HoverZone::ModalCancel, false, accent);
     draw_primary_btn(sc, fonts, bx + bw - 104, by + bh - 44, 88, 30, "Unlock", state.hover == HoverZone::ModalOk, accent);

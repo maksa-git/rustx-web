@@ -1,10 +1,10 @@
 use rustx_common::app::{
-    draw_btn, draw_input, draw_pill, draw_primary_btn, draw_slider, draw_status_bar,
-    draw_vscrollbar, fmt_duration, wait_x11_or_pipe, AppCursor, AppWindow, ContextMenu, FileDialog,
-    FileDialogMode, FileDialogOutcome, SelfPipe, KEY_BACKSPACE, KEY_ESCAPE, KEY_SPACE,
+    draw_btn, draw_input, draw_pill, draw_slider, draw_status_bar, draw_vscrollbar, draw_wavy_slider,
+    fmt_duration, wait_x11_or_pipe, AppCursor, AppWindow, ContextMenu, FileDialog, FileDialogMode,
+    FileDialogOutcome, SelfPipe, KEY_BACKSPACE, KEY_ESCAPE, KEY_SPACE,
 };
 use rustx_common::gfx::{union_expose_rect, Canvas, FontCache, ScaledCanvas};
-use rustx_common::theme::{self as th, AccentPalette};
+use rustx_common::theme::AccentPalette;
 use rustx_media::audio_decode::{probe_audio_meta, AudioPlayer, PlaybackState, TrackMeta};
 use rustx_media::classify::is_audio_ext;
 use std::fs;
@@ -274,22 +274,22 @@ fn draw_app(
     scale: f32,
     accent: AccentPalette,
 ) {
-    canvas.clear(th::BG_BASE);
+    canvas.clear(accent.bg_base);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
-    // Player Card
-    sc.fill_vgradient_rect(0, 0, win_w, CARD_H, th::SURFACE_ELEVATED, th::BG_HEADER, 255);
-    sc.fill_rect(0, CARD_H - 1, win_w, 1, th::BORDER_HAIRLINE, 255);
+    // Player Hero Card (M3 22px flat tonal surface)
+    sc.fill_rounded_rect(10, 8, win_w - 20, CARD_H - 14, 22, accent.bg_header, 255);
+    sc.stroke_rounded_rect(10, 8, win_w - 20, CARD_H - 14, 22, accent.border_hairline, 190);
 
     // Artwork / Live Spectrum Card
-    sc.fill_vgradient_rounded_rect(16, 16, 158, 196, 14, th::BG_SIDEBAR, th::BG_BASE, 255);
-    sc.stroke_rounded_rect(16, 16, 158, 196, 14, accent.primary, 175);
+    sc.fill_rounded_rect(18, 16, 156, 194, 18, accent.bg_sidebar, 255);
+    sc.stroke_rounded_rect(18, 16, 156, 194, 18, accent.border_hairline, 210);
     let bars = app.player.spectrum_bars();
     for (i, &val) in bars.iter().enumerate() {
-        let bx = 26 + (i as i32) * 6;
+        let bx = 28 + (i as i32) * 6;
         let bh = ((val * 124.0).round() as i32).clamp(4, 124);
         let by = 196 - bh;
-        let col = if i % 2 == 0 { accent.primary } else { accent.border };
+        let col = if i % 2 == 0 { accent.primary } else { accent.tertiary };
         sc.fill_rounded_rect(bx, by, 4, bh, 2, col, 235);
     }
 
@@ -308,9 +308,9 @@ fn draw_app(
         .unwrap_or_else(|| "Open an MP3, FLAC, OGG, WAV, or AAC track".to_string());
 
     let t_disp = sc.truncate_text_bold(fonts, title, 18.0, win_w - 220);
-    sc.draw_text_bold(fonts, &t_disp, 190, 44, 18.0, th::TEXT_PRIMARY);
+    sc.draw_text_bold(fonts, &t_disp, 190, 44, 18.0, accent.text_primary);
     let a_disp = sc.truncate_text(fonts, &artist, 12.5, win_w - 220);
-    sc.draw_text(fonts, &a_disp, 190, 68, 12.5, th::TEXT_SECONDARY);
+    sc.draw_text(fonts, &a_disp, 190, 68, 12.5, accent.text_secondary);
 
     if let Some(it) = cur_item {
         let badge = format!(
@@ -329,7 +329,11 @@ fn draw_app(
         PlaybackState::Stopped => "Play",
     };
     draw_btn(&mut sc, fonts, 190, 142, 48, 28, "Prev", app.hover == HoverZone::PrevBtn, false, accent);
-    draw_primary_btn(&mut sc, fonts, 244, 142, 72, 28, play_lbl, app.hover == HoverZone::PlayBtn, accent);
+    let play_rad = if st == PlaybackState::Playing { 10 } else { 14 };
+    let play_bg = if app.hover == HoverZone::PlayBtn { accent.hover } else { accent.primary };
+    sc.fill_rounded_rect(244, 142, 72, 28, play_rad, play_bg, 255);
+    let ptw = sc.measure_text_bold(fonts, play_lbl, 11.5);
+    sc.draw_text_bold(fonts, play_lbl, 244 + (72 - ptw) / 2, 160, 11.5, accent.on_primary);
     draw_btn(&mut sc, fonts, 322, 142, 48, 28, "Stop", app.hover == HoverZone::StopBtn, false, accent);
     draw_btn(&mut sc, fonts, 376, 142, 48, 28, "Next", app.hover == HoverZone::NextBtn, false, accent);
     draw_btn(&mut sc, fonts, 438, 142, 66, 28, "Shuffle", app.hover == HoverZone::ShuffleBtn, app.shuffle, accent);
@@ -350,15 +354,25 @@ fn draw_app(
     let pos_s = app.player.position_secs();
     let dur_s = app.player.duration_secs();
     let vol_w = 104;
-    let vol_x = win_w - 20 - vol_w;
+    let vol_x = win_w - 22 - vol_w;
     let mute_x = vol_x - 54;
     let seek_x = 190 + 42;
     let seek_w = (mute_x - 56 - seek_x).max(60);
 
-    sc.draw_text(fonts, &fmt_duration(pos_s), 190, 200, 11.0, th::TEXT_SECONDARY);
+    sc.draw_text(fonts, &fmt_duration(pos_s), 190, 200, 11.0, accent.text_secondary);
     let seek_frac = if dur_s > 0.1 { (pos_s / dur_s) as f32 } else { 0.0 };
-    draw_slider(&mut sc, seek_x, 196, seek_w, seek_frac, app.hover == HoverZone::SeekSlider, accent);
-    sc.draw_text(fonts, &fmt_duration(dur_s), seek_x + seek_w + 10, 200, 11.0, th::TEXT_MUTED);
+    let wave_phase = if st == PlaybackState::Playing { (pos_s as f32) * 3.0 } else { 0.0 };
+    draw_wavy_slider(
+        &mut sc,
+        seek_x,
+        196,
+        seek_w,
+        seek_frac,
+        app.hover == HoverZone::SeekSlider,
+        wave_phase,
+        accent,
+    );
+    sc.draw_text(fonts, &fmt_duration(dur_s), seek_x + seek_w + 10, 200, 11.0, accent.text_muted);
 
     draw_btn(
         &mut sc,
@@ -383,8 +397,8 @@ fn draw_app(
     );
 
     // Queue Toolbar
-    sc.fill_rect(0, CARD_H, win_w, QUEUE_BAR_H, th::BG_SIDEBAR, 255);
-    sc.fill_rect(0, CARD_H + QUEUE_BAR_H - 1, win_w, 1, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(0, CARD_H, win_w, QUEUE_BAR_H, accent.bg_sidebar, 255);
+    sc.fill_rect(0, CARD_H + QUEUE_BAR_H - 1, win_w, 1, accent.border_hairline, 255);
     draw_btn(&mut sc, fonts, 14, CARD_H + 6, 64, 26, "+ File", app.hover == HoverZone::AddFileBtn, false, accent);
     draw_btn(&mut sc, fonts, 84, CARD_H + 6, 78, 26, "+ Folder", app.hover == HoverZone::AddFolderBtn, false, accent);
     draw_btn(&mut sc, fonts, 168, CARD_H + 6, 52, 26, "Clear", app.hover == HoverZone::ClearBtn, false, accent);
@@ -401,7 +415,7 @@ fn draw_app(
         accent,
     );
 
-    // Queue Rows
+    // Queue Rows (M3 14px pill items)
     let list_y = CARD_H + QUEUE_BAR_H;
     let vis = AudioApp::visible_rows(win_h);
     for r in 0..vis {
@@ -411,10 +425,10 @@ fn draw_app(
         let act = app.active_idx == Some(q_idx);
         let hov = app.hover == HoverZone::QueueRow(app.scroll + r);
         if act {
-            sc.fill_rounded_rect(10, ry + 2, win_w - 26, ROW_H - 4, 7, accent.soft_bg, 255);
-            sc.stroke_rounded_rect(10, ry + 2, win_w - 26, ROW_H - 4, 7, accent.primary, 180);
+            sc.fill_rounded_rect(10, ry + 2, win_w - 26, ROW_H - 4, 14, accent.soft_bg, 255);
+            sc.stroke_rounded_rect(10, ry + 2, win_w - 26, ROW_H - 4, 14, accent.primary, 190);
         } else if hov {
-            sc.fill_rounded_rect(10, ry + 2, win_w - 26, ROW_H - 4, 7, th::SURFACE_ELEVATED, 255);
+            sc.fill_rounded_rect(10, ry + 2, win_w - 26, ROW_H - 4, 14, accent.surface_elevated, 255);
         }
         sc.draw_text(
             fonts,
@@ -422,7 +436,7 @@ fn draw_app(
             20,
             ry + 20,
             11.0,
-            if act { accent.soft_fg } else { th::TEXT_MUTED },
+            if act { accent.soft_fg } else { accent.text_muted },
         );
         let title_str = if item.meta.artist.is_empty() {
             item.meta.title.clone()
@@ -430,14 +444,14 @@ fn draw_app(
             format!("{} — {}", item.meta.artist, item.meta.title)
         };
         let dt = sc.truncate_text_w(fonts, &title_str, 12.0, win_w - 150, act);
-        sc.draw_text_w(fonts, &dt, 50, ry + 20, 12.0, if act { 0xFFFFFF } else { th::TEXT_PRIMARY }, act);
+        sc.draw_text_w(fonts, &dt, 50, ry + 20, 12.0, if act { accent.soft_fg } else { accent.text_primary }, act);
         let d_lbl = if item.meta.duration_secs > 0.0 {
             fmt_duration(item.meta.duration_secs)
         } else {
             "—".to_string()
         };
         let dw = sc.measure_text(fonts, &d_lbl, 11.0);
-        sc.draw_text(fonts, &d_lbl, win_w - 28 - dw, ry + 20, 11.0, th::TEXT_SECONDARY);
+        sc.draw_text(fonts, &d_lbl, win_w - 28 - dw, ry + 20, 11.0, accent.text_secondary);
     }
 
     draw_vscrollbar(

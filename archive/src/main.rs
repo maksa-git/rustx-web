@@ -11,7 +11,7 @@ use rustx_common::app::{
 };
 use rustx_common::gfx::{union_expose_rect, Canvas, FontCache, ScaledCanvas};
 use rustx_common::notify::send_toast;
-use rustx_common::theme::{self as th, AccentPalette};
+use rustx_common::theme::AccentPalette;
 use rustx_media::classify::{open_file_in_rustx, spawn_pkg_install};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -322,12 +322,12 @@ fn draw_app(
     scale: f32,
     accent: AccentPalette,
 ) {
-    canvas.clear(th::BG_BASE);
+    canvas.clear(accent.bg_base);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
     // Toolbar
-    sc.fill_vgradient_rect(0, 0, win_w, TOOLBAR_H, th::BG_HEADER, th::BG_SIDEBAR, 255);
-    sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_header, 255);
+    sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, accent.border_hairline, 255);
     let mut x = 10;
     let labels = [("Open", 56), ("New Archive", 86), ("Extract All", 86), ("Extract Sel", 86), ("Add Files", 76), ("Test", 52)];
     for (i, (lbl, w)) in labels.iter().enumerate() {
@@ -340,8 +340,8 @@ fn draw_app(
 
     // Banner
     let by = TOOLBAR_H;
-    sc.fill_rect(0, by, win_w, BANNER_H, th::SURFACE, 255);
-    sc.fill_rect(0, by + BANNER_H - 1, win_w, 1, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(0, by, win_w, BANNER_H, accent.surface, 255);
+    sc.fill_rect(0, by + BANNER_H - 1, win_w, 1, accent.border_hairline, 255);
     if let Some(ref st) = app.stats {
         let name = app
             .archive_path
@@ -349,7 +349,7 @@ fn draw_app(
             .and_then(|p| p.file_name())
             .and_then(|s| s.to_str())
             .unwrap_or("Archive");
-        sc.draw_text_bold(fonts, name, 14, by + 24, 13.5, th::TEXT_PRIMARY);
+        sc.draw_text_bold(fonts, name, 14, by + 24, 13.5, accent.text_primary);
         let ratio = if st.total_size > 0 {
             100.0 - (st.compressed_size as f64 / st.total_size as f64) * 100.0
         } else {
@@ -365,7 +365,7 @@ fn draw_app(
             st.backend
         );
         let iw = sc.measure_text(fonts, &info, 11.0);
-        sc.draw_text(fonts, &info, (win_w - iw - 14).max(200), by + 24, 11.0, th::TEXT_SECONDARY);
+        sc.draw_text(fonts, &info, (win_w - iw - 14).max(200), by + 24, 11.0, accent.text_secondary);
     } else {
         sc.draw_text(
             fonts,
@@ -373,14 +373,14 @@ fn draw_app(
             14,
             by + 24,
             12.0,
-            th::TEXT_SECONDARY,
+            accent.text_secondary,
         );
     }
 
     // Inner path + Flat + Filter
     let ny = by + BANNER_H;
-    sc.fill_rect(0, ny, win_w, NAV_H, th::BG_SIDEBAR, 255);
-    sc.fill_rect(0, ny + NAV_H - 1, win_w, 1, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(0, ny, win_w, NAV_H, accent.bg_sidebar, 255);
+    sc.fill_rect(0, ny + NAV_H - 1, win_w, 1, accent.border_hairline, 255);
     let inner_disp = if app.inner_dir.is_empty() {
         "Archive Root /".to_string()
     } else {
@@ -392,13 +392,13 @@ fn draw_app(
 
     // Header
     let hy = ny + NAV_H;
-    sc.fill_rect(0, hy, win_w, HEADER_H, th::BG_HEADER, 255);
-    sc.fill_rect(0, hy + HEADER_H - 1, win_w, 1, th::BORDER_HAIRLINE, 255);
-    sc.draw_text_bold(fonts, "Entry Name", 16, hy + 17, 10.5, th::TEXT_SECONDARY);
-    sc.draw_text_bold(fonts, "Size", win_w - 220, hy + 17, 10.5, th::TEXT_SECONDARY);
-    sc.draw_text_bold(fonts, "Packed", win_w - 120, hy + 17, 10.5, th::TEXT_SECONDARY);
+    sc.fill_rect(0, hy, win_w, HEADER_H, accent.bg_header, 255);
+    sc.fill_rect(0, hy + HEADER_H - 1, win_w, 1, accent.border_hairline, 255);
+    sc.draw_text_bold(fonts, "Entry Name", 16, hy + 17, 10.5, accent.text_secondary);
+    sc.draw_text_bold(fonts, "Size", win_w - 220, hy + 17, 10.5, accent.text_secondary);
+    sc.draw_text_bold(fonts, "Packed", win_w - 120, hy + 17, 10.5, accent.text_secondary);
 
-    // Rows
+    // Rows (M3 14px pill highlights)
     let list_y = hy + HEADER_H;
     let vis = ArchiveApp::visible_rows(win_h);
     for r in 0..vis {
@@ -408,13 +408,18 @@ fn draw_app(
         let sel = app.selected.contains(&ridx);
         let hov = app.hover == HoverZone::Row(ridx);
         if sel {
-            sc.fill_rounded_rect(8, ry + 2, win_w - 24, ROW_H - 4, 6, accent.soft_bg, 255);
+            sc.fill_rounded_rect(8, ry + 2, win_w - 24, ROW_H - 4, 14, accent.soft_bg, 255);
+            sc.stroke_rounded_rect(8, ry + 2, win_w - 24, ROW_H - 4, 14, accent.primary, 175);
         } else if hov {
-            sc.fill_rounded_rect(8, ry + 2, win_w - 24, ROW_H - 4, 6, th::SURFACE_ELEVATED, 255);
+            sc.fill_rounded_rect(8, ry + 2, win_w - 24, ROW_H - 4, 14, accent.surface_elevated, 255);
         }
-        let bcol = if row.is_dir { accent.primary } else { 0xF59E0B };
-        sc.fill_rounded_rect(14, ry + 6, 24, 16, 4, bcol, 220);
-        sc.draw_text_bold(fonts, if row.is_up { "UP" } else if row.is_dir { "DIR" } else { "FIL" }, 16, ry + 17, 8.0, 0xFFFFFF);
+        let (bcol, bfg) = if row.is_dir {
+            (accent.primary, accent.on_primary)
+        } else {
+            (accent.tertiary_bg, accent.tertiary_fg)
+        };
+        sc.fill_rounded_rect(14, ry + 6, 26, 16, 8, bcol, 235);
+        sc.draw_text_bold(fonts, if row.is_up { "UP" } else if row.is_dir { "DIR" } else { "FIL" }, 17, ry + 17, 8.0, bfg);
 
         let label = if row.encrypted {
             format!("{} [Encrypted]", row.display_name)
@@ -422,12 +427,12 @@ fn draw_app(
             row.display_name.clone()
         };
         let dn = sc.truncate_text_w(fonts, &label, 11.5, win_w - 280, row.is_dir);
-        sc.draw_text_w(fonts, &dn, 46, ry + 18, 11.5, th::TEXT_PRIMARY, row.is_dir);
+        sc.draw_text_w(fonts, &dn, 46, ry + 18, 11.5, if sel { accent.soft_fg } else { accent.text_primary }, row.is_dir);
         if !row.is_dir {
-            sc.draw_text(fonts, &fmt_bytes(row.size), win_w - 220, ry + 18, 10.5, th::TEXT_SECONDARY);
-            sc.draw_text(fonts, &fmt_bytes(row.compressed), win_w - 120, ry + 18, 10.5, th::TEXT_MUTED);
+            sc.draw_text(fonts, &fmt_bytes(row.size), win_w - 220, ry + 18, 10.5, accent.text_secondary);
+            sc.draw_text(fonts, &fmt_bytes(row.compressed), win_w - 120, ry + 18, 10.5, accent.text_muted);
         } else {
-            sc.draw_text(fonts, "Folder", win_w - 220, ry + 18, 10.5, th::TEXT_MUTED);
+            sc.draw_text(fonts, "Folder", win_w - 220, ry + 18, 10.5, accent.text_muted);
         }
     }
 
@@ -444,10 +449,10 @@ fn draw_app(
 
     if let Some((ref label, frac)) = app.busy {
         let py = win_h - STATUS_H - 22;
-        sc.fill_rect(0, py, win_w, 22, th::SURFACE, 255);
-        sc.fill_rounded_rect(12, py + 7, win_w - 220, 8, 4, th::BG_BASE, 255);
+        sc.fill_rect(0, py, win_w, 22, accent.surface, 255);
+        sc.fill_rounded_rect(12, py + 6, win_w - 220, 10, 5, accent.bg_deep, 255);
         let fw = (((win_w - 220) as f32) * frac.clamp(0.05, 1.0)).round() as i32;
-        sc.fill_rounded_rect(12, py + 7, fw.max(8), 8, 4, accent.primary, 255);
+        sc.fill_rounded_rect(12, py + 6, fw.max(10), 10, 5, accent.primary, 255);
         let txt = sc.truncate_text(fonts, label, 10.0, 190);
         sc.draw_text(fonts, &txt, win_w - 200, py + 15, 10.0, accent.soft_fg);
     }
@@ -471,19 +476,19 @@ fn draw_app(
         dlg.draw(&mut sc, fonts, win_w, win_h, accent);
     }
     if let Some(ref cm) = app.create_modal {
-        sc.fill_rect(0, 0, win_w, win_h, 0x040609, 175);
+        sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 175);
         let (bw, bh) = (440, 232);
         let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
-        sc.fill_vgradient_rounded_rect(bx, by, bw, bh, 12, th::SURFACE_ELEVATED, th::BG_BASE, 255);
-        sc.stroke_rounded_rect(bx, by, bw, bh, 12, th::BORDER_STRONG, 255);
-        sc.draw_text_bold(fonts, "Create Archive", bx + 18, by + 32, 14.5, th::TEXT_PRIMARY);
+        sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
+        sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
+        sc.draw_text_bold(fonts, "Create Archive", bx + 18, by + 32, 14.5, accent.text_primary);
         sc.draw_text(
             fonts,
             &format!("Packing {} item(s)", cm.sources.len()),
             bx + 18,
             by + 50,
             11.0,
-            th::TEXT_SECONDARY,
+            accent.text_secondary,
         );
         draw_input(&mut sc, fonts, bx + 18, by + 58, bw - 36, 32, &cm.name, "Archive name...", true, accent);
         draw_btn(&mut sc, fonts, bx + 18, by + 102, 162, 30, cm.format.label(), app.hover == HoverZone::CreateFmtBtn, false, accent);

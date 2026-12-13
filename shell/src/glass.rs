@@ -229,7 +229,7 @@ impl BackdropBlur {
         tint_alpha: u8,
         border_col: u32,
         border_alpha: u8,
-        spec_alpha: u8,
+        _spec_alpha: u8,
     ) {
         self.fill_frosted_bar(dst, win_x, win_y, tint_top, tint_bot, tint_alpha);
         let w = dst.width as i32;
@@ -237,9 +237,8 @@ impl BackdropBlur {
         if w <= 4 || h <= 4 {
             return;
         }
-        dst.stroke_rounded_rect(0, 0, w, h, radius, 0x06080B, 175);
+        dst.stroke_rounded_rect(0, 0, w, h, radius, 0x05070B, 145);
         dst.stroke_rounded_rect(1, 1, w - 2, h - 2, (radius - 1).max(1), border_col, border_alpha);
-        dst.draw_top_specular(2, 2, w - 4, radius, 0xFFFFFF, spec_alpha);
     }
 }
 

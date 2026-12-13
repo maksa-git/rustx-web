@@ -11,7 +11,7 @@ use rustx_common::app::{
 };
 use rustx_common::gfx::{union_expose_rect, Canvas, FontCache, ScaledCanvas};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
-use rustx_common::theme::{self as th, AccentPalette};
+use rustx_common::theme::AccentPalette;
 use rustx_common::trash::{
     trash_count, trash_delete_permanent, trash_empty, trash_list, trash_move, trash_restore,
     TrashEntry,
@@ -458,12 +458,12 @@ fn draw_app(
     scale: f32,
     accent: AccentPalette,
 ) {
-    canvas.clear(th::BG_BASE);
+    canvas.clear(accent.bg_base);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
     // Top Toolbar
-    sc.fill_vgradient_rect(0, 0, win_w, TOOLBAR_H, th::BG_HEADER, th::BG_SIDEBAR, 255);
-    sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_header, 255);
+    sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, accent.border_hairline, 255);
     let mut x = 10;
     for (i, lbl) in ["Back", "Fwd", "Up", "Refresh"].iter().enumerate() {
         let w = if i == 3 { 62 } else { 44 };
@@ -508,11 +508,11 @@ fn draw_app(
         tx += *w + 5;
     }
 
-    // Sidebar
+    // Sidebar (M3 Navigation Drawer pills)
     let body_y = TOOLBAR_H;
     let body_h = (win_h - TOOLBAR_H - STATUS_H).max(40);
-    sc.fill_rect(0, body_y, SIDEBAR_W, body_h, th::BG_SIDEBAR, 255);
-    sc.fill_rect(SIDEBAR_W, body_y, 1, body_h, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(0, body_y, SIDEBAR_W, body_h, accent.bg_sidebar, 255);
+    sc.fill_rect(SIDEBAR_W, body_y, 1, body_h, accent.border_hairline, 255);
 
     let vis_places = app.places.len().min(FilesApp::max_visible_places(win_h));
     for (i, (lbl, path)) in app.places.iter().take(vis_places).enumerate() {
@@ -520,10 +520,10 @@ fn draw_app(
         let act = !app.in_trash && app.cur_dir == *path;
         let hov = app.hover == HoverZone::Place(i);
         if act {
-            sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, 7, accent.soft_bg, 255);
-            sc.stroke_rounded_rect(10, py, SIDEBAR_W - 20, 26, 7, accent.primary, 200);
+            sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, 13, accent.soft_bg, 255);
+            sc.stroke_rounded_rect(10, py, SIDEBAR_W - 20, 26, 13, accent.primary, 175);
         } else if hov {
-            sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, 7, th::SURFACE_ACTIVE, 255);
+            sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, 13, accent.surface_elevated, 255);
         }
         let disp = sc.truncate_text(fonts, lbl, 11.5, SIDEBAR_W - 36);
         sc.draw_text_w(
@@ -532,7 +532,7 @@ fn draw_app(
             20,
             py + 17,
             11.5,
-            if act { accent.soft_fg } else { th::TEXT_PRIMARY },
+            if act { accent.soft_fg } else { accent.text_primary },
             act,
         );
     }
@@ -543,10 +543,10 @@ fn draw_app(
         let act = app.in_trash;
         let hov = app.hover == HoverZone::TrashPlace;
         if act {
-            sc.fill_rounded_rect(10, ty, SIDEBAR_W - 20, 26, 7, accent.soft_bg, 255);
-            sc.stroke_rounded_rect(10, ty, SIDEBAR_W - 20, 26, 7, accent.primary, 200);
+            sc.fill_rounded_rect(10, ty, SIDEBAR_W - 20, 26, 13, accent.soft_bg, 255);
+            sc.stroke_rounded_rect(10, ty, SIDEBAR_W - 20, 26, 13, accent.primary, 175);
         } else if hov {
-            sc.fill_rounded_rect(10, ty, SIDEBAR_W - 20, 26, 7, th::SURFACE_ACTIVE, 255);
+            sc.fill_rounded_rect(10, ty, SIDEBAR_W - 20, 26, 13, accent.surface_elevated, 255);
         }
         let t_lbl = if app.trash_items_count > 0 {
             format!("Trash ({})", app.trash_items_count)
@@ -559,19 +559,19 @@ fn draw_app(
             20,
             ty + 17,
             11.5,
-            if act { accent.soft_fg } else { th::TEXT_PRIMARY },
+            if act { accent.soft_fg } else { accent.text_primary },
             act,
         );
     }
 
     if let Some((avail, total)) = app.disk_free {
         let dy = win_h - STATUS_H - 44;
-        sc.fill_rounded_rect(10, dy, SIDEBAR_W - 20, 36, 8, th::SURFACE, 255);
-        sc.stroke_rounded_rect(10, dy, SIDEBAR_W - 20, 36, 8, th::BORDER_HAIRLINE, 220);
+        sc.fill_rounded_rect(10, dy, SIDEBAR_W - 20, 36, 14, accent.surface, 255);
+        sc.stroke_rounded_rect(10, dy, SIDEBAR_W - 20, 36, 14, accent.border_hairline, 200);
         let used = total.saturating_sub(avail);
         let frac = if total > 0 { (used as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
-        sc.draw_text(fonts, &format!("{} free", fmt_bytes(avail)), 18, dy + 15, 10.5, th::TEXT_SECONDARY);
-        sc.fill_rounded_rect(18, dy + 22, SIDEBAR_W - 36, 6, 3, th::BG_BASE, 255);
+        sc.draw_text(fonts, &format!("{} free", fmt_bytes(avail)), 18, dy + 15, 10.5, accent.text_secondary);
+        sc.fill_rounded_rect(18, dy + 22, SIDEBAR_W - 36, 6, 3, accent.bg_deep, 255);
         let fw = (((SIDEBAR_W - 36) as f32) * frac).round() as i32;
         if fw > 0 {
             sc.fill_rounded_rect(18, dy + 22, fw.max(4), 6, 3, accent.primary, 255);
@@ -581,13 +581,13 @@ fn draw_app(
     // Pathbar
     let pb_x = SIDEBAR_W + 1;
     let pb_w = win_w - pb_x;
-    sc.fill_rect(pb_x, TOOLBAR_H, pb_w, PATHBAR_H, th::SURFACE, 255);
-    sc.fill_rect(pb_x, TOOLBAR_H + PATHBAR_H - 1, pb_w, 1, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(pb_x, TOOLBAR_H, pb_w, PATHBAR_H, accent.surface, 255);
+    sc.fill_rect(pb_x, TOOLBAR_H + PATHBAR_H - 1, pb_w, 1, accent.border_hairline, 255);
     if app.in_trash {
-        sc.fill_rounded_rect(SIDEBAR_W + 10, TOOLBAR_H + 5, 62, 24, 6, accent.soft_bg, 255);
-        sc.draw_text_bold(fonts, "Trash", SIDEBAR_W + 22, TOOLBAR_H + 21, 11.5, accent.soft_fg);
+        sc.fill_rounded_rect(SIDEBAR_W + 10, TOOLBAR_H + 5, 62, 24, 12, accent.tertiary_bg, 255);
+        sc.draw_text_bold(fonts, "Trash", SIDEBAR_W + 22, TOOLBAR_H + 21, 11.5, accent.tertiary_fg);
         let cnt = format!("{} item{}", app.trash_entries.len(), if app.trash_entries.len() == 1 { "" } else { "s" });
-        sc.draw_text(fonts, &cnt, SIDEBAR_W + 84, TOOLBAR_H + 21, 11.5, th::TEXT_SECONDARY);
+        sc.draw_text(fonts, &cnt, SIDEBAR_W + 84, TOOLBAR_H + 21, 11.5, accent.text_secondary);
     } else if let Some(ref edit) = app.path_edit {
         draw_input(&mut sc, fonts, SIDEBAR_W + 10, TOOLBAR_H + 4, pb_w - 20, 26, edit, "/path...", true, accent);
     } else {
@@ -605,8 +605,8 @@ fn draw_app(
                 TOOLBAR_H + 5,
                 bw,
                 24,
-                6,
-                if act { accent.soft_bg } else if hov { th::SURFACE_ACTIVE } else { th::BG_SIDEBAR },
+                12,
+                if act { accent.soft_bg } else if hov { accent.surface_active } else { accent.bg_sidebar },
                 255,
             );
             let txt = sc.truncate_text(fonts, lbl, 11.0, bw - 10);
@@ -616,11 +616,11 @@ fn draw_app(
                 px + 8,
                 TOOLBAR_H + 21,
                 11.0,
-                if act { accent.soft_fg } else { th::TEXT_SECONDARY },
+                if act { accent.soft_fg } else { accent.text_secondary },
                 act,
             );
             if i + 1 < crumbs.len() {
-                sc.draw_text(fonts, "/", px + bw + 3, TOOLBAR_H + 21, 11.0, th::TEXT_MUTED);
+                sc.draw_text(fonts, "/", px + bw + 3, TOOLBAR_H + 21, 11.0, accent.text_muted);
             }
             px += bw + 10;
         }
@@ -628,8 +628,8 @@ fn draw_app(
 
     // Column Header
     let hy = TOOLBAR_H + PATHBAR_H;
-    sc.fill_rect(pb_x, hy, pb_w, HEADER_H, th::BG_HEADER, 255);
-    sc.fill_rect(pb_x, hy + HEADER_H - 1, pb_w, 1, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(pb_x, hy, pb_w, HEADER_H, accent.bg_header, 255);
+    sc.fill_rect(pb_x, hy + HEADER_H - 1, pb_w, 1, accent.border_hairline, 255);
     let col_name_x = SIDEBAR_W + 44;
     let col_kind_x = if app.in_trash {
         win_w - 360.min((pb_w / 2).max(240))
@@ -638,23 +638,23 @@ fn draw_app(
     };
     let col_size_x = if app.in_trash { win_w - 196 } else { win_w - 150 };
     let col_mod_x = if app.in_trash { win_w - 132 } else { win_w - 78 };
-    sc.draw_text_bold(fonts, "Name", col_name_x, hy + 17, 10.5, th::TEXT_SECONDARY);
+    sc.draw_text_bold(fonts, "Name", col_name_x, hy + 17, 10.5, accent.text_secondary);
     sc.draw_text_bold(
         fonts,
         if app.in_trash { "Original Location" } else { "Kind" },
         col_kind_x,
         hy + 17,
         10.5,
-        th::TEXT_SECONDARY,
+        accent.text_secondary,
     );
-    sc.draw_text_bold(fonts, "Size", col_size_x, hy + 17, 10.5, th::TEXT_SECONDARY);
+    sc.draw_text_bold(fonts, "Size", col_size_x, hy + 17, 10.5, accent.text_secondary);
     sc.draw_text_bold(
         fonts,
         if app.in_trash { "Deleted" } else { "Modified" },
         col_mod_x,
         hy + 17,
         10.5,
-        th::TEXT_SECONDARY,
+        accent.text_secondary,
     );
 
     // Rows
@@ -673,7 +673,7 @@ fn draw_app(
             SIDEBAR_W + (pb_w - 90) / 2,
             list_y + 80,
             13.0,
-            th::TEXT_MUTED,
+            accent.text_muted,
         );
     }
 
@@ -685,15 +685,16 @@ fn draw_app(
         let sel = app.selected.contains(&row_idx);
         let hov = app.hover == HoverZone::Row(row_idx);
         if sel {
-            sc.fill_rounded_rect(SIDEBAR_W + 6, ry + 2, pb_w - 20, ROW_H - 4, 7, accent.soft_bg, 255);
-            sc.stroke_rounded_rect(SIDEBAR_W + 6, ry + 2, pb_w - 20, ROW_H - 4, 7, accent.primary, 180);
+            sc.fill_rounded_rect(SIDEBAR_W + 6, ry + 2, pb_w - 20, ROW_H - 4, 14, accent.soft_bg, 255);
+            sc.stroke_rounded_rect(SIDEBAR_W + 6, ry + 2, pb_w - 20, ROW_H - 4, 14, accent.primary, 180);
         } else if hov {
-            sc.fill_rounded_rect(SIDEBAR_W + 6, ry + 2, pb_w - 20, ROW_H - 4, 7, th::SURFACE_ELEVATED, 255);
+            sc.fill_rounded_rect(SIDEBAR_W + 6, ry + 2, pb_w - 20, ROW_H - 4, 14, accent.surface_elevated, 255);
         }
 
         let (bcol, tag) = kind_badge_color(item.kind, accent);
-        sc.fill_rounded_rect(SIDEBAR_W + 12, ry + 6, 26, 18, 5, bcol, 230);
-        sc.draw_text_bold(fonts, tag, SIDEBAR_W + 15, ry + 18, 8.5, 0xFFFFFF);
+        sc.fill_rounded_rect(SIDEBAR_W + 14, ry + 6, 26, 18, 9, bcol, 235);
+        let tag_fg = if item.kind == FileKind::Directory { accent.on_primary } else { 0xFFFFFF };
+        sc.draw_text_bold(fonts, tag, SIDEBAR_W + 17, ry + 18, 8.5, tag_fg);
 
         let name_w = (col_kind_x - col_name_x - 10).max(60);
         let disp_name = sc.truncate_text_w(fonts, &item.name, 12.0, name_w, item.is_dir);
@@ -703,7 +704,7 @@ fn draw_app(
             col_name_x,
             ry + 19,
             12.0,
-            if sel { 0xFFFFFF } else if item.is_hidden { th::TEXT_SECONDARY } else { th::TEXT_PRIMARY },
+            if sel { accent.soft_fg } else if item.is_hidden { accent.text_secondary } else { accent.text_primary },
             item.is_dir,
         );
         if app.in_trash {
@@ -715,18 +716,18 @@ fn draw_app(
                     .to_string_lossy()
                     .into_owned();
                 let orig_disp = sc.truncate_text(fonts, &orig, 10.5, (col_size_x - col_kind_x - 10).max(60));
-                sc.draw_text(fonts, &orig_disp, col_kind_x, ry + 19, 10.5, th::TEXT_SECONDARY);
+                sc.draw_text(fonts, &orig_disp, col_kind_x, ry + 19, 10.5, accent.text_secondary);
                 let sz = if item.is_dir { "—".to_string() } else { fmt_bytes(item.size) };
-                sc.draw_text(fonts, &sz, col_size_x, ry + 19, 10.5, th::TEXT_SECONDARY);
+                sc.draw_text(fonts, &sz, col_size_x, ry + 19, 10.5, accent.text_secondary);
                 let del_fmt = te.deleted_at.replace('T', " ");
                 let del_short = sc.truncate_text(fonts, if del_fmt.is_empty() { "—" } else { &del_fmt }, 10.0, 122);
-                sc.draw_text(fonts, &del_short, col_mod_x, ry + 19, 10.0, th::TEXT_MUTED);
+                sc.draw_text(fonts, &del_short, col_mod_x, ry + 19, 10.0, accent.text_muted);
             }
         } else {
-            sc.draw_text(fonts, item.kind.label(), col_kind_x, ry + 19, 10.5, th::TEXT_SECONDARY);
+            sc.draw_text(fonts, item.kind.label(), col_kind_x, ry + 19, 10.5, accent.text_secondary);
             let sz = if item.is_dir { "—".to_string() } else { fmt_bytes(item.size) };
-            sc.draw_text(fonts, &sz, col_size_x, ry + 19, 10.5, th::TEXT_SECONDARY);
-            sc.draw_text(fonts, &format_rel_age(item.modified_secs, now_secs), col_mod_x, ry + 19, 10.5, th::TEXT_MUTED);
+            sc.draw_text(fonts, &sz, col_size_x, ry + 19, 10.5, accent.text_secondary);
+            sc.draw_text(fonts, &format_rel_age(item.modified_secs, now_secs), col_mod_x, ry + 19, 10.5, accent.text_muted);
         }
     }
 
@@ -762,29 +763,29 @@ fn draw_app(
         menu.draw(&mut sc, fonts, accent);
     }
 
-    // Prompt / Delete / Properties modals
+    // Prompt / Delete / Properties modals (M3 22px flat tonal surface)
     if let Some((kind, ref txt, _)) = app.prompt {
-        sc.fill_rect(0, 0, win_w, win_h, 0x040609, 175);
+        sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 175);
         let (bw, bh) = (380, 160);
         let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
-        sc.fill_vgradient_rounded_rect(bx, by, bw, bh, 12, th::SURFACE_ELEVATED, th::BG_BASE, 255);
-        sc.stroke_rounded_rect(bx, by, bw, bh, 12, th::BORDER_STRONG, 255);
+        sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
+        sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
         let title = match kind {
             PromptKind::NewFolder => "Create New Folder",
             PromptKind::NewFile => "Create New Text File",
             PromptKind::Rename => "Rename Item",
         };
-        sc.draw_text_bold(fonts, title, bx + 18, by + 30, 14.5, th::TEXT_PRIMARY);
+        sc.draw_text_bold(fonts, title, bx + 18, by + 30, 14.5, accent.text_primary);
         draw_input(&mut sc, fonts, bx + 18, by + 54, bw - 36, 32, txt, "Enter name...", true, accent);
         let y0 = by + bh - 46;
         draw_btn(&mut sc, fonts, bx + bw - 184, y0, 78, 30, "Cancel", app.hover == HoverZone::ModalCancel, false, accent);
         draw_primary_btn(&mut sc, fonts, bx + bw - 96, y0, 80, 30, "Confirm", app.hover == HoverZone::ModalOk, accent);
     } else if let Some(ref action) = app.confirm_modal {
-        sc.fill_rect(0, 0, win_w, win_h, 0x040609, 175);
+        sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 175);
         let (bw, bh) = (380, 160);
         let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
-        sc.fill_vgradient_rounded_rect(bx, by, bw, bh, 12, th::SURFACE_ELEVATED, th::BG_BASE, 255);
-        sc.stroke_rounded_rect(bx, by, bw, bh, 12, th::BORDER_STRONG, 255);
+        sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
+        sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
         let (title, msg, ok_lbl) = match action {
             ConfirmAction::DeletePaths(targets) => (
                 "Confirm Permanent Delete",
@@ -810,19 +811,19 @@ fn draw_app(
                 "Empty",
             ),
         };
-        sc.draw_text_bold(fonts, title, bx + 18, by + 32, 14.5, th::TEXT_PRIMARY);
+        sc.draw_text_bold(fonts, title, bx + 18, by + 32, 14.5, accent.text_primary);
         let msg_disp = sc.truncate_text(fonts, &msg, 12.0, bw - 36);
-        sc.draw_text(fonts, &msg_disp, bx + 18, by + 68, 12.0, th::TEXT_SECONDARY);
+        sc.draw_text(fonts, &msg_disp, bx + 18, by + 68, 12.0, accent.text_secondary);
         let y0 = by + bh - 46;
         draw_btn(&mut sc, fonts, bx + bw - 184, y0, 78, 30, "Cancel", app.hover == HoverZone::ModalCancel, false, accent);
         draw_danger_btn(&mut sc, fonts, bx + bw - 96, y0, 80, 30, ok_lbl, app.hover == HoverZone::ModalOk);
     } else if let Some(ref item) = app.props_item {
-        sc.fill_rect(0, 0, win_w, win_h, 0x040609, 175);
+        sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 175);
         let (bw, bh) = (420, 264);
         let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
-        sc.fill_vgradient_rounded_rect(bx, by, bw, bh, 12, th::SURFACE_ELEVATED, th::BG_BASE, 255);
-        sc.stroke_rounded_rect(bx, by, bw, bh, 12, th::BORDER_STRONG, 255);
-        sc.draw_text_bold(fonts, "Properties", bx + 18, by + 30, 14.5, th::TEXT_PRIMARY);
+        sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
+        sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
+        sc.draw_text_bold(fonts, "Properties", bx + 18, by + 30, 14.5, accent.text_primary);
         let rows = [
             ("Name", item.name.clone()),
             ("Kind", item.kind.label().to_string()),
@@ -833,9 +834,9 @@ fn draw_app(
         ];
         for (i, (k, v)) in rows.iter().enumerate() {
             let ry = by + 58 + (i as i32) * 26;
-            sc.draw_text(fonts, k, bx + 18, ry, 11.5, th::TEXT_SECONDARY);
+            sc.draw_text(fonts, k, bx + 18, ry, 11.5, accent.text_secondary);
             let tv = sc.truncate_text(fonts, v, 11.5, bw - 135);
-            sc.draw_text_bold(fonts, &tv, bx + 115, ry, 11.5, th::TEXT_PRIMARY);
+            sc.draw_text_bold(fonts, &tv, bx + 115, ry, 11.5, accent.text_primary);
         }
         let y0 = by + bh - 46;
         draw_primary_btn(&mut sc, fonts, bx + bw - 96, y0, 80, 30, "Close", app.hover == HoverZone::ModalOk, accent);

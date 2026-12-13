@@ -1,93 +1,380 @@
+use std::f32::consts::TAU;
 use std::fs;
 use std::path::PathBuf;
 
-pub const BG_DEEP: u32 = 0x0A0C0F;
-pub const BG_BASE: u32 = 0x0E1014;
-pub const BG_SIDEBAR: u32 = 0x111419;
-pub const BG_HEADER: u32 = 0x14171E;
-pub const SURFACE: u32 = 0x171B22;
-pub const SURFACE_ELEVATED: u32 = 0x1C2029;
-pub const SURFACE_ACTIVE: u32 = 0x222733;
-pub const INPUT_BG: u32 = 0x0B0D11;
-pub const BORDER_HAIRLINE: u32 = 0x222630;
-pub const BORDER_SUBTLE: u32 = 0x2A303D;
-pub const BORDER_STRONG: u32 = 0x3A4252;
-pub const TEXT_PRIMARY: u32 = 0xF3F4F6;
-pub const TEXT_SECONDARY: u32 = 0x9CA3AF;
-pub const TEXT_MUTED: u32 = 0x6B7280;
-pub const SUCCESS: u32 = 0x10B981;
-pub const SUCCESS_SOFT: u32 = 0x34D399;
-pub const SUCCESS_BG: u32 = 0x102820;
-pub const DANGER: u32 = 0xE11D48;
-pub const DANGER_SOFT: u32 = 0xFB7185;
-pub const DANGER_TEXT: u32 = 0xFDA4AF;
-pub const DANGER_BG: u32 = 0x2B141C;
-pub const DANGER_BORDER: u32 = 0x5E2133;
-pub const UPSTREAM_FG: u32 = 0xC4B5FD;
-pub const UPSTREAM_BG: u32 = 0x211B33;
+// Material 3 Expressive default fallback palette constants (Periwinkle / Dynamic Auto default).
+pub const BG_DEEP: u32 = 0x0E1118;
+pub const BG_BASE: u32 = 0x131720;
+pub const BG_SIDEBAR: u32 = 0x171C27;
+pub const BG_HEADER: u32 = 0x1C222F;
+pub const SURFACE: u32 = 0x1E2432;
+pub const SURFACE_ELEVATED: u32 = 0x262D3E;
+pub const SURFACE_ACTIVE: u32 = 0x30384D;
+pub const INPUT_BG: u32 = 0x10141C;
+pub const BORDER_HAIRLINE: u32 = 0x333B4F;
+pub const BORDER_SUBTLE: u32 = 0x414B63;
+pub const BORDER_STRONG: u32 = 0x626E8C;
+pub const TEXT_PRIMARY: u32 = 0xE8ECF8;
+pub const TEXT_SECONDARY: u32 = 0xBAC2D9;
+pub const TEXT_MUTED: u32 = 0x8791AD;
+pub const SUCCESS: u32 = 0x6EE7B7;
+pub const SUCCESS_SOFT: u32 = 0xA7F3D0;
+pub const SUCCESS_BG: u32 = 0x14352A;
+pub const DANGER: u32 = 0xFDA4AF;
+pub const DANGER_SOFT: u32 = 0xFECDD3;
+pub const DANGER_TEXT: u32 = 0xFFDAD9;
+pub const DANGER_BG: u32 = 0x4C1624;
+pub const DANGER_BORDER: u32 = 0x8C2D44;
+pub const UPSTREAM_FG: u32 = 0xE0C6FF;
+pub const UPSTREAM_BG: u32 = 0x2F224A;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccentPalette {
     pub name: &'static str,
+    pub seed: u32,
+    // Expressive tonal dark surfaces tinted by wallpaper hue
+    pub bg_deep: u32,
+    pub bg_base: u32,
+    pub bg_sidebar: u32,
+    pub bg_header: u32,
+    pub surface: u32,
+    pub surface_elevated: u32,
+    pub surface_active: u32,
+    pub input_bg: u32,
+    // Outlines & typography
+    pub border_hairline: u32,
+    pub border_subtle: u32,
+    pub border_strong: u32,
+    pub text_primary: u32,
+    pub text_secondary: u32,
+    pub text_muted: u32,
+    // Primary expressive accents
     pub primary: u32,
+    pub on_primary: u32,
     pub hover: u32,
     pub dark: u32,
     pub border: u32,
     pub soft_bg: u32,
     pub soft_fg: u32,
+    // Secondary & complementary Tertiary
+    pub secondary_bg: u32,
+    pub secondary_fg: u32,
+    pub tertiary: u32,
+    pub on_tertiary: u32,
+    pub tertiary_bg: u32,
+    pub tertiary_fg: u32,
+    // Semantic
+    pub success: u32,
+    pub danger: u32,
+    pub danger_bg: u32,
+    pub danger_fg: u32,
+    pub danger_solid: u32,
 }
 
-pub const ACCENTS: [AccentPalette; 5] = [
-    AccentPalette {
-        name: "Cobalt",
-        primary: 0x3B82F6,
-        hover: 0x4F90FA,
-        dark: 0x2563EB,
-        border: 0x60A5FA,
-        soft_bg: 0x16243D,
-        soft_fg: 0x93C5FD,
-    },
-    AccentPalette {
-        name: "Emerald",
-        primary: 0x10B981,
-        hover: 0x22C58E,
-        dark: 0x059669,
-        border: 0x34D399,
-        soft_bg: 0x102922,
-        soft_fg: 0x6EE7B7,
-    },
-    AccentPalette {
-        name: "Indigo",
-        primary: 0x6366F1,
-        hover: 0x7679F5,
-        dark: 0x4F46E5,
-        border: 0x818CF8,
-        soft_bg: 0x1D1E3A,
-        soft_fg: 0xA5B4FC,
-    },
-    AccentPalette {
-        name: "Amber",
-        primary: 0xF59E0B,
-        hover: 0xFBBF24,
-        dark: 0xD97706,
-        border: 0xFCD34D,
-        soft_bg: 0x2C2111,
-        soft_fg: 0xFDE68A,
-    },
-    AccentPalette {
-        name: "Graphite",
-        primary: 0x525B6C,
-        hover: 0x647085,
-        dark: 0x3F4756,
-        border: 0x9CA3AF,
-        soft_bg: 0x1E222B,
-        soft_fg: 0xE5E7EB,
-    },
+#[inline]
+fn srgb_to_lin(c: u8) -> f32 {
+    let v = c as f32 / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+pub fn relative_luminance(rgb: u32) -> f32 {
+    let r = srgb_to_lin(((rgb >> 16) & 0xFF) as u8);
+    let g = srgb_to_lin(((rgb >> 8) & 0xFF) as u8);
+    let b = srgb_to_lin((rgb & 0xFF) as u8);
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+pub fn contrast_ratio(a: u32, b: u32) -> f32 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+pub fn rgb_to_hsl(rgb: u32) -> (f32, f32, f32) {
+    let r = ((rgb >> 16) & 0xFF) as f32 / 255.0;
+    let g = ((rgb >> 8) & 0xFF) as f32 / 255.0;
+    let b = (rgb & 0xFF) as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) * 0.5;
+    if (max - min).abs() < 1e-5 {
+        return (0.0, 0.0, l);
+    }
+    let d = max - min;
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let mut h = if (max - r).abs() < 1e-5 {
+        (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if (max - g).abs() < 1e-5 {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    h *= 60.0;
+    (h.rem_euclid(360.0), s.clamp(0.0, 1.0), l.clamp(0.0, 1.0))
+}
+
+#[inline]
+fn hue_to_rgb(p: f32, q: f32, mut t: f32) -> f32 {
+    if t < 0.0 {
+        t += 1.0;
+    }
+    if t > 1.0 {
+        t -= 1.0;
+    }
+    if t < 1.0 / 6.0 {
+        return p + (q - p) * 6.0 * t;
+    }
+    if t < 0.5 {
+        return q;
+    }
+    if t < 2.0 / 3.0 {
+        return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+    }
+    p
+}
+
+pub fn hsl_to_rgb(h_deg: f32, s: f32, l: f32) -> u32 {
+    let h = h_deg.rem_euclid(360.0) / 360.0;
+    let s = s.clamp(0.0, 1.0);
+    let l = l.clamp(0.0, 1.0);
+    let (r, g, b) = if s < 1e-5 {
+        (l, l, l)
+    } else {
+        let q = if l < 0.5 {
+            l * (1.0 + s)
+        } else {
+            l + s - l * s
+        };
+        let p = 2.0 * l - q;
+        (
+            hue_to_rgb(p, q, h + 1.0 / 3.0),
+            hue_to_rgb(p, q, h),
+            hue_to_rgb(p, q, h - 1.0 / 3.0),
+        )
+    };
+    (((r * 255.0).round() as u32) << 16)
+        | (((g * 255.0).round() as u32) << 8)
+        | ((b * 255.0).round() as u32)
+}
+
+fn calibrate_bright_accent(h: f32, s: f32, target_lum: f32) -> u32 {
+    let mut lo = 0.45f32;
+    let mut hi = 0.94f32;
+    for _ in 0..16 {
+        let mid = (lo + hi) * 0.5;
+        let col = hsl_to_rgb(h, s, mid);
+        if relative_luminance(col) < target_lum {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    hsl_to_rgb(h, s, (lo + hi) * 0.5)
+}
+
+fn calibrate_dark_on(h: f32, s: f32, fg_pastel: u32, min_contrast: f32) -> u32 {
+    let mut lo = 0.04f32;
+    let mut hi = 0.30f32;
+    for _ in 0..16 {
+        let mid = (lo + hi) * 0.5;
+        let col = hsl_to_rgb(h, s, mid);
+        if contrast_ratio(fg_pastel, col) >= min_contrast {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    hsl_to_rgb(h, s, lo)
+}
+
+impl AccentPalette {
+    pub fn from_seed(seed: u32, name: &'static str) -> Self {
+        let (h, raw_s, _) = rgb_to_hsl(seed);
+        let neutral = raw_s < 0.12;
+        let surf_s = if neutral {
+            0.06
+        } else {
+            (raw_s * 0.36).clamp(0.14, 0.28)
+        };
+        let accent_s = if neutral {
+            0.22
+        } else {
+            raw_s.clamp(0.58, 0.90)
+        };
+        let eff_h = if neutral { 225.0 } else { h };
+
+        let h_sec = (eff_h + 14.0).rem_euclid(360.0);
+        // Shift tertiary ~55 deg (avoid red-orange collapsing into same hue)
+        let h_tert = if (340.0..=360.0).contains(&eff_h) || (0.0..=25.0).contains(&eff_h) {
+            (eff_h + 44.0).rem_euclid(360.0)
+        } else {
+            (eff_h + 56.0).rem_euclid(360.0)
+        };
+
+        let bg_deep = hsl_to_rgb(eff_h, surf_s * 0.95, 0.075);
+        let bg_base = hsl_to_rgb(eff_h, surf_s, 0.105);
+        let bg_sidebar = hsl_to_rgb(eff_h, surf_s, 0.128);
+        let bg_header = hsl_to_rgb(eff_h, surf_s * 0.95, 0.155);
+        let surface = hsl_to_rgb(eff_h, surf_s * 0.95, 0.165);
+        let surface_elevated = hsl_to_rgb(eff_h, surf_s * 0.90, 0.210);
+        let surface_active = hsl_to_rgb(eff_h, surf_s * 0.85, 0.265);
+        let input_bg = hsl_to_rgb(eff_h, surf_s * 0.95, 0.088);
+
+        let border_hairline = hsl_to_rgb(eff_h, surf_s * 0.72, 0.285);
+        let border_subtle = hsl_to_rgb(eff_h, surf_s * 0.72, 0.360);
+        let border_strong = hsl_to_rgb(eff_h, surf_s * 0.75, 0.500);
+
+        let text_primary = hsl_to_rgb(eff_h, surf_s * 0.55, 0.930);
+        let text_secondary = hsl_to_rgb(eff_h, surf_s * 0.65, 0.760);
+        let text_muted = hsl_to_rgb(eff_h, surf_s * 0.60, 0.580);
+
+        let primary = calibrate_bright_accent(eff_h, accent_s, 0.52);
+        let on_primary = calibrate_dark_on(eff_h, (accent_s * 0.68).min(0.65), primary, 7.5);
+        let hover = calibrate_bright_accent(eff_h, (accent_s * 0.94).max(0.20), 0.62);
+        let dark = calibrate_bright_accent(eff_h, accent_s, 0.38);
+        let border = hover;
+
+        let soft_bg = hsl_to_rgb(eff_h, (accent_s * 0.58).max(0.16), 0.265);
+        let soft_fg = calibrate_bright_accent(eff_h, (accent_s * 0.95).max(0.22), 0.72);
+
+        let secondary_bg = hsl_to_rgb(h_sec, (surf_s * 1.15).min(0.38), 0.235);
+        let secondary_fg = hsl_to_rgb(h_sec, (accent_s * 0.62).max(0.18), 0.895);
+
+        let tert_s = (accent_s * 0.92).clamp(0.42, 0.88);
+        let tertiary = calibrate_bright_accent(h_tert, tert_s, 0.50);
+        let on_tertiary = calibrate_dark_on(h_tert, tert_s * 0.65, tertiary, 7.5);
+        let tertiary_bg = hsl_to_rgb(h_tert, (tert_s * 0.56).max(0.18), 0.265);
+        let tertiary_fg = calibrate_bright_accent(h_tert, tert_s, 0.72);
+
+        Self {
+            name,
+            seed,
+            bg_deep,
+            bg_base,
+            bg_sidebar,
+            bg_header,
+            surface,
+            surface_elevated,
+            surface_active,
+            input_bg,
+            border_hairline,
+            border_subtle,
+            border_strong,
+            text_primary,
+            text_secondary,
+            text_muted,
+            primary,
+            on_primary,
+            hover,
+            dark,
+            border,
+            soft_bg,
+            soft_fg,
+            secondary_bg,
+            secondary_fg,
+            tertiary,
+            on_tertiary,
+            tertiary_bg,
+            tertiary_fg,
+            success: SUCCESS,
+            danger: DANGER,
+            danger_bg: DANGER_BG,
+            danger_fg: DANGER_TEXT,
+            danger_solid: 0xE11D48,
+        }
+    }
+}
+
+pub const ACCENT_PRESETS: [(&str, u32); 6] = [
+    ("Auto", 0x7BA3FF),
+    ("Cobalt", 0x7BA3FF),
+    ("Orchid", 0xC084FC),
+    ("Sage", 0x6EC286),
+    ("Coral", 0xE86A58),
+    ("Sky", 0x38BDF8),
 ];
+
+pub const ACCENT_COUNT: usize = ACCENT_PRESETS.len();
 
 #[inline]
 pub fn accent_by_idx(idx: usize) -> AccentPalette {
-    ACCENTS.get(idx).copied().unwrap_or(ACCENTS[0])
+    let (name, seed) = ACCENT_PRESETS.get(idx).copied().unwrap_or(ACCENT_PRESETS[0]);
+    AccentPalette::from_seed(seed, name)
+}
+
+/// Extracts the most expressive dominant color seed (`0xRRGGBB`) from a BGRA image buffer.
+pub fn extract_wallpaper_seed(bgra: &[u8], w: u32, h: u32) -> u32 {
+    if w == 0 || h == 0 || bgra.len() < (w as usize) * (h as usize) * 4 {
+        return 0x7BA3FF;
+    }
+    const BINS: usize = 36;
+    let mut bin_weight = [0.0f32; BINS];
+    let mut bin_cos = [0.0f32; BINS];
+    let mut bin_sin = [0.0f32; BINS];
+    let mut bin_sat = [0.0f32; BINS];
+
+    let cols = 64u32.min(w);
+    let rows = 36u32.min(h);
+    let mut total_w = 0.0f32;
+
+    for gy in 0..rows {
+        let py = ((gy as u64 * h as u64) / rows as u64) as u32;
+        for gx in 0..cols {
+            let px = ((gx as u64 * w as u64) / cols as u64) as u32;
+            let idx = ((py * w + px) * 4) as usize;
+            let rgb = ((bgra[idx + 2] as u32) << 16)
+                | ((bgra[idx + 1] as u32) << 8)
+                | (bgra[idx] as u32);
+            let (hue, sat, lum) = rgb_to_hsl(rgb);
+            if sat < 0.14 || lum < 0.07 || lum > 0.94 {
+                continue;
+            }
+            let lum_w = (1.0 - (lum - 0.50).abs() * 1.45).max(0.15);
+            let wt = sat.powf(1.6) * lum_w;
+            let bin = (((hue / 10.0).floor() as usize) % BINS).min(BINS - 1);
+            let rad = hue * TAU / 360.0;
+            bin_weight[bin] += wt;
+            bin_cos[bin] += wt * rad.cos();
+            bin_sin[bin] += wt * rad.sin();
+            bin_sat[bin] += wt * sat;
+            total_w += wt;
+        }
+    }
+
+    if total_w < 0.4 {
+        return 0x8B98B4;
+    }
+
+    let mut best_bin = 0usize;
+    let mut best_val = -1.0f32;
+    for (i, &wt) in bin_weight.iter().enumerate() {
+        if wt > best_val {
+            best_val = wt;
+            best_bin = i;
+        }
+    }
+
+    let avg_rad = bin_sin[best_bin].atan2(bin_cos[best_bin]);
+    let avg_hue = (avg_rad * 360.0 / TAU).rem_euclid(360.0);
+    let avg_sat = (bin_sat[best_bin] / bin_weight[best_bin].max(1e-4)).clamp(0.45, 0.90);
+    hsl_to_rgb(avg_hue, avg_sat, 0.62)
+}
+
+pub fn parse_seed_hex(raw: &str) -> Option<u32> {
+    let clean = raw.trim().trim_start_matches('#');
+    if clean.len() != 6 {
+        return None;
+    }
+    u32::from_str_radix(clean, 16).ok()
 }
 
 /// Reads the user's saved `ACCENT=<n>` preset index from `~/.config/rustx-shell/settings.conf`.
@@ -102,7 +389,7 @@ pub fn load_saved_accent() -> usize {
     for line in content.lines() {
         if let Some(v) = line.trim().strip_prefix("ACCENT=") {
             if let Ok(idx) = v.trim().parse::<usize>() {
-                if idx < ACCENTS.len() {
+                if idx < ACCENT_COUNT {
                     return idx;
                 }
             }
@@ -111,15 +398,100 @@ pub fn load_saved_accent() -> usize {
     0
 }
 
+/// Reads the saved `THEME_SEED=<RRGGBB>` hex color from `~/.config/rustx-shell/settings.conf`.
+pub fn load_saved_theme_seed() -> Option<u32> {
+    let home = std::env::var("HOME").ok()?;
+    let path = PathBuf::from(home).join(".config/rustx-shell/settings.conf");
+    let content = fs::read_to_string(path).ok()?;
+    for line in content.lines() {
+        if let Some(v) = line.trim().strip_prefix("THEME_SEED=") {
+            if let Some(seed) = parse_seed_hex(v) {
+                return Some(seed);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(feature = "gfx")]
+pub fn read_x11_theme_seed(
+    conn: &x11rb::rust_connection::RustConnection,
+    root: x11rb::protocol::xproto::Window,
+) -> Option<u32> {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+    let reply = conn
+        .get_property(false, root, AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING, 0, 65536)
+        .ok()?
+        .reply()
+        .ok()?;
+    let txt = String::from_utf8_lossy(&reply.value);
+    for line in txt.lines() {
+        if let Some(val) = line.trim().strip_prefix("RustX.seed:") {
+            if let Some(seed) = parse_seed_hex(val) {
+                return Some(seed);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(feature = "gfx")]
+pub fn load_active_theme(
+    conn_opt: Option<(&x11rb::rust_connection::RustConnection, x11rb::protocol::xproto::Window)>,
+) -> AccentPalette {
+    let idx = load_saved_accent();
+    if let Some((conn, root)) = conn_opt {
+        if let Some(seed) = read_x11_theme_seed(conn, root) {
+            let name = ACCENT_PRESETS.get(idx).map(|&(n, _)| n).unwrap_or("Auto");
+            return AccentPalette::from_seed(seed, name);
+        }
+    }
+    if idx == 0 {
+        if let Some(seed) = load_saved_theme_seed() {
+            return AccentPalette::from_seed(seed, "Auto");
+        }
+    }
+    accent_by_idx(idx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn accent_palette_bounds() {
-        assert_eq!(ACCENTS.len(), 5);
-        assert_eq!(accent_by_idx(0).name, "Cobalt");
-        assert_eq!(accent_by_idx(4).name, "Graphite");
-        assert_eq!(accent_by_idx(99).name, ACCENTS[0].name);
+    fn accent_palette_bounds_and_wcag_contrast() {
+        assert_eq!(ACCENT_COUNT, 6);
+        for i in 0..ACCENT_COUNT {
+            let pal = accent_by_idx(i);
+            assert!(contrast_ratio(pal.primary, pal.on_primary) >= 7.0);
+            assert!(contrast_ratio(pal.tertiary, pal.on_tertiary) >= 7.0);
+            assert!(contrast_ratio(pal.soft_fg, pal.soft_bg) >= 5.5);
+            assert!(contrast_ratio(pal.text_primary, pal.bg_base) >= 9.0);
+        }
+        assert_eq!(accent_by_idx(0).name, "Auto");
+        assert_eq!(accent_by_idx(5).name, "Sky");
+        assert_eq!(accent_by_idx(99).name, ACCENT_PRESETS[0].0);
+    }
+
+    #[test]
+    fn wallpaper_seed_extraction_and_hex_parse() {
+        assert_eq!(parse_seed_hex("#7ba3ff"), Some(0x7BA3FF));
+        assert_eq!(parse_seed_hex("C084FC"), Some(0xC084FC));
+        assert_eq!(parse_seed_hex("bad"), None);
+
+        // Construct a lush green-emerald BGRA image -> seed should stay in green hue range (90..170)
+        let mut buf = vec![0u8; 64 * 36 * 4];
+        for px in buf.chunks_exact_mut(4) {
+            px[0] = 0x55; // B
+            px[1] = 0xC8; // G
+            px[2] = 0x38; // R
+            px[3] = 0xFF;
+        }
+        let seed = extract_wallpaper_seed(&buf, 64, 36);
+        let (h, _, _) = rgb_to_hsl(seed);
+        assert!((100.0..=165.0).contains(&h), "unexpected extracted hue {}", h);
+
+        let dyn_theme = AccentPalette::from_seed(seed, "Auto");
+        assert!(contrast_ratio(dyn_theme.primary, dyn_theme.on_primary) >= 7.0);
     }
 }
