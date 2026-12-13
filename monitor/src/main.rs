@@ -17,7 +17,6 @@ const STATUS_H: i32 = 24;
 const ROW_H: i32 = 28;
 const OVERVIEW_CORES_Y: i32 = HEADER_H + 112;
 const CORE_ROW_H: i32 = 58;
-const CORE_TILE_H: i32 = CORE_ROW_H - 6;
 const CORE_TILE_GAP: i32 = 8;
 const CORE_TILE_PAD: i32 = 8;
 
@@ -311,7 +310,6 @@ fn draw_app(
             for (i, (title, val, sub, col)) in cards.iter().enumerate() {
                 let cx = pad + (i as i32) * (card_w + pad);
                 sc.fill_rounded_rect(cx, cy, card_w, 84, 20, accent.surface, 255);
-                sc.stroke_rounded_rect(cx, cy, card_w, 84, 20, accent.border_hairline, 200);
                 sc.fill_circle(cx + 16, cy + 20, 4.5, *col, 255);
                 sc.draw_text(fonts, title, cx + 27, cy + 24, 11.5, accent.text_secondary);
                 sc.draw_text_bold(fonts, val, cx + 14, cy + 52, 18.0, accent.text_primary);
@@ -326,7 +324,6 @@ fn draw_app(
             if chart_h > 0 {
                 // CPU History Card
                 sc.fill_rounded_rect(pad, chart_y, half_w, chart_h, 20, accent.surface, 255);
-                sc.stroke_rounded_rect(pad, chart_y, half_w, chart_h, 20, accent.border_hairline, 200);
                 sc.draw_text_bold(fonts, "CPU Usage History (60s)", pad + 16, chart_y + 24, 13.0, accent.text_primary);
                 let cpu_s: Vec<f32> = st.cpu_hist.iter().copied().collect();
                 sc.fill_sparkline(pad + 16, chart_y + 38, half_w - 32, chart_h - 52, &cpu_s, 100.0, accent.hover, accent.primary);
@@ -334,7 +331,6 @@ fn draw_app(
                 // Memory History Card
                 let mx = pad * 2 + half_w;
                 sc.fill_rounded_rect(mx, chart_y, half_w, chart_h, 20, accent.surface, 255);
-                sc.stroke_rounded_rect(mx, chart_y, half_w, chart_h, 20, accent.border_hairline, 200);
                 sc.draw_text_bold(fonts, "Memory Usage History (60s)", mx + 16, chart_y + 24, 13.0, accent.text_primary);
                 let mem_s: Vec<f32> = st.mem_hist.iter().copied().collect();
                 sc.fill_sparkline(mx + 16, chart_y + 38, half_w - 32, chart_h - 52, &mem_s, 100.0, accent.tertiary, accent.tertiary_fg);
@@ -347,7 +343,6 @@ fn draw_app(
                 break 'overview;
             }
             sc.fill_rounded_rect(pad, bot_y, win_w - pad * 2, bot_h, 20, accent.surface, 255);
-            sc.stroke_rounded_rect(pad, bot_y, win_w - pad * 2, bot_h, 20, accent.border_hairline, 200);
             let total_rows = st.cores.len().div_ceil(cols);
             let first_row = app.core_scroll.min(total_rows.saturating_sub(rows));
             let title = if st.cores.is_empty() {
@@ -376,13 +371,15 @@ fn draw_app(
 
             let cell_w = (win_w - pad * 2 - 40) / cols as i32;
             let tile_w = cell_w - CORE_TILE_GAP;
+            let visible_rows = total_rows.min(rows).max(1);
+            let row_h = ((bot_h - 44) / visible_rows as i32).max(CORE_ROW_H - 6);
+            let tile_h = row_h - 6;
             for (i, core) in st.cores.iter().skip(first_row * cols).take(rows * cols).enumerate() {
                 let c = (i % cols) as i32;
                 let r = (i / cols) as i32;
                 let bx = pad + 16 + c * cell_w;
-                let by = bot_y + 38 + r * CORE_ROW_H;
-                sc.fill_rounded_rect(bx, by, tile_w, CORE_TILE_H, 10, accent.bg_deep, 255);
-                sc.stroke_rounded_rect(bx, by, tile_w, CORE_TILE_H, 10, accent.border_hairline, 255);
+                let by = bot_y + 38 + r * row_h;
+                sc.fill_rounded_rect(bx, by, tile_w, tile_h, 16, accent.surface_elevated, 255);
 
                 let label = format!("CPU {}", core.id);
                 let usage = format!("{:.0}%", core.history.back().copied().unwrap_or_default());
@@ -392,7 +389,7 @@ fn draw_app(
                 );
                 sc.draw_text(
                     fonts, &usage, bx + tile_w - CORE_TILE_PAD - usage_w, by + 14, 10.5,
-                    accent.text_primary,
+                    accent.primary,
                 );
 
                 let samples: Vec<_> = core.history.iter().copied().collect();
@@ -400,15 +397,15 @@ fn draw_app(
                     bx + CORE_TILE_PAD,
                     by + 20,
                     tile_w - CORE_TILE_PAD * 2,
-                    CORE_TILE_H - 20 - CORE_TILE_PAD,
+                    tile_h - 20 - CORE_TILE_PAD,
                     &samples,
                     100.0,
-                    accent.hover,
+                    accent.primary,
                     accent.primary,
                 );
             }
             if rows > 0 && total_rows > rows {
-                draw_vscrollbar(&mut sc, win_w - pad - 10, bot_y + 38, rows as i32 * CORE_ROW_H - 4,
+                draw_vscrollbar(&mut sc, win_w - pad - 10, bot_y + 38, rows as i32 * row_h - 4,
                     total_rows as i32, rows as i32, first_row as i32, accent);
             }
         }
