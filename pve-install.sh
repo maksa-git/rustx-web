@@ -253,7 +253,7 @@ run_wizard() {
     CURRENT_STEP="Interactive configuration"
 
     if ! wt_box --title "rustx-web · Proxmox VE Setup" --yesno \
-        "This wizard creates a clean, isolated Debian LXC container running the pure-Rust browser desktop:\n\n  • Window Manager & DE:  rustx-wm + rustx-shell (Obsidian Glass)\n  • Built-in Apps:        102-app Store + 8 pure-Rust desktop apps (Notepad, Files, Archive, Monitor, Photo, Audio, Video, Terminal)\n  • Streaming Portal:     rustx-web-daemon (60/1 FPS TurboJPEG)\n  • Footprint:            ~98 MB container RAM, zero Openbox/XFCE bloat\n\nAutomatically enforced (no manual PVE edits needed):\n  • Unprivileged Container: Yes (--unprivileged 1)\n  • Nested Features:        Enabled (--features nesting=1)\n\nNo host files or existing CTs/VMs are touched.\nProceed?" 20 74; then
+        "This wizard creates a clean, isolated Debian LXC container running the pure-Rust browser desktop:\n\n  • Window Manager & DE:  rustx-wm + rustx-shell (Obsidian Glass)\n  • Built-in Apps:        102-app Store + 11 pure-Rust desktop apps (Notepad, Files, Documents, Archive, Monitor, Photo, Audio, Video, Shot, Calculator, Terminal)\n  • Streaming Portal:     rustx-web-daemon (60/1 FPS TurboJPEG)\n  • Footprint:            ~98 MB container RAM, zero Openbox/XFCE bloat\n\nAutomatically enforced (no manual PVE edits needed):\n  • Unprivileged Container: Yes (--unprivileged 1)\n  • Nested Features:        Enabled (--features nesting=1)\n\nNo host files or existing CTs/VMs are touched.\nProceed?" 20 74; then
         abort_cancel
     fi
 
@@ -728,7 +728,7 @@ main() {
 
     if [ -r /dev/tty ]; then
         wt_box --title "rustx-web CT ${CTID} Ready" --msgbox \
-            "CT ${CTID} (${HOSTNAME}) is provisioned and running!\n\n  Portal URL:  http://${ct_ip}:${HTTP_PORT}\n  Service:     rustx-web (${SVC_STATUS})\n  Bundle:      11-binary pure-Rust suite (shell + 8 desktop apps + store + daemon)\n  Resolution:  ${RESOLUTION} @ ${FPS_TARGET} FPS\n  Login:       ${cred_msg}\n\nOpen http://${ct_ip}:${HTTP_PORT} in any web browser." \
+            "CT ${CTID} (${HOSTNAME}) is provisioned and running!\n\n  Portal URL:  http://${ct_ip}:${HTTP_PORT}\n  Service:     rustx-web (${SVC_STATUS})\n  Bundle:      14-binary pure-Rust suite (shell + 11 desktop apps + store + daemon)\n  Resolution:  ${RESOLUTION} @ ${FPS_TARGET} FPS\n  Login:       ${cred_msg}\n\nOpen http://${ct_ip}:${HTTP_PORT} in any web browser." \
             15 68 || true
     fi
 

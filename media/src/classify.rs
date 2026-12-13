@@ -9,6 +9,7 @@ use std::thread::{self, JoinHandle};
 pub enum FileKind {
     Directory,
     Text,
+    Document,
     Image,
     Video,
     Audio,
@@ -22,6 +23,7 @@ impl FileKind {
         match self {
             FileKind::Directory => "Folder",
             FileKind::Text => "Text / Code",
+            FileKind::Document => "Document",
             FileKind::Image => "Image",
             FileKind::Video => "Video",
             FileKind::Audio => "Audio",
@@ -116,6 +118,35 @@ pub fn is_audio_ext(ext: &str) -> bool {
     )
 }
 
+pub fn is_document_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "pdf"
+            | "docx"
+            | "odt"
+            | "rtf"
+            | "xlsx"
+            | "xlsm"
+            | "xlsb"
+            | "xls"
+            | "ods"
+            | "pptx"
+            | "odp"
+            | "epub"
+            | "fb2"
+            | "cbz"
+            | "cbr"
+            | "cbt"
+            | "xps"
+            | "oxps"
+            | "djvu"
+            | "ps"
+            | "eps"
+            | "doc"
+            | "ppt"
+    )
+}
+
 pub fn classify_path(path: &Path) -> FileKind {
     if path.is_dir() {
         return FileKind::Directory;
@@ -142,6 +173,9 @@ pub fn classify_path(path: &Path) -> FileKind {
     }
     if is_audio_ext(&ext) {
         return FileKind::Audio;
+    }
+    if is_document_ext(&ext) {
+        return FileKind::Document;
     }
     if matches!(
         ext.as_str(),
@@ -286,6 +320,7 @@ pub fn open_file_in_rustx(path: &Path) {
         FileKind::Video => launch_app_with_args("rustx-video", &[path]),
         FileKind::Audio => launch_app_with_args("rustx-audio", &[path]),
         FileKind::Archive => launch_app_with_args("rustx-archive", &[path]),
+        FileKind::Document => launch_app_with_args("rustx-documents", &[path]),
         FileKind::Text => launch_app_with_args("rustx-notepad", &[path]),
         FileKind::Other if is_likely_text(path) => launch_app_with_args("rustx-notepad", &[path]),
         _ => {
@@ -364,5 +399,20 @@ mod tests {
         assert_eq!(classify_path(Path::new("pack.7z")), FileKind::Archive);
         assert_eq!(classify_path(Path::new("mods.rar")), FileKind::Archive);
         assert!(is_archive_path(Path::new("test.TAR.XZ")));
+        for doc in [
+            "report.pdf",
+            "spec.docx",
+            "budget.xlsx",
+            "deck.pptx",
+            "novel.epub",
+            "issue.cbz",
+            "notes.odt",
+            "sheet.ods",
+            "slides.odp",
+            "letter.rtf",
+            "book.fb2",
+        ] {
+            assert_eq!(classify_path(Path::new(doc)), FileKind::Document);
+        }
     }
 }

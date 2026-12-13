@@ -84,6 +84,9 @@ pub fn glyph_for_name(name: &str, icon_name: &str) -> String {
         "__rustx_video__" | "rustx-video" => return "VD".to_string(),
         "__rustx_photo__" | "rustx-photo" => return "PH".to_string(),
         "__rustx_audio__" | "rustx-audio" => return "AU".to_string(),
+        "__rustx_documents__" | "rustx-documents" => return "DC".to_string(),
+        "__rustx_shot__" | "rustx-shot" => return "SC".to_string(),
+        "__rustx_calc__" | "rustx-calc" => return "CL".to_string(),
         "__rustx_trash__" | "__rustx_trash_full__" | "rustx-trash" | "rustx-trash-full" => return "TR".to_string(),
         _ => {}
     }
@@ -233,6 +236,9 @@ fn canonical_icon_aliases(icon_name: &str) -> Vec<String> {
         "__rustx_video__" => Some("rustx-video"),
         "__rustx_photo__" => Some("rustx-photo"),
         "__rustx_audio__" => Some("rustx-audio"),
+        "__rustx_documents__" => Some("rustx-documents"),
+        "__rustx_shot__" => Some("rustx-shot"),
+        "__rustx_calc__" => Some("rustx-calc"),
         "__rustx_trash__" | "user-trash" => Some("rustx-trash"),
         "__rustx_trash_full__" | "user-trash-full" => Some("rustx-trash-full"),
         "__rustx_settings__" => Some("preferences-system"),
@@ -425,6 +431,9 @@ pub fn scan_applications() -> Vec<AppEntry> {
         ("rustx-photo", "RustX Photo", "Fast image viewer with zoom, rotate & slideshow", "__rustx_photo__", 0x2589D8),
         ("rustx-audio", "RustX Audio", "Audio player with 24-band spectrum & queue", "__rustx_audio__", 0x6D3CC7),
         ("rustx-video", "RustX Video", "Video player powered by FFmpeg & PulseAudio", "__rustx_video__", 0xD9384E),
+        ("rustx-documents", "RustX Documents", "Universal PDF, Office, Spreadsheet, Slides & E-Book reader", "__rustx_documents__", 0xDC2626),
+        ("rustx-shot", "RustX Shot", "Screenshot capture & annotation studio", "__rustx_shot__", 0x0EA5E9),
+        ("rustx-calc", "RustX Calc", "6-mode Scientific, Programmer, Graphing & Unit calculator", "__rustx_calc__", 0x10B981),
     ];
     let mut added_fallback = false;
     for &(id, name, comment, icon, color) in FALLBACK_BUILTIN_APPS {

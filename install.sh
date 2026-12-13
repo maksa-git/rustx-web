@@ -145,7 +145,7 @@ elif [ "$INIT_SYS" = "openrc" ]; then
     rc-service rustx-web stop 2>/dev/null || true
 fi
 
-for proc in rustx-web-daemon rustx-shell rustx-terminal rustx-store rustx-notepad rustx-files rustx-archive rustx-monitor rustx-video rustx-photo rustx-audio Xorg Xvfb pulseaudio; do
+for proc in rustx-web-daemon rustx-shell rustx-terminal rustx-store rustx-notepad rustx-files rustx-archive rustx-monitor rustx-video rustx-photo rustx-audio rustx-documents rustx-shot rustx-calc Xorg Xvfb pulseaudio; do
     pkill -9 -x "$proc" 2>/dev/null || true
 done
 
@@ -236,6 +236,7 @@ ALL_BINS=(
     rustx-web-daemon rustx-shell rustx-terminal rustx-store
     rustx-notepad rustx-files rustx-archive rustx-monitor
     rustx-video rustx-photo rustx-audio
+    rustx-documents rustx-shot rustx-calc
 )
 if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/bin/rustx-web-daemon" ] && [ "$ARCH" = "x86_64" ]; then
     for b in "${ALL_BINS[@]}"; do
@@ -393,6 +394,43 @@ Terminal=false
 StartupWMClass=rustx-audio
 MimeType=audio/mpeg;audio/flac;audio/ogg;audio/wav;audio/aac;
 Categories=AudioVideo;Audio;Player;
+EOF
+
+cat << 'EOF' > /usr/share/applications/rustx-documents.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Documents
+Comment=Universal PDF, Office, Spreadsheet, Slides & E-Book reader
+Exec=/usr/local/bin/rustx-documents %F
+Icon=__rustx_documents__
+Terminal=false
+StartupWMClass=rustx-documents
+MimeType=application/pdf;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.oasis.opendocument.text;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.openxmlformats-officedocument.presentationml.presentation;application/epub+zip;application/x-cbz;text/markdown;
+Categories=Office;Viewer;
+EOF
+
+cat << 'EOF' > /usr/share/applications/rustx-shot.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Shot
+Comment=Screenshot capture & non-destructive annotation studio
+Exec=/usr/local/bin/rustx-shot
+Icon=__rustx_shot__
+Terminal=false
+StartupWMClass=rustx-shot
+Categories=Graphics;Utility;
+EOF
+
+cat << 'EOF' > /usr/share/applications/rustx-calc.desktop
+[Desktop Entry]
+Type=Application
+Name=RustX Calc
+Comment=6-mode Scientific, Programmer, Graphing & Unit calculator
+Exec=/usr/local/bin/rustx-calc
+Icon=__rustx_calc__
+Terminal=false
+StartupWMClass=rustx-calc
+Categories=Utility;Calculator;
 EOF
 
 mkdir -p /etc/X11 /etc/rustx-web

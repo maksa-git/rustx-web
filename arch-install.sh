@@ -82,6 +82,7 @@ ALL_BINS=(
     rustx-web-daemon rustx-shell rustx-terminal rustx-store
     rustx-notepad rustx-files rustx-archive rustx-monitor
     rustx-video rustx-photo rustx-audio
+    rustx-documents rustx-shot rustx-calc
 )
 ARCH="$(uname -m)"
 if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/bin/rustx-web-daemon" ] && [ "$ARCH" = "x86_64" ]; then
@@ -301,6 +302,43 @@ Terminal=false
 StartupWMClass=rustx-audio
 MimeType=audio/mpeg;audio/flac;audio/ogg;audio/wav;audio/aac;
 Categories=AudioVideo;Audio;Player;
+EOF
+
+$SUDO tee /usr/share/applications/rustx-documents.desktop >/dev/null << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=RustX Documents
+Comment=Universal PDF, Office, Spreadsheet, Slides & E-Book reader
+Exec=/usr/local/bin/rustx-documents %F
+Icon=__rustx_documents__
+Terminal=false
+StartupWMClass=rustx-documents
+MimeType=application/pdf;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.oasis.opendocument.text;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.openxmlformats-officedocument.presentationml.presentation;application/epub+zip;application/x-cbz;text/markdown;
+Categories=Office;Viewer;
+EOF
+
+$SUDO tee /usr/share/applications/rustx-shot.desktop >/dev/null << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=RustX Shot
+Comment=Screenshot capture & non-destructive annotation studio
+Exec=/usr/local/bin/rustx-shot
+Icon=__rustx_shot__
+Terminal=false
+StartupWMClass=rustx-shot
+Categories=Graphics;Utility;
+EOF
+
+$SUDO tee /usr/share/applications/rustx-calc.desktop >/dev/null << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=RustX Calc
+Comment=6-mode Scientific, Programmer, Graphing & Unit calculator
+Exec=/usr/local/bin/rustx-calc
+Icon=__rustx_calc__
+Terminal=false
+StartupWMClass=rustx-calc
+Categories=Utility;Calculator;
 EOF
 
 REMOTE_SHA="$(curl -fsSL --max-time 6 "https://api.github.com/repos/${REPO}/commits/${BRANCH}" 2>/dev/null \
