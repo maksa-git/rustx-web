@@ -574,7 +574,7 @@ pub fn kbd_add_popover_rect(content_x: i32, content_w: i32) -> (i32, i32, i32, i
 }
 
 fn accent_swatch_rect(idx: usize, content_x: i32, content_w: i32) -> (i32, i32, i32, i32) {
-    let sw_w = 64;
+    let sw_w = 60;
     let sw_h = 28;
     let gap = 5;
     let total_w = (ACCENT_COUNT as i32) * sw_w + (ACCENT_COUNT as i32 - 1) * gap;
