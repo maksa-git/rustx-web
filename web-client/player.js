@@ -474,7 +474,15 @@
 
     function refreshCanvasRect() {
         const r = canvas.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0) cachedRect = r;
+        if (r.width > 0 && r.height > 0) {
+            // object-fit can letterbox the stream inside the canvas element.
+            const scale = Math.min(r.width / screenWidth, r.height / screenHeight);
+            const width = screenWidth * scale;
+            const height = screenHeight * scale;
+            const left = r.left + (r.width - width) / 2;
+            const top = r.top + (r.height - height) / 2;
+            cachedRect = { left, top, width, height, right: left + width, bottom: top + height };
+        }
         updateGlTexFilter();
     }
     if (window.ResizeObserver) {
@@ -942,6 +950,13 @@
     const activeKeys = new Set();
     const x11Btn = (b) => (b === 0 ? 1 : b === 1 ? 2 : b === 2 ? 3 : 1);
 
+    function moveToMouse(e) {
+        const rect = cachedRect;
+        virtualX = Math.max(0, Math.min(screenWidth - 1, Math.round(((e.clientX - rect.left) * screenWidth) / rect.width)));
+        virtualY = Math.max(0, Math.min(screenHeight - 1, Math.round(((e.clientY - rect.top) * screenHeight) / rect.height)));
+        scheduleMouseMove(virtualX, virtualY);
+    }
+
     on(window, 'mousemove', (e) => {
         if (isModalOpen()) return;
         if (isFpsMode) {
@@ -952,11 +967,7 @@
         }
         const rect = cachedRect;
         const inside = e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
-        if (inside || isMouseDown) {
-            virtualX = Math.max(0, Math.min(screenWidth - 1, Math.round(((e.clientX - rect.left) * screenWidth) / rect.width)));
-            virtualY = Math.max(0, Math.min(screenHeight - 1, Math.round(((e.clientY - rect.top) * screenHeight) / rect.height)));
-            scheduleMouseMove(virtualX, virtualY);
-        }
+        if (inside || isMouseDown) moveToMouse(e);
     });
 
     on(canvas, 'mousedown', (e) => {
@@ -964,11 +975,13 @@
         canvas.focus();
         isMouseDown = true;
         if (isFpsMode && document.pointerLockElement !== canvas) canvas.requestPointerLock();
+        if (!isFpsMode) moveToMouse(e);
         sendBin3(2, x11Btn(e.button), true);
     });
 
     on(window, 'mouseup', (e) => {
         if (!isMouseDown) return;
+        if (!isFpsMode) moveToMouse(e);
         isMouseDown = false;
         sendBin3(2, x11Btn(e.button), false);
     });

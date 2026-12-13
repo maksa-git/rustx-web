@@ -70,6 +70,7 @@ struct ActiveDrag {
     orig_w: i32,
     orig_h: i32,
     armed_snap: SnapZone,
+    snap_drag_started: bool,
     unmaxed_on_drag: bool,
     last_move_at: Instant,
     pending_pos: Option<(i32, i32)>,
@@ -1167,8 +1168,26 @@ impl WindowManager {
         let fw = cw + border * 2;
         let fh = ch + top_pad + border;
 
-        let fx = ((self.sw - fw) / 2).max(0);
-        let fy = (self.top_bar_h + (work_h - fh) / 2).max(self.top_bar_h);
+        let mut fx = ((self.sw - fw) / 2).max(0);
+        let mut fy = (self.top_bar_h + (work_h - fh) / 2).max(self.top_bar_h);
+        // Keep near-aligned windows from leaving a sliver of the previous titlebar icon.
+        if decorated && !is_dialog {
+            if let Some(behind) = self.clients.iter().find(|c| Some(c.client) == self.active && c.decorated) {
+                let ix = behind.x + scale_i32(14, self.scale);
+                let title_bottom = behind.y + self.title_h;
+                if (ix..ix + scale_i32(18, self.scale)).contains(&fx)
+                    && fy < title_bottom
+                    && fy + fh > behind.y
+                {
+                    if title_bottom + fh <= self.sh - self.dock_reserve_h {
+                        fy = title_bottom;
+                    } else {
+                        fx = behind.x.clamp(0, (self.sw - fw).max(0));
+                        fy = fy.min(behind.y.max(self.top_bar_h));
+                    }
+                }
+            }
+        }
 
         let frame = match conn.generate_id() {
             Ok(id) => id,
@@ -2031,6 +2050,29 @@ impl WindowManager {
         let _ = conn.flush();
     }
 
+    fn snap_zone_at(&self, x: i32, y: i32) -> SnapZone {
+        let corner = scale_i32(48, self.scale);
+        let top = y <= self.top_bar_h + corner;
+        let bottom = y >= self.sh - self.dock_reserve_h - corner;
+        if x <= corner && top {
+            SnapZone::TopLeft
+        } else if x >= self.sw - corner && top {
+            SnapZone::TopRight
+        } else if x <= corner && bottom {
+            SnapZone::BottomLeft
+        } else if x >= self.sw - corner && bottom {
+            SnapZone::BottomRight
+        } else if y <= self.top_bar_h + 6 {
+            SnapZone::Maximize
+        } else if x <= 10 {
+            SnapZone::Left
+        } else if x >= self.sw - 11 {
+            SnapZone::Right
+        } else {
+            SnapZone::None
+        }
+    }
+
     fn show_snap_preview(&mut self, conn: &RustConnection, zone: SnapZone) {
         let Some((bx, by, bw, bh)) = self.snap_bounds(zone) else {
             self.hide_snap_preview(conn);
@@ -2108,6 +2150,7 @@ impl WindowManager {
             orig_w: c.w,
             orig_h: c.h,
             armed_snap: SnapZone::None,
+            snap_drag_started: false,
             unmaxed_on_drag: false,
             last_move_at: Instant::now() - Duration::from_millis(20),
             pending_pos: None,
@@ -2469,6 +2512,7 @@ impl WindowManager {
                     if let Some(idx) = self.clients.iter().position(|c| c.client == d.client) {
                         match d.kind {
                             DragKind::Move => {
+                                d.snap_drag_started |= dx.abs() > 6 || dy.abs() > 6;
                                 // Smoothly unmaximize when dragging a maximized/snapped window
                                 if !d.unmaxed_on_drag
                                     && (dx.abs() > 6 || dy.abs() > 6)
@@ -2492,6 +2536,7 @@ impl WindowManager {
                                     d.start_rx = rx;
                                     d.start_ry = ry;
                                     d.unmaxed_on_drag = true;
+                                    d.pending_pos = None;
                                 } else {
                                     let nx = d.orig_x + dx;
                                     let ny = (d.orig_y + dy).max(self.top_bar_h);
@@ -2513,26 +2558,8 @@ impl WindowManager {
                                     }
                                 }
 
-                                let is_internal = self.clients[idx].is_internal_settings;
-                                let cm = scale_i32(48, self.scale);
-                                let new_snap = if !is_internal && (dx.abs() > 6 || dy.abs() > 6) {
-                                    if rx <= cm && ry <= self.top_bar_h + cm {
-                                        SnapZone::TopLeft
-                                    } else if rx >= self.sw - cm && ry <= self.top_bar_h + cm {
-                                        SnapZone::TopRight
-                                    } else if rx <= cm && ry >= self.sh - self.dock_reserve_h - cm {
-                                        SnapZone::BottomLeft
-                                    } else if rx >= self.sw - cm && ry >= self.sh - self.dock_reserve_h - cm {
-                                        SnapZone::BottomRight
-                                    } else if ry <= self.top_bar_h + 6 {
-                                        SnapZone::Maximize
-                                    } else if rx <= 10 {
-                                        SnapZone::Left
-                                    } else if rx >= self.sw - 11 {
-                                        SnapZone::Right
-                                    } else {
-                                        SnapZone::None
-                                    }
+                                let new_snap = if d.snap_drag_started && !self.clients[idx].is_internal_settings {
+                                    self.snap_zone_at(rx, ry)
                                 } else {
                                     SnapZone::None
                                 };
@@ -2643,13 +2670,24 @@ impl WindowManager {
                 }
                 (false, WmAction::None)
             }
-            Event::ButtonRelease(_) => {
+            Event::ButtonRelease(e) => {
                 if let Some(d) = self.drag.take() {
                     let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
                     self.hide_snap_preview(conn);
+                    if d.kind == DragKind::Move && d.snap_drag_started {
+                        // A completed drag must not turn the next titlebar press into a double-click.
+                        self.last_title_click = None;
+                    }
                     if let Some(idx) = self.clients.iter().position(|c| c.client == d.client) {
-                        if d.kind == DragKind::Move && d.armed_snap != SnapZone::None {
-                            self.apply_snap(conn, fonts, idx, d.armed_snap);
+                        let zone = if d.kind == DragKind::Move && d.snap_drag_started
+                            && !self.clients[idx].is_internal_settings
+                        {
+                            self.snap_zone_at(e.root_x as i32, e.root_y as i32)
+                        } else {
+                            SnapZone::None
+                        };
+                        if zone != SnapZone::None {
+                            self.apply_snap(conn, fonts, idx, zone);
                         } else {
                             if let Some((nx, ny)) = d.pending_pos {
                                 self.clients[idx].x = nx;

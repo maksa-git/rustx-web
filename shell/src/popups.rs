@@ -158,6 +158,7 @@ pub fn draw_popup(
     fonts: &mut FontCache,
     icons: &mut IconCache,
     backdrop: &BackdropBlur,
+    transparency: bool,
     win_x: i32,
     win_y: i32,
     popup: &TopPopup,
@@ -171,7 +172,11 @@ pub fn draw_popup(
         scale_i32(POPUP_RADIUS, scale),
         accent.bg_header,
         accent.bg_sidebar,
-        234,
+        if matches!(popup, TopPopup::Calendar { .. }) {
+            crate::glass::desktop_tint_alpha(transparency)
+        } else {
+            234
+        },
         accent.border_subtle,
         150,
         0,

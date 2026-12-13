@@ -1,5 +1,5 @@
 use crate::apps::{glyph_for_name, ids_match, AppEntry, IconCache, PinnedApp};
-use crate::glass::BackdropBlur;
+use crate::glass::{desktop_tint_alpha, BackdropBlur};
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 use rustx_common::theme::{m3e, AccentPalette};
 
@@ -8,6 +8,7 @@ pub const LAUNCHER_H: u32 = 542;
 pub const LAUNCHER_RADIUS: i32 = m3e::SHAPE_EXTRA_LARGE;
 pub const LAUNCHER_MAX_ROWS: usize = 7;
 pub const LAUNCHER_ROW_H: i32 = 58;
+pub const LAUNCHER_CARD_H: i32 = LAUNCHER_ROW_H - 4;
 pub const LAUNCHER_LIST_Y: i32 = 78;
 pub const SB_X: i32 = LAUNCHER_W as i32 - 14;
 pub const SB_W: i32 = 5;
@@ -38,6 +39,7 @@ pub fn draw_launcher(
     fonts: &mut FontCache,
     icons: &mut IconCache,
     backdrop: &BackdropBlur,
+    transparency: bool,
     win_x: i32,
     win_y: i32,
     scale: f32,
@@ -57,7 +59,7 @@ pub fn draw_launcher(
         scale_i32(LAUNCHER_RADIUS, scale),
         accent.bg_header,
         accent.bg_deep,
-        255,
+        desktop_tint_alpha(transparency),
         accent.border_subtle,
         145,
         0,
@@ -96,14 +98,11 @@ pub fn draw_launcher(
             let abs_idx = eff_scroll + i;
             let ry = start_y + (i as i32) * row_h;
             let is_selected = abs_idx == selected;
-            if is_selected {
-                sc.fill_rounded_rect(18, ry, w - 40, row_h - 2, m3e::SHAPE_LARGE_INCREASED, accent.secondary_bg, 255);
-            } else {
-                let top = if i == 0 { m3e::SHAPE_LARGE_INCREASED } else { m3e::SHAPE_EXTRA_SMALL };
-                let last = i + 1 == max_rows || abs_idx + 1 == filtered.len();
-                let bottom = if last { m3e::SHAPE_LARGE_INCREASED } else { m3e::SHAPE_EXTRA_SMALL };
-                sc.fill_rounded_rect_corners(18, ry, w - 40, row_h - 2, top, top, bottom, bottom, accent.surface_elevated, 255);
-            }
+            let top = if i == 0 { m3e::SHAPE_LARGE_INCREASED } else { m3e::SHAPE_EXTRA_SMALL };
+            let last = i + 1 == max_rows || abs_idx + 1 == filtered.len();
+            let bottom = if last { m3e::SHAPE_LARGE_INCREASED } else { m3e::SHAPE_EXTRA_SMALL };
+            let fill = if is_selected { accent.secondary_bg } else { accent.surface_elevated };
+            sc.fill_rounded_rect_corners(18, ry, w - 40, LAUNCHER_CARD_H, top, top, bottom, bottom, fill, 255);
 
             let app_id = app.app_id();
             if let Some(ico) = icons.get_first(&[&app.icon_name, &app_id, "application-x-executable"], ico_px) {
@@ -133,13 +132,12 @@ pub fn draw_launcher(
                 sc.fill_circle(PIN_BTN_X + 12, py + 13, 2.5, accent.on_primary, 255);
                 sc.draw_text_bold(fonts, "Pinned", PIN_BTN_X + 19, py + 17, 11.5, accent.on_primary);
             } else {
-                let (bg, border, txt) = if is_pin_hover {
-                    (accent.surface_active, accent.border_strong, accent.text_primary)
+                let (bg, txt) = if is_pin_hover {
+                    (accent.surface_active, accent.text_primary)
                 } else {
-                    (accent.surface_elevated, accent.border_hairline, accent.text_secondary)
+                    (accent.surface_active, accent.text_secondary)
                 };
                 sc.fill_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, 13, bg, 220);
-                sc.stroke_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, 13, border, 160);
                 let label = if is_pin_hover { "+ Pin" } else { "Pin" };
                 let lw = sc.measure_text(fonts, label, 11.5);
                 sc.draw_text(

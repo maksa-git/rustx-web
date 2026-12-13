@@ -9,7 +9,7 @@ use rustx_common::app::{
 };
 use rustx_common::gfx::{scale_i32, union_expose_rect, Canvas, FontCache, MonoFontCache, ScaledCanvas};
 use rustx_common::notify::send_toast;
-use rustx_common::theme::AccentPalette;
+use rustx_common::theme::{self as th, AccentPalette};
 use std::path::PathBuf;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
@@ -235,12 +235,16 @@ impl NotepadApp {
 }
 
 const TOOL_LABELS: [&str; 10] = ["New", "Open", "Save", "Save As", "Undo", "Redo", "Find", "Wrap", "A-", "A+"];
+const TOOL_GROUP_STARTS: [usize; 4] = [0, 4, 6, 8];
 const FIND_ACTIONS: [(&str, i32); 5] = [("Prev", 44), ("Next", 44), ("Replace", 62), ("All", 38), ("x", 26)];
 
 fn tool_buttons(win_w: i32) -> Vec<(i32, i32, i32, i32, &'static str)> {
     let mut x = 10;
     let mut out = Vec::new();
-    for &lbl in &TOOL_LABELS {
+    for (i, &lbl) in TOOL_LABELS.iter().enumerate() {
+        if i != 0 {
+            x += if TOOL_GROUP_STARTS.contains(&i) { 10 } else { 2 };
+        }
         let w = match lbl {
             "Save As" => 66,
             "A-" | "A+" => 34,
@@ -250,7 +254,7 @@ fn tool_buttons(win_w: i32) -> Vec<(i32, i32, i32, i32, &'static str)> {
             break;
         }
         out.push((x, 6, w, 26, lbl));
-        x += w + 5;
+        x += w;
     }
     out
 }
@@ -276,14 +280,23 @@ fn draw_app(
     // Toolbar
     sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_header, 255);
     sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, accent.border_hairline, 255);
-    for (i, &(bx, by, bw, bh, lbl)) in tool_buttons(win_w).iter().enumerate() {
+    let buttons = tool_buttons(win_w);
+    for (i, &(bx, by, bw, bh, lbl)) in buttons.iter().enumerate() {
         let hov = app.hover == HoverZone::ToolBtn(i);
-        let act = (lbl == "Find" && app.find_open) || (lbl == "Wrap" && app.wrap);
-        if lbl == "Save" && app.cur().dirty {
-            draw_primary_btn(&mut sc, fonts, bx, by, bw, bh, lbl, hov, accent);
+        let active = (lbl == "Find" && app.find_open)
+            || (lbl == "Wrap" && app.wrap)
+            || (lbl == "Save" && app.cur().dirty);
+        let (fill, text) = if active {
+            (accent.primary, accent.on_primary)
         } else {
-            draw_btn(&mut sc, fonts, bx, by, bw, bh, lbl, hov, act, accent);
-        }
+            (accent.secondary_bg, accent.secondary_fg)
+        };
+        let fill = if hov { th::state_layer(fill, text, 8) } else { fill };
+        let left = if TOOL_GROUP_STARTS.contains(&i) { bh / 2 } else { 6 };
+        let right = if i + 1 == buttons.len() || TOOL_GROUP_STARTS.contains(&(i + 1)) { bh / 2 } else { 6 };
+        sc.fill_rounded_rect_corners(bx, by, bw, bh, left, right, right, left, fill, 255);
+        let tw = sc.measure_text_bold(fonts, lbl, 11.5);
+        sc.draw_text_bold(fonts, lbl, bx + (bw - tw) / 2, by + (bh + 9) / 2, 11.5, text);
     }
 
     // Tab Bar (M3 full-pill tabs)
