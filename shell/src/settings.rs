@@ -3,7 +3,6 @@ use rustx_common::app::{draw_btn, draw_primary_btn, draw_vscrollbar};
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 use rustx_common::theme::{self as th, ACCENTS};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -23,52 +22,16 @@ pub const WALLPAPER_NAMES: [&str; 6] = [
 /// Continuous Display Scale slider range (low -> high).
 pub const SCALE_MIN: f32 = 1.0;
 pub const SCALE_MAX: f32 = 2.0;
-/// Resolution slider spans these widths at a fixed 16:9 aspect ratio.
-pub const RES_W_MIN: u32 = 1280;
-pub const RES_W_MAX: u32 = 3840;
-/// Stream (JPEG) quality slider range, matching the daemon's accepted range.
-pub const QUALITY_MIN: u32 = 40;
-pub const QUALITY_MAX: u32 = 95;
-pub const QUALITY_DEFAULT: u32 = 78;
 
 pub fn scale_from_frac(f: f32) -> f32 {
     let v = SCALE_MIN + f.clamp(0.0, 1.0) * (SCALE_MAX - SCALE_MIN);
     (v * 100.0).round() / 100.0
 }
 
-pub fn res_from_frac(f: f32) -> (u32, u32) {
-    let w = RES_W_MIN as f32 + f.clamp(0.0, 1.0) * (RES_W_MAX - RES_W_MIN) as f32;
-    let w = (((w / 16.0).round() as u32) * 16).clamp(RES_W_MIN, RES_W_MAX);
-    let h = ((w * 9 + 8) / 16) & !1;
-    (w, h)
-}
-
-pub fn frac_from_res(r: (u32, u32)) -> f32 {
-    (r.0.clamp(RES_W_MIN, RES_W_MAX) - RES_W_MIN) as f32 / (RES_W_MAX - RES_W_MIN) as f32
-}
-
-pub fn quality_from_frac(f: f32) -> u32 {
-    (QUALITY_MIN as f32 + f.clamp(0.0, 1.0) * (QUALITY_MAX - QUALITY_MIN) as f32).round() as u32
-}
-
-pub fn frac_from_quality(q: u32) -> f32 {
-    (q.clamp(QUALITY_MIN, QUALITY_MAX) - QUALITY_MIN) as f32 / (QUALITY_MAX - QUALITY_MIN) as f32
-}
-
-pub fn quality_label(q: u32) -> &'static str {
-    match q {
-        0..=59 => "Low",
-        60..=79 => "Balanced",
-        _ => "High",
-    }
-}
-
 // Slider geometry (logical px, shared by hit-testing and drawing).
 const SLIDER_X: i32 = SIDEBAR_W + 24 + 14;
 const SLIDER_W: i32 = SETTINGS_W as i32 - SIDEBAR_W - 48 - 28;
 pub const SCALE_SLIDER_Y: i32 = 150;
-pub const RES_SLIDER_Y: i32 = 276;
-pub const QUALITY_SLIDER_Y: i32 = 346;
 
 /// Converts a physical pointer x into a 0..1 slider fraction.
 pub fn slider_frac(phys_x: i32, scale: f32) -> f32 {
@@ -542,100 +505,6 @@ pub fn build_custom_wallpaper_list(
     out
 }
 
-pub fn has_live_xrandr() -> bool {
-    rustx_common::xrandr::has_live_xrandr(None)
-}
-
-fn write_config_line(key: &str, new_line: String) -> Result<(), String> {
-    let cfg_path = std::env::var("RUSTX_CONFIG")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "/etc/rustx-web/config.conf".to_string());
-    let existing = fs::read_to_string(&cfg_path).unwrap_or_else(|_| {
-        "# rustx-web configuration\nDESKTOP=\"rustx-shell\"\nDISPLAY_NUM=\":0\"\nHTTP_PORT=8080\nFPS_TARGET=60\nJPEG_QUALITY=78\n".to_string()
-    });
-
-    let mut lines: Vec<String> = Vec::new();
-    let mut replaced = false;
-    for line in existing.lines() {
-        if line.trim_start().starts_with(&format!("{}=", key)) {
-            lines.push(new_line.clone());
-            replaced = true;
-        } else {
-            lines.push(line.to_string());
-        }
-    }
-    if !replaced {
-        lines.push(new_line);
-    }
-    let mut new_content = lines.join("\n");
-    new_content.push('\n');
-
-    if fs::write(&cfg_path, &new_content).is_err() {
-        let mut child = Command::new("sudo")
-            .args(["-n", "sh", "-c", "mkdir -p /etc/rustx-web && cat > /etc/rustx-web/config.conf"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("Failed to launch sudo: {}", e))?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(new_content.as_bytes())
-                .map_err(|e| format!("Failed writing config: {}", e))?;
-        }
-        let status = child.wait().map_err(|e| format!("sudo failed: {}", e))?;
-        if !status.success() {
-            return Err("Need sudo permission to update /etc/rustx-web/config.conf".to_string());
-        }
-    }
-
-    Ok(())
-}
-
-/// Reads the saved stream quality (JPEG_QUALITY) from the rustx-web config.
-pub fn load_stream_quality() -> u32 {
-    let cfg_path = std::env::var("RUSTX_CONFIG")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "/etc/rustx-web/config.conf".to_string());
-    fs::read_to_string(cfg_path)
-        .ok()
-        .and_then(|t| {
-            t.lines().find_map(|l| {
-                l.trim().strip_prefix("JPEG_QUALITY=").and_then(|v| v.trim().trim_matches('"').parse::<u32>().ok())
-            })
-        })
-        .unwrap_or(QUALITY_DEFAULT)
-        .clamp(QUALITY_MIN, QUALITY_MAX)
-}
-
-/// Saves JPEG_QUALITY to config; rustx-web-daemon reloads it live.
-pub fn apply_stream_quality(q: u32) -> Result<(), String> {
-    write_config_line("JPEG_QUALITY", format!("JPEG_QUALITY={}", q.clamp(QUALITY_MIN, QUALITY_MAX)))
-}
-
-/// Saves RESOLUTION and applies live via XRandR (`Ok(true)`) or schedules session restart (`Ok(false)`).
-pub fn apply_display_resolution(w: u32, h: u32) -> Result<bool, String> {
-    write_config_line("RESOLUTION", format!("RESOLUTION=\"{}x{}\"", w, h))?;
-
-    if has_live_xrandr() && rustx_common::xrandr::apply_mode(None, w, h).is_ok() {
-        return Ok(true);
-    }
-
-    Command::new("sh")
-        .arg("-c")
-        .arg("sleep 0.25 && (systemctl --no-block restart rustx-web 2>/dev/null || sudo -n systemctl --no-block restart rustx-web 2>/dev/null || rc-service rustx-web restart 2>/dev/null || sudo -n rc-service rustx-web restart 2>/dev/null)")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Failed to schedule service restart: {}", e))?;
-
-    Ok(false)
-}
-
 /// Pre-rendered wallpaper thumbnails for instant Settings repaints
 pub struct WallpaperThumbs {
     pub thumbs: Vec<Canvas>,
@@ -669,9 +538,6 @@ pub enum SettingsHit {
     CustomWallpaper(usize),
     RemoveCustomWallpaper(usize),
     ScaleSlider,
-    ResSlider,
-    QualitySlider,
-    ApplyResolution,
     AddKeyboardBtn,
     AddKeyboardOption(usize),
     SelectKeyboard(usize),
@@ -785,22 +651,8 @@ pub fn hit_test(
             }
         }
         SettingsTab::Display => {
-            if x >= SLIDER_X - 12 && x <= SLIDER_X + SLIDER_W + 12 {
-                if (y - SCALE_SLIDER_Y).abs() <= 14 {
-                    return SettingsHit::ScaleSlider;
-                }
-                if (y - RES_SLIDER_Y).abs() <= 14 {
-                    return SettingsHit::ResSlider;
-                }
-                if (y - QUALITY_SLIDER_Y).abs() <= 14 {
-                    return SettingsHit::QualitySlider;
-                }
-            }
-
-            let bx = content_x + content_w - 14 - 144;
-            let by = 412;
-            if x >= bx && x <= bx + 144 && y >= by && y <= by + 32 {
-                return SettingsHit::ApplyResolution;
+            if x >= SLIDER_X - 12 && x <= SLIDER_X + SLIDER_W + 12 && (y - SCALE_SLIDER_Y).abs() <= 14 {
+                return SettingsHit::ScaleSlider;
             }
         }
         SettingsTab::Keyboard => {
@@ -888,18 +740,13 @@ pub fn draw_settings(
     scale: f32,
     active_scale: f32,
     scale_preview: f32,
-    stream_quality: u32,
     cur_res: (u32, u32),
-    selected_res: (u32, u32),
-    applying_res: bool,
-    live_randr: bool,
     active_kbd: &str,
     kbd_layouts: &[String],
     kbd_add_open: bool,
     kbd_add_scroll: usize,
     update_status: &str,
     update_ready: bool,
-    status_err: Option<&str>,
     hover: SettingsHit,
     sys: &SystemInfo,
 ) {
@@ -1181,7 +1028,7 @@ pub fn draw_settings(
             sc.draw_text_bold(fonts, "Display & Scaling", content_x, 40, 18.0, th::TEXT_PRIMARY);
             sc.draw_text(
                 fonts,
-                "Configure UI scale, display resolution & live stream quality",
+                "Adjust UI scale — resolution & stream quality are handled automatically",
                 content_x,
                 61,
                 11.5,
@@ -1226,117 +1073,26 @@ pub fn draw_settings(
             let mw = sc.measure_text(fonts, "Applies live on release", 10.5);
             sc.draw_text(fonts, "Applies live on release", sl_x + (sl_w - mw) / 2, 180, 10.5, th::SUCCESS);
 
-            // --- Resolution / Quality sliders ---
-            sc.fill_vgradient_rounded_rect(content_x, 208, content_w, 258, 12, th::SURFACE_ELEVATED, th::BG_HEADER, 255);
-            sc.stroke_rounded_rect(content_x, 208, content_w, 258, 12, th::BORDER_SUBTLE, 255);
-            sc.draw_top_specular(content_x, 209, content_w, 12, 0xFFFFFF, 20);
+            // --- Read-only Auto-Fit Resolution status card ---
+            sc.fill_vgradient_rounded_rect(content_x, 210, content_w, 76, 12, th::SURFACE_ELEVATED, th::BG_HEADER, 255);
+            sc.stroke_rounded_rect(content_x, 210, content_w, 76, 12, th::BORDER_SUBTLE, 255);
+            sc.draw_top_specular(content_x, 211, content_w, 12, 0xFFFFFF, 16);
 
-            sc.draw_text_bold(fonts, "Display Resolution & Quality", content_x + 14, 232, 13.5, th::TEXT_PRIMARY);
-            let cur_lbl = if live_randr {
-                format!("Current: {}x{} (XRandR Live)", cur_res.0, cur_res.1)
-            } else {
-                format!("Current: {}x{}", cur_res.0, cur_res.1)
-            };
-            let cw_lbl = sc.measure_text(fonts, &cur_lbl, 11.5);
+            sc.draw_text_bold(fonts, "Display Resolution", content_x + 14, 236, 13.5, th::TEXT_PRIMARY);
+            let af_lbl = "Auto-Fit Active";
+            let afw = sc.measure_text_bold(fonts, af_lbl, 11.5);
+            sc.draw_text_bold(fonts, af_lbl, content_x + content_w - 14 - afw, 236, 11.5, th::SUCCESS);
             sc.draw_text(
                 fonts,
-                &cur_lbl,
-                content_x + content_w - 14 - cw_lbl,
-                232,
+                &format!(
+                    "Matched automatically to your browser viewport ({}x{})",
+                    cur_res.0, cur_res.1
+                ),
+                content_x + 14,
+                264,
                 11.5,
-                if live_randr { th::SUCCESS } else { th::TEXT_SECONDARY },
+                th::TEXT_SECONDARY,
             );
-
-            sc.draw_text(fonts, "Resolution", content_x + 14, 262, 12.0, th::TEXT_SECONDARY);
-            let sel_lbl = format!("{} x {}", selected_res.0, selected_res.1);
-            let slw = sc.measure_text_bold(fonts, &sel_lbl, 12.5);
-            sc.draw_text_bold(
-                fonts,
-                &sel_lbl,
-                content_x + content_w - 14 - slw,
-                262,
-                12.5,
-                if selected_res != cur_res { accent.soft_fg } else { th::TEXT_PRIMARY },
-            );
-            draw_slider(
-                &mut sc,
-                sl_x,
-                RES_SLIDER_Y,
-                sl_w,
-                frac_from_res(selected_res),
-                hover == SettingsHit::ResSlider,
-                &accent,
-            );
-            sc.draw_text(fonts, "1280 x 720", sl_x, 300, 10.5, th::TEXT_MUTED);
-            let r4 = sc.measure_text(fonts, "3840 x 2160", 10.5);
-            sc.draw_text(fonts, "3840 x 2160", sl_x + sl_w - r4, 300, 10.5, th::TEXT_MUTED);
-
-            sc.draw_text(fonts, "Quality", content_x + 14, 332, 12.0, th::TEXT_SECONDARY);
-            let q_lbl = format!("{} · {}%", quality_label(stream_quality), stream_quality);
-            let qlw = sc.measure_text_bold(fonts, &q_lbl, 12.5);
-            sc.draw_text_bold(fonts, &q_lbl, content_x + content_w - 14 - qlw, 332, 12.5, th::TEXT_PRIMARY);
-            draw_slider(
-                &mut sc,
-                sl_x,
-                QUALITY_SLIDER_Y,
-                sl_w,
-                frac_from_quality(stream_quality),
-                hover == SettingsHit::QualitySlider,
-                &accent,
-            );
-            sc.draw_text(fonts, "Low (faster)", sl_x, 370, 10.5, th::TEXT_MUTED);
-            let q4 = sc.measure_text(fonts, "High (sharper)", 10.5);
-            sc.draw_text(fonts, "High (sharper)", sl_x + sl_w - q4, 370, 10.5, th::TEXT_MUTED);
-
-            sc.fill_rect(content_x + 14, 394, content_w - 28, 1, th::BORDER_HAIRLINE, 255);
-
-            let has_pending = selected_res != cur_res;
-            let (foot_msg, foot_col) = if let Some(err) = status_err {
-                (err.chars().take(48).collect::<String>(), th::DANGER_SOFT)
-            } else if applying_res {
-                ("Applying resolution...".to_string(), accent.soft_fg)
-            } else if has_pending {
-                (
-                    if live_randr {
-                        format!("Pending: {}x{} (applies live, zero restart)", selected_res.0, selected_res.1)
-                    } else {
-                        format!("Pending: {}x{} (restarts session)", selected_res.0, selected_res.1)
-                    },
-                    accent.soft_fg,
-                )
-            } else if live_randr {
-                ("Scale, resolution & stream quality apply live".to_string(), th::SUCCESS)
-            } else {
-                ("Scale & quality apply live; resolution restarts session".to_string(), th::TEXT_MUTED)
-            };
-            sc.draw_text(fonts, &foot_msg, content_x + 14, 432, 11.0, foot_col);
-
-            let apply_x = content_x + content_w - 14 - 144;
-            let apply_y = 412;
-            let apply_hover = hover == SettingsHit::ApplyResolution;
-            if applying_res {
-                sc.fill_vgradient_rounded_rect(apply_x, apply_y, 144, 32, 10, accent.dark, accent.dark, 255);
-                sc.stroke_rounded_rect(apply_x, apply_y, 144, 32, 10, accent.border, 210);
-                let lw = sc.measure_text_bold(fonts, "Applying...", 12.0);
-                sc.draw_text_bold(fonts, "Applying...", apply_x + (144 - lw) / 2, apply_y + 20, 12.0, 0xFFFFFF);
-            } else if has_pending {
-                let (top, bot) = if apply_hover {
-                    (accent.hover, accent.primary)
-                } else {
-                    (accent.primary, accent.dark)
-                };
-                let btn_lbl = if live_randr { "Apply Live" } else { "Apply & Restart" };
-                sc.fill_vgradient_rounded_rect(apply_x, apply_y, 144, 32, 10, top, bot, 255);
-                sc.draw_top_specular(apply_x, apply_y + 1, 144, 10, 0xFFFFFF, 34);
-                sc.stroke_rounded_rect(apply_x, apply_y, 144, 32, 10, accent.border, 230);
-                let lw = sc.measure_text_bold(fonts, btn_lbl, 12.0);
-                sc.draw_text_bold(fonts, btn_lbl, apply_x + (144 - lw) / 2, apply_y + 20, 12.0, 0xFFFFFF);
-            } else {
-                sc.fill_rounded_rect(apply_x, apply_y, 144, 32, 10, th::SURFACE, 255);
-                sc.stroke_rounded_rect(apply_x, apply_y, 144, 32, 10, th::BORDER_SUBTLE, 210);
-                let lw = sc.measure_text(fonts, "Applied", 12.0);
-                sc.draw_text(fonts, "Applied", apply_x + (144 - lw) / 2, apply_y + 20, 12.0, th::TEXT_MUTED);
-            }
         }
         SettingsTab::Keyboard => {
             sc.draw_text_bold(fonts, "Keyboard & Languages", content_x, 40, 18.0, th::TEXT_PRIMARY);

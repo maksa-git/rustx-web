@@ -37,12 +37,11 @@ use rustx_common::notify::send_toast;
 use rustx_common::theme as th;
 use rustx_common::trash::{trash_count, trash_empty};
 use settings::{
-    add_keyboard_layout, apply_display_resolution, apply_keyboard_layout, apply_stream_quality,
-    available_keyboard_additions, build_custom_wallpaper_list, draw_settings, has_live_xrandr,
-    hit_test, load_shell_settings, load_stream_quality, normalize_keyboard_state,
-    quality_from_frac, remove_keyboard_layout, res_from_frac, save_shell_settings,
-    scale_from_frac, set_primary_keyboard_layout, slider_frac, SettingsHit, SettingsTab,
-    ShellSettings, SystemInfo, WallpaperThumbs, KBD_ADD_VISIBLE_ROWS, SETTINGS_H, SETTINGS_W,
+    add_keyboard_layout, apply_keyboard_layout, available_keyboard_additions,
+    build_custom_wallpaper_list, draw_settings, hit_test, load_shell_settings,
+    normalize_keyboard_state, remove_keyboard_layout, save_shell_settings, scale_from_frac,
+    set_primary_keyboard_layout, slider_frac, SettingsHit, SettingsTab, ShellSettings, SystemInfo,
+    WallpaperThumbs, KBD_ADD_VISIBLE_ROWS, SETTINGS_H, SETTINGS_W,
 };
 use signal_hook::consts::{SIGUSR1, SIGUSR2};
 use std::fs;
@@ -659,7 +658,6 @@ fn main() {
     let mut wp_dialog: Option<FileDialog> = None;
     let mut current_trash_count = trash_count();
     let keymap_cache = KeymapCache::load(&conn);
-    let mut live_randr = has_live_xrandr();
 
     apply_xft_dpi(&conn, screen.root, ui_scale);
     apply_keyboard_layout(&active_kbd);
@@ -932,13 +930,9 @@ fn main() {
     let mut settings_canvas: Option<Canvas> = None;
 
     let mut cur_res = (sw, sh);
-    let mut selected_res = cur_res;
     let mut scale_preview = ui_scale;
-    let mut stream_quality = load_stream_quality();
-    let mut slider_drag: Option<SettingsHit> = None;
+    let mut slider_drag = false;
     let mut scale_apply_req: Option<f32> = None;
-    let mut applying_res = false;
-    let mut res_error: Option<String> = None;
     let mut update_status = String::new();
     let mut update_ready = false;
 
@@ -1400,13 +1394,8 @@ fn main() {
     macro_rules! open_settings {
         () => {{
             sys_info = SystemInfo::collect(sw, sh, ui_scale);
-            selected_res = cur_res;
             scale_preview = ui_scale;
-            slider_drag = None;
-            stream_quality = load_stream_quality();
-            applying_res = false;
-            res_error = None;
-            live_randr = has_live_xrandr();
+            slider_drag = false;
             custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
             kbd_add_open = false;
             kbd_add_scroll = 0;
@@ -1560,10 +1549,6 @@ fn main() {
                     sw = nw;
                     sh = nh;
                     cur_res = (sw, sh);
-                    selected_res = cur_res;
-                    applying_res = false;
-                    res_error = None;
-                    live_randr = has_live_xrandr();
 
                     backdrop = set_root_wallpaper(
                         &conn,
@@ -2054,17 +2039,9 @@ fn main() {
                             launcher_pin_hover = new_pin_hover;
                             launch_dirty = true;
                         }
-                    } else if e.event == settings_win && settings_open && slider_drag.is_some() {
+                    } else if e.event == settings_win && settings_open && slider_drag {
                         let f = slider_frac(e.event_x as i32, settings_scale);
-                        match slider_drag {
-                            Some(SettingsHit::ScaleSlider) => scale_preview = scale_from_frac(f),
-                            Some(SettingsHit::ResSlider) => {
-                                selected_res = res_from_frac(f);
-                                res_error = None;
-                            }
-                            Some(SettingsHit::QualitySlider) => stream_quality = quality_from_frac(f),
-                            _ => {}
-                        }
+                        scale_preview = scale_from_frac(f);
                         settings_dirty = true;
                     } else if e.event == settings_win && settings_open && wp_dialog.is_some() {
                         if let Some(ref mut dlg) = wp_dialog {
@@ -2548,22 +2525,11 @@ fn main() {
                         }
                     }
                 }
-                x11rb::protocol::Event::ButtonRelease(e) if e.detail == 1 && slider_drag.is_some() => {
+                x11rb::protocol::Event::ButtonRelease(e) if e.detail == 1 && slider_drag => {
+                    slider_drag = false;
                     let f = slider_frac(e.event_x as i32, settings_scale);
-                    match slider_drag.take() {
-                        Some(SettingsHit::ScaleSlider) => {
-                            scale_preview = scale_from_frac(f);
-                            scale_apply_req = Some(scale_preview);
-                        }
-                        Some(SettingsHit::ResSlider) => {
-                            selected_res = res_from_frac(f);
-                        }
-                        Some(SettingsHit::QualitySlider) => {
-                            stream_quality = quality_from_frac(f);
-                            res_error = apply_stream_quality(stream_quality).err();
-                        }
-                        _ => {}
-                    }
+                    scale_preview = scale_from_frac(f);
+                    scale_apply_req = Some(scale_preview);
                     settings_dirty = true;
                 }
                 x11rb::protocol::Event::ButtonRelease(e) if e.detail == 1 && launch_sb_drag => {
@@ -2981,28 +2947,23 @@ fn main() {
                                 custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
                                 settings_tab = SettingsTab::Appearance;
                                 kbd_add_open = false;
-                                res_error = None;
                                 settings_dirty = true;
                             }
                             SettingsHit::TabDisplay => {
-                                live_randr = has_live_xrandr();
                                 settings_tab = SettingsTab::Display;
                                 kbd_add_open = false;
-                                res_error = None;
                                 settings_dirty = true;
                             }
                             SettingsHit::TabKeyboard => {
                                 settings_tab = SettingsTab::Keyboard;
                                 kbd_add_open = false;
                                 kbd_add_scroll = 0;
-                                res_error = None;
                                 settings_dirty = true;
                             }
                             SettingsHit::TabAbout => {
                                 sys_info = SystemInfo::collect(sw, sh, ui_scale);
                                 settings_tab = SettingsTab::About;
                                 kbd_add_open = false;
-                                res_error = None;
                                 settings_dirty = true;
                             }
                             SettingsHit::Accent(idx) => {
@@ -3277,40 +3238,9 @@ fn main() {
                                 settings_dirty = true;
                             }
                             SettingsHit::ScaleSlider => {
-                                slider_drag = Some(SettingsHit::ScaleSlider);
+                                slider_drag = true;
                                 scale_preview = scale_from_frac(slider_frac(e.event_x as i32, settings_scale));
                                 settings_dirty = true;
-                            }
-                            SettingsHit::ResSlider => {
-                                slider_drag = Some(SettingsHit::ResSlider);
-                                selected_res = res_from_frac(slider_frac(e.event_x as i32, settings_scale));
-                                res_error = None;
-                                settings_dirty = true;
-                            }
-                            SettingsHit::QualitySlider => {
-                                slider_drag = Some(SettingsHit::QualitySlider);
-                                stream_quality = quality_from_frac(slider_frac(e.event_x as i32, settings_scale));
-                                settings_dirty = true;
-                            }
-                            SettingsHit::ApplyResolution => {
-                                if selected_res != cur_res && !applying_res {
-                                    applying_res = true;
-                                    res_error = None;
-                                    match apply_display_resolution(selected_res.0, selected_res.1) {
-                                        Ok(true) => {
-                                            applying_res = false;
-                                            settings_dirty = true;
-                                        }
-                                        Ok(false) => {
-                                            settings_dirty = true;
-                                        }
-                                        Err(err) => {
-                                            applying_res = false;
-                                            res_error = Some(err);
-                                            settings_dirty = true;
-                                        }
-                                    }
-                                }
                             }
                             SettingsHit::None => {}
                         }
@@ -3985,18 +3915,13 @@ fn main() {
                     settings_scale,
                     ui_scale,
                     scale_preview,
-                    stream_quality,
                     cur_res,
-                    selected_res,
-                    applying_res,
-                    live_randr,
                     &active_kbd,
                     &kbd_layouts,
                     kbd_add_open,
                     kbd_add_scroll,
                     &update_status,
                     update_ready,
-                    res_error.as_deref(),
                     settings_hover,
                     &sys_info,
                 );

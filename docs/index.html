@@ -4,16 +4,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>rustx-web — Pure-Rust Browser Desktop Suite, WM &amp; 102-App Store</title>
-  <meta name="description" content="Pure-Rust headless Linux desktop suite with 9 built-in apps (Notepad, Files + XDG Trash, Archive, Monitor, Photo, Audio, Video, Terminal, Store), frosted glass, custom wallpaper chooser, top-bar language switcher, <4 ms wakeup streaming, WebGL1 filter, and 11 static musl binaries (30.51 MB total)." />
+  <meta name="description" content="Pure-Rust headless Linux desktop suite with 9 built-in apps (Notepad, Files + XDG Trash, Archive, Monitor, Photo, Audio, Video, Terminal, Store), frosted glass, custom wallpaper chooser, top-bar language switcher, <4 ms wakeup streaming, WebGL1 filter, and 11 static musl binaries (30.50 MB total)." />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="rustx-web — Pure-Rust Linux Desktop Suite in Your Browser" />
-  <meta property="og:description" content="Zero GTK, XFCE, or VNC bloat. 9 built-in pure-Rust desktop apps, XDG Trash, custom wallpaper picker, top-bar language switcher, <4 ms X11 stream, WebGL1 filter, 11 static musl binaries (30.51 MB total), and 102-app Store." />
+  <meta property="og:description" content="Zero GTK, XFCE, or VNC bloat. 9 built-in pure-Rust desktop apps, XDG Trash, custom wallpaper picker, top-bar language switcher, <4 ms X11 stream, WebGL1 filter, 11 static musl binaries (30.50 MB total), and 102-app Store." />
   <meta property="og:url" content="https://maksa-git.github.io/rustx-web/" />
   <meta property="og:image" content="https://maksa-git.github.io/rustx-web/og-card.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="rustx-web — Pure-Rust Linux Desktop Suite in Your Browser" />
-  <meta name="twitter:description" content="11 static musl binaries (30.51 MB total), 9 built-in pure-Rust desktop apps, XDG Trash, custom wallpapers, <4 ms wakeup stream, and 102-app Store." />
+  <meta name="twitter:description" content="11 static musl binaries (30.50 MB total), 9 built-in pure-Rust desktop apps, XDG Trash, custom wallpapers, <4 ms wakeup stream, and 102-app Store." />
   <meta name="twitter:image" content="https://maksa-git.github.io/rustx-web/og-card.png" />
   <style>
     :root {
@@ -458,7 +458,7 @@
     <div class="kicker"><span class="kdot"></span>Pure Rust · 9 Built-In Desktop Apps · X11 SHAPE Glass · WebGL1 Filter</div>
     <h1>A complete Linux desktop suite in 30.5 MB — streamed to your browser.</h1>
     <p>
-      Zero GTK, XFCE, Openbox, or compositor bloat. Ships with <strong>Files + XDG Trash</strong>, <strong>Notepad</strong>, <strong>Archive</strong>, <strong>Monitor</strong>, <strong>Photo</strong>, <strong>Audio</strong>, <strong>Video</strong>, <strong>Terminal</strong>, and <strong>102-app Store</strong> (with Codex, Claude, Antigravity &amp; OpenCode 2), custom wallpaper chooser, top-bar language switcher, event-driven <code>poll()</code> streaming (3.7 ms wakeup RTT), parallel strip TurboJPEG + lossless PNG UI tiles, Auto-Fit + Crisp defaults, and live Display/Quality sliders in 118 MB booted LXC RAM.
+      Zero GTK, XFCE, Openbox, or compositor bloat. Ships with <strong>Files + XDG Trash</strong>, <strong>Notepad</strong>, <strong>Archive</strong>, <strong>Monitor</strong>, <strong>Photo</strong>, <strong>Audio</strong>, <strong>Video</strong>, <strong>Terminal</strong>, and <strong>102-app Store</strong> (with Codex, Claude, Antigravity &amp; OpenCode 2), custom wallpaper chooser, top-bar language switcher, event-driven <code>poll()</code> streaming (3.7 ms wakeup RTT), parallel strip TurboJPEG + lossless PNG UI tiles, Auto-Fit + Crisp defaults, and live Display Scale tuning in 118 MB booted LXC RAM.
     </p>
     <div class="hero-actions">
       <a class="btn btn-primary" href="#quickstart">Deploy in 1 Command</a>
@@ -508,7 +508,7 @@
       <article class="bento-card">
         <span class="bento-tag">Security &amp; Customization</span>
         <h3>Auth, TLS, Wallpapers &amp; Sliders</h3>
-        <p>SHA-256 session cookies (<code>--password</code>), embedded <code>rustls</code> HTTPS/WSS (<code>--tls</code>), custom image wallpaper chooser (PNG/JPEG/WEBP/BMP/GIF + live reload), Scale/Res/Quality sliders, and <code>rustx-update</code>.</p>
+        <p>SHA-256 session cookies (<code>--password</code>), embedded <code>rustls</code> HTTPS/WSS (<code>--tls</code>), custom image wallpaper chooser (PNG/JPEG/WEBP/BMP/GIF + live reload), continuous Display Scale slider, and <code>rustx-update</code>.</p>
       </article>
     </div>
   </section>
@@ -605,7 +605,7 @@
       <div class="cmp-row">
         <div>
           <div class="cmp-name">rustx-web (Pure Rust)</div>
-          <div class="cmp-sub">Measured live on Debian 13 LXC · 11 static musl bins (30.51 MB)</div>
+          <div class="cmp-sub">Measured live on Debian 13 LXC · 11 static musl bins (30.50 MB)</div>
         </div>
         <div class="cmp-track"><div class="cmp-fill rustx" style="width: 14%"></div></div>
         <div class="cmp-val good">118 MB RAM</div>
@@ -717,9 +717,9 @@
         <tbody>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/preferences-system.svg" alt="" />rustx-shell</span></td>
-            <td id="sz-shell">4.16 MB musl</td>
+            <td id="sz-shell">4.14 MB musl</td>
             <td>~25 MB</td>
-            <td>EWMH X11 WM + <code>SHAPE</code> rounded frames, <code>BackdropBlur</code> glass, Trash dock, top-bar language switcher, custom wallpaper picker, continuous Display sliders</td>
+            <td>EWMH X11 WM + <code>SHAPE</code> rounded frames, <code>BackdropBlur</code> glass, Trash dock, top-bar language switcher, custom wallpaper picker, Display Scale slider</td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/cat-comms.svg" alt="" />rustx-web-daemon</span></td>
@@ -783,7 +783,7 @@
           </tr>
           <tr>
             <td><strong>Total Suite (11 Binaries / Booted LXC)</strong></td>
-            <td><strong id="sz-total">30.51 MB total</strong></td>
+            <td><strong id="sz-total">30.50 MB total</strong></td>
             <td><strong>118 MB idle RAM</strong></td>
             <td>Full <code>2560x1440</code> Xorg dummy (<code>58.1 MB</code>, no GLX/DRI) + lazy XShm + PulseAudio + WebSocket portal + 9 desktop apps + XDG Trash</td>
           </tr>

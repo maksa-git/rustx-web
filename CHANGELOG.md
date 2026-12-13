@@ -2,6 +2,10 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## v2.0.2 — Simplified Display Settings (Auto-Fit Only)
+
+- **Removed Manual Resolution & Quality Sliders ([shell/src/settings.rs](shell/src/settings.rs), [shell/src/main.rs](shell/src/main.rs)):** Streamlined **Settings → Display** to show the continuous **Display Scale** (`100%–200%`, live on release) slider and a read-only **Auto-Fit Active** resolution status card, removing manual resolution and JPEG quality sliders now that browser Auto-Fit and automatic Crisp stream tuning handle viewport sizing and quality seamlessly.
+
 ## v2.0.1 — Trash Can, Custom Wallpaper Picker & Top-Bar Language Switcher
 
 - **Shared FreeDesktop XDG Trash ([common/src/trash.rs](common/src/trash.rs), [icons/rustx-trash.svg](icons/rustx-trash.svg)):**
