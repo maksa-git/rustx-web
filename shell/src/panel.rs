@@ -397,7 +397,7 @@ pub fn hit_dock_slot(layout: &DockLayout, mx: i32) -> Option<usize> {
 
 fn top_bar_act_w(fonts: &mut FontCache, scale: f32) -> i32 {
     let tw = ((fonts.measure_text_bold("Activities", 12.5 * scale) as f32) / scale).round() as i32;
-    (25 + tw + 13).clamp(88, 114)
+    (35 + tw + 11).clamp(96, 124)
 }
 
 pub fn top_bar_hit(
@@ -502,8 +502,13 @@ pub fn draw_top_bar(
     } else {
         sc.fill_rounded_rect(8, py, act_w, ph, prad, accent.surface_elevated, 170);
     }
-    sc.fill_circle(21, cy, 3.6, if switcher_open { accent.on_primary } else { accent.primary }, 255);
-    sc.draw_text_bold(fonts, "Activities", 31, by, 12.5, if switcher_open { accent.on_primary } else { accent.text_primary });
+    let act_ico_px = scale_u32(16, scale);
+    if let Some(ico) = icons.get("rustx-logo", act_ico_px) {
+        sc.blit_rgba_scaled(14, py + 5, ico.width, ico.height, &ico.data);
+    } else {
+        sc.fill_circle(21, cy, 3.6, if switcher_open { accent.on_primary } else { accent.primary }, 255);
+    }
+    sc.draw_text_bold(fonts, "Activities", 35, by, 12.5, if switcher_open { accent.on_primary } else { accent.text_primary });
 
     // Segmented Workspace Capsule (Workspaces 1-4)
     let ws_x0 = 8 + act_w + 8;

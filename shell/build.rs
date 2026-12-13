@@ -18,6 +18,7 @@ const CORE_ICONS: &[&str] = &[
     "rustx-trash.svg",
     "rustx-trash-full.svg",
     "preferences-system.svg",
+    "rustx-logo.svg",
     "rustx-launcher.svg",
     "sys-appearance.svg",
     "sys-display.svg",
