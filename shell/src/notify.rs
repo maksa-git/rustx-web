@@ -171,7 +171,7 @@ fn run_sock_server(tx: Sender<ToastEvent>, pipe_wr: i32) {
             if !trimmed.is_empty() {
                 let summary = json_extract_str(trimmed, "summary").unwrap_or_else(|| "Notification".to_string());
                 let body = json_extract_str(trimmed, "body").unwrap_or_default();
-                let icon = json_extract_str(trimmed, "icon").unwrap_or_else(|| "preferences-system".to_string());
+                let icon = json_extract_str(trimmed, "icon").unwrap_or_else(|| "rustx-logo".to_string());
                 let timeout_ms = json_extract_u64(trimmed, "timeout_ms").unwrap_or(4500).clamp(1500, 15000);
                 let _ = tx.send(ToastEvent {
                     id: next_id(),
@@ -607,7 +607,7 @@ fn run_dbus_server(tx: Sender<ToastEvent>, pipe_wr: i32) {
                 } else if !app_name.is_empty() {
                     app_name.to_lowercase()
                 } else {
-                    "preferences-system".to_string()
+                    "rustx-logo".to_string()
                 };
                 let _ = tx.send(ToastEvent {
                     id,
@@ -693,7 +693,7 @@ pub fn draw_toast(
     sc.fill_rounded_rect(8, 14, 4, TOAST_H - 28, 2, accent.primary, 255);
     if let Some(ico) = icons.get(&toast.icon_name, ico_px) {
         sc.blit_rgba_scaled(16, 21, ico.width, ico.height, &ico.data);
-    } else if let Some(ico) = icons.get("preferences-system", ico_px) {
+    } else if let Some(ico) = icons.get("rustx-logo", ico_px) {
         sc.blit_rgba_scaled(16, 21, ico.width, ico.height, &ico.data);
     }
 

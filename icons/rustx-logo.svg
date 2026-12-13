@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    
+    <linearGradient id="shellFill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22283a" />
+      <stop offset="50%" stop-color="#171b28" />
+      <stop offset="100%" stop-color="#202638" />
+    </linearGradient>
+
+    <linearGradient id="outerRimStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7686ad" />
+      <stop offset="30%" stop-color="#5a678a" />
+      <stop offset="55%" stop-color="#485370" />
+      <stop offset="82%" stop-color="#606e94" />
+      <stop offset="100%" stop-color="#7c8cb5" />
+    </linearGradient>
+
+    
+    <linearGradient id="innerRimStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#586585" />
+      <stop offset="50%" stop-color="#3e4761" />
+      <stop offset="100%" stop-color="#5a6787" />
+    </linearGradient>
+
+    
+    <linearGradient id="topBarFill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#151926" />
+      <stop offset="100%" stop-color="#10141f" />
+    </linearGradient>
+
+    <linearGradient id="contentFill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0f131e" />
+      <stop offset="100%" stop-color="#121623" />
+    </linearGradient>
+
+    
+    <linearGradient id="mutedDotGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3d465c" />
+      <stop offset="100%" stop-color="#293042" />
+    </linearGradient>
+
+    <linearGradient id="closeDotGrad" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#ff5a14" />
+      <stop offset="100%" stop-color="#ea3500" />
+    </linearGradient>
+
+    
+    <linearGradient id="leftCardGrad" x1="10%" y1="0%" x2="90%" y2="100%">
+      <stop offset="0%" stop-color="#266dff" />
+      <stop offset="55%" stop-color="#215ef7" />
+      <stop offset="100%" stop-color="#1a4eed" />
+    </linearGradient>
+
+    <linearGradient id="orangeCardGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ff590a" />
+      <stop offset="100%" stop-color="#f23600" />
+    </linearGradient>
+
+    <linearGradient id="bottomRightCardGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1674ff" />
+      <stop offset="55%" stop-color="#1454e8" />
+      <stop offset="100%" stop-color="#0f34c9" />
+    </linearGradient>
+  </defs>
+
+  
+  <rect x="6" y="6" width="1012" height="1012" rx="196" fill="url(#shellFill)" stroke="url(#outerRimStroke)" stroke-width="12" />
+
+  
+  <path d="M 202 48 H 822 A 154 154 0 0 1 976 202 A 30 30 0 0 1 946 232 H 78 A 30 30 0 0 1 48 202 A 154 154 0 0 1 202 48 Z" fill="url(#topBarFill)" stroke="url(#innerRimStroke)" stroke-width="9" />
+
+  
+  <path d="M 78 270 H 946 A 30 30 0 0 1 976 300 V 822 A 154 154 0 0 1 822 976 H 202 A 154 154 0 0 1 48 822 V 300 A 30 30 0 0 1 78 270 Z" fill="url(#contentFill)" stroke="url(#innerRimStroke)" stroke-width="9" />
+
+  
+  <path fill="#f5f8fc" d="M149.5 182L149.5 119.5L164.9 119.5L164.9 131.2L163.1 129.2L165.4 129.2Q167.1 124.1 172.1 120.7Q177.1 117.4 182.6 117.4Q184.3 117.4 186.1 117.7Q187.9 118 190.7 118.9L190.7 134.4Q186.8 133 184.7 132.6Q182.5 132.2 180.7 132.2Q174.2 132.2 169.9 137Q165.7 141.7 165.7 149L165.7 182ZM223.9 184.1Q212.8 184.1 206.7 177.7Q200.6 171.4 200.6 159.8L200.6 119.5L216.7 119.5L216.7 157.3Q216.7 164.2 220 167.8Q223.2 171.5 229 171.5Q235.2 171.5 239.3 166.8Q243.5 162.1 243.5 155.3L243.5 119.5L259.7 119.5L259.7 182L244.4 182L244.4 166.1L251.8 173.5L244 173.5Q241.4 178.2 236 181.1Q230.6 184.1 223.9 184.1ZM299.1 184.1Q289.5 184.1 282.5 180.5Q275.5 177 270.4 169.3L281 161.6Q284.5 166.8 289.1 169.2Q293.8 171.6 299.9 171.6Q305 171.6 307.8 169.8Q310.6 168 310.6 164.6Q310.6 161.8 308 160Q305.5 158.1 296 155.9Q283.9 153 278.5 148.4Q273.1 143.8 273.1 136.5Q273.1 127.6 280.4 122.5Q287.7 117.4 298.7 117.4Q307.1 117.4 313.5 120.3Q319.9 123.3 324.6 129.3L314.4 137Q311.4 133.3 307.5 131.5Q303.5 129.7 298.6 129.7Q294.2 129.7 291.3 131.3Q288.3 133 288.3 136Q288.3 138.7 290.8 140.4Q293.3 142.1 303.3 144.4Q315.5 147.2 320.7 152Q326 156.7 326 163.9Q326 173 318.6 178.6Q311.3 184.1 299.1 184.1ZM363 184.1Q353.6 184.1 348.3 178.9Q342.9 173.8 342.9 164L342.9 102.2L359 102.2L359 161.4Q359 166.2 360.9 168.5Q362.9 170.8 366.7 170.8Q368.3 170.8 370.1 170.4Q371.9 170 374.2 169.1L374.2 182.2Q370.9 183.2 368.4 183.6Q365.8 184.1 363 184.1ZM333 132.2L333 119.5L374.1 119.5L374.1 132.2ZM425.2 182L407.2 154.1L405.3 154.1L380.8 119.5L398.7 119.5L417 147.2L418.7 147.2L443.4 182ZM380.1 182L405.5 146L408.5 146L426.1 119.5L443.3 119.5L418.2 154.2L415.6 154.2L397 182Z" />
+
+  
+  <circle cx="692" cy="140" r="46" fill="url(#mutedDotGrad)" />
+  <g>
+    <circle cx="840" cy="140" r="46" fill="url(#closeDotGrad)" />
+    <path d="M 822 122 L 858 158 M 858 122 L 822 158" fill="none" stroke="#1a1112" stroke-width="12" stroke-linecap="round" />
+  </g>
+
+  
+  
+  <rect x="135" y="380" width="340" height="474" rx="68" fill="url(#leftCardGrad)" />
+
+  
+  <rect x="539" y="380" width="350" height="222" rx="60" fill="url(#orangeCardGrad)" />
+
+  
+  <rect x="539" y="656" width="350" height="198" rx="50" fill="url(#bottomRightCardGrad)" />
+</svg>

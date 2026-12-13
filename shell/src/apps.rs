@@ -242,6 +242,7 @@ fn canonical_icon_aliases(icon_name: &str) -> Vec<String> {
         "__rustx_trash__" | "user-trash" => Some("rustx-trash"),
         "__rustx_trash_full__" | "user-trash-full" => Some("rustx-trash-full"),
         "__rustx_settings__" => Some("preferences-system"),
+        "__rustx_logo__" | "rustx-logo" | "rustx-web" | "rustx-shell" => Some("rustx-logo"),
         "__rustx_launcher__" | "view-app-grid" | "applications-all" => Some("rustx-launcher"),
         "gvim" => Some("vim"),
         "firefox" => Some("firefox-esr"),

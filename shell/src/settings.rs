@@ -808,16 +808,21 @@ pub fn draw_settings(
         t_ico_px,
         198,
         "About System",
-        "sys-about",
+        "rustx-logo",
         tab == SettingsTab::About,
         hover == SettingsHit::TabAbout,
         accent,
     );
 
-    sc.fill_rounded_rect(16, h - 38, 112, 24, 12, accent.surface, 255);
-    sc.stroke_rounded_rect(16, h - 38, 112, 24, 12, accent.border_hairline, 180);
-    sc.fill_circle(28, h - 26, 3.0, accent.primary, 255);
-    sc.draw_text(fonts, "rustx-web 2.2", 36, h - 22, 11.0, accent.text_secondary);
+    let b_ico_px = scale_u32(16, scale);
+    sc.fill_rounded_rect(16, h - 38, 124, 24, 12, accent.surface, 255);
+    sc.stroke_rounded_rect(16, h - 38, 124, 24, 12, accent.border_hairline, 180);
+    if let Some(ico) = icons.get("rustx-logo", b_ico_px) {
+        sc.blit_rgba_scaled(21, h - 34, ico.width, ico.height, &ico.data);
+    } else {
+        sc.fill_circle(28, h - 26, 3.0, accent.primary, 255);
+    }
+    sc.draw_text(fonts, "rustx-web 2.2", 42, h - 22, 11.0, accent.text_secondary);
 
     let content_x = SIDEBAR_W + 24;
     let content_w = w - SIDEBAR_W - 48;
@@ -1241,7 +1246,7 @@ pub fn draw_settings(
         SettingsTab::About => {
             sc.fill_rounded_rect(content_x, 24, content_w, 78, 22, accent.surface, 255);
             sc.stroke_rounded_rect(content_x, 24, content_w, 78, 22, accent.border_hairline, 210);
-            if let Some(ico) = icons.get("preferences-system", a_ico_px) {
+            if let Some(ico) = icons.get("rustx-logo", a_ico_px) {
                 sc.blit_rgba_scaled(content_x + 17, 40, ico.width, ico.height, &ico.data);
             } else {
                 sc.fill_rounded_rect(content_x + 16, 39, 48, 48, 16, accent.primary, 255);
