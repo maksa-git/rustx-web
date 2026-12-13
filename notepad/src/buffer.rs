@@ -341,7 +341,16 @@ pub fn tokenize_line(line: &str, lang: SyntaxLang) -> Vec<(usize, usize, TokenKi
         // Punctuation vs whitespace
         let start = i;
         let is_punct = !ch.is_whitespace();
-        while i < n && !chars[i].is_ascii_alphanumeric() && chars[i] != '_' && chars[i] != '"' && chars[i] != '\'' && chars[i] != '#' && chars[i] != '/' {
+        i += 1;
+        while i < n
+            && !chars[i].is_ascii_alphanumeric()
+            && chars[i] != '_'
+            && chars[i] != '"'
+            && chars[i] != '\''
+            && chars[i] != '#'
+            && chars[i] != '/'
+            && !(lang == SyntaxLang::JavaScript && chars[i] == '`')
+        {
             if lang == SyntaxLang::Markup && (chars[i] == '<' || chars[i] == '>') {
                 break;
             }
@@ -878,5 +887,16 @@ mod tests {
         assert!(spans.iter().any(|&(_, _, k)| k == TokenKind::Keyword));
         assert!(spans.iter().any(|&(_, _, k)| k == TokenKind::String));
         assert!(spans.iter().any(|&(_, _, k)| k == TokenKind::Comment));
+    }
+
+    #[test]
+    fn tokenizer_handles_hash_and_division_without_hanging() {
+        let rust_spans = tokenize_line("#[inline] let x = a / b; // ok", SyntaxLang::Rust);
+        assert!(rust_spans.iter().any(|&(_, _, k)| k == TokenKind::Keyword));
+        assert!(rust_spans.iter().any(|&(_, _, k)| k == TokenKind::Punct));
+        assert!(rust_spans.iter().any(|&(_, _, k)| k == TokenKind::Comment));
+
+        let c_spans = tokenize_line("#include <stdio.h>", SyntaxLang::C);
+        assert!(c_spans.iter().any(|&(_, _, k)| k == TokenKind::Punct));
     }
 }
