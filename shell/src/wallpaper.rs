@@ -1,6 +1,5 @@
 use rustx_common::gfx::Canvas;
 use std::fs;
-use std::io::Cursor;
 use std::path::Path;
 
 #[inline]
@@ -121,69 +120,14 @@ pub fn draw_preset(canvas: &mut Canvas, preset: usize) {
     }
 }
 
-/// Decodes a local PNG or JPEG file and bilinearly aspect-fills it into `canvas`.
+/// Decodes a local PNG, JPEG, WEBP, BMP or GIF image and bilinearly aspect-fills it into `canvas`.
 pub fn draw_custom(canvas: &mut Canvas, path: &Path) -> Result<(), String> {
     let bytes = fs::read(path).map_err(|e| format!("Failed reading image: {}", e))?;
-    let lower = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-
-    let (src_w, src_h, rgba): (u32, u32, Vec<u8>) = if lower == "png" || bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        let mut dec = png::Decoder::new(Cursor::new(&bytes));
-        dec.set_transformations(png::Transformations::normalize_to_color8());
-        let mut reader = dec.read_info().map_err(|e| format!("PNG decode error: {}", e))?;
-        let mut buf = vec![0u8; reader.output_buffer_size()];
-        let info = reader.next_frame(&mut buf).map_err(|e| format!("PNG frame error: {}", e))?;
-        let raw = &buf[..info.buffer_size()];
-        let mut out = vec![0u8; (info.width * info.height * 4) as usize];
-        match info.color_type {
-            png::ColorType::Rgba => out.copy_from_slice(raw),
-            png::ColorType::Rgb => {
-                for (i, ch) in raw.chunks_exact(3).enumerate() {
-                    out[i * 4..i * 4 + 4].copy_from_slice(&[ch[0], ch[1], ch[2], 255]);
-                }
-            }
-            png::ColorType::Grayscale => {
-                for (i, &g) in raw.iter().enumerate() {
-                    out[i * 4..i * 4 + 4].copy_from_slice(&[g, g, g, 255]);
-                }
-            }
-            png::ColorType::GrayscaleAlpha => {
-                for (i, ch) in raw.chunks_exact(2).enumerate() {
-                    out[i * 4..i * 4 + 4].copy_from_slice(&[ch[0], ch[0], ch[0], ch[1]]);
-                }
-            }
-            _ => return Err("Unsupported PNG color format".to_string()),
-        }
-        (info.width, info.height, out)
-    } else {
-        let mut dec = zune_jpeg::JpegDecoder::new(bytes.as_slice());
-        dec.decode_headers().map_err(|e| format!("JPEG header error: {:?}", e))?;
-        let (jw, jh) = dec.dimensions().ok_or_else(|| "Missing JPEG dimensions".to_string())?;
-        let cs = dec.get_output_colorspace();
-        let pixels = dec.decode().map_err(|e| format!("JPEG decode error: {:?}", e))?;
-        let n = jw * jh;
-        let mut out = vec![0u8; n * 4];
-        if cs == Some(zune_jpeg::zune_core::colorspace::ColorSpace::YCbCr)
-            || cs == Some(zune_jpeg::zune_core::colorspace::ColorSpace::RGB)
-            || (cs.is_none() && pixels.len() >= n * 3)
-        {
-            for (i, ch) in pixels[..n * 3].chunks_exact(3).enumerate() {
-                out[i * 4..i * 4 + 4].copy_from_slice(&[ch[0], ch[1], ch[2], 255]);
-            }
-        } else if cs == Some(zune_jpeg::zune_core::colorspace::ColorSpace::RGBA) {
-            out.copy_from_slice(&pixels[..n * 4]);
-        } else if pixels.len() >= n {
-            for (i, &g) in pixels[..n].iter().enumerate() {
-                out[i * 4..i * 4 + 4].copy_from_slice(&[g, g, g, 255]);
-            }
-        } else {
-            return Err("Unsupported JPEG colorspace".to_string());
-        }
-        (jw as u32, jh as u32, out)
-    };
+    let img = image::load_from_memory(&bytes)
+        .map_err(|e| format!("Image decode error: {}", e))?
+        .to_rgba8();
+    let (src_w, src_h) = img.dimensions();
+    let rgba = img.into_raw();
 
     if src_w == 0 || src_h == 0 || canvas.width == 0 || canvas.height == 0 {
         return Err("Invalid image dimensions".to_string());

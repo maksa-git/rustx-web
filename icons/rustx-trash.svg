@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" version="1.1">
+ <path opacity="0.2" d="M13 18h38l-3 36c-.2 2.8-2.4 5-5.2 5H21.2c-2.8 0-5-2.2-5.2-5l-3-36z"/>
+ <path fill="#475569" d="M13 17h38l-3 36c-.2 2.8-2.4 5-5.2 5H21.2c-2.8 0-5-2.2-5.2-5l-3-36z"/>
+ <path fill="#64748b" d="M14 17h36l-1.5 18h-33L14 17z" opacity="0.35"/>
+ <rect fill="#1e293b" opacity="0.55" width="4" height="27" x="21" y="24" rx="2"/>
+ <rect fill="#1e293b" opacity="0.55" width="4" height="27" x="30" y="24" rx="2"/>
+ <rect fill="#1e293b" opacity="0.55" width="4" height="27" x="39" y="24" rx="2"/>
+ <path opacity="0.2" d="M24 7c-1.7 0-3 1.3-3 3v3h-9c-1.7 0-3 1.3-3 3v3c0 1.1.9 2 2 2h42c1.1 0 2-.9 2-2v-3c0-1.7-1.3-3-3-3h-9v-3c0-1.7-1.3-3-3-3H24z"/>
+ <path fill="#94a3b8" d="M24 6c-1.7 0-3 1.3-3 3v3h-9c-1.7 0-3 1.3-3 3v3c0 1.1.9 2 2 2h42c1.1 0 2-.9 2-2v-3c0-1.7-1.3-3-3-3h-9V9c0-1.7-1.3-3-3-3H24zm1 4h14v2H25v-2z"/>
+ <path fill="#ffffff" opacity="0.25" d="M12 12c-1.7 0-3 1.3-3 3v1c0-1.7 1.3-3 3-3h40c1.7 0 3 1.3 3 3v-1c0-1.7-1.3-3-3-3H12z"/>
+</svg>

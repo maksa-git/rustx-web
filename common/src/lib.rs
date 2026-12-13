@@ -7,4 +7,5 @@ pub mod gfx;
 pub mod icons;
 pub mod notify;
 pub mod theme;
+pub mod trash;
 pub mod xrandr;

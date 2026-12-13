@@ -18,6 +18,7 @@ pub const DANGER_RED: u32 = th::DANGER;
 pub const TOP_BAR_H: u32 = 34;
 pub const TOP_POW_W: i32 = 30;
 pub const TOP_APPS_W: i32 = 32;
+pub const TOP_KBD_W: i32 = 46;
 pub const TOP_TERM_W: i32 = 32;
 
 pub const DOCK_H: u32 = 62;
@@ -44,6 +45,7 @@ pub enum BarHit {
     Restore,
     Clock,
     Term,
+    Keyboard,
     Apps,
     Power,
 }
@@ -51,6 +53,7 @@ pub enum BarHit {
 #[derive(Clone, PartialEq, Eq)]
 pub enum DockSlotKind {
     App,
+    Trash,
     Launcher,
 }
 
@@ -83,6 +86,8 @@ pub enum CtxAction {
     NewWindow,
     TogglePin,
     CloseAll,
+    OpenTrash,
+    EmptyTrash,
 }
 
 pub struct CtxMenuItem {
@@ -146,7 +151,12 @@ fn slot_matches_client(
     false
 }
 
-pub fn build_dock_slots(pinned: &[PinnedApp], all_apps: &[AppEntry], wm: &WindowManager) -> Vec<DockSlot> {
+pub fn build_dock_slots(
+    pinned: &[PinnedApp],
+    all_apps: &[AppEntry],
+    wm: &WindowManager,
+    trash_count: usize,
+) -> Vec<DockSlot> {
     let mut slots: Vec<DockSlot> = pinned
         .iter()
         .map(|p| DockSlot {
@@ -268,6 +278,30 @@ pub fn build_dock_slots(pinned: &[PinnedApp], all_apps: &[AppEntry], wm: &Window
         });
     }
 
+    let trash_name = match trash_count {
+        0 => "Trash (Empty)".to_string(),
+        1 => "Trash (1 item)".to_string(),
+        n => format!("Trash ({} items)", n),
+    };
+    slots.push(DockSlot {
+        id: "__rustx_trash__".to_string(),
+        name: trash_name,
+        glyph: "TR".to_string(),
+        icon_name: if trash_count > 0 {
+            "__rustx_trash_full__".to_string()
+        } else {
+            "__rustx_trash__".to_string()
+        },
+        color: if trash_count > 0 { 0x3B82F6 } else { 0x475569 },
+        exec: None,
+        terminal: false,
+        pinned: false,
+        kind: DockSlotKind::Trash,
+        windows: Vec::new(),
+        has_focused: false,
+        all_minimized: false,
+    });
+
     slots.push(DockSlot {
         id: "__rustx_launcher__".to_string(),
         name: "Applications".to_string(),
@@ -290,11 +324,25 @@ pub fn build_dock_slots(pinned: &[PinnedApp], all_apps: &[AppEntry], wm: &Window
 pub fn compute_dock_layout(slots: &[DockSlot], sw: u32, scale: f32) -> DockLayout {
     let mut item_xs = vec![None; slots.len()];
     let mut dividers = Vec::new();
-    let app_count = slots.len().saturating_sub(1);
+    let utility_count = slots
+        .iter()
+        .rev()
+        .take_while(|s| s.kind != DockSlotKind::App)
+        .count();
+    let app_count = slots.len().saturating_sub(utility_count);
     let log_sw = ((sw as f32) / scale).floor() as i32;
     let max_pill_w = (log_sw - 24).max(DOCK_TILE + DOCK_PAD_X * 2);
     let max_content_w = (max_pill_w - DOCK_PAD_X * 2).max(DOCK_TILE);
-    let launcher_reserve = DOCK_DIV_GAP + DOCK_TILE;
+    let util_tiles_w = if utility_count > 0 {
+        (utility_count as i32) * DOCK_TILE + ((utility_count as i32 - 1) * DOCK_GAP)
+    } else {
+        0
+    };
+    let right_reserve = if utility_count > 0 && app_count > 0 {
+        DOCK_DIV_GAP + util_tiles_w
+    } else {
+        util_tiles_w
+    };
 
     let mut cx = 0i32;
     let mut last_was_app = false;
@@ -309,7 +357,7 @@ pub fn compute_dock_layout(slots: &[DockSlot], sw: u32, scale: f32) -> DockLayou
         } else {
             DOCK_GAP
         };
-        if cx + adv + DOCK_TILE + launcher_reserve > max_content_w {
+        if cx + adv + DOCK_TILE + right_reserve > max_content_w {
             break;
         }
         if needs_pin_div {
@@ -322,13 +370,16 @@ pub fn compute_dock_layout(slots: &[DockSlot], sw: u32, scale: f32) -> DockLayou
         last_pinned = slots[idx].pinned;
     }
 
-    if let Some(last_idx) = slots.len().checked_sub(1) {
+    if utility_count > 0 {
         if last_was_app {
             dividers.push(DOCK_PAD_X + cx + DOCK_DIV_GAP / 2);
             cx += DOCK_DIV_GAP;
         }
-        item_xs[last_idx] = Some(DOCK_PAD_X + cx);
-        cx += DOCK_TILE;
+        for u in 0..utility_count {
+            let idx = app_count + u;
+            item_xs[idx] = Some(DOCK_PAD_X + cx);
+            cx += DOCK_TILE + if u + 1 < utility_count { DOCK_GAP } else { 0 };
+        }
     }
 
     let pill_w = (DOCK_PAD_X * 2 + cx).clamp(DOCK_TILE + DOCK_PAD_X * 2, max_pill_w);
@@ -396,7 +447,11 @@ pub fn top_bar_hit(
     if (apps_x..apps_x + TOP_APPS_W).contains(&lx) {
         return BarHit::Apps;
     }
-    let term_x = apps_x - 6 - TOP_TERM_W;
+    let kbd_x = apps_x - 6 - TOP_KBD_W;
+    if (kbd_x..kbd_x + TOP_KBD_W).contains(&lx) {
+        return BarHit::Keyboard;
+    }
+    let term_x = kbd_x - 6 - TOP_TERM_W;
     if (term_x..term_x + TOP_TERM_W).contains(&lx) {
         return BarHit::Term;
     }
@@ -414,11 +469,13 @@ pub fn draw_top_bar(
     launcher_open: bool,
     switcher_open: bool,
     cal_open: bool,
+    kbd_open: bool,
     power_open: bool,
     cur_ws: u8,
     ws_occ: [bool; 4],
     clock_str: &str,
     ram_str: &str,
+    kbd_code: &str,
     active_title: Option<&str>,
     active_icon: Option<&str>,
     minimized_count: usize,
@@ -555,6 +612,29 @@ pub fn draw_top_bar(
         }
     }
 
+    // GNOME-style Keyboard Layout Pill (`[US ▾]`)
+    rx -= 6 + TOP_KBD_W;
+    if kbd_open {
+        sc.fill_vgradient_rounded_rect(rx, 5, TOP_KBD_W, 24, 12, accent.primary, accent.dark, 245);
+        sc.stroke_rounded_rect(rx, 5, TOP_KBD_W, 24, 12, accent.border, 175);
+    } else if hover == BarHit::Keyboard {
+        sc.fill_rounded_rect(rx, 5, TOP_KBD_W, 24, 12, 0xFFFFFF, 30);
+        sc.stroke_rounded_rect(rx, 5, TOP_KBD_W, 24, 12, 0xFFFFFF, 44);
+    } else {
+        sc.fill_rounded_rect(rx, 5, TOP_KBD_W, 24, 12, 0xFFFFFF, 12);
+    }
+    let k_fg = if kbd_open { 0xFFFFFF } else { TEXT_PRIMARY };
+    let short_kbd = crate::settings::keyboard_short_code(kbd_code);
+    let kw = sc.measure_text_bold(fonts, &short_kbd, 11.5);
+    let tx_k = rx + ((TOP_KBD_W - 10) - kw) / 2 + 1;
+    sc.draw_text_bold(fonts, &short_kbd, tx_k, 21, 11.5, k_fg);
+    let cx_k = rx + TOP_KBD_W - 10;
+    let cy_k = 16;
+    for d in 0i32..=3 {
+        sc.draw_stroke_dot(cx_k - 3 + d, cy_k + d, k_fg, 225);
+        sc.draw_stroke_dot(cx_k + 3 - d, cy_k + d, k_fg, 225);
+    }
+
     // Terminal Icon (`>_` vector emblem, borderless at rest)
     rx -= 6 + TOP_TERM_W;
     if hover == BarHit::Term {
@@ -591,6 +671,7 @@ pub fn draw_dock(
     scale: f32,
     hover_idx: Option<usize>,
     launcher_open: bool,
+    trash_count: usize,
     accent: AccentPalette,
 ) {
     backdrop.fill_frosted_panel(
@@ -655,6 +736,11 @@ pub fn draw_dock(
             sc.draw_top_specular(x, ty + 1, tile, 12, 0xFFFFFF, 26);
             let gw = sc.measure_text_bold(fonts, &slot.glyph, 16.0);
             sc.draw_text_bold(fonts, &slot.glyph, x + (tile - gw) / 2, ty + 27, 16.0, TEXT_PRIMARY);
+        }
+
+        if slot.kind == DockSlotKind::Trash && trash_count > 0 {
+            sc.fill_circle(x + tile - 8, ty + tile - 8, 5.2, 0x0B0E15, 230);
+            sc.fill_circle(x + tile - 8, ty + tile - 8, 3.8, accent.primary, 255);
         }
 
         let iy = DOCK_H as i32 - 5;
@@ -784,7 +870,11 @@ pub fn draw_ctx_menu(
                 sc.fill_rect(icx - 4, icy - 1, 9, 2, icon_col, 255);
                 sc.fill_rect(icx, icy - 5, 2, 9, icon_col, 255);
             }
-            CtxAction::CloseAll => {
+            CtxAction::OpenTrash => {
+                sc.stroke_rounded_rect(icx - 4, icy - 4, 8, 9, 2, icon_col, 240);
+                sc.fill_rect(icx - 5, icy - 5, 10, 2, icon_col, 240);
+            }
+            CtxAction::EmptyTrash | CtxAction::CloseAll => {
                 for d in -3i32..=3 {
                     sc.draw_stroke_dot(icx + d, icy + d, icon_col, 255);
                     sc.draw_stroke_dot(icx + d, icy - d, icon_col, 255);

@@ -2,6 +2,17 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## v2.0.1 — Trash Can, Custom Wallpaper Picker & Top-Bar Language Switcher
+
+- **Shared FreeDesktop XDG Trash ([common/src/trash.rs](common/src/trash.rs), [icons/rustx-trash.svg](icons/rustx-trash.svg)):**
+  - Added XDG `$XDG_DATA_HOME/Trash` support (`trash_list`, `trash_move`, `trash_restore` with collision uniquifying, `trash_delete_permanent`, `trash_empty`, `%XX` `.trashinfo` metadata) plus empty/full Trash SVG icons (`131` total icons in `icons.tar.gz`).
+  - Added the **Trash** tile next to **Applications** in the floating dock ([shell/src/panel.rs](shell/src/panel.rs)) with empty/full state icon, badge dot, left-click launch (`rustx-files --trash`), and right-click `Open Trash` / `Empty Trash (N)`.
+  - Added `Trash` sidebar place and Trash view to [`rustx-files`](files/src/main.rs) (`Restore`, `Delete Permanently...`, `Empty Trash...`, `Original Location` & `Deleted` columns), switched default `Delete` / `KEY_DELETE` in Files and `rustx-photo` to recoverable **Move to Trash**, and added right-click `Set as Wallpaper` on images in Files.
+- **Custom Chosen Wallpaper Picker & Live `SIGUSR2` Reload ([shell/src/settings.rs](shell/src/settings.rs), [shell/src/wallpaper.rs](shell/src/wallpaper.rs), [common/src/notify.rs](common/src/notify.rs)):**
+  - Switched `rustx-shell` wallpaper decoding to pure-Rust `image` (`PNG`, `JPEG`, `WEBP`, `BMP`, `GIF`), added a **"Choose Image..."** native file picker in **Settings → Appearance** alongside removable saved wallpaper chips (`CUSTOM_WALLPAPERS`) and **Use Aurora** reset, and wired `SIGUSR2` live reload (`notify_shell_reload`) when setting wallpapers from `rustx-files` or `rustx-photo`.
+- **Languages Manager & GNOME-Style Top-Bar Switcher ([shell/src/popups.rs](shell/src/popups.rs), [shell/src/settings.rs](shell/src/settings.rs), [shell/src/panel.rs](shell/src/panel.rs)):**
+  - Replaced the fixed keyboard grid with a compact **Keyboard & Languages** manager supporting **+ Add Language** (26 layouts in a scrollable popover), one **Primary** row (`Set Primary` promotion), safe removal (keeps at least 1 layout), persisted `KEYBOARD_LAYOUTS`, and a GNOME-style right-side top-bar **`[US ▾]`** dropdown switcher with zero hotkeys.
+
 ## v2.0.0 — Full Pure-Rust Desktop App Suite, Shared `rustx-media` & Live Stream Controls
 
 - **7 New Pure-Rust Default Desktop Apps:**
