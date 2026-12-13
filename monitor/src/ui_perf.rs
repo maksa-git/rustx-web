@@ -344,6 +344,26 @@ fn last_start(heights: &[i32], room: i32) -> usize {
 }
 
 impl Performance {
+    pub fn has_control_at(&self, st: &SysMonitorState, body: Rect, (x, y): (i32, i32)) -> bool {
+        let (rail, detail) = panes(body);
+        let over_rail = rail.contains(x, y);
+        if !over_rail && !toggles(detail).iter().any(|r| r.contains(x, y)) {
+            return false;
+        }
+        let cards = cards(st);
+        if over_rail {
+            let visible = rail_rows(rail);
+            let first = self.rail_scroll.min(cards.len().saturating_sub(visible));
+            return (0..visible.min(cards.len() - first))
+                .any(|i| rail_card(rail, i).contains(x, y));
+        }
+        cards
+            .iter()
+            .find(|card| card.key == self.selected)
+            .or(cards.first())
+            .is_some_and(|card| card.key == Resource::Cpu)
+    }
+
     pub fn click(&mut self, st: &SysMonitorState, body: Rect, (x, y): (i32, i32), button: u8) {
         let cards = cards(st);
         let (rail, detail) = panes(body);
