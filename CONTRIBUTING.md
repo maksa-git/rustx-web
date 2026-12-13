@@ -2,6 +2,8 @@
 
 Thank you for contributing to `rustx-web`!
 
+See [RustX application architecture](ARCHITECTURE.md) for the desktop-to-browser flow and the bundled app entry points.
+
 ## Core Design Principles
 
 1. **Mouse-First Desktop (`Zero Key Combos`, Zero Touch Mode):** Every action across `rustx-wm`, `rustx-shell`, `rustx-store`, `rustx-terminal`, and `web-client/` must remain directly accessible via mouse clicks, edge/corner drags, and context menus. Do not add global key grabs, browser `keyboard.lock`, or touch-mode handlers.

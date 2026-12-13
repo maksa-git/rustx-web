@@ -5,17 +5,21 @@ use fsops::{
     move_item, scan_dir, unique_copy_name, FileItem, SortKey,
 };
 use rustx_common::app::{
-    draw_btn, draw_danger_btn, draw_input, draw_primary_btn, draw_status_bar, draw_vscrollbar,
-    draw_toolbar_tooltip, fmt_bytes, wait_x11_or_pipe, AppCursor, AppWindow, ContextMenu, SelfPipe, KEY_BACKSPACE,
-    KEY_DELETE, KEY_ESCAPE, KEY_KP_ENTER, KEY_RETURN,
+    fmt_bytes, AppCursor, AppFrame, AppWindow, SelfPipe, WindowEvent, KEY_BACKSPACE, KEY_DELETE,
+    KEY_ESCAPE, KEY_KP_ENTER, KEY_RETURN,
 };
-use rustx_common::gfx::{union_expose_rect, Canvas, FontCache, ScaledCanvas};
+use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_symbol, Symbol};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
 use rustx_common::theme::{m3e, AccentPalette};
 use rustx_common::trash::{
     trash_count, trash_delete_permanent, trash_empty, trash_list, trash_move, trash_restore,
     TrashEntry,
+};
+use rustx_common::ui::{
+    draw_btn, draw_danger_btn, draw_input, draw_modal_surface, draw_primary_btn, draw_status_bar,
+    draw_tonal_segment, draw_toolbar_background, draw_toolbar_tooltip, draw_vscrollbar,
+    ContextMenu, Rect,
 };
 use rustx_media::classify::{launch_app_with_args, open_file_in_rustx, resolve_rustx_bin, FileKind};
 use std::collections::HashSet;
@@ -24,9 +28,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
+
+const ACTION_MODAL_SIZE: (i32, i32) = (380, 160);
+const PROPERTIES_MODAL_SIZE: (i32, i32) = (420, 264);
 
 const SIDEBAR_W: i32 = 220;
 const NAV: [(Symbol, &str); 4] = [
@@ -37,6 +43,15 @@ const TOOL_WIDTHS: [i32; 4] = [64, 54, 32, 72];
 
 fn nav_x(index: usize) -> i32 {
     10 + index as i32 * 34
+}
+
+fn toolbar_actions(win_w: i32) -> impl Iterator<Item = (usize, Rect)> {
+    let mut x = win_w - 246;
+    TOOL_WIDTHS.into_iter().enumerate().map(move |(id, width)| {
+        let bounds = Rect::new(x, 8, width, 26);
+        x += width + if id == 2 { 2 } else { 5 };
+        (id, bounds)
+    })
 }
 
 fn filter_rect(win_w: i32) -> (i32, i32) {
@@ -349,10 +364,8 @@ impl FilesApp {
 
     fn hit_test(&self, lx: i32, ly: i32, win_w: i32, win_h: i32) -> HoverZone {
         if self.prompt.is_some() || self.confirm_modal.is_some() || self.props_item.is_some() {
-            let bw = if self.props_item.is_some() { 420 } else { 380 };
-            let bh = if self.props_item.is_some() { 264 } else { 160 };
-            let bx = (win_w - bw) / 2;
-            let by = (win_h - bh) / 2;
+            let (bw, bh) = if self.props_item.is_some() { PROPERTIES_MODAL_SIZE } else { ACTION_MODAL_SIZE };
+            let Rect { x: bx, y: by, .. } = Rect::centered((win_w, win_h), (bw, bh));
             let y0 = by + bh - 46;
             if ly >= y0 && ly <= y0 + 30 {
                 if lx >= bx + bw - 96 && lx <= bx + bw - 16 {
@@ -376,12 +389,10 @@ impl FilesApp {
             if lx >= filter_x && lx <= filter_x + filter_w && ly >= 8 && ly <= 34 {
                 return HoverZone::FilterInput;
             }
-            let mut tx = win_w - 246;
-            for (i, w) in TOOL_WIDTHS.into_iter().enumerate() {
-                if (tx..tx + w).contains(&lx) && (8..34).contains(&ly) {
-                    return HoverZone::ToolBtn(i);
+            for (id, bounds) in toolbar_actions(win_w) {
+                if bounds.contains(lx, ly) {
+                    return HoverZone::ToolBtn(id);
                 }
-                tx += w + if i == 2 { 2 } else { 5 };
             }
             return HoverZone::None;
         }
@@ -474,15 +485,16 @@ fn draw_app(
     let mut sc = ScaledCanvas::new(canvas, scale);
 
     // Top Toolbar
-    sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_header, 255);
-    sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, accent.border_hairline, 255);
+    draw_toolbar_background(&mut sc, win_w, TOOLBAR_H, accent);
     for (i, &(icon, _)) in NAV.iter().enumerate() {
         let x = nav_x(i);
         let left = if i == 0 { 13 } else { 4 };
         let right = if i + 1 == NAV.len() { 13 } else { 4 };
-        let bg = if app.hover == HoverZone::NavBtn(i) { accent.surface_active } else { accent.secondary_bg };
-        sc.fill_rounded_rect_corners(x, 8, 32, 26, left, right, right, left, bg, 255);
-        draw_symbol(&mut sc, icon, x + 16, 21, 16, accent.secondary_fg);
+        let fg = draw_tonal_segment(
+            &mut sc, Rect::new(x, 8, 32, 26), (left, right),
+            app.hover == HoverZone::NavBtn(i), false, accent,
+        );
+        draw_symbol(&mut sc, icon, x + 16, 21, 16, fg);
     }
 
     let (filter_x, filter_w) = filter_rect(win_w);
@@ -499,7 +511,6 @@ fn draw_app(
     let query = sc.truncate_text(fonts, &query, 11.5, filter_w - 39);
     sc.draw_text(fonts, &query, filter_x + 28, 25, 11.5, query_color);
 
-    let mut tx = win_w - 246;
     let sort_lbl = format!("{}{}", app.sort_key.label(), if app.sort_asc { "↑" } else { "↓" });
     let tool_defs = if app.in_trash {
         [
@@ -516,18 +527,14 @@ fn draw_app(
             (sort_lbl.as_str(), false),
         ]
     };
-    for (i, ((lbl, act), w)) in tool_defs.into_iter().zip(TOOL_WIDTHS).enumerate() {
+    for ((i, bounds), (lbl, act)) in toolbar_actions(win_w).zip(tool_defs) {
+        let Rect { x: tx, y, width: w, height: h } = bounds;
         let hot = app.hover == HoverZone::ToolBtn(i);
         if i < 2 {
-            draw_btn(&mut sc, fonts, tx, 8, w, 26, lbl, hot, act, accent);
+            draw_btn(&mut sc, fonts, tx, y, w, h, lbl, hot, act, accent);
         } else {
-            let (bg, fg) = if act {
-                (if hot { accent.hover } else { accent.primary }, accent.on_primary)
-            } else {
-                (if hot { accent.surface_active } else { accent.secondary_bg }, accent.secondary_fg)
-            };
-            let (l, r) = if i == 2 { (13, 4) } else { (4, 13) };
-            sc.fill_rounded_rect_corners(tx, 8, w, 26, l, r, r, l, bg, 255);
+            let radii = if i == 2 { (13, 4) } else { (4, 13) };
+            let fg = draw_tonal_segment(&mut sc, bounds, radii, hot, act, accent);
             if i == 2 {
                 let icon = if app.in_trash { Symbol::Delete } else if app.show_hidden { Symbol::Eye } else { Symbol::EyeOff };
                 draw_symbol(&mut sc, icon, tx + w / 2, 21, 16, fg);
@@ -536,7 +543,6 @@ fn draw_app(
                 sc.draw_text(fonts, lbl, tx + 23, 25, 10.5, fg);
             }
         }
-        tx += w + if i == 2 { 2 } else { 5 };
     }
 
     // Sidebar (M3 Navigation Drawer pills)
@@ -802,11 +808,9 @@ fn draw_app(
 
     // Prompt / Delete / Properties modals (M3 22px flat tonal surface)
     if let Some((kind, ref txt, _)) = app.prompt {
-        sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 175);
-        let (bw, bh) = (380, 160);
-        let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
-        sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
-        sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
+        let bounds = Rect::centered((win_w, win_h), ACTION_MODAL_SIZE);
+        draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
+        let Rect { x: bx, y: by, width: bw, height: bh } = bounds;
         let title = match kind {
             PromptKind::NewFolder => "Create New Folder",
             PromptKind::NewFile => "Create New Text File",
@@ -818,11 +822,9 @@ fn draw_app(
         draw_btn(&mut sc, fonts, bx + bw - 184, y0, 78, 30, "Cancel", app.hover == HoverZone::ModalCancel, false, accent);
         draw_primary_btn(&mut sc, fonts, bx + bw - 96, y0, 80, 30, "Confirm", app.hover == HoverZone::ModalOk, accent);
     } else if let Some(ref action) = app.confirm_modal {
-        sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 175);
-        let (bw, bh) = (380, 160);
-        let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
-        sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
-        sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
+        let bounds = Rect::centered((win_w, win_h), ACTION_MODAL_SIZE);
+        draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
+        let Rect { x: bx, y: by, width: bw, height: bh } = bounds;
         let (title, msg, ok_lbl) = match action {
             ConfirmAction::DeletePaths(targets) => (
                 "Confirm Permanent Delete",
@@ -855,11 +857,9 @@ fn draw_app(
         draw_btn(&mut sc, fonts, bx + bw - 184, y0, 78, 30, "Cancel", app.hover == HoverZone::ModalCancel, false, accent);
         draw_danger_btn(&mut sc, fonts, bx + bw - 96, y0, 80, 30, ok_lbl, app.hover == HoverZone::ModalOk);
     } else if let Some(ref item) = app.props_item {
-        sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 175);
-        let (bw, bh) = (420, 264);
-        let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
-        sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
-        sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
+        let bounds = Rect::centered((win_w, win_h), PROPERTIES_MODAL_SIZE);
+        draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
+        let Rect { x: bx, y: by, width: bw, height: bh } = bounds;
         sc.draw_text_bold(fonts, "Properties", bx + 18, by + 30, 14.5, accent.text_primary);
         let rows = [
             ("Name", item.name.clone()),
@@ -982,14 +982,13 @@ fn main() {
         format!("{} — RustX Files", app.cur_dir.display())
     });
 
-    let mut dirty = true;
-    let mut expose_rect: Option<(i32, i32, i32, i32)> = None;
+    let mut frame = AppFrame::default();
 
     loop {
         let mut x11_broken = false;
         let mut should_exit = false;
         loop {
-            let ev = match win.conn.poll_for_event() {
+            let ev = match win.poll_event() {
                 Ok(v) => v,
                 Err(_) => {
                     x11_broken = true;
@@ -997,44 +996,21 @@ fn main() {
                 }
             };
             let Some(event) = ev else { break };
+            match frame.handle_event(&mut win, &mut canvas, &event) {
+                WindowEvent::CloseRequested | WindowEvent::Destroyed => {
+                    should_exit = true;
+                    break;
+                }
+                WindowEvent::Unhandled => {}
+                _ => continue,
+            }
             match event {
-                Event::Expose(e) => {
-                    expose_rect = union_expose_rect(
-                        expose_rect,
-                        e.x as i32,
-                        e.y as i32,
-                        e.width as i32,
-                        e.height as i32,
-                    );
-                }
-                Event::ConfigureNotify(e) => {
-                    let nw = e.width as u32;
-                    let nh = e.height as u32;
-                    if nw != canvas.width || nh != canvas.height {
-                        canvas.resize(nw, nh);
-                        dirty = true;
-                    }
-                }
-                Event::PropertyNotify(e) if e.window == win.screen.root => {
-                    if win.refresh_scale_and_accent() {
-                        dirty = true;
-                    }
-                }
-                Event::ClientMessage(e) if win.is_close_msg(&e) => {
-                    should_exit = true;
-                    break;
-                }
-                Event::DestroyNotify(e) if e.window == win.win => {
-                    should_exit = true;
-                    break;
-                }
-                Event::SelectionRequest(req) => win.handle_selection_request(&req),
                 Event::MotionNotify(e) => {
                     let (lx, ly) = win.to_logical(e.event_x, e.event_y);
                     let (lw, lh) = win.logical_size(&canvas);
                     if let Some(ref mut menu) = app.ctx_menu {
                         if menu.set_hover(lx, ly) {
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
@@ -1046,13 +1022,13 @@ fn main() {
                             HoverZone::None => AppCursor::Default,
                             _ => AppCursor::Pointer,
                         });
-                        dirty = true;
+                        frame.invalidate();
                     }
                 }
                 Event::LeaveNotify(_) if app.hover != HoverZone::None => {
                     app.hover = HoverZone::None;
                     win.set_cursor(AppCursor::Default);
-                    dirty = true;
+                    frame.invalidate();
                 }
                 Event::ButtonPress(e) => {
                     let (lx, ly) = win.to_logical(e.event_x, e.event_y);
@@ -1070,7 +1046,7 @@ fn main() {
                         };
                         if next != app.scroll {
                             app.scroll = next;
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
@@ -1226,10 +1202,10 @@ fn main() {
                                 }
                                 _ => {}
                             }
-                            dirty = true;
+                            frame.invalidate();
                             continue;
                         }
-                        dirty = true;
+                        frame.invalidate();
                         if menu.contains(lx, ly) {
                             continue;
                         }
@@ -1312,7 +1288,7 @@ fn main() {
                             }
                         }
                         app.ctx_menu = Some(ContextMenu::open(items, lx, ly, lw, lh));
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
 
@@ -1530,7 +1506,7 @@ fn main() {
                                 }
                             }
                         }
-                        dirty = true;
+                        frame.invalidate();
                     }
                 }
                 Event::KeyPress(e) => {
@@ -1570,7 +1546,7 @@ fn main() {
                                 txt.push(c);
                             }
                         }
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
 
@@ -1597,13 +1573,13 @@ fn main() {
                                 app.reload();
                             }
                         }
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
 
                     if app.props_item.is_some() && (sym == KEY_ESCAPE || sym == KEY_RETURN) {
                         app.props_item = None;
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
 
@@ -1622,7 +1598,7 @@ fn main() {
                                 edit.push(c);
                             }
                         }
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
 
@@ -1640,7 +1616,7 @@ fn main() {
                                 app.rebuild_filter();
                             }
                         }
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
 
@@ -1654,12 +1630,12 @@ fn main() {
                             let paths: Vec<PathBuf> = app.selected_items().into_iter().map(|i| i.path.clone()).collect();
                             app.move_paths_to_trash(&paths);
                         }
-                        dirty = true;
+                        frame.invalidate();
                     } else if sym == KEY_BACKSPACE && !app.in_trash {
                         if let Some(parent) = app.cur_dir.parent().map(|p| p.to_path_buf()) {
                             app.navigate_to(parent, true);
                             win.set_title(&format!("{} — RustX Files", app.cur_dir.display()));
-                            dirty = true;
+                            frame.invalidate();
                         }
                     }
                 }
@@ -1678,26 +1654,17 @@ fn main() {
                     app.status_msg = Some(err);
                 }
             }
-            dirty = true;
+            frame.invalidate();
         }
 
         if x11_broken || should_exit {
             break;
         }
-        if dirty {
-            let (lw, lh) = win.logical_size(&canvas);
-            draw_app(&mut canvas, &mut fonts, &app, lw, lh, win.win_scale, win.accent);
-        }
-        if dirty || expose_rect.is_some() {
-            win.present(&canvas, dirty, expose_rect);
-            dirty = false;
-            expose_rect = None;
-        }
-        let (_, pipe_in, x_err) = wait_x11_or_pipe(win.x11_fd, pipe.fd(), -1);
-        if pipe_in {
-            pipe.drain();
-        }
-        if x_err {
+        frame.present(&win, &mut canvas, |canvas| {
+            let (lw, lh) = win.logical_size(canvas);
+            draw_app(canvas, &mut fonts, &app, lw, lh, win.win_scale, win.accent);
+        });
+        if win.wait_for_work(Some(&pipe), -1).is_none() {
             break;
         }
     }

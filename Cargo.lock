@@ -1830,7 +1830,6 @@ name = "rustx-store"
 version = "0.1.0"
 dependencies = [
  "fontdue",
- "libc",
  "png 0.17.16",
  "resvg",
  "rustx-common",
