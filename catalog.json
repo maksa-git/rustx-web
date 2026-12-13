@@ -203,6 +203,39 @@
       "icon": "brave.svg"
     },
     {
+      "id": "helium",
+      "name": "Helium",
+      "category": "browsers",
+      "desc": "Privacy-first, ad-free ungoogled Chromium browser",
+      "badge": "HE",
+      "color": "#6366F1",
+      "source": "upstream",
+      "apt": [
+        "helium-bin"
+      ],
+      "pacman": [
+        "helium-browser-bin"
+      ],
+      "dnf": [
+        "helium-bin"
+      ],
+      "apk": [],
+      "check_bin": [
+        "helium-browser",
+        "helium"
+      ],
+      "check_pkg": "helium-bin",
+      "launch": "helium-browser",
+      "terminal": false,
+      "desktop_fix": [
+        "helium-browser",
+        "helium"
+      ],
+      "upstream_cmd": "mkdir -p /usr/share/keyrings && (command -v gpg >/dev/null 2>&1 || (apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gnupg)) && curl -fsSL \"https://raw.githubusercontent.com/imputnet/helium-linux/main/pubkey.asc\" | gpg --dearmor --yes -o /usr/share/keyrings/helium.gpg && echo \"deb [signed-by=/usr/share/keyrings/helium.gpg] https://pkg.helium.computer/deb stable main\" > /etc/apt/sources.list.d/helium.list && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y helium-bin",
+      "remove_cmd": "",
+      "icon": "helium.svg"
+    },
+    {
       "id": "vivaldi",
       "name": "Vivaldi",
       "category": "browsers",
