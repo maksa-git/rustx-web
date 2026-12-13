@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+mod io;
+use crate::charts::{sample, History};
+pub use io::{Device, Kind};
+use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -19,6 +22,13 @@ pub struct MemStats {
     pub buffers_kb: u64,
     pub swap_total_kb: u64,
     pub swap_free_kb: u64,
+    pub free_kb: Option<u64>,
+    pub shared_kb: Option<u64>,
+    pub slab_kb: Option<u64>,
+    pub has_available: bool,
+    pub has_cache: bool,
+    pub has_buffers: bool,
+    pub has_swap_free: bool,
 }
 
 impl MemStats {
@@ -45,6 +55,8 @@ pub enum ProcSort {
     Mem,
     Pid,
     Name,
+    User,
+    State,
 }
 
 #[derive(Clone)]
@@ -58,6 +70,9 @@ pub struct ProcEntry {
     pub cpu_pct: f32,
     pub rss_kb: u64,
     pub threads: u32,
+    pub start: u64,
+    pub sampled_cpu: bool,
+    pub has_rss: bool,
 }
 
 #[derive(Clone)]
@@ -75,9 +90,10 @@ pub struct SystemSummary {
     pub os_name: String,
     pub kernel: String,
     pub cpu_model: String,
-    pub cores: usize,
-    pub uptime_secs: u64,
+    pub uptime_secs: Option<f64>,
     pub load_avg: String,
+    pub cache: Option<String>,
+    pub environment: Option<String>,
 }
 
 pub fn parse_proc_stat_line(line: &str) -> Option<(String, CpuTimes)> {
@@ -86,7 +102,11 @@ pub fn parse_proc_stat_line(line: &str) -> Option<(String, CpuTimes)> {
     if !label.starts_with("cpu") {
         return None;
     }
-    let vals: Vec<u64> = parts.filter_map(|s| s.parse::<u64>().ok()).collect();
+    let vals = parts
+        .take(8)
+        .map(str::parse::<u64>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
     if vals.len() < 4 {
         return None;
     }
@@ -98,23 +118,44 @@ pub fn parse_proc_stat_line(line: &str) -> Option<(String, CpuTimes)> {
 pub fn parse_meminfo(raw: &str) -> MemStats {
     let mut m = MemStats::default();
     for line in raw.lines() {
-        let val = line
+        let Some(val) = line
             .split_whitespace()
             .nth(1)
             .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(0);
+        else {
+            continue;
+        };
         if line.starts_with("MemTotal:") {
             m.total_kb = val;
         } else if line.starts_with("MemAvailable:") {
             m.avail_kb = val;
+            m.has_available = true;
         } else if line.starts_with("Cached:") {
             m.cached_kb = val;
+            m.has_cache = true;
         } else if line.starts_with("Buffers:") {
             m.buffers_kb = val;
+            m.has_buffers = true;
         } else if line.starts_with("SwapTotal:") {
             m.swap_total_kb = val;
         } else if line.starts_with("SwapFree:") {
             m.swap_free_kb = val;
+            m.has_swap_free = true;
+        } else if line.starts_with("MemFree:") {
+            m.free_kb = Some(val);
+        } else if line.starts_with("Shmem:") {
+            m.shared_kb = Some(val);
+        } else if line.starts_with("Slab:") {
+            m.slab_kb = Some(val);
+        }
+    }
+    if !m.has_available && m.has_cache && m.has_buffers {
+        if let Some(free) = m.free_kb {
+            m.avail_kb = free
+                .saturating_add(m.cached_kb)
+                .saturating_add(m.buffers_kb)
+                .min(m.total_kb);
+            m.has_available = true;
         }
     }
     m
@@ -127,15 +168,15 @@ pub fn parse_pid_stat(raw: &str) -> Option<(String, char, i32, u64)> {
         return None;
     }
     let name = raw[lparen + 1..rparen].to_string();
-    let rest = raw[rparen + 2..].trim();
+    let rest = raw.get(rparen + 1..)?.trim();
     let cols: Vec<&str> = rest.split_whitespace().collect();
     if cols.len() < 15 {
         return None;
     }
-    let state = cols[0].chars().next().unwrap_or('?');
-    let ppid = cols[1].parse::<i32>().unwrap_or(0);
-    let utime = cols[11].parse::<u64>().unwrap_or(0);
-    let stime = cols[12].parse::<u64>().unwrap_or(0);
+    let state = cols[0].chars().next()?;
+    let ppid = cols[1].parse::<i32>().ok()?;
+    let utime = cols[11].parse::<u64>().ok()?;
+    let stime = cols[12].parse::<u64>().ok()?;
     Some((name, state, ppid, utime.saturating_add(stime)))
 }
 
@@ -155,37 +196,17 @@ fn read_uid_map() -> HashMap<u32, String> {
     map
 }
 
-fn read_net_totals() -> (u64, u64) {
-    let Ok(raw) = fs::read_to_string("/proc/net/dev") else {
-        return (0, 0);
-    };
-    let mut rx = 0u64;
-    let mut tx = 0u64;
-    for line in raw.lines().skip(2) {
-        let Some((iface, rest)) = line.split_once(':') else {
-            continue;
-        };
-        if iface.trim() == "lo" {
-            continue;
-        }
-        let nums: Vec<u64> = rest
-            .split_whitespace()
-            .filter_map(|s| s.parse::<u64>().ok())
-            .collect();
-        if nums.len() >= 9 {
-            rx = rx.saturating_add(nums[0]);
-            tx = tx.saturating_add(nums[8]);
-        }
-    }
-    (rx, tx)
-}
-
 fn is_whole_block_dev(name: &str) -> bool {
     if name.starts_with("loop") || name.starts_with("ram") || name.starts_with("zram") {
         return false;
     }
-    if name.starts_with("nvme") {
-        return !name.contains('p') || name.rsplit('n').next().is_some_and(|s| !s.contains('p'));
+    if ["nvme", "mmcblk", "md"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+    {
+        return !name.rsplit_once('p').is_some_and(|(_, suffix)| {
+            !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+        });
     }
     if name.starts_with("sd") || name.starts_with("vd") || name.starts_with("xvd") {
         return !name.ends_with(|c: char| c.is_ascii_digit());
@@ -193,20 +214,12 @@ fn is_whole_block_dev(name: &str) -> bool {
     true
 }
 
-fn read_disk_sectors() -> (u64, u64) {
-    let Ok(raw) = fs::read_to_string("/proc/diskstats") else {
-        return (0, 0);
-    };
-    let mut rd = 0u64;
-    let mut wr = 0u64;
-    for line in raw.lines() {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() >= 10 && is_whole_block_dev(cols[2]) {
-            rd = rd.saturating_add(cols[5].parse::<u64>().unwrap_or(0));
-            wr = wr.saturating_add(cols[9].parse::<u64>().unwrap_or(0));
-        }
-    }
-    (rd, wr)
+fn unescape_mount(value: &str) -> String {
+    value
+        .replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
 }
 
 pub fn read_mounts() -> Vec<MountInfo> {
@@ -222,29 +235,43 @@ pub fn read_mounts() -> Vec<MountInfo> {
         };
         if matches!(
             fstype,
-            "proc" | "sysfs" | "devpts" | "cgroup" | "cgroup2" | "pstore" | "securityfs" | "debugfs" | "tracefs" | "fusectl" | "mqueue" | "hugetlbfs" | "autofs" | "efivarfs"
+            "proc"
+                | "sysfs"
+                | "devpts"
+                | "cgroup"
+                | "cgroup2"
+                | "pstore"
+                | "securityfs"
+                | "debugfs"
+                | "tracefs"
+                | "fusectl"
+                | "mqueue"
+                | "hugetlbfs"
+                | "autofs"
+                | "efivarfs"
         ) {
             continue;
         }
         if !seen.insert(mp.to_string()) {
             continue;
         }
-        let Ok(cpath) = CString::new(Path::new(mp).as_os_str().as_bytes()) else {
+        let mount = unescape_mount(mp);
+        let Ok(cpath) = CString::new(Path::new(&mount).as_os_str().as_bytes()) else {
             continue;
         };
         let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
         if unsafe { libc::statvfs(cpath.as_ptr(), &mut st) } != 0 {
             continue;
         }
-        let fr = st.f_frsize as u64;
-        let total = (st.f_blocks as u64).saturating_mul(fr);
+        let fr = st.f_frsize;
+        let total = st.f_blocks.saturating_mul(fr);
         if total == 0 {
             continue;
         }
-        let avail = (st.f_bavail as u64).saturating_mul(fr);
+        let avail = st.f_bavail.saturating_mul(fr);
         out.push(MountInfo {
-            device: dev.to_string(),
-            mount: mp.to_string(),
+            device: unescape_mount(dev),
+            mount,
             fstype: fstype.to_string(),
             total_bytes: total,
             avail_bytes: avail,
@@ -253,154 +280,336 @@ pub fn read_mounts() -> Vec<MountInfo> {
     out
 }
 
-pub fn collect_system_summary() -> SystemSummary {
-    let hostname = fs::read_to_string("/etc/hostname")
-        .unwrap_or_else(|_| "rustx".to_string())
-        .trim()
-        .to_string();
-    let mut os_name = "Linux".to_string();
-    if let Ok(osr) = fs::read_to_string("/etc/os-release") {
-        for line in osr.lines() {
-            if let Some(v) = line.strip_prefix("PRETTY_NAME=") {
-                os_name = v.trim_matches('"').to_string();
-                break;
-            }
-        }
-    }
-    let kernel = fs::read_to_string("/proc/sys/kernel/osrelease")
-        .unwrap_or_else(|_| "unknown".to_string())
-        .trim()
-        .to_string();
-    let mut cpu_model = "x86_64 Processor".to_string();
-    let mut cores = 0usize;
-    if let Ok(ci) = fs::read_to_string("/proc/cpuinfo") {
-        for line in ci.lines() {
-            if line.starts_with("model name") && cpu_model == "x86_64 Processor" {
-                if let Some((_, v)) = line.split_once(':') {
-                    cpu_model = v.trim().to_string();
-                }
-            } else if line.starts_with("processor") {
-                cores += 1;
-            }
-        }
-    }
-    let uptime_secs = fs::read_to_string("/proc/uptime")
-        .ok()
-        .and_then(|s| s.split_whitespace().next().and_then(|n| n.parse::<f64>().ok()))
-        .unwrap_or(0.0) as u64;
-    let load_avg = fs::read_to_string("/proc/loadavg")
-        .ok()
-        .map(|s| s.split_whitespace().take(3).collect::<Vec<_>>().join(" · "))
-        .unwrap_or_else(|| "0.00 · 0.00 · 0.00".to_string());
+fn cpuinfo_field<'a>(raw: &'a str, name: &str) -> Option<&'a str> {
+    raw.lines()
+        .filter_map(|line| line.split_once(':'))
+        .find_map(|(key, value)| {
+            (key.trim() == name && !value.trim().is_empty()).then_some(value.trim())
+        })
+}
 
+fn collect_system_summary(cpuinfo: &str) -> SystemSummary {
+    let hostname = io::text("/etc/hostname")
+        .or_else(|| io::text("/proc/sys/kernel/hostname"))
+        .unwrap_or_default();
+    let os_name = io::text("/etc/os-release")
+        .and_then(|raw| {
+            raw.lines().find_map(|line| {
+                line.strip_prefix("PRETTY_NAME=")
+                    .map(|s| s.trim_matches(['"', '\'']).to_owned())
+            })
+        })
+        .unwrap_or_default();
+    let dmi = io::text("/sys/class/dmi/id/product_name")
+        .unwrap_or_default()
+        .to_lowercase();
+    let environment = if Path::new("/.dockerenv").exists() {
+        Some("Docker".into())
+    } else if Path::new("/run/.containerenv").exists() {
+        Some("Podman".into())
+    } else if let Some(container) = io::text("/run/systemd/container").or_else(|| {
+        std::env::var("container")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    }) {
+        Some(if container == "lxc" {
+            "LXC".into()
+        } else {
+            container
+        })
+    } else if cpuinfo_field(cpuinfo, "flags")
+        .is_some_and(|s| s.split_whitespace().any(|f| f == "hypervisor"))
+        || ["kvm", "qemu", "vmware", "virtualbox", "virtual machine"]
+            .iter()
+            .any(|s| dmi.contains(s))
+    {
+        Some("VM".into())
+    } else {
+        None
+    };
     SystemSummary {
         hostname,
         os_name,
-        kernel,
-        cpu_model,
-        cores: cores.max(1),
-        uptime_secs,
-        load_avg,
+        kernel: io::text("/proc/sys/kernel/osrelease").unwrap_or_default(),
+        cpu_model: cpuinfo_field(cpuinfo, "model name")
+            .or_else(|| cpuinfo_field(cpuinfo, "Hardware"))
+            .unwrap_or_default()
+            .into(),
+        cache: cpuinfo_field(cpuinfo, "cache size")
+            .filter(|s| !s.starts_with("0 "))
+            .map(str::to_owned),
+        environment,
+        uptime_secs: None,
+        load_avg: String::new(),
     }
 }
 
-pub fn send_signal(pid: i32, sig: i32) -> Result<(), String> {
+fn memory_limit(raw: &str, total_kb: u64) -> Option<u64> {
+    raw.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|&bytes| bytes > 0 && bytes < total_kb.saturating_mul(1024))
+}
+
+fn cgroup_limit(total_kb: u64) -> Option<u64> {
+    let groups = io::text("/proc/self/cgroup").unwrap_or_default();
+    let mut limits = Vec::new();
+    for (root, file, controller) in [
+        ("/sys/fs/cgroup", "memory.max", ""),
+        ("/sys/fs/cgroup/memory", "memory.limit_in_bytes", "memory"),
+    ] {
+        let path = groups
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, ':');
+                parts.next()?;
+                let controllers = parts.next()?;
+                let path = parts.next()?;
+                controllers
+                    .split(',')
+                    .any(|c| c == controller)
+                    .then_some(path)
+            })
+            .next()
+            .unwrap_or("/");
+        for relative in Path::new(path.trim_start_matches('/')).ancestors() {
+            if let Some(limit) = io::text(Path::new(root).join(relative).join(file))
+                .and_then(|s| memory_limit(&s, total_kb))
+            {
+                limits.push(limit);
+            }
+        }
+    }
+    limits.into_iter().min()
+}
+
+fn temperature() -> Option<f32> {
+    let read = |path| {
+        io::text(path)
+            .and_then(|s| s.parse::<f32>().ok())
+            .map(|v| v / 1000.)
+            .filter(|v| (-30. ..=150.).contains(v) && *v != 0.)
+    };
+    for entry in fs::read_dir("/sys/class/thermal")
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("thermal_zone")
+            && io::text(entry.path().join("type")).is_some_and(|s| {
+                ["cpu", "pkg", "soc", "x86"]
+                    .iter()
+                    .any(|t| s.to_lowercase().contains(t))
+            })
+        {
+            if let Some(value) = read(entry.path().join("temp")) {
+                return Some(value);
+            }
+        }
+    }
+    for entry in fs::read_dir("/sys/class/hwmon")
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if !io::text(entry.path().join("name")).is_some_and(|s| {
+            matches!(
+                s.as_str(),
+                "coretemp" | "k10temp" | "zenpower" | "cpu_thermal" | "acpitz"
+            )
+        }) {
+            continue;
+        }
+        for sensor in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
+            let name = sensor.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("temp") && name.ends_with("_input") {
+                if let Some(value) = read(sensor.path()) {
+                    return Some(value);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn process_start(raw: &str) -> Option<u64> {
+    raw.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
+pub fn send_signal(pid: i32, start: u64, sig: i32) -> Result<(), String> {
     if pid <= 1 {
         return Err("Refusing to signal system PID <= 1".to_string());
     }
-    let rc = unsafe { libc::kill(pid, sig) };
+    // Pin the process identity when the kernel supports pidfds.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    let identity = fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|raw| process_start(&raw));
+    let rc = if identity != Some(start) {
+        if fd >= 0 {
+            unsafe { libc::close(fd as i32) };
+        }
+        return Err(format!("PID {pid} has exited or changed"));
+    } else if fd >= 0 {
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                fd,
+                sig,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            )
+        };
+        let error = std::io::Error::last_os_error();
+        unsafe { libc::close(fd as i32) };
+        return if rc == 0 {
+            Ok(())
+        } else {
+            Err(format!("Signal failed: {error}"))
+        };
+    } else {
+        unsafe { libc::kill(pid, sig) }
+    };
     if rc == 0 {
         Ok(())
     } else {
-        Err(format!("Signal failed: {}", std::io::Error::last_os_error()))
+        Err(format!(
+            "Signal failed: {}",
+            std::io::Error::last_os_error()
+        ))
     }
 }
 
 pub struct CoreUsage {
     pub id: u32,
-    pub history: VecDeque<f32>,
+    pub history: History,
     times: CpuTimes,
 }
 
 pub struct SysMonitorState {
-    prev_total_cpu: CpuTimes,
-    prev_net: (u64, u64),
-    prev_disk: (u64, u64),
-    prev_proc_jiffies: HashMap<i32, u64>,
+    prev_total_cpu: Option<CpuTimes>,
+    prev_proc_jiffies: HashMap<i32, (u64, u64)>,
+    prev_events: [Option<u64>; 2],
     last_sample_at: Instant,
     uid_map: HashMap<u32, String>,
 
     pub cpu_pct: f32,
     pub cores: Vec<CoreUsage>,
     pub mem: MemStats,
-    pub net_rx_bps: f64,
-    pub net_tx_bps: f64,
-    pub disk_read_bps: f64,
-    pub disk_write_bps: f64,
+    pub devices: Vec<Device>,
+    pub ips: HashMap<String, Vec<std::net::IpAddr>>,
+    pub cpu_ghz: Option<f32>,
+    pub temp_c: Option<f32>,
+    pub event_rates: [Option<f64>; 2],
+    pub memory_limit: Option<u64>,
+    cpuinfo_frequency: Option<f32>,
     pub procs: Vec<ProcEntry>,
     pub mounts: Vec<MountInfo>,
     pub summary: SystemSummary,
 
-    pub cpu_hist: VecDeque<f32>,
-    pub mem_hist: VecDeque<f32>,
-    pub net_hist: VecDeque<f32>,
+    pub cpu_hist: History,
+    pub mem_hist: History,
 }
 
 impl SysMonitorState {
     pub fn new() -> Self {
+        let cpuinfo = io::text("/proc/cpuinfo").unwrap_or_default();
         let mut me = Self {
-            prev_total_cpu: CpuTimes::default(),
-            prev_net: read_net_totals(),
-            prev_disk: read_disk_sectors(),
+            prev_total_cpu: None,
             prev_proc_jiffies: HashMap::new(),
+            prev_events: [None; 2],
             last_sample_at: Instant::now(),
             uid_map: read_uid_map(),
             cpu_pct: 0.0,
             cores: Vec::new(),
             mem: MemStats::default(),
-            net_rx_bps: 0.0,
-            net_tx_bps: 0.0,
-            disk_read_bps: 0.0,
-            disk_write_bps: 0.0,
+            devices: Vec::new(),
+            ips: HashMap::new(),
+            cpu_ghz: None,
+            temp_c: None,
+            event_rates: [None; 2],
+            memory_limit: None,
+            cpuinfo_frequency: cpuinfo_field(&cpuinfo, "cpu MHz")
+                .and_then(|s| s.parse::<f32>().ok())
+                .filter(|v| v.is_finite() && *v > 0.)
+                .map(|v| v / 1000.),
             procs: Vec::new(),
-            mounts: read_mounts(),
-            summary: collect_system_summary(),
-            cpu_hist: VecDeque::from(vec![0.0; 60]),
-            mem_hist: VecDeque::from(vec![0.0; 60]),
-            net_hist: VecDeque::from(vec![0.0; 60]),
+            mounts: Vec::new(),
+            summary: collect_system_summary(&cpuinfo),
+            cpu_hist: History::new(),
+            mem_hist: History::new(),
         };
         me.refresh();
         me
     }
 
     pub fn refresh(&mut self) {
-        let dt = self.last_sample_at.elapsed().as_secs_f64().max(0.05);
-        self.last_sample_at = Instant::now();
+        let now = Instant::now();
+        let dt = now
+            .duration_since(self.last_sample_at)
+            .as_secs_f64()
+            .max(0.001);
+        self.last_sample_at = now;
 
-        let mut total_delta = 1u64;
-        let mut host_cores = self.summary.cores;
+        let mut total_delta = 0u64;
+        let mut host_cores = 0;
         if let Ok(stat_raw) = fs::read_to_string("/proc/stat") {
+            for (i, prefix) in ["ctxt ", "intr "].into_iter().enumerate() {
+                let current = stat_raw.lines().find_map(|line| {
+                    line.strip_prefix(prefix)?
+                        .split_whitespace()
+                        .next()?
+                        .parse::<u64>()
+                        .ok()
+                });
+                self.event_rates[i] = current
+                    .zip(self.prev_events[i])
+                    .and_then(|(new, old)| new.checked_sub(old))
+                    .map(|delta| delta as f64 / dt);
+                self.prev_events[i] = current;
+            }
             let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
-            let allowed = status.lines().find_map(|line| line.strip_prefix("Cpus_allowed_list:"));
-            let ranges: Vec<_> = allowed.unwrap_or_default().trim().split(',').filter_map(|range| {
-                let (first, last) = range.split_once('-').unwrap_or((range, range));
-                Some(first.parse::<u32>().ok()?..=last.parse::<u32>().ok()?)
-            }).collect();
-            let mut previous: HashMap<_, _> = self.cores.drain(..).map(|core| (core.id, core)).collect();
+            let allowed = status
+                .lines()
+                .find_map(|line| line.strip_prefix("Cpus_allowed_list:"));
+            let ranges: Vec<_> = allowed
+                .unwrap_or_default()
+                .trim()
+                .split(',')
+                .filter_map(|range| {
+                    let (first, last) = range.split_once('-').unwrap_or((range, range));
+                    Some(first.parse::<u32>().ok()?..=last.parse::<u32>().ok()?)
+                })
+                .collect();
+            let mut previous: HashMap<_, _> =
+                self.cores.drain(..).map(|core| (core.id, core)).collect();
             let mut next_cores = Vec::new();
-            host_cores = 0;
+            let mut allowed_total = 0;
+            let mut allowed_busy = 0;
+            let mut aggregate_pct = None;
             for line in stat_raw.lines() {
                 let Some((lbl, ct)) = parse_proc_stat_line(line) else {
                     continue;
                 };
                 if lbl == "cpu" {
-                    let td = ct.total.saturating_sub(self.prev_total_cpu.total);
-                    let id = ct.idle.saturating_sub(self.prev_total_cpu.idle);
-                    if td > 0 {
-                        self.cpu_pct = ((td.saturating_sub(id)) as f32 * 100.0) / td as f32;
-                        total_delta = td;
+                    if let Some(prev) = self.prev_total_cpu {
+                        let td = ct.total.saturating_sub(prev.total);
+                        let id = ct.idle.saturating_sub(prev.idle);
+                        if td > 0 {
+                            aggregate_pct = Some(td.saturating_sub(id) as f32 * 100.0 / td as f32);
+                            total_delta = td;
+                        }
                     }
-                    self.prev_total_cpu = ct;
+                    self.prev_total_cpu = Some(ct);
                 } else if let Ok(id) = lbl[3..].parse::<u32>() {
                     host_cores += 1;
                     if !ranges.is_empty() && !ranges.iter().any(|range| range.contains(&id)) {
@@ -408,34 +617,44 @@ impl SysMonitorState {
                     }
                     let mut core = previous.remove(&id).unwrap_or_else(|| CoreUsage {
                         id,
-                        history: VecDeque::from(vec![0.0; 60]),
+                        history: History::new(),
                         times: ct,
                     });
                     let total = ct.total.saturating_sub(core.times.total);
                     let idle = ct.idle.saturating_sub(core.times.idle);
-                    let pct = total.saturating_sub(idle) as f32 * 100.0 / total.max(1) as f32;
-                    core.history.pop_front();
-                    core.history.push_back(pct);
+                    if total > 0 {
+                        let busy = total.saturating_sub(idle);
+                        sample(
+                            &mut core.history,
+                            now,
+                            [busy as f32 * 100.0 / total as f32, 0.],
+                        );
+                        allowed_total += total;
+                        allowed_busy += busy;
+                    }
                     core.times = ct;
                     next_cores.push(core);
                 }
             }
             self.cores = next_cores;
+            let percentage = if !ranges.is_empty() && self.cores.len() < host_cores {
+                (allowed_total > 0).then(|| allowed_busy as f32 * 100.0 / allowed_total as f32)
+            } else {
+                aggregate_pct
+            };
+            if let Some(pct) = percentage {
+                self.cpu_pct = pct;
+                sample(&mut self.cpu_hist, now, [pct, 0.]);
+            }
         }
 
         if let Ok(mem_raw) = fs::read_to_string("/proc/meminfo") {
             self.mem = parse_meminfo(&mem_raw);
         }
 
-        let cur_net = read_net_totals();
-        self.net_rx_bps = cur_net.0.saturating_sub(self.prev_net.0) as f64 / dt;
-        self.net_tx_bps = cur_net.1.saturating_sub(self.prev_net.1) as f64 / dt;
-        self.prev_net = cur_net;
-
-        let cur_disk = read_disk_sectors();
-        self.disk_read_bps = (cur_disk.0.saturating_sub(self.prev_disk.0) as f64 * 512.0) / dt;
-        self.disk_write_bps = (cur_disk.1.saturating_sub(self.prev_disk.1) as f64 * 512.0) / dt;
-        self.prev_disk = cur_disk;
+        if self.mem.total_kb > 0 && self.mem.has_available {
+            sample(&mut self.mem_hist, now, [self.mem.used_pct(), 0.]);
+        }
 
         let mut next_jiffies = HashMap::new();
         let mut procs = Vec::new();
@@ -453,42 +672,60 @@ impl SysMonitorState {
                     continue;
                 };
                 let mut rss_kb = 0u64;
-                let mut threads = 1u32;
-                let mut uid = 0u32;
+                let mut threads = 0u32;
+                let mut uid = None;
+                let mut has_rss = false;
+                let Some(start) = process_start(&stat_raw) else {
+                    continue;
+                };
                 if let Ok(status_raw) = fs::read_to_string(pdir.join("status")) {
                     for l in status_raw.lines() {
                         if l.starts_with("VmRSS:") {
-                            rss_kb = l.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+                            if let Some(value) =
+                                l.split_whitespace().nth(1).and_then(|v| v.parse().ok())
+                            {
+                                rss_kb = value;
+                                has_rss = true;
+                            }
                         } else if l.starts_with("Threads:") {
-                            threads = l.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(1);
+                            threads = l
+                                .split_whitespace()
+                                .nth(1)
+                                .and_then(|v| v.parse().ok())
+                                .unwrap_or(0);
                         } else if l.starts_with("Uid:") {
-                            uid = l.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+                            uid = l.split_whitespace().nth(1).and_then(|v| v.parse().ok());
                         }
                     }
                 }
                 let cmdline = fs::read(pdir.join("cmdline"))
                     .map(|b| {
-                        let txt = String::from_utf8_lossy(&b).replace('\0', " ").trim().to_string();
-                        if txt.is_empty() {
-                            format!("[{}]", name)
-                        } else {
-                            txt
-                        }
+                        String::from_utf8_lossy(&b)
+                            .replace('\0', " ")
+                            .trim()
+                            .to_string()
                     })
-                    .unwrap_or_else(|_| name.clone());
-                let prev_j = self.prev_proc_jiffies.get(&pid).copied().unwrap_or(jiff);
-                let dj = jiff.saturating_sub(prev_j);
-                let cpu_pct = if total_delta > 1 {
-                    ((dj as f32 * 100.0) / total_delta as f32) * n_cores
+                    .unwrap_or_default();
+                let delta = self
+                    .prev_proc_jiffies
+                    .get(&pid)
+                    .filter(|&&(old_start, _)| old_start == start)
+                    .and_then(|&(_, old)| jiff.checked_sub(old));
+                let sampled_cpu = total_delta > 0 && delta.is_some();
+                let cpu_pct = if sampled_cpu {
+                    ((delta.unwrap_or_default() as f32 * 100.0) / total_delta as f32) * n_cores
                 } else {
-                    0.0
+                    0.
                 };
-                next_jiffies.insert(pid, jiff);
-                let user = self
-                    .uid_map
-                    .get(&uid)
-                    .cloned()
-                    .unwrap_or_else(|| uid.to_string());
+                next_jiffies.insert(pid, (start, jiff));
+                let user = uid
+                    .map(|uid| {
+                        self.uid_map
+                            .get(&uid)
+                            .cloned()
+                            .unwrap_or_else(|| uid.to_string())
+                    })
+                    .unwrap_or_default();
                 procs.push(ProcEntry {
                     pid,
                     ppid,
@@ -499,27 +736,51 @@ impl SysMonitorState {
                     cpu_pct: cpu_pct.clamp(0.0, n_cores * 100.0),
                     rss_kb,
                     threads,
+                    start,
+                    sampled_cpu,
+                    has_rss,
                 });
             }
         }
         self.prev_proc_jiffies = next_jiffies;
         self.procs = procs;
         self.mounts = read_mounts();
-        self.summary = collect_system_summary();
-
-        if self.cpu_hist.len() >= 60 {
-            self.cpu_hist.pop_front();
-        }
-        self.cpu_hist.push_back(self.cpu_pct);
-        if self.mem_hist.len() >= 60 {
-            self.mem_hist.pop_front();
-        }
-        self.mem_hist.push_back(self.mem.used_pct());
-        if self.net_hist.len() >= 60 {
-            self.net_hist.pop_front();
-        }
-        let net_kbs = ((self.net_rx_bps + self.net_tx_bps) / 1024.0) as f32;
-        self.net_hist.push_back(net_kbs);
+        self.ips = io::addresses();
+        self.devices = io::collect(
+            std::mem::take(&mut self.devices),
+            &self.mounts,
+            &self.ips,
+            now,
+            dt,
+        );
+        self.memory_limit = cgroup_limit(self.mem.total_kb);
+        self.cpu_ghz = self
+            .cores
+            .iter()
+            .find_map(|core| {
+                io::text(format!(
+                    "/sys/devices/system/cpu/cpu{}/cpufreq/scaling_cur_freq",
+                    core.id
+                ))
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|&v| v > 0)
+                .map(|v| v as f32 / 1_000_000.)
+            })
+            .or(self.cpuinfo_frequency);
+        self.temp_c = temperature();
+        self.summary.uptime_secs = io::text("/proc/uptime")
+            .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.);
+        self.summary.load_avg = io::text("/proc/loadavg")
+            .and_then(|s| {
+                let fields: Vec<_> = s.split_whitespace().take(3).collect();
+                (fields.len() == 3
+                    && fields
+                        .iter()
+                        .all(|s| s.parse::<f64>().is_ok_and(|v| v.is_finite() && v >= 0.)))
+                .then(|| fields.join(" · "))
+            })
+            .unwrap_or_default();
     }
 }
 
@@ -556,5 +817,13 @@ mod tests {
         let st = SysMonitorState::new();
         assert!(!st.procs.is_empty());
         assert!(st.mem.total_kb > 0);
+    }
+
+    #[test]
+    fn ignores_unlimited_or_host_sized_cgroup_limits() {
+        assert_eq!(memory_limit("524288\n", 1024), Some(524288));
+        for invalid in ["max", "-1", "0", "1048576", "9223372036854771712"] {
+            assert_eq!(memory_limit(invalid, 1024), None);
+        }
     }
 }
