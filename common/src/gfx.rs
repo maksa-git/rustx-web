@@ -620,16 +620,52 @@ impl Canvas {
         rgba: &[u8],
         checkerboard: bool,
     ) {
-        if dst_w <= 0 || dst_h <= 0 || src_w == 0 || src_h == 0 {
+        self.blit_rgba_scaled_clipped(
+            dst_x,
+            dst_y,
+            dst_w,
+            dst_h,
+            src_w,
+            src_h,
+            rgba,
+            checkerboard,
+            0,
+            0,
+            self.width as i32,
+            self.height as i32,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_rgba_scaled_clipped(
+        &mut self,
+        dst_x: i32,
+        dst_y: i32,
+        dst_w: i32,
+        dst_h: i32,
+        src_w: u32,
+        src_h: u32,
+        rgba: &[u8],
+        checkerboard: bool,
+        clip_x: i32,
+        clip_y: i32,
+        clip_w: i32,
+        clip_h: i32,
+    ) {
+        if dst_w <= 0 || dst_h <= 0 || src_w == 0 || src_h == 0 || clip_w <= 0 || clip_h <= 0 {
             return;
         }
         if rgba.len() < (src_w as usize) * (src_h as usize) * 4 {
             return;
         }
-        let x0 = dst_x.max(0);
-        let y0 = dst_y.max(0);
-        let x1 = dst_x.saturating_add(dst_w).min(self.width as i32);
-        let y1 = dst_y.saturating_add(dst_h).min(self.height as i32);
+        let cx0 = clip_x.max(0);
+        let cy0 = clip_y.max(0);
+        let cx1 = clip_x.saturating_add(clip_w).min(self.width as i32);
+        let cy1 = clip_y.saturating_add(clip_h).min(self.height as i32);
+        let x0 = dst_x.max(cx0);
+        let y0 = dst_y.max(cy0);
+        let x1 = dst_x.saturating_add(dst_w).min(cx1);
+        let y1 = dst_y.saturating_add(dst_h).min(cy1);
         if x1 <= x0 || y1 <= y0 {
             return;
         }
@@ -1132,6 +1168,31 @@ impl<'a> ScaledCanvas<'a> {
         let (sy, sh) = self.span(dst_y, dst_h);
         self.inner
             .blit_rgba_scaled_fit(sx, sy, sw, sh, src_w, src_h, rgba, checkerboard);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_rgba_scaled_clipped(
+        &mut self,
+        dst_x: i32,
+        dst_y: i32,
+        dst_w: i32,
+        dst_h: i32,
+        src_w: u32,
+        src_h: u32,
+        rgba: &[u8],
+        checkerboard: bool,
+        clip_x: i32,
+        clip_y: i32,
+        clip_w: i32,
+        clip_h: i32,
+    ) {
+        let (sx, sw) = self.span(dst_x, dst_w);
+        let (sy, sh) = self.span(dst_y, dst_h);
+        let (cx, cw) = self.span(clip_x, clip_w);
+        let (cy, ch) = self.span(clip_y, clip_h);
+        self.inner.blit_rgba_scaled_clipped(
+            sx, sy, sw, sh, src_w, src_h, rgba, checkerboard, cx, cy, cw, ch,
+        );
     }
 
     pub fn blit_bgra_rect(&mut self, dst_x: i32, dst_y: i32, w: u32, h: u32, bgra: &[u8]) {

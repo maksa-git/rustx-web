@@ -439,6 +439,7 @@ fn kind_badge_color(kind: FileKind, accent: AccentPalette) -> (u32, &'static str
     match kind {
         FileKind::Directory => (accent.primary, "DIR"),
         FileKind::Text => (0x64748B, "TXT"),
+        FileKind::Document => (0xEC4899, "DOC"),
         FileKind::Image => (0xA855F7, "IMG"),
         FileKind::Video => (0x06B6D4, "VID"),
         FileKind::Audio => (0x10B981, "AUD"),
@@ -1160,6 +1161,11 @@ fn main() {
                                         ));
                                     }
                                 }
+                                18 => {
+                                    if let Some(first) = sel.first() {
+                                        launch_app_with_args("rustx-documents", &[&first.path]);
+                                    }
+                                }
                                 20 => {
                                     let sel_t = app.selected_trash_entries();
                                     app.restore_trash_entries(&sel_t);
@@ -1205,10 +1211,34 @@ fn main() {
                         } else {
                             let is_arc = one && sel[0].kind == FileKind::Archive;
                             let is_img = one && !sel[0].is_dir && sel[0].kind == FileKind::Image;
+                            let is_doc_or_markup = one
+                                && !sel[0].is_dir
+                                && (sel[0].kind == FileKind::Document
+                                    || matches!(
+                                        sel[0]
+                                            .path
+                                            .extension()
+                                            .and_then(|e| e.to_str())
+                                            .map(|s| s.to_ascii_lowercase())
+                                            .as_deref(),
+                                        Some(
+                                            "md" | "markdown"
+                                                | "html"
+                                                | "htm"
+                                                | "xhtml"
+                                                | "csv"
+                                                | "tsv"
+                                                | "txt"
+                                                | "xml"
+                                        )
+                                    ));
                             let is_file = one && !sel[0].is_dir;
                             let can_paste = app.clip.is_some();
 
                             items.push(("Open".into(), 1, one));
+                            if is_doc_or_markup {
+                                items.push(("Open in Documents".into(), 18, true));
+                            }
                             if is_file {
                                 items.push(("Open in Notepad".into(), 2, true));
                             }

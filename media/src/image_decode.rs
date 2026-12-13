@@ -230,6 +230,86 @@ pub fn save_rgba_png(path: &Path, img: &DecodedImage) -> Result<(), String> {
         .map_err(|e| format!("Failed saving PNG: {}", e))
 }
 
+pub fn encode_rgba_to_png_bytes(img: &DecodedImage) -> Result<Vec<u8>, String> {
+    use image::ImageEncoder;
+    let mut out = Vec::new();
+    let encoder = image::codecs::png::PngEncoder::new(&mut out);
+    encoder
+        .write_image(&img.rgba, img.width, img.height, image::ExtendedColorType::Rgba8)
+        .map_err(|e| format!("PNG encode failed: {}", e))?;
+    Ok(out)
+}
+
+fn rgba_to_rgb_white_bg(w: u32, h: u32, rgba: &[u8]) -> Result<image::RgbImage, String> {
+    let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+    for px in rgba.chunks_exact(4) {
+        let a = px[3] as u32;
+        if a == 255 {
+            rgb.push(px[0]);
+            rgb.push(px[1]);
+            rgb.push(px[2]);
+        } else {
+            let inv = 255 - a;
+            rgb.push(((px[0] as u32 * a + 255 * inv) / 255) as u8);
+            rgb.push(((px[1] as u32 * a + 255 * inv) / 255) as u8);
+            rgb.push(((px[2] as u32 * a + 255 * inv) / 255) as u8);
+        }
+    }
+    image::RgbImage::from_raw(w, h, rgb).ok_or_else(|| "Invalid RGB buffer size".to_string())
+}
+
+pub fn save_rgba_encoded(path: &Path, img: &DecodedImage) -> Result<String, String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| "png".to_string());
+    let buf = image::RgbaImage::from_raw(img.width, img.height, img.rgba.clone())
+        .ok_or_else(|| "Invalid RGBA buffer size".to_string())?;
+    match ext.as_str() {
+        "jpg" | "jpeg" => {
+            let rgb = rgba_to_rgb_white_bg(img.width, img.height, &img.rgba)?;
+            let mut file = fs::File::create(path).map_err(|e| format!("Create JPEG failed: {}", e))?;
+            let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 92);
+            image::ImageEncoder::write_image(
+                enc,
+                rgb.as_raw(),
+                img.width,
+                img.height,
+                image::ExtendedColorType::Rgb8,
+            )
+            .map_err(|e| format!("Failed saving JPEG: {}", e))?;
+            Ok("JPEG".to_string())
+        }
+        "webp" => {
+            buf.save_with_format(path, image::ImageFormat::WebP)
+                .map_err(|e| format!("Failed saving WEBP: {}", e))?;
+            Ok("WEBP".to_string())
+        }
+        "bmp" => {
+            buf.save_with_format(path, image::ImageFormat::Bmp)
+                .map_err(|e| format!("Failed saving BMP: {}", e))?;
+            Ok("BMP".to_string())
+        }
+        "qoi" => {
+            buf.save_with_format(path, image::ImageFormat::Qoi)
+                .map_err(|e| format!("Failed saving QOI: {}", e))?;
+            Ok("QOI".to_string())
+        }
+        "ppm" => {
+            let rgb = rgba_to_rgb_white_bg(img.width, img.height, &img.rgba)?;
+            rgb.save_with_format(path, image::ImageFormat::Pnm)
+                .map_err(|e| format!("Failed saving PPM: {}", e))?;
+            Ok("PPM".to_string())
+        }
+        _ => {
+            buf.save_with_format(path, image::ImageFormat::Png)
+                .map_err(|e| format!("Failed saving PNG: {}", e))?;
+            Ok("PNG".to_string())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,6 +351,15 @@ mod tests {
         fs::write(&svg_p, r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect width="100" height="50" fill="#3b82f6"/></svg>"##).unwrap();
         let svg_img = decode_image_file(&svg_p, 1024).unwrap();
         assert_eq!((svg_img.width, svg_img.height), (1024, 512));
+
+        let png_bytes = encode_rgba_to_png_bytes(&img).unwrap();
+        assert!(png_bytes.starts_with(&[137, 80, 78, 71]));
+        let jpg_p = dir.join("out.jpg");
+        assert_eq!(save_rgba_encoded(&jpg_p, &img).unwrap(), "JPEG");
+        assert!(decode_image_file(&jpg_p, 512).is_ok());
+        let bmp_p = dir.join("out.bmp");
+        assert_eq!(save_rgba_encoded(&bmp_p, &img).unwrap(), "BMP");
+        assert!(decode_image_file(&bmp_p, 512).is_ok());
 
         let _ = fs::remove_dir_all(&dir);
     }

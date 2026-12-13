@@ -8,6 +8,9 @@
 - [x] **`rustx-video`**: Lightweight video player (`video/` — `rustx-media` `ffprobe` + dual-pipe `ffmpeg` + `PulseAudio` audio, transport/seek/step/speed/loop, Info overlay, and 1-click FFmpeg installer card).
 - [x] **`rustx-photo`**: Lightweight image viewer (`photo/` — `image` crate + `resvg` + `ffmpeg` fallback via `rustx-media`, sibling folder navigation, cursor-centered wheel zoom, drag pan, rotate/flip/Save Copy, Set as Wallpaper, and slideshow).
 - [x] **`rustx-audio`**: Lightweight audio player (`audio/` — `symphonia` + `ffmpeg` fallback via `rustx-media`, 24-band Goertzel spectrum visualizer, seek/volume, shuffle/repeat, and searchable playlist queue).
+- [x] **`rustx-documents`**: Universal pure-Rust document suite (`documents/` — `hayro` PDF rasterizer + `Device` text search/copy/password/Night Invert, `DOCX`/`ODT`/`PPTX`/`ODP`/`RTF`, `calamine` `XLSX`/`XLSM`/`XLSB`/`XLS`/`ODS`/`CSV`/`TSV`, `EPUB`/`FB2`/`CBZ`/`CBT`/`CBR`/`XPS`/`pulldown-cmark` Markdown/`HTML` + legacy helper installer).
+- [x] **`rustx-shot`**: Pure-Rust X11 screenshot utility & non-destructive annotation studio (`shot/` — Fullscreen/Region with 4× Loupe/Window capture overlays, Arrows/Shapes/Highlight/Text/Steps `#1..#N`/Pixelate/Redact/Crop/Beautify, native X11 `image/png` clipboard & multi-format export).
+- [x] **`rustx-calc`**: Pure-Rust 6-mode desktop calculator (`calc/` — Scientific, Programmer w/ 64-bit toggle grid, 4-curve Graphing w/ roots & Simpson integral, 122-unit Converter, Finance/Date & Quadratic/Cubic/Matrix/Statistics solvers, plus `--eval` CLI).
 - [x] **Shared Media & UI Infrastructure**: Shared `rustx-media` crate (`media/`) for classification/app routing, PCM sink, image/audio/video decoding, plus `rustx-common::app` (`common/src/app.rs`) shared X11 UI toolkit.
 - [x] **App Store Additions**: Added **OpenCode 2** to `rustx-store` (`catalog.json`, `docs/catalog.json`, and SVG icons).
 - [ ] **Later**: Additional core DE utilities as needed.

@@ -184,6 +184,7 @@ pub enum AppCursor {
     Wait,
     EwResize,
     NsResize,
+    Crosshair,
 }
 
 pub struct KeymapCache {
@@ -266,6 +267,7 @@ pub struct AppWindow {
     pub atom_targets: Atom,
     pub atom_text: Atom,
     pub atom_clip_prop: Atom,
+    pub atom_image_png: Atom,
     pub ui_scale: f32,
     pub win_scale: f32,
     pub base_w: u32,
@@ -280,8 +282,10 @@ pub struct AppWindow {
     cur_wait: Cursor,
     cur_ew: Cursor,
     cur_ns: Cursor,
+    cur_crosshair: Cursor,
     active_cursor: AppCursor,
     clipboard_text: String,
+    clipboard_png: Option<Vec<u8>>,
 }
 
 impl AppWindow {
@@ -320,6 +324,7 @@ impl AppWindow {
         let atom_targets = intern(b"TARGETS");
         let atom_text = intern(b"TEXT");
         let atom_clip_prop = intern(b"RUSTX_CLIP_DATA");
+        let atom_image_png = intern(b"image/png");
 
         let _ = conn.xfixes_query_version(4, 0);
         let cur_font = conn.generate_id().map_err(|e| e.to_string())?;
@@ -352,6 +357,7 @@ impl AppWindow {
         let cur_wait = load_cur(150, b"watch");
         let cur_ew = load_cur(108, b"sb_h_double_arrow");
         let cur_ns = load_cur(116, b"sb_v_double_arrow");
+        let cur_crosshair = load_cur(34, b"crosshair");
 
         let win = conn.generate_id().map_err(|e| e.to_string())?;
         conn.create_window(
@@ -422,6 +428,7 @@ impl AppWindow {
             atom_targets,
             atom_text,
             atom_clip_prop,
+            atom_image_png,
             ui_scale,
             win_scale,
             base_w,
@@ -436,8 +443,10 @@ impl AppWindow {
             cur_wait,
             cur_ew,
             cur_ns,
+            cur_crosshair,
             active_cursor: AppCursor::Default,
             clipboard_text: String::new(),
+            clipboard_png: None,
         };
         me.set_title(title);
         let _ = me.conn.map_window(win);
@@ -503,6 +512,7 @@ impl AppWindow {
             AppCursor::Wait => self.cur_wait,
             AppCursor::EwResize => self.cur_ew,
             AppCursor::NsResize => self.cur_ns,
+            AppCursor::Crosshair => self.cur_crosshair,
         };
         if xcur != 0 {
             let _ = self
@@ -532,6 +542,7 @@ impl AppWindow {
     }
 
     pub fn copy_to_clipboard(&mut self, text: String) {
+        self.clipboard_png = None;
         self.clipboard_text = text;
         if self.atom_clipboard != 0 {
             let _ = self
@@ -539,6 +550,22 @@ impl AppWindow {
                 .set_selection_owner(self.win, self.atom_clipboard, x11rb::CURRENT_TIME);
         }
         if self.atom_primary != 0 {
+            let _ = self
+                .conn
+                .set_selection_owner(self.win, self.atom_primary, x11rb::CURRENT_TIME);
+        }
+        let _ = self.conn.flush();
+    }
+
+    pub fn copy_png_to_clipboard(&mut self, png_bytes: Vec<u8>, fallback_text: String) {
+        self.clipboard_png = Some(png_bytes);
+        self.clipboard_text = fallback_text;
+        if self.atom_clipboard != 0 {
+            let _ = self
+                .conn
+                .set_selection_owner(self.win, self.atom_clipboard, x11rb::CURRENT_TIME);
+        }
+        if self.atom_primary != 0 && !self.clipboard_text.is_empty() {
             let _ = self
                 .conn
                 .set_selection_owner(self.win, self.atom_primary, x11rb::CURRENT_TIME);
@@ -572,19 +599,34 @@ impl AppWindow {
         };
         let mut out_prop = 0u32;
         if req.target == self.atom_targets && self.atom_targets != 0 {
+            let mut targets = vec![
+                self.atom_targets,
+                self.utf8_string,
+                Atom::from(AtomEnum::STRING),
+                self.atom_text,
+            ];
+            if self.clipboard_png.is_some() && self.atom_image_png != 0 {
+                targets.push(self.atom_image_png);
+            }
             let _ = self.conn.change_property32(
                 PropMode::REPLACE,
                 req.requestor,
                 prop,
                 AtomEnum::ATOM,
-                &[
-                    self.atom_targets,
-                    self.utf8_string,
-                    Atom::from(AtomEnum::STRING),
-                    self.atom_text,
-                ],
+                &targets,
             );
             out_prop = prop;
+        } else if req.target == self.atom_image_png && self.atom_image_png != 0 {
+            if let Some(ref png) = self.clipboard_png {
+                let _ = self.conn.change_property8(
+                    PropMode::REPLACE,
+                    req.requestor,
+                    prop,
+                    self.atom_image_png,
+                    png,
+                );
+                out_prop = prop;
+            }
         } else if req.target == self.utf8_string
             || req.target == Atom::from(AtomEnum::STRING)
             || req.target == self.atom_text
