@@ -182,7 +182,11 @@ fn clipboard_thread(
                                 (MAX_CLIPBOARD_BYTES / 4) as u32,
                             ) {
                                 if let Ok(rep) = cookie.reply() {
-                                    if !rep.value.is_empty() && rep.value.len() <= MAX_CLIPBOARD_BYTES {
+                                    // An INCR header is a byte count, not clipboard text.
+                                    if rep.format == 8
+                                        && !rep.value.is_empty()
+                                        && rep.value.len() <= MAX_CLIPBOARD_BYTES
+                                    {
                                         let text = String::from_utf8_lossy(&rep.value).into_owned();
                                         if text != last_broadcast {
                                             last_broadcast = text.clone();

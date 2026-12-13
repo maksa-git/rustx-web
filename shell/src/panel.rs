@@ -16,6 +16,7 @@ pub const TOP_POW_W: i32 = 32;
 pub const TOP_APPS_W: i32 = 34;
 pub const TOP_KBD_W: i32 = 48;
 pub const TOP_TERM_W: i32 = 34;
+const TOP_CAPTURE_W: i32 = 32;
 
 pub const DOCK_H: u32 = 66;
 pub const DOCK_MARGIN_B: i32 = 14;
@@ -35,6 +36,8 @@ pub const CTX_RADIUS: i32 = 20;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BarHit {
+    Screenshot,
+    Clipboard,
     None,
     Activities,
     Workspace(u8),
@@ -400,6 +403,23 @@ fn top_bar_act_w(fonts: &mut FontCache, scale: f32) -> i32 {
     (35 + tw + 11).clamp(96, 124)
 }
 
+pub fn capture_buttons_x(width: i32) -> (i32, i32) {
+    let clipboard = width - 8 - TOP_POW_W - TOP_APPS_W - TOP_KBD_W - TOP_TERM_W
+        - TOP_CAPTURE_W - 4 * 6;
+    (clipboard - 6 - TOP_CAPTURE_W, clipboard)
+}
+
+pub fn capture_button_hit(width: i32, x: i32) -> Option<BarHit> {
+    let (screenshot, clipboard) = capture_buttons_x(width);
+    if (screenshot..screenshot + TOP_CAPTURE_W).contains(&x) {
+        Some(BarHit::Screenshot)
+    } else if (clipboard..clipboard + TOP_CAPTURE_W).contains(&x) {
+        Some(BarHit::Clipboard)
+    } else {
+        None
+    }
+}
+
 pub fn top_bar_hit(
     fonts: &mut FontCache,
     scale: f32,
@@ -408,6 +428,9 @@ pub fn top_bar_hit(
     min_count: usize,
     lx: i32,
 ) -> BarHit {
+    if let Some(hit) = capture_button_hit(log_sw, lx) {
+        return hit;
+    }
     let act_w = top_bar_act_w(fonts, scale);
     if (8..8 + act_w).contains(&lx) {
         return BarHit::Activities;
@@ -468,6 +491,8 @@ pub fn draw_top_bar(
     cal_open: bool,
     kbd_open: bool,
     power_open: bool,
+    clipboard_open: bool,
+    screenshot_running: bool,
     cur_ws: u8,
     ws_occ: [bool; 4],
     clock_str: &str,
@@ -653,13 +678,42 @@ pub fn draw_top_bar(
     }
     sc.fill_rect(tcx + 6, cy + 2, 6, 2, accent.primary, 255);
 
+    let (screenshot_x, clipboard_x) = capture_buttons_x(w);
+    for (x, hit, active) in [
+        (screenshot_x, BarHit::Screenshot, screenshot_running),
+        (clipboard_x, BarHit::Clipboard, clipboard_open),
+    ] {
+        let (bg, alpha, fg) = if active {
+            (0xAFC4FF, 255, 0x090B14)
+        } else if hover == hit {
+            (0x222645, 240, 0xAFC4FF)
+        } else {
+            (accent.surface_elevated, 165, accent.text_primary)
+        };
+        sc.fill_rounded_rect(x, py, TOP_CAPTURE_W, ph, prad, bg, alpha);
+        let cx = x + TOP_CAPTURE_W / 2;
+        if hit == BarHit::Screenshot {
+            sc.stroke_rounded_rect(cx - 8, cy - 5, 16, 12, 3, fg, 255);
+            sc.fill_rect(cx - 3, cy - 7, 6, 2, fg, 255);
+            sc.stroke_ring_arc(cx, cy + 1, 2.3, 3.4, true, true, fg, 255);
+        } else {
+            sc.stroke_rounded_rect(cx - 6, cy - 6, 12, 14, 2, fg, 255);
+            sc.fill_rounded_rect(cx - 4, cy - 8, 8, 5, 2, fg, 255);
+            sc.fill_rect(cx - 3, cy, 6, 1, fg, 255);
+            sc.fill_rect(cx - 3, cy + 3, 6, 1, fg, 255);
+        }
+    }
+    rx = screenshot_x;
+
     // RAM Telemetry Pill
     if !ram_str.is_empty() {
         let rw = sc.measure_text(fonts, ram_str, 12.0) + 26;
         rx -= 8 + rw;
-        sc.fill_rounded_rect(rx, py, rw, ph, prad, accent.surface_elevated, 165);
-        sc.fill_circle(rx + 11, cy, 3.0, accent.success, 255);
-        sc.draw_text(fonts, ram_str, rx + 19, by, 12.0, accent.text_secondary);
+        if rx >= clock_pill_x + clock_pill_w + 6 {
+            sc.fill_rounded_rect(rx, py, rw, ph, prad, accent.surface_elevated, 165);
+            sc.fill_circle(rx + 11, cy, 3.0, accent.success, 255);
+            sc.draw_text(fonts, ram_str, rx + 19, by, 12.0, accent.text_secondary);
+        }
     }
 }
 

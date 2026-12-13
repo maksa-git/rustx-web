@@ -1,4 +1,5 @@
 mod apps;
+mod clipboard;
 mod glass;
 mod launcher;
 mod notify;
@@ -28,7 +29,7 @@ use panel::{
 };
 use popups::{
     draw_popup, popup_logical_size, winmenu_snap_for_row, TopPopup, CAL_W, KBD_FOOT_H,
-    KBD_HEAD_H, KBD_POPUP_W, KBD_ROW_H, POPUP_RADIUS, POW_ROW_H, POW_W, POWER_ITEMS, SW_FOOT_H,
+    KBD_HEAD_H, KBD_POPUP_W, KBD_ROW_H, POW_ROW_H, POW_W, POWER_ITEMS, SW_FOOT_H,
     SW_HEAD_H, SW_ROW_H, SW_W, WINMENU_HEAD_H, WINMENU_ITEMS, WINMENU_ROW_H,
 };
 use rustx_common::app::{FileDialog, FileDialogMode, FileDialogOutcome, KeymapCache};
@@ -57,6 +58,19 @@ use x11rb::protocol::randr::{ConnectionExt as RandrExt, NotifyMask};
 use x11rb::protocol::xproto::*;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
+
+fn capture_fullscreen() -> Result<(std::path::PathBuf, Vec<u8>), String> {
+    let shot = std::env::current_exe().ok().map(|exe| exe.with_file_name("rustx-shot"))
+        .filter(|path| path.is_file()).unwrap_or_else(|| "rustx-shot".into());
+    let output = Command::new(shot).arg("--quick-full").output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    let path = std::path::PathBuf::from(String::from_utf8_lossy(&output.stdout).trim_end_matches('\n'));
+    let png = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok((path, png))
+}
 
 #[inline]
 fn keysym_of(conn: &RustConnection, keycode: u8) -> u32 {
@@ -661,6 +675,16 @@ fn main() {
 
     let x11_fd = conn.stream().as_raw_fd();
     let screen = conn.setup().roots[screen_num].clone();
+    let mut clipboard = match clipboard::Clipboard::new(&conn, screen.root) {
+        Ok(clipboard) => Some(clipboard),
+        Err(error) => {
+            eprintln!("Clipboard history unavailable: {error}");
+            None
+        }
+    };
+    let (shot_tx, shot_rx) = mpsc::channel();
+    let mut screenshot_running = false;
+    let mut screenshot_popup = None;
     let mut sw = screen.width_in_pixels as u32;
     let mut sh = screen.height_in_pixels as u32;
     let depth = screen.root_depth;
@@ -1196,8 +1220,8 @@ fn main() {
                        popup_dirty: &mut bool,
                        bar_dirty: &mut bool,
                        wm: &WindowManager| {
-        if !matches!(*active_popup, TopPopup::None) {
-            *active_popup = TopPopup::None;
+        let previous = std::mem::replace(active_popup, TopPopup::None);
+        if !matches!(previous, TopPopup::None) {
             *popup_canvas = None;
             *popup_dirty = false;
             let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
@@ -1208,6 +1232,7 @@ fn main() {
             *bar_dirty = true;
             let _ = conn.flush();
         }
+        previous
     };
 
     #[allow(clippy::too_many_arguments)]
@@ -1248,7 +1273,7 @@ fn main() {
             popup_win,
             pw,
             ph,
-            scale_i32(POPUP_RADIUS, pscale),
+            scale_i32(popups::popup_radius(&new_popup), pscale),
         );
         let _ = conn.map_window(popup_win);
         let _ = conn.configure_window(popup_win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
@@ -1606,6 +1631,69 @@ fn main() {
                 }
             }
             let event = &event_batch[ev_idx];
+            if matches!(event, x11rb::protocol::Event::ButtonPress(_) | x11rb::protocol::Event::KeyPress(_)) {
+                screenshot_popup = None;
+            }
+            if let Some(clipboard) = clipboard.as_mut() {
+                if clipboard.event(&conn, event) && matches!(active_popup, TopPopup::Clipboard) {
+                    popup_dirty = true;
+                }
+            }
+
+            if let x11rb::protocol::Event::ButtonPress(e) = event {
+                if e.detail == 1 && (e.event == bar_win || e.event == popup_win
+                    || e.event == launch_win || e.event == ctx_win)
+                    && (0..bar_h as i32).contains(&i32::from(e.root_y))
+                {
+                    let width = (sw as f32 / ui_scale).round() as i32;
+                    let x = to_logical_i32(e.root_x, ui_scale);
+                    if let Some(hit) = panel::capture_button_hit(width, x) {
+                        let was_open = matches!(active_popup, TopPopup::Clipboard);
+                        let focus = if launcher_open || ctx_menu.is_some()
+                            || !matches!(active_popup, TopPopup::None)
+                        {
+                            wm.active
+                        } else {
+                            conn.get_input_focus().ok().and_then(|c| c.reply().ok())
+                                .map(|r| r.focus).filter(|&win| win > 1 && win != screen.root)
+                                .or(wm.active)
+                        };
+                        close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &wm);
+                        let previous_popup = close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &wm);
+                        if launcher_open {
+                            close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &wm);
+                        }
+                        hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
+                        if hit == BarHit::Screenshot && !screenshot_running {
+                            if !matches!(previous_popup, TopPopup::None) {
+                                screenshot_popup = Some((previous_popup, popup_x, popup_y));
+                            }
+                            // Round-trip before Shot connects so the unmaps precede GetImage.
+                            let _ = conn.get_input_focus().ok().and_then(|c| c.reply().ok());
+                            screenshot_running = true;
+                            bar_dirty = true;
+                            let tx = shot_tx.clone();
+                            std::thread::spawn(move || {
+                                let _ = tx.send(capture_fullscreen());
+                            });
+                        } else if hit == BarHit::Clipboard && !was_open {
+                            if let Some(clipboard) = clipboard.as_mut() {
+                                clipboard.reset_filter();
+                                clipboard.focus = focus.map(|focus| (focus, wm.active.unwrap_or(focus)));
+                                let (_, anchor) = panel::capture_buttons_x(width);
+                                open_popup_at(
+                                    &conn, popup_win, &mut active_popup, &mut popup_scale,
+                                    &mut popup_x, &mut popup_y, &mut popup_w, &mut popup_h,
+                                    &mut popup_dirty, &mut bar_dirty, TopPopup::Clipboard,
+                                    scale_i32(anchor + 32 - clipboard::WIDTH, ui_scale),
+                                    bar_h as i32 + 6, sw, sh, work_h, ui_scale,
+                                );
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
 
             // Handle live XRandR screen resolution switches
             if let x11rb::protocol::Event::RandrScreenChangeNotify(e) = event {
@@ -1929,7 +2017,7 @@ fn main() {
                                 }
                                 pointer_cur = nh.is_some();
                             }
-                            TopPopup::None => {}
+                            TopPopup::None | TopPopup::Clipboard => {}
                         }
                         if changed {
                             let cur = if pointer_cur { cur_pointer } else { cur_default };
@@ -2190,6 +2278,17 @@ fn main() {
                     let inside = (0..lw).contains(&px) && (0..lh).contains(&py);
                     if !inside {
                         close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &wm);
+                    } else if matches!(active_popup, TopPopup::Clipboard) {
+                        if let Some(clipboard) = clipboard.as_mut() {
+                            if matches!(clipboard.click(&conn, px, py, e.detail, e.time), clipboard::Click::Paste) {
+                                close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &wm);
+                                if let Some((focus, client)) = clipboard.focus.take() {
+                                    clipboard::paste(&conn, &keymap_cache, screen.root, focus, client);
+                                }
+                            } else {
+                                popup_dirty = true;
+                            }
+                        }
                     } else if e.detail == 1 {
                         enum PopExec {
                             None,
@@ -2289,7 +2388,7 @@ fn main() {
                                     }
                                 }
                             }
-                            TopPopup::None => {}
+                            TopPopup::None | TopPopup::Clipboard => {}
                         }
                         if !matches!(act, PopExec::None) {
                             close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &wm);
@@ -2851,7 +2950,7 @@ fn main() {
                                     ui_scale,
                                 );
                             }
-                            BarHit::None => {}
+                            BarHit::None | BarHit::Screenshot | BarHit::Clipboard => {}
                         }
                     } else if e.event == dock_win {
                         hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
@@ -3417,8 +3516,15 @@ fn main() {
                     }
                 }
                 x11rb::protocol::Event::KeyPress(e) if !matches!(active_popup, TopPopup::None) && e.event == popup_win => {
-                    if keysym_of(&conn, e.detail) == 0xFF1B {
+                    let shift = u16::from(e.state) & u16::from(KeyButMask::SHIFT) != 0;
+                    let (sym, ch) = keymap_cache.keycode_to_key(e.detail, shift);
+                    if sym == 0xFF1B {
                         close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &wm);
+                    } else if matches!(active_popup, TopPopup::Clipboard) {
+                        if let Some(clipboard) = clipboard.as_mut() {
+                            clipboard.key(sym, ch);
+                            popup_dirty = true;
+                        }
                     }
                 }
                 x11rb::protocol::Event::KeyPress(e) if ctx_menu.is_some() && e.event == ctx_win => {
@@ -3623,6 +3729,33 @@ fn main() {
 
         // Process incoming desktop notifications
         notify_srv.drain_pipe();
+        if let Some(clipboard) = clipboard.as_mut() {
+            clipboard.expire(&conn);
+        }
+        if let Ok(result) = shot_rx.try_recv() {
+            screenshot_running = false;
+            bar_dirty = true;
+            if let Some((popup, x, y)) = screenshot_popup.take() {
+                open_popup_at(
+                    &conn, popup_win, &mut active_popup, &mut popup_scale,
+                    &mut popup_x, &mut popup_y, &mut popup_w, &mut popup_h,
+                    &mut popup_dirty, &mut bar_dirty, popup, x, y, sw, sh, work_h, ui_scale,
+                );
+            }
+            match result {
+                Ok((path, png)) => {
+                    let copied = clipboard.as_mut().is_some_and(|clipboard| clipboard.copy_png(&conn, png));
+                    popup_dirty |= copied && matches!(active_popup, TopPopup::Clipboard);
+                    let message = if copied {
+                        format!("Copied to clipboard · {}", path.display())
+                    } else {
+                        format!("Saved to {} · Clipboard unavailable", path.display())
+                    };
+                    send_toast("RustX Shot", "rustx-shot", "Screenshot Captured", &message, 3000);
+                }
+                Err(error) => send_toast("RustX Shot", "rustx-shot", "Screenshot failed", &error, 3500),
+            }
+        }
         while let Ok(ev) = notify_srv.rx.try_recv() {
             push_toast(
                 &conn,
@@ -3769,6 +3902,8 @@ fn main() {
                 matches!(active_popup, TopPopup::Calendar { .. }),
                 matches!(active_popup, TopPopup::Keyboard { .. }),
                 matches!(active_popup, TopPopup::Power { .. }),
+                matches!(active_popup, TopPopup::Clipboard),
+                screenshot_running,
                 wm.current_workspace,
                 last_ws_occ,
                 &last_clock,
@@ -3899,6 +4034,11 @@ fn main() {
                 let pc = popup_canvas.get_or_insert_with(|| Canvas::new(popup_w, popup_h));
                 pc.resize(popup_w, popup_h);
                 draw_popup(pc, &mut fonts, &mut icons, &backdrop, transparency, popup_x, popup_y, &active_popup, popup_scale, accent);
+                if matches!(active_popup, TopPopup::Clipboard) {
+                    if let Some(clipboard) = &clipboard {
+                        clipboard.draw(pc, &mut fonts, popup_scale);
+                    }
+                }
                 pc.put_to_x11(&conn, popup_win, gc, depth);
                 popup_dirty = false;
                 popup_expose = None;
@@ -4119,7 +4259,7 @@ fn main() {
         if wm.has_pending_drag() {
             timeout_ms = timeout_ms.min(16);
         }
-        if update_started.is_some() {
+        if update_started.is_some() || screenshot_running {
             timeout_ms = timeout_ms.min(80);
         }
         if let Some(min_exp) = live_toasts.iter().map(|t| t.expires_at).min() {
