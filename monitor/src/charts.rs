@@ -102,23 +102,44 @@ pub fn draw(
     let offset = |time| now.duration_since(time).as_secs_f32();
     let px =
         |time| x + ((1.0 - (offset(time) / 60.0).min(1.0)) * (width - 1) as f32).round() as i32;
-    for (series, color) in [a.primary, a.tertiary]
-        .into_iter()
-        .take(labels.len())
-        .enumerate()
+    let series_points: Vec<Vec<_>> = (0..labels.len())
+        .map(|series| {
+            history
+                .iter()
+                .map(|(time, values)| {
+                    (
+                        px(*time),
+                        y + ((1.0 - (values[series] / max).clamp(0.0, 1.0)) * (height - 1) as f32)
+                            as i32,
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    let baseline = y + height - 1;
+    for (points, (color, alpha)) in series_points
+        .iter()
+        .zip([(a.primary, 36), (a.tertiary, 22)])
     {
-        let mut points = history.iter().map(|(time, values)| {
-            (
-                px(*time),
-                y + ((1.0 - (values[series] / max).clamp(0.0, 1.0)) * (height - 1) as f32) as i32,
-            )
-        });
-        if let Some(mut previous) = points.next() {
-            sc.fill_circle(previous.0, previous.1, 1.0, color, 255);
-            for point in points {
-                sc.draw_line(previous.0, previous.1, point.0, point.1, color, 255);
-                previous = point;
+        for pair in points.windows(2) {
+            let [(x0, y0), (x1, y1)] = [pair[0], pair[1]];
+            for column in x0..x1 {
+                let fraction = (column - x0) as f32 / (x1 - x0) as f32;
+                let top = y0 + ((y1 - y0) as f32 * fraction).round() as i32;
+                sc.fill_rect(column, top, 1, baseline - top, color, alpha);
             }
+        }
+        if let Some(&(last_x, last_y)) = points.last() {
+            sc.fill_rect(last_x, last_y, 1, baseline - last_y, color, alpha);
+        }
+    }
+    for (points, color) in series_points.iter().zip([a.primary, a.tertiary]) {
+        if let Some(&(first_x, first_y)) = points.first() {
+            sc.fill_circle(first_x, first_y, 1.0, color, 255);
+        }
+        for pair in points.windows(2) {
+            let [(x0, y0), (x1, y1)] = [pair[0], pair[1]];
+            sc.draw_line(x0, y0, x1, y1, color, 255);
         }
     }
     if let Some((mx, my)) = pointer.filter(|&(mx, my)| rect.contains(mx, my)) {
@@ -135,7 +156,7 @@ pub fn draw(
                     let reading = if percent {
                         format!("{v:.2}%")
                     } else {
-                        format!("{v:.1} B/s")
+                        value(*v, false)
                     };
                     format!("{label} {reading}")
                 })

@@ -265,6 +265,42 @@ impl Processes {
             .min(self.rows.len().saturating_sub(layout.visible()))
     }
 
+    fn row_at(&self, layout: &Layout, (x, y): (i32, i32)) -> Option<&Row> {
+        if !layout.list.contains(x, y) {
+            return None;
+        }
+        let offset = ((y - layout.list.y) / ROW) as usize;
+        if offset >= layout.visible() {
+            return None;
+        }
+        self.rows.get(self.first(layout) + offset)
+    }
+
+    pub fn cursor_at(&self, body: Rect, size: (i32, i32), pointer: (i32, i32)) -> AppCursor {
+        let (x, y) = pointer;
+        let clickable = if self.confirm.is_some() || self.details.is_some() {
+            let [cancel, ok] = modal_buttons(modal(size, self.details.is_some()));
+            ok.contains(x, y) || (self.confirm.is_some() && cancel.contains(x, y))
+        } else if let Some(menu) = &self.menu {
+            menu.hit(x, y).is_some()
+        } else {
+            let layout = Layout::new(body);
+            if layout.search.contains(x, y) {
+                return AppCursor::Text;
+            }
+            layout.view.iter().any(|r| r.contains(x, y))
+                || layout.column_at(pointer).is_some()
+                || self.row_at(&layout, pointer).is_some()
+                || (layout.actions.iter().any(|r| r.contains(x, y))
+                    && self.selected().is_some_and(|p| p.pid > 1))
+        };
+        if clickable {
+            AppCursor::Pointer
+        } else {
+            AppCursor::Default
+        }
+    }
+
     pub fn motion(&mut self, pointer: (i32, i32)) {
         self.pointer = pointer;
         if let Some(menu) = &mut self.menu {
@@ -378,16 +414,13 @@ impl Processes {
                 self.rebuild(st);
             }
         }
-        if !matches!(button, 1 | 3) || !layout.list.contains(x, y) {
+        if !matches!(button, 1 | 3) {
             return;
         }
-        let offset = ((y - layout.list.y) / ROW) as usize;
-        if offset >= layout.visible() {
-            return;
-        }
-        let Some(row) = self.rows.get(self.first(&layout) + offset) else {
+        let Some(row) = self.row_at(&layout, pointer) else {
             return;
         };
+        let (branch, depth) = (row.branch, row.depth);
         let p = &self.list[row.index];
         let id = Identity::from(p);
         self.selected = Some(id);
@@ -414,9 +447,9 @@ impl Processes {
                 size.1,
             ));
             self.last_click = None;
-        } else if row.branch
-            && (Self::branch_x(layout.columns[1], row.depth)
-                ..Self::branch_x(layout.columns[1], row.depth) + 13)
+        } else if branch
+            && (Self::branch_x(layout.columns[1], depth)
+                ..Self::branch_x(layout.columns[1], depth) + 13)
                 .contains(&x)
         {
             if !self.collapsed.insert(id) {
