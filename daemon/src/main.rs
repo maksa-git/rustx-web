@@ -144,6 +144,109 @@ fn reload_quality_from_path(path: &Path, base_quality: &AtomicU8) -> Option<(u8,
     }
 }
 
+fn read_theme_seed_from_settings(settings_path: &Path) -> u32 {
+    if let Ok(contents) = fs::read_to_string(settings_path) {
+        let mut accent_idx = 0usize;
+        let mut seed_hex = None;
+        for line in contents.lines() {
+            let line = line.trim();
+            if let Some(v) = line.strip_prefix("THEME_SEED=") {
+                seed_hex = rustx_common::theme::parse_seed_hex(v);
+            } else if let Some(v) = line.strip_prefix("ACCENT=") {
+                if let Ok(idx) = v.trim().parse::<usize>() {
+                    accent_idx = idx;
+                }
+            }
+        }
+        if accent_idx > 0 {
+            return rustx_common::theme::accent_by_idx(accent_idx).seed;
+        }
+        if let Some(seed) = seed_hex {
+            return seed;
+        }
+    }
+    rustx_common::theme::load_saved_theme_seed().unwrap_or(0x7BA3FF)
+}
+
+fn spawn_theme_watcher(
+    settings_path: PathBuf,
+    state: Arc<AppState>,
+) -> tokio::task::JoinHandle<()> {
+    let parent = settings_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    let target_name = settings_path
+        .file_name()
+        .map(|name| name.as_bytes().to_vec());
+
+    let push_if_changed = |path: &Path, st: &AppState| {
+        let new_seed = read_theme_seed_from_settings(path);
+        let old_seed = st.theme_seed.load(Ordering::Relaxed);
+        if new_seed != old_seed {
+            st.theme_seed.store(new_seed, Ordering::Relaxed);
+            let payload = serde_json::json!({
+                "type": "theme",
+                "seed": format!("#{:06x}", new_seed),
+            })
+            .to_string();
+            let _ = st.cursor_tx.send(payload);
+            info!("Live portal theme synced: #{:06x} -> #{:06x}", old_seed, new_seed);
+        }
+    };
+
+    tokio::spawn(async move {
+        if let Some(target_name) = target_name {
+            if parent.is_dir() {
+                if let Ok(owned_fd) = open_parent_inotify(&parent) {
+                    // SAFETY: `owned_fd` owns a valid non-blocking inotify fd owned by `AsyncFd`.
+                    if let Ok(async_fd) = unsafe { AsyncFd::register(owned_fd) } {
+                        push_if_changed(&settings_path, &state);
+                        let mut buf = [0u8; 4096];
+                        loop {
+                            let Ok(mut guard) = async_fd.readable().await else {
+                                break;
+                            };
+                            let mut matched = false;
+                            loop {
+                                match guard.try_io(|inner| read_inotify_once(inner.as_raw_fd(), &mut buf)) {
+                                    Ok(Ok(0)) => break,
+                                    Ok(Ok(n)) => {
+                                        if inotify_buf_matches(&buf[..n], &target_name) {
+                                            matched = true;
+                                        }
+                                    }
+                                    Ok(Err(_)) => break,
+                                    Err(_would_block) => break,
+                                }
+                            }
+                            if matched {
+                                push_if_changed(&settings_path, &state);
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+
+        let mut last_meta: Option<(Option<SystemTime>, u64)> = fs::metadata(&settings_path)
+            .ok()
+            .map(|m| (m.modified().ok(), m.len()));
+        loop {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let meta = fs::metadata(&settings_path)
+                .ok()
+                .map(|m| (m.modified().ok(), m.len()));
+            if meta != last_meta {
+                last_meta = meta;
+                push_if_changed(&settings_path, &state);
+            }
+        }
+    })
+}
+
 fn inotify_buf_matches(buf: &[u8], target_name: &[u8]) -> bool {
     let hdr_size = std::mem::size_of::<libc::inotify_event>();
     let mut off = 0usize;
@@ -412,6 +515,7 @@ pub struct AppState {
     pub lag_events: AtomicU64,
     pub base_quality: Arc<AtomicU8>,
     pub stream_preset: AtomicU8, // 0=Balanced, 1=Crisp, 2=Fast
+    pub theme_seed: AtomicU32,
     wake_pipe: WakePipe,
 }
 
@@ -482,6 +586,8 @@ async fn main() -> Result<()> {
     ));
     let files_root = fs::canonicalize(&config.files_root)
         .unwrap_or_else(|_| PathBuf::from(&config.files_root));
+    let settings_path = files_root.join(".config/rustx-shell/settings.conf");
+    let init_theme_seed = read_theme_seed_from_settings(&settings_path);
 
     let state = Arc::new(AppState {
         config: config.clone(),
@@ -502,6 +608,7 @@ async fn main() -> Result<()> {
         lag_events: AtomicU64::new(0),
         base_quality: Arc::new(AtomicU8::new(config.quality.clamp(40, 95))),
         stream_preset: AtomicU8::new(1),
+        theme_seed: AtomicU32::new(init_theme_seed),
         wake_pipe: WakePipe::new(),
     });
 
@@ -510,6 +617,7 @@ async fn main() -> Result<()> {
         state_for_cfg.need_keyframe.store(true, Ordering::SeqCst);
         state_for_cfg.wake_capture();
     });
+    let _theme_watcher = spawn_theme_watcher(settings_path, state.clone());
 
     // Event-driven X11 + XDamage capture loop with parallel strip TurboJPEG + lossless PNG UI tiles
     let state_clone = state.clone();
@@ -1171,6 +1279,7 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
         "fps": state.config.fps,
         "preset": preset_name(state.stream_preset.load(Ordering::Relaxed)),
         "auth_enabled": state.auth.enabled(),
+        "theme_seed": format!("#{:06x}", state.theme_seed.load(Ordering::Relaxed)),
     });
     if let Ok(msg_str) = serde_json::to_string(&init_msg) {
         let _ = sender.send(Message::Text(msg_str.into())).await;

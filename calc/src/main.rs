@@ -1,38 +1,44 @@
 mod engine;
-mod programmer;
-mod solvers;
 mod ui;
-mod units;
 
 use engine::{eval_expr, format_number, AngleMode, CalcEnv, NumFormat};
-use programmer::Radix;
 use rustx_common::app::{
-    wait_x11_or_pipe, AppCursor, AppWindow, SelfPipe, KEY_BACKSPACE, KEY_ESCAPE, KEY_KP_ENTER,
-    KEY_RETURN,
+    wait_x11_or_pipe, AppCursor, AppWindow, SelfPipe, KEY_BACKSPACE, KEY_DELETE, KEY_ESCAPE,
+    KEY_KP_ENTER, KEY_RETURN,
 };
 use rustx_common::gfx::{union_expose_rect, FontCache, ScaledCanvas};
-use ui::{draw_calc, hit_test_calc, CalcApp, CalcMode, FinTab, HoverZone, SolverTab, MODES};
+use ui::{draw_calc, hit_test_calc, CalcApp, CalcMode, HoverZone, BASIC_H, BASIC_W, SCI_H, SCI_W};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 
-fn active_text_field_mut(app: &mut CalcApp) -> Option<&mut String> {
-    match app.mode {
-        CalcMode::Scientific if app.expr_focused => Some(&mut app.expr),
-        CalcMode::Graphing => match app.graph_focus {
-            Some(i) if i < 4 => Some(&mut app.graph_fns[i]),
-            Some(10) => Some(&mut app.int_a),
-            Some(11) => Some(&mut app.int_b),
-            _ => None,
-        },
-        CalcMode::Converter if app.conv_focused => Some(&mut app.conv_val),
-        CalcMode::FinanceDate => app.fin_fields.get_mut(app.fin_focus),
-        CalcMode::Solvers => match app.solver_tab {
-            SolverTab::Equations => app.eq_coeffs.get_mut(app.solver_focus),
-            SolverTab::Matrix => app.mat_vals.get_mut(app.solver_focus),
-            SolverTab::Stats => Some(&mut app.stats_input),
-        },
+fn map_numpad_sym(sym: u32) -> Option<char> {
+    match sym {
+        0xFFB0..=0xFFB9 => char::from_u32((b'0' as u32) + (sym - 0xFFB0)),
+        0xFFAE => Some('.'),
+        0xFFAB => Some('+'),
+        0xFFAD => Some('-'),
+        0xFFAA => Some('*'),
+        0xFFAF => Some('/'),
+        0xFFBD => Some('='),
         _ => None,
+    }
+}
+
+fn handle_char_input(app: &mut CalcApp, ch: char) {
+    match ch {
+        '0'..='9' | '.' => app.push_digit(ch),
+        '+' => app.push_binary_op("+"),
+        '-' | '−' => app.push_binary_op("-"),
+        '*' | '×' => app.push_binary_op("*"),
+        '/' | '÷' => app.push_binary_op("/"),
+        '^' => app.push_binary_op("^"),
+        '%' => app.push_percent(),
+        '!' => app.push_power_suffix("!"),
+        '(' => app.push_lparen(),
+        ')' => app.push_rparen(),
+        '=' => app.commit_eval(),
+        _ => {}
     }
 }
 
@@ -83,7 +89,7 @@ fn main() {
         }
     }
 
-    let mut win = match AppWindow::new("RustX Calc", "rustx-calc", 860, 660) {
+    let mut win = match AppWindow::new("RustX Calc", "rustx-calc", BASIC_W, BASIC_H) {
         Ok(w) => w,
         Err(e) => {
             eprintln!("{}", e);
@@ -94,13 +100,16 @@ fn main() {
     let mut fonts = FontCache::new();
     let mut canvas = win.init_canvas();
     let pipe = SelfPipe::new().expect("self-pipe");
-    let mut app = CalcApp::new();
+    let mut app = CalcApp::new(angle);
 
     let mut dirty = true;
     let mut expose_rect: Option<(i32, i32, i32, i32)> = None;
     let mut running = true;
 
     while running {
+        if app.clear_expired_copied() {
+            dirty = true;
+        }
         let (lw, lh) = win.logical_size(&canvas);
         if dirty {
             {
@@ -132,7 +141,7 @@ fn main() {
                         );
                     }
                     Event::ConfigureNotify(e) => {
-                        let nw = (e.width as u32).max(400);
+                        let nw = (e.width as u32).max(240);
                         let nh = (e.height as u32).max(320);
                         if canvas.width != nw || canvas.height != nh {
                             canvas.resize(nw, nh);
@@ -145,42 +154,33 @@ fn main() {
                         }
                     }
                     Event::SelectionRequest(req) => win.handle_selection_request(&req),
+                    Event::SelectionNotify(ev) => {
+                        if let Some(txt) = win.take_selection_notify(&ev) {
+                            app.paste_text(&txt);
+                            dirty = true;
+                        }
+                    }
                     Event::ClientMessage(cm) => {
                         if win.is_close_msg(&cm) {
                             running = false;
                         }
                     }
+                    Event::LeaveNotify(_) => {
+                        if app.hover != HoverZone::None || app.pressed.is_some() {
+                            app.hover = HoverZone::None;
+                            app.pressed = None;
+                            win.set_cursor(AppCursor::Default);
+                            dirty = true;
+                        }
+                    }
                     Event::MotionNotify(e) => {
                         let (lx, ly) = win.to_logical(e.event_x, e.event_y);
-                        if app.graph_panning && app.mode == CalcMode::Graphing {
-                            let dx = lx - app.graph_last_mouse.0;
-                            let dy = ly - app.graph_last_mouse.1;
-                            app.graph_last_mouse = (lx, ly);
-                            app.graph_cx -= (dx as f64) / app.graph_ppu;
-                            app.graph_cy += (dy as f64) / app.graph_ppu;
-                            dirty = true;
-                            continue;
-                        }
                         let next = hit_test_calc(&app, lx, ly, lw, lh);
                         let cur = match next {
-                            HoverZone::ExprInput
-                            | HoverZone::GraphFnInput(_)
-                            | HoverZone::GraphBoundInput(_)
-                            | HoverZone::ConvInput
-                            | HoverZone::FinField(_)
-                            | HoverZone::SolverField(_) => AppCursor::Text,
-                            HoverZone::GraphCanvas => AppCursor::Crosshair,
                             HoverZone::None => AppCursor::Default,
                             _ => AppCursor::Pointer,
                         };
                         win.set_cursor(cur);
-                        if next == HoverZone::GraphCanvas {
-                            app.graph_hover_px = Some((lx, ly));
-                            dirty = true;
-                        } else if app.graph_hover_px.is_some() {
-                            app.graph_hover_px = None;
-                            dirty = true;
-                        }
                         if next != app.hover {
                             app.hover = next;
                             dirty = true;
@@ -189,199 +189,121 @@ fn main() {
                     Event::ButtonPress(e) => {
                         let (lx, ly) = win.to_logical(e.event_x, e.event_y);
                         if e.detail == 4 || e.detail == 5 {
-                            if app.mode == CalcMode::Graphing && app.hover == HoverZone::GraphCanvas {
-                                let factor = if e.detail == 4 { 1.15 } else { 1.0 / 1.15 };
-                                app.graph_ppu = (app.graph_ppu * factor).clamp(6.0, 400.0);
+                            if app.show_history && !app.history.is_empty() {
+                                if e.detail == 4 {
+                                    app.hist_scroll = app.hist_scroll.saturating_sub(1);
+                                } else {
+                                    let max_s = app.history.len().saturating_sub(1);
+                                    if app.hist_scroll < max_s {
+                                        app.hist_scroll += 1;
+                                    }
+                                }
                                 dirty = true;
                             }
                             continue;
                         }
                         if e.detail == 1 {
-                            app.status_msg = None;
                             let hit = hit_test_calc(&app, lx, ly, lw, lh);
-                            app.expr_focused = hit == HoverZone::ExprInput || (app.mode == CalcMode::Scientific && matches!(hit, HoverZone::SciKey(_) | HoverZone::MainKey(_)));
-                            app.conv_focused = hit == HoverZone::ConvInput;
-                            app.graph_focus = match hit {
-                                HoverZone::GraphFnInput(i) => {
-                                    app.graph_active = i;
-                                    Some(i)
-                                }
-                                HoverZone::GraphBoundInput(b) => Some(b),
-                                _ => None,
-                            };
-
+                            app.pressed = Some(hit);
                             match hit {
-                                HoverZone::ModeTab(idx) => {
-                                    if let Some(&(m, _)) = MODES.get(idx) {
+                                HoverZone::ModeTab(m) => {
+                                    if app.mode != m {
                                         app.mode = m;
+                                        app.show_history = false;
+                                        let (tw, th) = match m {
+                                            CalcMode::Basic => (BASIC_W, BASIC_H),
+                                            CalcMode::Scientific => (SCI_W, SCI_H),
+                                        };
+                                        win.resize_logical(tw, th);
                                     }
                                 }
-                                HoverZone::HistoryToggle => app.show_history = !app.show_history,
-                                HoverZone::CopyResult => {
-                                    let txt = app.copy_text_for_current_mode();
-                                    win.copy_to_clipboard(txt.clone());
-                                    app.status_msg = Some(format!("Copied {}", txt));
+                                HoverZone::HistoryBtn => {
+                                    app.show_history = !app.show_history;
+                                    app.hist_scroll = 0;
+                                }
+                                HoverZone::CopyBtn => {
+                                    let txt = app.copy_text();
+                                    win.copy_to_clipboard(txt);
+                                    app.mark_copied();
                                 }
                                 HoverZone::AngleBtn => {
                                     app.env.angle = match app.env.angle {
                                         AngleMode::Deg => AngleMode::Rad,
-                                        AngleMode::Rad => AngleMode::Grad,
-                                        AngleMode::Grad => AngleMode::Deg,
+                                        AngleMode::Rad | AngleMode::Grad => AngleMode::Deg,
                                     };
-                                    app.preview_eval();
+                                    app.update_preview();
                                 }
-                                HoverZone::FormatBtn => {
-                                    app.env.format = match app.env.format {
-                                        NumFormat::Auto => NumFormat::Sci,
-                                        NumFormat::Sci => NumFormat::Eng,
-                                        NumFormat::Eng => NumFormat::Fix(4),
-                                        NumFormat::Fix(_) => NumFormat::Auto,
-                                    };
-                                    app.preview_eval();
+                                HoverZone::SecondBtn => {
+                                    app.second_fn = !app.second_fn;
                                 }
-                                HoverZone::MemBtn(m) => {
-                                    let cur: f64 = app.last_result.parse().unwrap_or(0.0);
-                                    match m {
-                                        0 => app.env.memory = 0.0,
-                                        1 => {
-                                            app.expr.push_str(&format!("{}", app.env.memory));
-                                            app.preview_eval();
-                                        }
-                                        2 => app.env.memory += cur,
-                                        3 => app.env.memory -= cur,
-                                        4 => app.env.memory = cur,
-                                        _ => {}
+                                HoverZone::MemBtn(i) => app.press_mem_btn(i),
+                                HoverZone::SciKey(i) => app.press_sci_key(i),
+                                HoverZone::BasicKey(i) => app.press_basic_key(i),
+                                HoverZone::HistRow(i) => app.select_history(i),
+                                HoverZone::HistClear => app.clear_history(),
+                                HoverZone::HistClose => app.show_history = false,
+                                HoverZone::None => {
+                                    if app.show_history {
+                                        app.show_history = false;
                                     }
                                 }
-                                HoverZone::SciKey(k) => app.press_sci_key(k),
-                                HoverZone::MainKey(k) => app.press_main_key(k),
-                                HoverZone::HistRow(i) => {
-                                    if let Some(h) = app.history.get(i).cloned() {
-                                        app.expr = h.expr;
-                                        app.preview_eval();
-                                    }
-                                }
-                                HoverZone::ProgWidthBtn => {
-                                    app.prog.width = app.prog.width.next();
-                                    let v = app.prog.current_u64();
-                                    app.prog.set_val(v);
-                                }
-                                HoverZone::ProgSignBtn => {
-                                    app.prog.signed = !app.prog.signed;
-                                    let v = app.prog.current_u64();
-                                    app.prog.set_val(v);
-                                }
-                                HoverZone::ProgRadixRow(i) => {
-                                    let r = match i {
-                                        0 => Radix::Hex,
-                                        1 => Radix::Dec,
-                                        2 => Radix::Oct,
-                                        _ => Radix::Bin,
-                                    };
-                                    let v = app.prog.current_u64();
-                                    app.prog.radix = r;
-                                    app.prog.set_val(v);
-                                }
-                                HoverZone::ProgBit(b) => app.prog.flip_bit(b),
-                                HoverZone::ProgKey(k) => app.press_prog_key(k),
-                                HoverZone::GraphFnToggle(i) => {
-                                    app.graph_enabled[i] = !app.graph_enabled[i];
-                                    if app.graph_enabled[i] {
-                                        app.graph_active = i;
-                                    }
-                                }
-                                HoverZone::GraphAction(a) => app.graph_analyze(a, lw, lh),
-                                HoverZone::GraphCanvas => {
-                                    app.graph_panning = true;
-                                    app.graph_last_mouse = (lx, ly);
-                                    win.set_cursor(AppCursor::Grabbing);
-                                }
-                                HoverZone::ConvCat(i) => {
-                                    app.conv_cat = i;
-                                    app.conv_from = 0;
-                                    app.conv_to = 1.min(units::CATEGORIES[i].units.len().saturating_sub(1));
-                                }
-                                HoverZone::ConvSwap => std::mem::swap(&mut app.conv_from, &mut app.conv_to),
-                                HoverZone::ConvFromRow(i) => app.conv_from = i,
-                                HoverZone::ConvToRow(i) => app.conv_to = i,
-                                HoverZone::FinSubTab(i) => {
-                                    let t = match i {
-                                        0 => FinTab::Loan,
-                                        1 => FinTab::Compound,
-                                        2 => FinTab::Percent,
-                                        _ => FinTab::Date,
-                                    };
-                                    app.switch_fin_tab(t);
-                                }
-                                HoverZone::FinField(i) => app.fin_focus = i,
-                                HoverZone::SolverSubTab(i) => {
-                                    app.solver_tab = match i {
-                                        0 => SolverTab::Equations,
-                                        1 => SolverTab::Matrix,
-                                        _ => SolverTab::Stats,
-                                    };
-                                    app.solver_focus = 0;
-                                }
-                                HoverZone::SolverField(i) => app.solver_focus = i,
-                                HoverZone::SolverToggle(t) => {
-                                    if t == 0 {
-                                        app.eq_cubic = !app.eq_cubic;
-                                    } else {
-                                        app.mat_3x3 = !app.mat_3x3;
-                                    }
-                                }
-                                _ => {}
                             }
                             dirty = true;
                         }
                     }
                     Event::ButtonRelease(e) => {
-                        if e.detail == 1 && app.graph_panning {
-                            app.graph_panning = false;
-                            win.set_cursor(AppCursor::Crosshair);
+                        if e.detail == 1 && app.pressed.take().is_some() {
                             dirty = true;
                         }
                     }
                     Event::KeyPress(e) => {
                         let shift = e.state.contains(KeyButMask::SHIFT);
+                        let ctrl = e.state.contains(KeyButMask::CONTROL);
+                        let numlock = e.state.contains(KeyButMask::MOD2);
                         let (sym, ch) = win.keymap.keycode_to_key(e.detail, shift);
-                        if app.mode == CalcMode::Programmer {
-                            if sym == KEY_BACKSPACE {
-                                app.prog.backspace();
-                            } else if sym == KEY_RETURN || sym == KEY_KP_ENTER {
-                                app.prog.commit_equals();
-                            } else if sym == KEY_ESCAPE {
-                                app.prog.pending = None;
-                                app.prog.set_val(0);
-                            } else if let Some(c) = ch {
-                                app.prog.push_digit(c);
+
+                        if ctrl {
+                            match ch {
+                                Some('c' | 'C') => {
+                                    let txt = app.copy_text();
+                                    win.copy_to_clipboard(txt);
+                                    app.mark_copied();
+                                    dirty = true;
+                                }
+                                Some('v' | 'V') => {
+                                    win.request_clipboard();
+                                }
+                                Some('h' | 'H') => {
+                                    app.show_history = !app.show_history;
+                                    app.hist_scroll = 0;
+                                    dirty = true;
+                                }
+                                _ => {}
                             }
-                            dirty = true;
                             continue;
                         }
-                        if app.mode == CalcMode::Scientific {
-                            app.expr_focused = true;
-                        }
+
                         if sym == KEY_RETURN || sym == KEY_KP_ENTER {
-                            if app.mode == CalcMode::Scientific {
-                                app.commit_eval();
+                            app.commit_eval();
+                        } else if sym == KEY_BACKSPACE {
+                            app.backspace();
+                        } else if sym == KEY_ESCAPE || sym == KEY_DELETE {
+                            if app.show_history {
+                                app.show_history = false;
+                            } else {
+                                app.clear_all();
                             }
-                        } else if sym == KEY_ESCAPE {
-                            if app.mode == CalcMode::Scientific {
-                                app.expr.clear();
-                                app.preview_eval();
-                            }
-                        } else if let Some(field) = active_text_field_mut(&mut app) {
-                            if sym == KEY_BACKSPACE {
-                                field.pop();
+                        } else if let Some(kp) = map_numpad_sym(sym) {
+                            handle_char_input(&mut app, kp);
+                        } else if numlock {
+                            let (sym_s, _) = win.keymap.keycode_to_key(e.detail, true);
+                            if let Some(kp) = map_numpad_sym(sym_s) {
+                                handle_char_input(&mut app, kp);
                             } else if let Some(c) = ch {
-                                if !c.is_control() {
-                                    field.push(c);
-                                }
+                                handle_char_input(&mut app, c);
                             }
-                            if app.mode == CalcMode::Scientific {
-                                app.preview_eval();
-                            }
+                        } else if let Some(c) = ch {
+                            handle_char_input(&mut app, c);
                         }
                         dirty = true;
                     }

@@ -9,7 +9,7 @@ use rustx_common::app::{
 };
 use rustx_common::gfx::{scale_i32, union_expose_rect, Canvas, FontCache, MonoFontCache, ScaledCanvas};
 use rustx_common::notify::send_toast;
-use rustx_common::theme::{self as th, AccentPalette};
+use rustx_common::theme::AccentPalette;
 use std::path::PathBuf;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
@@ -270,12 +270,12 @@ fn draw_app(
     scale: f32,
     accent: AccentPalette,
 ) {
-    canvas.clear(th::BG_BASE);
+    canvas.clear(accent.bg_deep);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
     // Toolbar
-    sc.fill_vgradient_rect(0, 0, win_w, TOOLBAR_H, th::BG_HEADER, th::BG_SIDEBAR, 255);
-    sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_header, 255);
+    sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, accent.border_hairline, 255);
     for (i, &(bx, by, bw, bh, lbl)) in tool_buttons(win_w).iter().enumerate() {
         let hov = app.hover == HoverZone::ToolBtn(i);
         let act = (lbl == "Find" && app.find_open) || (lbl == "Wrap" && app.wrap);
@@ -286,9 +286,9 @@ fn draw_app(
         }
     }
 
-    // Tab Bar
-    sc.fill_rect(0, TOOLBAR_H, win_w, TABBAR_H, th::BG_SIDEBAR, 255);
-    sc.fill_rect(0, TOOLBAR_H + TABBAR_H - 1, win_w, 1, th::BORDER_HAIRLINE, 255);
+    // Tab Bar (M3 full-pill tabs)
+    sc.fill_rect(0, TOOLBAR_H, win_w, TABBAR_H, accent.bg_sidebar, 255);
+    sc.fill_rect(0, TOOLBAR_H + TABBAR_H - 1, win_w, 1, accent.border_hairline, 255);
     for (i, tab) in app.tabs.iter().enumerate() {
         let (tx, ty, tw, th_h) = NotepadApp::tab_rect(i);
         if tx + tw > win_w - 36 {
@@ -297,20 +297,20 @@ fn draw_app(
         let act = i == app.active_tab;
         let hov = matches!(app.hover, HoverZone::Tab(t) | HoverZone::TabClose(t) if t == i);
         let bg = if act {
-            th::SURFACE_ELEVATED
+            accent.soft_bg
         } else if hov {
-            th::SURFACE
+            accent.surface_elevated
         } else {
-            th::BG_SIDEBAR
+            accent.surface
         };
-        sc.fill_rounded_rect(tx, ty, tw, th_h, 7, bg, 255);
+        sc.fill_rounded_rect(tx, ty, tw, th_h, th_h / 2, bg, 255);
         if act {
-            sc.stroke_rounded_rect(tx, ty, tw, th_h, 7, accent.primary, 200);
+            sc.stroke_rounded_rect(tx, ty, tw, th_h, th_h / 2, accent.primary, 190);
         }
         if tab.dirty {
-            sc.fill_circle(tx + 12, ty + th_h / 2, 3.2, 0xF59E0B, 255);
+            sc.fill_circle(tx + 12, ty + th_h / 2, 3.2, accent.tertiary, 255);
         }
-        let title_x = tx + if tab.dirty { 21 } else { 10 };
+        let title_x = tx + if tab.dirty { 21 } else { 12 };
         let title = sc.truncate_text(fonts, &tab.title(), 11.0, tw - 44);
         sc.draw_text_w(
             fonts,
@@ -318,7 +318,7 @@ fn draw_app(
             title_x,
             ty + 17,
             11.0,
-            if act { th::TEXT_PRIMARY } else { th::TEXT_SECONDARY },
+            if act { accent.soft_fg } else { accent.text_secondary },
             act,
         );
         let close_hov = app.hover == HoverZone::TabClose(i);
@@ -328,7 +328,7 @@ fn draw_app(
             tx + tw - 17,
             ty + 17,
             12.0,
-            if close_hov { th::DANGER_SOFT } else { th::TEXT_MUTED },
+            if close_hov { accent.danger } else { accent.text_muted },
         );
     }
     let (nx, ny, nw, nh) = new_tab_rect(app.tabs.len(), win_w);
@@ -337,8 +337,8 @@ fn draw_app(
     // Find Bar
     if app.find_open {
         let fy = TOOLBAR_H + TABBAR_H;
-        sc.fill_rect(0, fy, win_w, FINDBAR_H, th::SURFACE, 255);
-        sc.fill_rect(0, fy + FINDBAR_H - 1, win_w, 1, th::BORDER_HAIRLINE, 255);
+        sc.fill_rect(0, fy, win_w, FINDBAR_H, accent.bg_header, 255);
+        sc.fill_rect(0, fy + FINDBAR_H - 1, win_w, 1, accent.border_hairline, 255);
         let fw = ((win_w - 320) / 2).clamp(110, 220);
         draw_input(&mut sc, fonts, 10, fy + 4, fw, 26, &app.find_query, "Find text...", app.find_focus == 1, accent);
         let rx = 18 + fw;
@@ -352,7 +352,7 @@ fn draw_app(
         if !app.find_query.is_empty() {
             let cnt = format!("{}/{}", if hits.is_empty() { 0 } else { app.find_hit_idx.min(hits.len() - 1) + 1 }, hits.len());
             let cw = sc.measure_text(fonts, &cnt, 10.5);
-            sc.draw_text(fonts, &cnt, (win_w - cw - 12).max(ax + 4), fy + 21, 10.5, th::TEXT_SECONDARY);
+            sc.draw_text(fonts, &cnt, (win_w - cw - 12).max(ax + 4), fy + 21, 10.5, accent.text_secondary);
         }
     }
 
@@ -366,8 +366,8 @@ fn draw_app(
     let vis_lines = (ed_h / lh).max(1) as usize;
     let cw = ((mono.cell_w(phys_px) as f32) / scale).max(5.0);
 
-    sc.fill_rect(0, ed_top, gw, ed_h, th::BG_SIDEBAR, 255);
-    sc.fill_rect(gw, ed_top, 1, ed_h, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(0, ed_top, gw, ed_h, accent.bg_sidebar, 255);
+    sc.fill_rect(gw, ed_top, 1, ed_h, accent.border_hairline, 255);
 
     let buf = app.cur();
     let sel = buf.selection_range();
@@ -387,8 +387,8 @@ fn draw_app(
             break;
         }
         if li == buf.cursor.0 {
-            sc.fill_rect(0, ry, gw, lh, th::SURFACE, 255);
-            sc.fill_rect(gw + 1, ry, win_w - gw - 1, lh, th::SURFACE, 130);
+            sc.fill_rect(0, ry, gw, lh, accent.surface, 255);
+            sc.fill_rect(gw + 1, ry, win_w - gw - 1, lh, accent.surface, 130);
         }
         let num_str = format!("{}", li + 1);
         let nw = sc.measure_text(fonts, &num_str, 10.5);
@@ -398,7 +398,7 @@ fn draw_app(
             gw - nw - 10,
             ry + lh - 5,
             10.5,
-            if li == buf.cursor.0 { accent.soft_fg } else { th::TEXT_MUTED },
+            if li == buf.cursor.0 { accent.soft_fg } else { accent.text_muted },
         );
 
         let line_len = buf.line_len(li);
@@ -409,7 +409,7 @@ fn draw_app(
                 let s1 = (hc + hlen).saturating_sub(buf.scroll_col);
                 let hx = gw + 8 + (s0 as f32 * cw).round() as i32;
                 let hw = ((s1 - s0) as f32 * cw).round() as i32;
-                sc.fill_rounded_rect(hx, ry + 1, hw.max(4), lh - 2, 3, 0xF59E0B, 70);
+                sc.fill_rounded_rect(hx, ry + 1, hw.max(4), lh - 2, 4, accent.tertiary, 75);
             }
         }
         // Selection highlight
@@ -422,7 +422,7 @@ fn draw_app(
                     let v1 = sc1.saturating_sub(buf.scroll_col);
                     let sx = gw + 8 + (v0 as f32 * cw).round() as i32;
                     let sw = ((v1 - v0) as f32 * cw).round() as i32;
-                    sc.fill_rect(sx, ry, sw.max(4), lh, accent.primary, 85);
+                    sc.fill_rect(sx, ry, sw.max(4), lh, accent.soft_bg, 210);
                 }
             }
         }
@@ -434,7 +434,7 @@ fn draw_app(
         let ry = ed_top + 4 + (row as i32) * lh;
         if buf.cursor.1 >= buf.scroll_col {
             let cx = gw + 8 + ((buf.cursor.1 - buf.scroll_col) as f32 * cw).round() as i32;
-            sc.fill_rect(cx, ry + 1, 2, lh - 2, accent.border, 255);
+            sc.fill_rect(cx, ry + 1, 2, lh - 2, accent.primary, 255);
         }
     }
 
@@ -506,21 +506,21 @@ fn draw_app(
         dlg.draw(&mut sc, fonts, win_w, win_h, accent);
     }
     if app.close_confirm.is_some() {
-        sc.fill_rect(0, 0, win_w, win_h, 0x040609, 175);
+        sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 175);
         let bw = 360;
         let bh = 152;
         let bx = (win_w - bw) / 2;
         let by = (win_h - bh) / 2;
-        sc.fill_vgradient_rounded_rect(bx, by, bw, bh, 12, th::SURFACE_ELEVATED, th::BG_BASE, 255);
-        sc.stroke_rounded_rect(bx, by, bw, bh, 12, th::BORDER_STRONG, 255);
-        sc.draw_text_bold(fonts, "Unsaved Changes", bx + 18, by + 32, 14.5, th::TEXT_PRIMARY);
+        sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
+        sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
+        sc.draw_text_bold(fonts, "Unsaved Changes", bx + 18, by + 32, 14.5, accent.text_primary);
         sc.draw_text(
             fonts,
             "Save changes before closing this document?",
             bx + 18,
             by + 64,
             12.0,
-            th::TEXT_SECONDARY,
+            accent.text_secondary,
         );
         let y0 = by + bh - 46;
         draw_btn(&mut sc, fonts, bx + bw - 266, y0, 76, 30, "Cancel", app.hover == HoverZone::ModalCancel, false, accent);

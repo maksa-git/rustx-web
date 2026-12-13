@@ -4,16 +4,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>rustx-web — Pure-Rust Browser Desktop Suite, WM &amp; 102-App Store</title>
-  <meta name="description" content="Pure-Rust headless Linux desktop suite with 12 built-in apps (Files + XDG Trash, Documents, Shot, Calc, Notepad, Archive, Monitor, Photo, Audio, Video, Terminal, Store), frosted glass, custom wallpaper chooser, top-bar language switcher, <4 ms wakeup streaming, WebGL1 filter, and 14 static musl binaries (47.84 MB total)." />
+  <meta name="description" content="Pure-Rust headless Linux desktop suite with Material 3 Expressive dynamic wallpaper theming, Google Sans Flex typography, 12 built-in apps (Files + XDG Trash, Documents, Shot, Calc, Notepad, Archive, Monitor, Photo, Audio, Video, Terminal, Store), frosted glass, custom wallpaper chooser, top-bar language switcher, <4 ms wakeup streaming, WebGL1 filter, and 14 static musl binaries (46.11 MB total)." />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="rustx-web — Pure-Rust Linux Desktop Suite in Your Browser" />
-  <meta property="og:description" content="Zero GTK, XFCE, or VNC bloat. 12 built-in pure-Rust desktop apps, XDG Trash, custom wallpaper picker, top-bar language switcher, <4 ms X11 stream, WebGL1 filter, 14 static musl binaries (47.84 MB total), and 102-app Store." />
+  <meta property="og:description" content="Zero GTK, XFCE, or VNC bloat. Material 3 Expressive wallpaper-synced UI, 12 built-in pure-Rust desktop apps, XDG Trash, custom wallpaper picker, top-bar language switcher, <4 ms X11 stream, WebGL1 filter, 14 static musl binaries (46.11 MB total), and 102-app Store." />
   <meta property="og:url" content="https://maksa-git.github.io/rustx-web/" />
   <meta property="og:image" content="https://maksa-git.github.io/rustx-web/og-card.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="rustx-web — Pure-Rust Linux Desktop Suite in Your Browser" />
-  <meta name="twitter:description" content="14 static musl binaries (47.84 MB total), 12 built-in pure-Rust desktop apps, XDG Trash, custom wallpapers, <4 ms wakeup stream, and 102-app Store." />
+  <meta name="twitter:description" content="14 static musl binaries (46.11 MB total), Material 3 Expressive wallpaper-synced UI, 12 built-in pure-Rust desktop apps, XDG Trash, custom wallpapers, <4 ms wakeup stream, and 102-app Store." />
   <meta name="twitter:image" content="https://maksa-git.github.io/rustx-web/og-card.png" />
   <style>
     :root {
@@ -44,7 +44,7 @@
         radial-gradient(760px 440px at 88% 8%, rgba(16, 185, 129, 0.09), transparent 60%),
         var(--bg);
       color: var(--text);
-      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: "Google Sans Flex", "Google Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       line-height: 1.55;
       -webkit-font-smoothing: antialiased;
     }
@@ -53,7 +53,7 @@
     code, pre { font-family: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, monospace; }
     .wrap { max-width: 1120px; margin: 0 auto; padding: 0 22px; }
 
-    /* Sticky Obsidian Glass Nav */
+    /* Sticky Tonal Glass Nav */
     header {
       position: sticky;
       top: 0;
@@ -455,10 +455,10 @@
 
 <main class="wrap">
   <section class="hero">
-    <div class="kicker"><span class="kdot"></span>Pure Rust · 12 Built-In Desktop Apps · X11 SHAPE Glass · WebGL1 Filter</div>
-    <h1>A complete Linux desktop suite in 47.8 MB — streamed to your browser.</h1>
+    <div class="kicker"><span class="kdot"></span>Pure Rust · Material 3 Expressive · 12 Built-In Apps · WebGL1 Filter</div>
+    <h1>A complete Linux desktop suite in 46.1 MB — streamed to your browser.</h1>
     <p>
-      Zero GTK, XFCE, Openbox, or compositor bloat. Ships with <strong>Files + XDG Trash</strong>, <strong>Documents</strong> (PDF/Office/Sheets/E-Books), <strong>Shot</strong> (4× Loupe + Studio), <strong>Calc</strong> (6 Modes + Graphing), <strong>Notepad</strong>, <strong>Archive</strong>, <strong>Monitor</strong>, <strong>Photo</strong>, <strong>Audio</strong>, <strong>Video</strong>, <strong>Terminal</strong>, and <strong>102-app Store</strong> (with Codex, Claude, Antigravity &amp; OpenCode 2), custom wallpaper chooser, top-bar language switcher, event-driven <code>poll()</code> streaming (3.7 ms wakeup RTT), parallel strip TurboJPEG + lossless PNG UI tiles, Auto-Fit + Crisp defaults, and live Display Scale tuning in 118 MB booted LXC RAM.
+      Zero GTK, XFCE, Openbox, or compositor bloat. Material 3 Expressive dynamic wallpaper theming, <strong>Google Sans Flex</strong> typography, animated wavy/thick sliders, and 12 built-in apps: <strong>Files + XDG Trash</strong>, <strong>Documents</strong> (PDF/Office/Sheets/E-Books), <strong>Shot</strong> (4× Loupe + Studio), <strong>Calc</strong> (Basic &amp; Scientific), <strong>Notepad</strong>, <strong>Archive</strong>, <strong>Monitor</strong>, <strong>Photo</strong>, <strong>Audio</strong>, <strong>Video</strong>, <strong>Terminal</strong>, and <strong>102-app Store</strong> (with Codex, Claude, Antigravity &amp; OpenCode 2), custom wallpaper chooser, top-bar language switcher, event-driven <code>poll()</code> streaming (3.7 ms wakeup RTT), parallel strip TurboJPEG + lossless PNG tiles, Auto-Fit + Crisp defaults, and live Display Scale tuning in 118 MB booted LXC RAM.
     </p>
     <div class="hero-actions">
       <a class="btn btn-primary" href="#quickstart">Deploy in 1 Command</a>
@@ -466,7 +466,7 @@
     </div>
 
     <div class="metrics">
-      <div class="metric"><div class="metric-val" id="stat-total-mb">47.8 MB</div><div class="metric-lbl">14 static musl binaries total</div></div>
+      <div class="metric"><div class="metric-val" id="stat-total-mb">46.1 MB</div><div class="metric-lbl">14 static musl binaries total</div></div>
       <div class="metric"><div class="metric-val">118 MB</div><div class="metric-lbl">Live Debian 13 LXC RAM</div></div>
       <div class="metric"><div class="metric-val">3.7 ms</div><div class="metric-lbl">Measured WS wakeup RTT</div></div>
       <div class="metric"><div class="metric-val">60 FPS</div><div class="metric-lbl">Parallel strips + PNG + WebGL1</div></div>
@@ -475,15 +475,15 @@
 
   <section id="features">
     <div class="sec-head">
-      <h2>Zero-Compositor Glass &amp; Mouse-First Controls</h2>
-      <p>True rounded windows and frosted glass without Picom or GPU overhead — every action works via clicks, edge/corner dragging, and context menus.</p>
+      <h2>Zero-Compositor Material 3 Glass &amp; Mouse-First Controls</h2>
+      <p>Dynamic wallpaper-tinted tonal surfaces, rounded X11 <code>SHAPE</code> chrome, and wavy/thick M3 controls without Picom or GPU overhead — every action works via clicks and drag gestures.</p>
     </div>
 
     <div class="bento">
       <article class="bento-card">
-        <span class="bento-tag">Glass &amp; X11 SHAPE</span>
-        <h3>Frosted Glass &amp; Rounded Frames</h3>
-        <p>Precomputed 1/4-res 3-pass Gaussian <code>BackdropBlur</code> paints zero-overhead frosted wallpaper glass under X11 <code>SHAPE</code> rounded frames, floating pill dock, tooltips, Spotlight launcher, popups, and toasts.</p>
+        <span class="bento-tag">Dynamic Palette &amp; SHAPE</span>
+        <h3>Material 3 Expressive &amp; Wallpaper Seed</h3>
+        <p>Extracts the dominant hue from any preset or custom wallpaper (<code>RustX.seed</code>), paints precomputed 1/4-res Gaussian <code>BackdropBlur</code>, renders <code>Google Sans Flex</code> typography, and syncs live via X11 &amp; WebSocket into the web portal.</p>
       </article>
       <article class="bento-card">
         <span class="bento-tag">Window Manager &amp; Desktop</span>
@@ -524,7 +524,7 @@
         <div class="suite-head">
           <img class="app-icon" src="icons/rustx-files.svg" alt="RustX Files" />
           <h3>RustX Files</h3>
-          <span class="src-tag src-apt">1.76 MB</span>
+          <span class="src-tag src-apt">1.63 MB</span>
         </div>
         <p>Places, mounts &amp; XDG Trash sidebar, disk bar, breadcrumbs, filter/sort, multi-select, Terminal Here, <code>Move to Trash</code> / <code>Restore</code>, image wallpaper hook, Open in Documents &amp; <code>rustx-archive</code> actions.</p>
       </article>
@@ -532,7 +532,7 @@
         <div class="suite-head">
           <img class="app-icon" src="icons/rustx-documents.svg" alt="RustX Documents" />
           <h3>RustX Documents</h3>
-          <span class="src-tag src-apt">11.25 MB</span>
+          <span class="src-tag src-apt">11.11 MB</span>
         </div>
         <p>Pure-Rust <code>hayro</code> PDF viewer (search, text copy, Night Invert, unlock), DOCX/ODT/RTF, <code>calamine</code> spreadsheets + CSV export, PPTX/ODP slides, EPUB/FB2/CBZ comics, XPS &amp; Markdown/HTML.</p>
       </article>
@@ -540,7 +540,7 @@
         <div class="suite-head">
           <img class="app-icon" src="icons/rustx-shot.svg" alt="RustX Shot" />
           <h3>RustX Shot</h3>
-          <span class="src-tag src-apt">4.08 MB</span>
+          <span class="src-tag src-apt">3.94 MB</span>
         </div>
         <p>Fullscreen, Region (8 handles + 4× Pixel Loupe) &amp; Window capture, plus non-destructive Annotation Studio (Arrows, Highlight, Step <code>#1..#N</code>, Pixelate, Redact, Beautify frames &amp; <code>image/png</code> clipboard).</p>
       </article>
@@ -548,23 +548,23 @@
         <div class="suite-head">
           <img class="app-icon" src="icons/rustx-calc.svg" alt="RustX Calc" />
           <h3>RustX Calc</h3>
-          <span class="src-tag src-apt">1.85 MB</span>
+          <span class="src-tag src-apt">1.53 MB</span>
         </div>
-        <p>6-mode calculator: Scientific (fractions + history tape), Programmer (interactive 64-bit bit grid), 4-curve Graphing (roots &amp; Simpson integral), 122-unit Converter, Finance/Date &amp; Equations/Matrix/Stats.</p>
+        <p>Classic desktop calculator: compact <strong>Basic</strong> (<code>340×480</code>) &amp; expanded <strong>Scientific</strong> (<code>580×480</code>) with connected segmented pill, morphing keypad, <code>DEG</code>/<code>RAD</code>, <code>2nd</code> functions, memory &amp; History popover.</p>
       </article>
       <article class="bento-card">
         <div class="suite-head">
           <img class="app-icon" src="icons/rustx-notepad.svg" alt="RustX Notepad" />
           <h3>RustX Notepad</h3>
-          <span class="src-tag src-apt">2.26 MB</span>
+          <span class="src-tag src-apt">2.13 MB</span>
         </div>
-        <p>Multi-tab text &amp; code editor with syntax highlighting, gutter line numbers, undo/redo, Find &amp; Replace, X11 clipboard copy/paste, file dialogs, and unsaved guard.</p>
+        <p>Multi-tab text &amp; code editor with pill tabs, syntax highlighting, gutter line numbers, undo/redo, Find &amp; Replace, X11 clipboard copy/paste, file dialogs, and unsaved guard.</p>
       </article>
       <article class="bento-card">
         <div class="suite-head">
           <img class="app-icon" src="icons/rustx-archive.svg" alt="RustX Archive" />
           <h3>RustX Archive</h3>
-          <span class="src-tag src-apt">2.10 MB</span>
+          <span class="src-tag src-apt">2.03 MB</span>
         </div>
         <p>Pure-Rust ZIP/TAR/GZ plus <code>7z</code>/<code>unrar</code> backends, zip-slip protection, integrity checks, double-click preview, CLI hooks for Files, and 1-click tool install.</p>
       </article>
@@ -572,15 +572,15 @@
         <div class="suite-head">
           <img class="app-icon" src="icons/rustx-monitor.svg" alt="RustX Monitor" />
           <h3>RustX Monitor</h3>
-          <span class="src-tag src-apt">1.58 MB</span>
+          <span class="src-tag src-apt">1.45 MB</span>
         </div>
-        <p>Live CPU, RAM, Network &amp; Disk overview cards with 60 s sparklines, per-core bars, searchable process manager (<code>SIGTERM</code>/<code>SIGKILL</code>), storage mounts &amp; sysinfo.</p>
+        <p>Connected M3 tabs, live CPU, RAM, Network &amp; Disk overview cards with 60 s sparklines, per-core bars, searchable process manager (<code>SIGTERM</code>/<code>SIGKILL</code>), storage mounts &amp; sysinfo.</p>
       </article>
       <article class="bento-card">
         <div class="suite-head">
           <img class="app-icon" src="icons/rustx-photo.svg" alt="RustX Photo" />
           <h3>RustX Photo</h3>
-          <span class="src-tag src-apt">3.72 MB</span>
+          <span class="src-tag src-apt">3.59 MB</span>
         </div>
         <p>Async image viewer (<code>image</code>, <code>resvg</code>, <code>ffmpeg</code> fallback) with sibling gallery nav, cursor wheel zoom, pan, rotate/flip/Save Copy, live Set as Wallpaper, Move to Trash &amp; slideshow.</p>
       </article>
@@ -588,31 +588,31 @@
         <div class="suite-head">
           <img class="app-icon" src="icons/rustx-audio.svg" alt="RustX Audio" />
           <h3>RustX Audio</h3>
-          <span class="src-tag src-apt">3.13 MB</span>
+          <span class="src-tag src-apt">2.99 MB</span>
         </div>
-        <p><code>symphonia</code> + <code>ffmpeg</code> audio player with PulseAudio <code>PcmSink</code>, 24-band Goertzel spectrum visualizer, seek/volume sliders, shuffle/repeat &amp; searchable queue.</p>
+        <p><code>symphonia</code> + <code>ffmpeg</code> audio player with PulseAudio <code>PcmSink</code>, 24-band Goertzel spectrum visualizer, animated wavy scrubber, morphing Play squircle, thick volume slider &amp; queue.</p>
       </article>
       <article class="bento-card">
         <div class="suite-head">
           <img class="app-icon" src="icons/rustx-video.svg" alt="RustX Video" />
           <h3>RustX Video</h3>
-          <span class="src-tag src-apt">1.76 MB</span>
+          <span class="src-tag src-apt">1.63 MB</span>
         </div>
-        <p>Theater video player powered by <code>ffprobe</code> + dual-pipe <code>ffmpeg</code> + PulseAudio, timeline scrubber, speed cycle, loop, Info overlay &amp; 1-click FFmpeg installer.</p>
+        <p>Theater video player powered by <code>ffprobe</code> + dual-pipe <code>ffmpeg</code> + PulseAudio, animated wavy timeline scrubber, speed cycle, loop, Info overlay &amp; 1-click FFmpeg installer.</p>
       </article>
       <article class="bento-card">
         <div class="suite-head">
           <img class="app-icon" src="icons/rustx-terminal.svg" alt="RustX Terminal" />
           <h3>RustX Terminal</h3>
-          <span class="src-tag src-apt">1.43 MB</span>
+          <span class="src-tag src-apt">1.45 MB</span>
         </div>
-        <p><code>/dev/ptmx</code> + <code>vte</code> PTY emulator with <code>4,000</code>-line LZ4 <code>rustx-cram</code> scrollback, procedural Braille/Box glyphs, auto drag-copy &amp; close job confirmation.</p>
+        <p><code>/dev/ptmx</code> + <code>vte</code> PTY emulator syncing live with wallpaper seed theme, <code>4,000</code>-line LZ4 <code>rustx-cram</code> scrollback, procedural Braille/Box glyphs, drag-copy &amp; close confirmation.</p>
       </article>
       <article class="bento-card">
         <div class="suite-head">
           <img class="app-icon" src="icons/rustx-store.svg" alt="RustX Store" />
           <h3>RustX Store</h3>
-          <span class="src-tag src-apt">3.45 MB</span>
+          <span class="src-tag src-apt">3.30 MB</span>
         </div>
         <p>102-app multi-distro App Store with 5 starter bundles, 134 icons, AI Coding Suite (incl. OpenCode 2), APT search, Installed versions &amp; System Updates.</p>
       </article>
@@ -629,7 +629,7 @@
       <div class="cmp-row">
         <div>
           <div class="cmp-name">rustx-web (Pure Rust)</div>
-          <div class="cmp-sub">Measured live on Debian 13 LXC · 14 static musl bins (47.84 MB)</div>
+          <div class="cmp-sub">Measured live on Debian 13 LXC · 14 static musl bins (46.11 MB)</div>
         </div>
         <div class="cmp-track"><div class="cmp-fill rustx" style="width: 14%"></div></div>
         <div class="cmp-val good">118 MB RAM</div>
@@ -741,91 +741,91 @@
         <tbody>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/preferences-system.svg" alt="" />rustx-shell</span></td>
-            <td id="sz-shell">4.18 MB musl</td>
+            <td id="sz-shell">4.02 MB musl</td>
             <td>~25 MB</td>
-            <td>EWMH X11 WM + <code>SHAPE</code> rounded frames, <code>BackdropBlur</code> glass, Trash dock, top-bar language switcher, custom wallpaper picker, Display Scale slider</td>
+            <td>M3 Expressive X11 WM + <code>20 px</code> <code>SHAPE</code> frames, <code>BackdropBlur</code> glass, <code>RustX.seed</code> palette extraction, Trash dock, language switcher, Display Scale slider</td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/cat-comms.svg" alt="" />rustx-web-daemon</span></td>
-            <td id="sz-daemon">5.29 MB musl</td>
+            <td id="sz-daemon">5.32 MB musl</td>
             <td>~4.6 MB idle / ~19 MB stream</td>
-            <td>X11 <code>poll()</code>, <code>inotify</code> live <code>JPEG_QUALITY</code>, strip TurboJPEG + PNG tiles, ACK credits, WebGL1 shader, ADPCM audio, <code>/api/files*</code>, <code>rustls</code></td>
+            <td>X11 <code>poll()</code>, <code>inotify</code> live <code>JPEG_QUALITY</code> + <code>THEME_SEED</code> WS sync, strip TurboJPEG + PNG tiles, WebGL1 shader, ADPCM audio, <code>/api/files*</code>, <code>rustls</code></td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-terminal.svg" alt="" />rustx-terminal</span></td>
-            <td id="sz-term">1.43 MB musl</td>
+            <td id="sz-term">1.45 MB musl</td>
             <td>~22 MB open</td>
-            <td><code>/dev/ptmx</code> + VTE, 4,000-line LZ4 <code>rustx-cram</code> scrollback, procedural Braille/Box glyphs, auto drag-copy &amp; right-click menu</td>
+            <td><code>/dev/ptmx</code> + VTE, live <code>RustX.seed</code> tonal palette, 4,000-line LZ4 <code>rustx-cram</code> scrollback, procedural glyphs, auto drag-copy</td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-store.svg" alt="" />rustx-store</span></td>
-            <td id="sz-store">3.45 MB musl</td>
+            <td id="sz-store">3.30 MB musl</td>
             <td>0 MB closed / ~29 MB open</td>
-            <td>Zero-daemon 102-app Store, 134 embedded icons (LZ4 cache), AI Coding Suite (OpenCode 2 + more), Installed metadata, Updates &amp; APT Search</td>
+            <td>Zero-daemon 102-app Store, 134 embedded icons (LZ4 cache), M3 cards, AI Coding Suite, Installed metadata, Updates &amp; APT Search</td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-files.svg" alt="" />rustx-files</span></td>
-            <td>1.76 MB musl</td>
+            <td>1.63 MB musl</td>
             <td>0 MB closed</td>
-            <td>Places, mounts &amp; XDG Trash sidebar (<code>--trash</code>), breadcrumbs, filter/sort, Terminal Here, Wallpaper, Open in Documents &amp; <code>rustx-archive</code> actions</td>
+            <td>Places, mounts &amp; XDG Trash sidebar (<code>--trash</code>), pill breadcrumbs, filter/sort, Terminal Here, Wallpaper, Open in Documents &amp; <code>rustx-archive</code> actions</td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-documents.svg" alt="" />rustx-documents</span></td>
-            <td>11.25 MB musl</td>
+            <td>11.11 MB musl</td>
             <td>0 MB closed</td>
             <td><code>hayro</code> PDF + search/copy/unlock, <code>DOCX</code>/<code>ODT</code>/<code>PPTX</code>/<code>ODP</code>/<code>RTF</code>, <code>calamine</code> spreadsheets + CSV export, <code>EPUB</code>/<code>FB2</code>/<code>CBZ</code>/<code>XPS</code>/Markdown</td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-shot.svg" alt="" />rustx-shot</span></td>
-            <td>4.08 MB musl</td>
+            <td>3.94 MB musl</td>
             <td>0 MB closed</td>
             <td>Fullscreen, Region (8 handles + 4× Pixel Loupe) &amp; Window capture overlays + Studio (Arrows, Highlight, Steps, Pixelate, Redact, Beautify &amp; PNG clipboard)</td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-calc.svg" alt="" />rustx-calc</span></td>
-            <td>1.85 MB musl</td>
+            <td>1.53 MB musl</td>
             <td>0 MB closed</td>
-            <td>6 modes: Scientific (fractions + history), Programmer (64-bit interactive grid), 4-curve Graphing (roots/integral), 122-unit Converter, Finance/Date &amp; Solvers</td>
+            <td>Classic compact Basic (<code>340×480</code>) &amp; expanded Scientific (<code>580×480</code>) w/ segmented switcher, morphing keys, <code>DEG</code>/<code>RAD</code>, <code>2nd</code> keys, memory, History &amp; <code>--eval</code> CLI</td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-notepad.svg" alt="" />rustx-notepad</span></td>
-            <td>2.26 MB musl</td>
+            <td>2.13 MB musl</td>
             <td>0 MB closed</td>
-            <td>Multi-tab code &amp; text editor, syntax highlight, gutter lines, undo/redo, Find &amp; Replace, X11 clipboard, unsaved guard</td>
+            <td>Multi-tab code &amp; text editor, pill tabs, syntax highlight, gutter lines, undo/redo, Find &amp; Replace, X11 clipboard, unsaved guard</td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-archive.svg" alt="" />rustx-archive</span></td>
-            <td>2.10 MB musl</td>
+            <td>2.03 MB musl</td>
             <td>0 MB closed</td>
             <td><code>zip</code>/<code>tar</code>/<code>flate2</code> + <code>7z</code>/<code>unrar</code>/<code>bsdtar</code>, zip-slip guard, CLI integration, preview, integrity test &amp; tool installer</td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-monitor.svg" alt="" />rustx-monitor</span></td>
-            <td>1.58 MB musl</td>
+            <td>1.45 MB musl</td>
             <td>0 MB closed</td>
-            <td>60 s sparklines for CPU/RAM/Net/Disk, per-core bars, searchable process table with signal confirm, storage &amp; sysinfo</td>
+            <td>Connected segmented tabs, 60 s sparklines for CPU/RAM/Net/Disk, per-core bars, searchable process table, storage &amp; sysinfo</td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-photo.svg" alt="" />rustx-photo</span></td>
-            <td>3.72 MB musl</td>
+            <td>3.59 MB musl</td>
             <td>0 MB closed</td>
             <td>Async <code>image</code>/<code>resvg</code>/<code>ffmpeg</code> decode, sibling nav, cursor zoom, pan, rotate/flip, Save Copy, live Wallpaper, Trash &amp; slideshow</td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-audio.svg" alt="" />rustx-audio</span></td>
-            <td>3.13 MB musl</td>
+            <td>2.99 MB musl</td>
             <td>0 MB closed</td>
-            <td><code>symphonia</code>/<code>ffmpeg</code> + PulseAudio <code>PcmSink</code>, 24-band Goertzel spectrum, transport, shuffle/repeat &amp; searchable queue</td>
+            <td><code>symphonia</code>/<code>ffmpeg</code> + PulseAudio <code>PcmSink</code>, 24-band Goertzel spectrum, animated wavy scrubber, morphing Play &amp; playlist queue</td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-video.svg" alt="" />rustx-video</span></td>
-            <td>1.76 MB musl</td>
+            <td>1.63 MB musl</td>
             <td>0 MB closed</td>
-            <td><code>ffprobe</code> + dual-pipe <code>ffmpeg</code> theater viewport, timeline scrubber, speed cycle, loop, Info overlay &amp; FFmpeg installer</td>
+            <td><code>ffprobe</code> + dual-pipe <code>ffmpeg</code> theater viewport, wavy M3 scrubber, speed cycle, loop, Info overlay &amp; FFmpeg installer</td>
           </tr>
           <tr>
             <td><strong>Total Suite (14 Binaries / Booted LXC)</strong></td>
-            <td><strong id="sz-total">47.84 MB total</strong></td>
+            <td><strong id="sz-total">46.11 MB total</strong></td>
             <td><strong>118 MB idle RAM</strong></td>
             <td>Full <code>2560x1440</code> Xorg dummy (<code>58.1 MB</code>, no GLX/DRI) + lazy XShm + PulseAudio + WebSocket portal + 12 desktop apps + XDG Trash</td>
           </tr>

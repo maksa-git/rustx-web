@@ -1,10 +1,10 @@
 use rustx_common::app::{
-    draw_btn, draw_pill, draw_primary_btn, draw_slider, draw_status_bar, fmt_duration,
-    wait_x11_or_pipe, AppCursor, AppWindow, ContextMenu, FileDialog, FileDialogMode,
+    draw_btn, draw_pill, draw_primary_btn, draw_slider, draw_status_bar, draw_wavy_slider,
+    fmt_duration, wait_x11_or_pipe, AppCursor, AppWindow, ContextMenu, FileDialog, FileDialogMode,
     FileDialogOutcome, SelfPipe, KEY_LEFT, KEY_RIGHT, KEY_SPACE,
 };
 use rustx_common::gfx::{scale_i32, scale_u32, union_expose_rect, Canvas, FontCache, ScaledCanvas};
-use rustx_common::theme::{self as th, AccentPalette};
+use rustx_common::theme::AccentPalette;
 use rustx_media::classify::{is_video_ext, spawn_pkg_install};
 use rustx_media::video_decode::{
     fit_letterbox, has_ffmpeg, probe_video, VideoMeta, VideoPlayer, VideoState,
@@ -215,7 +215,7 @@ fn draw_app(
     scale: f32,
     accent: AccentPalette,
 ) {
-    canvas.clear(0x06080C);
+    canvas.clear(accent.bg_deep);
 
     // Theater video frame blit (physical pixels)
     let view_y = TOPBAR_H;
@@ -231,9 +231,9 @@ fn draw_app(
 
     let mut sc = ScaledCanvas::new(canvas, scale);
 
-    // Top bar
-    sc.fill_vgradient_rect(0, 0, win_w, TOPBAR_H, th::BG_HEADER, th::BG_SIDEBAR, 255);
-    sc.fill_rect(0, TOPBAR_H - 1, win_w, 1, th::BORDER_HAIRLINE, 255);
+    // Top bar (flat M3 header)
+    sc.fill_rect(0, 0, win_w, TOPBAR_H, accent.bg_header, 255);
+    sc.fill_rect(0, TOPBAR_H - 1, win_w, 1, accent.border_hairline, 255);
     draw_btn(&mut sc, fonts, 10, 7, 56, 26, "Open", app.hover == HoverZone::OpenBtn, false, accent);
     draw_btn(&mut sc, fonts, 72, 7, 46, 26, "Prev", app.hover == HoverZone::PrevBtn, false, accent);
     draw_btn(&mut sc, fonts, 124, 7, 46, 26, "Next", app.hover == HoverZone::NextBtn, false, accent);
@@ -241,7 +241,7 @@ fn draw_app(
     if let Some(ref m) = app.meta {
         let mid_txt = format!("{}  ·  {}×{}  ·  {:.0} FPS  ·  {}", m.title, m.width, m.height, m.fps, m.vcodec);
         let mt = sc.truncate_text(fonts, &mid_txt, 11.5, (win_w - 390).max(80));
-        sc.draw_text(fonts, &mt, 184, 24, 11.5, th::TEXT_PRIMARY);
+        sc.draw_text(fonts, &mt, 184, 24, 11.5, accent.text_primary);
     }
 
     let sp_lbl = format!("{:.2}x", app.speed_x100 as f32 / 100.0).replace(".00x", ".0x");
@@ -249,36 +249,36 @@ fn draw_app(
     draw_btn(&mut sc, fonts, win_w - 134, 7, 52, 26, "Loop", app.hover == HoverZone::LoopBtn, app.looping, accent);
     draw_btn(&mut sc, fonts, win_w - 76, 7, 64, 26, "Info", app.hover == HoverZone::InfoBtn, app.show_info, accent);
 
-    // Missing FFmpeg or Empty Welcome Card
+    // Missing FFmpeg or Empty Welcome Card (M3 22px flat tonal surface)
     if !app.ffmpeg_ok {
         let cx = win_w / 2 - 195;
         let cy = view_y + view_h / 2 - 68;
-        sc.fill_vgradient_rounded_rect(cx, cy, 390, 136, 14, th::SURFACE_ELEVATED, th::BG_HEADER, 255);
-        sc.stroke_rounded_rect(cx, cy, 390, 136, 14, th::BORDER_STRONG, 255);
-        sc.draw_text_bold(fonts, "FFmpeg Runtime Needed for Video", cx + 62, cy + 36, 15.0, th::TEXT_PRIMARY);
+        sc.fill_rounded_rect(cx, cy, 390, 136, 22, accent.surface_elevated, 255);
+        sc.stroke_rounded_rect(cx, cy, 390, 136, 22, accent.border_subtle, 220);
+        sc.draw_text_bold(fonts, "FFmpeg Runtime Needed for Video", cx + 62, cy + 36, 15.0, accent.text_primary);
         sc.draw_text(
             fonts,
             "Click below to install FFmpeg for MP4, MKV, WebM, AVI & MOV playback",
             cx + 22,
             cy + 62,
             11.0,
-            th::TEXT_SECONDARY,
+            accent.text_secondary,
         );
         let lbl = if app.installing_ffmpeg { "Installing..." } else { "Install FFmpeg" };
         draw_primary_btn(&mut sc, fonts, win_w / 2 - 74, cy + 86, 148, 32, lbl, app.hover == HoverZone::InstallFfmpegBtn, accent);
     } else if app.meta.is_none() {
         let cx = win_w / 2 - 175;
         let cy = view_y + view_h / 2 - 54;
-        sc.fill_vgradient_rounded_rect(cx, cy, 350, 108, 14, th::SURFACE_ELEVATED, th::BG_HEADER, 255);
-        sc.stroke_rounded_rect(cx, cy, 350, 108, 14, th::BORDER_SUBTLE, 255);
-        sc.draw_text_bold(fonts, "RustX Video Player", cx + 98, cy + 40, 16.0, th::TEXT_PRIMARY);
+        sc.fill_rounded_rect(cx, cy, 350, 108, 22, accent.surface_elevated, 255);
+        sc.stroke_rounded_rect(cx, cy, 350, 108, 22, accent.border_hairline, 210);
+        sc.draw_text_bold(fonts, "RustX Video Player", cx + 98, cy + 40, 16.0, accent.text_primary);
         sc.draw_text(
             fonts,
             "Click Open to play MP4, MKV, WebM, AVI, MOV & more",
             cx + 34,
             cy + 68,
             11.5,
-            th::TEXT_SECONDARY,
+            accent.text_secondary,
         );
     }
 
@@ -286,8 +286,8 @@ fn draw_app(
         if let Some(ref m) = app.meta {
             let (iw, ih) = (256, 142);
             let (ix, iy) = (win_w - iw - 14, view_y + 12);
-            sc.fill_vgradient_rounded_rect(ix, iy, iw, ih, 10, th::SURFACE_ELEVATED, th::BG_SIDEBAR, 235);
-            sc.stroke_rounded_rect(ix, iy, iw, ih, 10, th::BORDER_STRONG, 255);
+            sc.fill_rounded_rect(ix, iy, iw, ih, 20, accent.bg_sidebar, 244);
+            sc.stroke_rounded_rect(ix, iy, iw, ih, 20, accent.border_subtle, 225);
             draw_pill(&mut sc, fonts, ix + 14, iy + 12, 110, 22, &format!("{} / {}", m.vcodec, if m.has_audio { &m.acodec } else { "muted" }), true, false, accent);
             let rows = [
                 ("Resolution", format!("{} × {}", m.width, m.height)),
@@ -296,34 +296,48 @@ fn draw_app(
             ];
             for (r, (k, v)) in rows.iter().enumerate() {
                 let ry = iy + 58 + (r as i32) * 26;
-                sc.draw_text(fonts, k, ix + 14, ry, 11.0, th::TEXT_SECONDARY);
+                sc.draw_text(fonts, k, ix + 14, ry, 11.0, accent.text_secondary);
                 let vw = sc.measure_text_bold(fonts, v, 11.0);
-                sc.draw_text_bold(fonts, v, ix + iw - 14 - vw, ry, 11.0, th::TEXT_PRIMARY);
+                sc.draw_text_bold(fonts, v, ix + iw - 14 - vw, ry, 11.0, accent.text_primary);
             }
         }
     }
 
     // Bottom Transport Dock
     let dock_y = win_h - STATUS_H - DOCK_H;
-    sc.fill_vgradient_rect(0, dock_y, win_w, DOCK_H, th::BG_HEADER, th::BG_SIDEBAR, 255);
-    sc.fill_rect(0, dock_y, win_w, 1, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(0, dock_y, win_w, DOCK_H, accent.bg_header, 255);
+    sc.fill_rect(0, dock_y, win_w, 1, accent.border_hairline, 255);
 
     let pos_s = app.player.position_secs();
     let dur_s = app.player.duration_secs();
-    sc.draw_text(fonts, &fmt_duration(pos_s), 14, dock_y + 18, 11.0, th::TEXT_SECONDARY);
+    sc.draw_text(fonts, &fmt_duration(pos_s), 14, dock_y + 18, 11.0, accent.text_secondary);
     let seek_frac = if dur_s > 0.1 { (pos_s / dur_s) as f32 } else { 0.0 };
-    draw_slider(&mut sc, 64, dock_y + 14, (win_w - 134).max(60), seek_frac, app.hover == HoverZone::SeekSlider, accent);
-    sc.draw_text(fonts, &fmt_duration(dur_s), win_w - 58, dock_y + 18, 11.0, th::TEXT_MUTED);
+    let st = app.player.state();
+    let wave_phase = if st == VideoState::Playing { (pos_s as f32) * 3.0 } else { 0.0 };
+    draw_wavy_slider(
+        &mut sc,
+        64,
+        dock_y + 14,
+        (win_w - 134).max(60),
+        seek_frac,
+        app.hover == HoverZone::SeekSlider,
+        wave_phase,
+        accent,
+    );
+    sc.draw_text(fonts, &fmt_duration(dur_s), win_w - 58, dock_y + 18, 11.0, accent.text_muted);
 
     let by = dock_y + 32;
-    let st = app.player.state();
     let play_lbl = match st {
         VideoState::Playing => "Pause",
         VideoState::Paused => "Play",
         VideoState::Stopped => "Play",
     };
     draw_btn(&mut sc, fonts, 14, by, 46, 28, "-10s", app.hover == HoverZone::Back10Btn, false, accent);
-    draw_primary_btn(&mut sc, fonts, 66, by, 72, 28, play_lbl, app.hover == HoverZone::PlayBtn, accent);
+    let play_rad = if st == VideoState::Playing { 10 } else { 14 };
+    let play_bg = if app.hover == HoverZone::PlayBtn { accent.hover } else { accent.primary };
+    sc.fill_rounded_rect(66, by, 72, 28, play_rad, play_bg, 255);
+    let ptw = sc.measure_text_bold(fonts, play_lbl, 11.5);
+    sc.draw_text_bold(fonts, play_lbl, 66 + (72 - ptw) / 2, by + 18, 11.5, accent.on_primary);
     draw_btn(&mut sc, fonts, 144, by, 48, 28, "Step", app.hover == HoverZone::StepBtn, false, accent);
     draw_btn(&mut sc, fonts, 198, by, 46, 28, "+10s", app.hover == HoverZone::Fwd10Btn, false, accent);
     draw_btn(&mut sc, fonts, 250, by, 48, 28, "Stop", app.hover == HoverZone::StopBtn, false, accent);
@@ -727,9 +741,13 @@ fn main() {
             expose_rect = None;
         }
 
-        let (_, pipe_in, x_err) = wait_x11_or_pipe(win.x11_fd, pipe.fd(), -1);
+        let timeout_ms = if app.player.state() == VideoState::Playing { 80 } else { -1 };
+        let (_, pipe_in, x_err) = wait_x11_or_pipe(win.x11_fd, pipe.fd(), timeout_ms);
         if pipe_in {
             pipe.drain();
+            dirty = true;
+        }
+        if app.player.state() == VideoState::Playing {
             dirty = true;
         }
         if x_err {

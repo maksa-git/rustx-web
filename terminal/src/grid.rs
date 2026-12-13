@@ -5,8 +5,6 @@ use vte::{Params, Perform};
 
 pub const DEFAULT_BG: u32 = 0x0B0D11;
 pub const DEFAULT_FG: u32 = 0xECEFF4;
-pub const CURSOR_BG: u32 = 0x3B82F6;
-pub const SELECTION_BG: u32 = 0x243B64;
 
 pub const FLAG_BOLD: u8 = 1;
 pub const FLAG_DIM: u8 = 2;

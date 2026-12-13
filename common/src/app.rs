@@ -1,5 +1,5 @@
 use crate::gfx::{scale_u32, Canvas, FontCache, ScaledCanvas};
-use crate::theme::{self as th, accent_by_idx, load_saved_accent, AccentPalette};
+use crate::theme::{self as th, load_active_theme, AccentPalette};
 use std::fs;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
@@ -408,7 +408,11 @@ impl AppWindow {
         let _ = conn.create_gc(gc, win, &CreateGCAux::new());
 
         let keymap = KeymapCache::load(&conn);
-        let accent = accent_by_idx(load_saved_accent());
+        let accent = load_active_theme(Some((&conn, screen.root)));
+        let _ = conn.change_window_attributes(
+            win,
+            &ChangeWindowAttributesAux::new().background_pixel(accent.bg_base),
+        );
 
         let me = Self {
             conn,
@@ -467,6 +471,19 @@ impl AppWindow {
             ((canvas.width as f32) / self.win_scale).round().max(240.0) as i32,
             ((canvas.height as f32) / self.win_scale).round().max(160.0) as i32,
         )
+    }
+
+    pub fn resize_logical(&mut self, base_w: u32, base_h: u32) {
+        self.base_w = base_w;
+        self.base_h = base_h;
+        self.win_scale = effective_win_scale(base_w, base_h, self.sw, self.sh, self.ui_scale);
+        let phys_w = scale_u32(base_w, self.win_scale);
+        let phys_h = scale_u32(base_h, self.win_scale);
+        let _ = self.conn.configure_window(
+            self.win,
+            &ConfigureWindowAux::new().width(phys_w).height(phys_h),
+        );
+        let _ = self.conn.flush();
     }
 
     #[inline]
@@ -529,9 +546,13 @@ impl AppWindow {
             self.win_scale = effective_win_scale(self.base_w, self.base_h, self.sw, self.sh, new_scale);
             changed = true;
         }
-        let new_accent = accent_by_idx(load_saved_accent());
+        let new_accent = load_active_theme(Some((&self.conn, self.screen.root)));
         if new_accent != self.accent {
             self.accent = new_accent;
+            let _ = self.conn.change_window_attributes(
+                self.win,
+                &ChangeWindowAttributesAux::new().background_pixel(self.accent.bg_base),
+            );
             changed = true;
         }
         changed
@@ -721,18 +742,15 @@ pub fn draw_btn(
     active: bool,
     accent: AccentPalette,
 ) {
-    let (top, bot, brd, fg) = if active {
-        (accent.soft_bg, th::SURFACE, accent.primary, accent.soft_fg)
+    let (bg, brd, fg, rad) = if active {
+        (accent.soft_bg, accent.primary, accent.soft_fg, (h / 2).min(12))
     } else if hover {
-        (th::SURFACE_ACTIVE, th::SURFACE, th::BORDER_STRONG, 0xFFFFFF)
+        (accent.surface_active, accent.border_subtle, accent.text_primary, h / 2)
     } else {
-        (th::SURFACE_ELEVATED, th::BG_HEADER, th::BORDER_SUBTLE, th::TEXT_PRIMARY)
+        (accent.surface_elevated, accent.border_hairline, accent.text_primary, h / 2)
     };
-    sc.fill_vgradient_rounded_rect(x, y, w, h, 8, top, bot, 255);
-    sc.stroke_rounded_rect(x, y, w, h, 8, brd, 230);
-    if hover || active {
-        sc.draw_top_specular(x, y + 1, w, 8, 0xFFFFFF, 22);
-    }
+    sc.fill_rounded_rect(x, y, w, h, rad, bg, 255);
+    sc.stroke_rounded_rect(x, y, w, h, rad, brd, if active { 190 } else { 150 });
     let tw = sc.measure_text_w(fonts, label, 11.5, active);
     let ty = y + (h + 9) / 2;
     sc.draw_text_w(fonts, label, x + (w - tw) / 2, ty, 11.5, fg, active);
@@ -750,17 +768,53 @@ pub fn draw_primary_btn(
     hover: bool,
     accent: AccentPalette,
 ) {
-    let (top, bot) = if hover {
-        (accent.hover, accent.primary)
-    } else {
-        (accent.primary, accent.dark)
-    };
-    sc.fill_vgradient_rounded_rect(x, y, w, h, 8, top, bot, 255);
-    sc.draw_top_specular(x, y + 1, w, 8, 0xFFFFFF, 34);
-    sc.stroke_rounded_rect(x, y, w, h, 8, accent.border, 235);
+    let bg = if hover { accent.hover } else { accent.primary };
+    let rad = h / 2;
+    sc.fill_rounded_rect(x, y, w, h, rad, bg, 255);
     let tw = sc.measure_text_bold(fonts, label, 11.5);
     let ty = y + (h + 9) / 2;
-    sc.draw_text_bold(fonts, label, x + (w - tw) / 2, ty, 11.5, 0xFFFFFF);
+    sc.draw_text_bold(fonts, label, x + (w - tw) / 2, ty, 11.5, accent.on_primary);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_outlined_btn(
+    sc: &mut ScaledCanvas,
+    fonts: &mut FontCache,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    label: &str,
+    hover: bool,
+    accent: AccentPalette,
+) {
+    let rad = h / 2;
+    let bg = if hover { accent.surface_elevated } else { accent.bg_base };
+    sc.fill_rounded_rect(x, y, w, h, rad, bg, 255);
+    sc.stroke_rounded_rect(x, y, w, h, rad, accent.border_strong, 225);
+    let tw = sc.measure_text_w(fonts, label, 11.5, true);
+    let ty = y + (h + 9) / 2;
+    sc.draw_text_w(fonts, label, x + (w - tw) / 2, ty, 11.5, accent.soft_fg, true);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_tertiary_btn(
+    sc: &mut ScaledCanvas,
+    fonts: &mut FontCache,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    label: &str,
+    hover: bool,
+    accent: AccentPalette,
+) {
+    let bg = if hover { accent.tertiary_fg } else { accent.tertiary };
+    let rad = (h / 2).min(14);
+    sc.fill_rounded_rect(x, y, w, h, rad, bg, 255);
+    let tw = sc.measure_text_bold(fonts, label, 11.5);
+    let ty = y + (h + 9) / 2;
+    sc.draw_text_bold(fonts, label, x + (w - tw) / 2, ty, 11.5, accent.on_tertiary);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -774,13 +828,16 @@ pub fn draw_danger_btn(
     label: &str,
     hover: bool,
 ) {
-    let (top, bot, brd, fg) = if hover {
-        (th::DANGER, 0x9F1239, th::DANGER_SOFT, 0xFFFFFF)
+    let (bg, brd, fg) = if hover {
+        (0xE11D48, th::DANGER_SOFT, 0xFFFFFF)
     } else {
-        (th::DANGER_BG, th::SURFACE, th::DANGER_BORDER, th::DANGER_TEXT)
+        (th::DANGER_BG, th::DANGER_BORDER, th::DANGER_TEXT)
     };
-    sc.fill_vgradient_rounded_rect(x, y, w, h, 8, top, bot, 255);
-    sc.stroke_rounded_rect(x, y, w, h, 8, brd, 235);
+    let rad = h / 2;
+    sc.fill_rounded_rect(x, y, w, h, rad, bg, 255);
+    if !hover {
+        sc.stroke_rounded_rect(x, y, w, h, rad, brd, 190);
+    }
     let tw = sc.measure_text_bold(fonts, label, 11.5);
     let ty = y + (h + 9) / 2;
     sc.draw_text_bold(fonts, label, x + (w - tw) / 2, ty, 11.5, fg);
@@ -799,18 +856,23 @@ pub fn draw_pill(
     hover: bool,
     accent: AccentPalette,
 ) {
-    let (bg, brd, fg) = if active {
-        (accent.soft_bg, accent.primary, accent.soft_fg)
-    } else if hover {
-        (th::SURFACE_ACTIVE, th::BORDER_STRONG, th::TEXT_PRIMARY)
-    } else {
-        (th::SURFACE, th::BORDER_HAIRLINE, th::TEXT_SECONDARY)
-    };
     let rad = h / 2;
-    sc.fill_rounded_rect(x, y, w, h, rad, bg, 255);
-    sc.stroke_rounded_rect(x, y, w, h, rad, brd, 220);
-    let tw = sc.measure_text_w(fonts, label, 11.0, active);
-    sc.draw_text_w(fonts, label, x + (w - tw) / 2, y + (h + 8) / 2, 11.0, fg, active);
+    if active {
+        let bg = if hover { accent.hover } else { accent.primary };
+        sc.fill_rounded_rect(x, y, w, h, rad, bg, 255);
+        let tw = sc.measure_text_bold(fonts, label, 11.0);
+        sc.draw_text_bold(fonts, label, x + (w - tw) / 2, y + (h + 8) / 2, 11.0, accent.on_primary);
+    } else {
+        let (bg, brd, fg) = if hover {
+            (accent.surface_active, accent.border_strong, accent.text_primary)
+        } else {
+            (accent.surface_elevated, accent.border_hairline, accent.text_secondary)
+        };
+        sc.fill_rounded_rect(x, y, w, h, rad, bg, 255);
+        sc.stroke_rounded_rect(x, y, w, h, rad, brd, 160);
+        let tw = sc.measure_text_w(fonts, label, 11.0, false);
+        sc.draw_text_w(fonts, label, x + (w - tw) / 2, y + (h + 8) / 2, 11.0, fg, false);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -826,17 +888,18 @@ pub fn draw_input(
     focused: bool,
     accent: AccentPalette,
 ) {
-    sc.fill_rounded_rect(x, y, w, h, 8, th::INPUT_BG, 255);
+    let rad = h / 2;
+    sc.fill_rounded_rect(x, y, w, h, rad, accent.input_bg, 255);
     sc.stroke_rounded_rect(
         x,
         y,
         w,
         h,
-        8,
-        if focused { accent.primary } else { th::BORDER_SUBTLE },
+        rad,
+        if focused { accent.primary } else { accent.border_subtle },
         255,
     );
-    let max_tw = (w - 20).max(20);
+    let max_tw = (w - 26).max(20);
     let shown = if text.is_empty() {
         sc.truncate_text(fonts, placeholder, 11.5, max_tw)
     } else {
@@ -846,8 +909,8 @@ pub fn draw_input(
         }
         s
     };
-    let fg = if text.is_empty() { th::TEXT_MUTED } else { th::TEXT_PRIMARY };
-    sc.draw_text(fonts, &shown, x + 10, y + (h + 9) / 2, 11.5, fg);
+    let fg = if text.is_empty() { accent.text_muted } else { accent.text_primary };
+    sc.draw_text(fonts, &shown, x + 13, y + (h + 9) / 2, 11.5, fg);
 }
 
 pub fn draw_slider(
@@ -860,18 +923,50 @@ pub fn draw_slider(
     accent: AccentPalette,
 ) {
     let frac = frac.clamp(0.0, 1.0);
-    sc.fill_rounded_rect(x, cy - 3, w, 6, 3, th::SURFACE_ACTIVE, 255);
-    sc.stroke_rounded_rect(x, cy - 3, w, 6, 3, th::BORDER_HAIRLINE, 200);
-    let fw = ((w as f32) * frac).round() as i32;
-    if fw > 0 {
-        sc.fill_vgradient_rounded_rect(x, cy - 3, fw.max(6), 6, 3, accent.primary, accent.dark, 255);
+    let track_h = 16;
+    let ty = cy - track_h / 2;
+    let outer_r = track_h / 2;
+    let inner_r = 4;
+    let gap = 5;
+    let kx = x + ((w - 4) as f32 * frac).round() as i32 + 2;
+
+    let left_w = kx - gap - x;
+    if left_w > 2 {
+        sc.fill_rounded_rect_corners(x, ty, left_w, track_h, outer_r, inner_r, inner_r, outer_r, accent.primary, 255);
     }
-    let kx = x + fw;
-    if hot {
-        sc.fill_circle(kx, cy, 11.0, accent.primary, 60);
+    let rx = kx + gap;
+    let right_w = x + w - rx;
+    if right_w > 2 {
+        sc.fill_rounded_rect_corners(rx, ty, right_w, track_h, inner_r, outer_r, outer_r, inner_r, accent.surface_active, 255);
     }
-    sc.fill_circle(kx, cy, 7.5, accent.border, 255);
-    sc.fill_circle(kx, cy, 5.5, 0xFFFFFF, 255);
+    let handle_col = if hot { accent.hover } else { accent.primary };
+    sc.fill_rounded_rect(kx - 2, cy - 12, 4, 24, 2, handle_col, 255);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_wavy_slider(
+    sc: &mut ScaledCanvas,
+    x: i32,
+    cy: i32,
+    w: i32,
+    frac: f32,
+    hot: bool,
+    phase: f32,
+    accent: AccentPalette,
+) {
+    let frac = frac.clamp(0.0, 1.0);
+    let gap = 5;
+    let kx = x + ((w - 4) as f32 * frac).round() as i32 + 2;
+    if kx - gap > x + 4 {
+        sc.draw_wavy_segment(x, kx - gap, cy, 3.0, 22.0, phase, 3.0, accent.primary, 255);
+    }
+    let rx = kx + gap;
+    let right_w = x + w - rx;
+    if right_w > 2 {
+        sc.fill_rounded_rect(rx, cy - 2, right_w, 4, 2, accent.surface_active, 255);
+    }
+    let handle_col = if hot { accent.hover } else { accent.primary };
+    sc.fill_rounded_rect(kx - 2, cy - 9, 4, 18, 2, handle_col, 255);
 }
 
 pub fn draw_vscrollbar(
@@ -887,12 +982,12 @@ pub fn draw_vscrollbar(
     if total_h <= view_h || h <= 16 {
         return;
     }
-    sc.fill_rounded_rect(x, y, 6, h, 3, th::BG_SIDEBAR, 190);
+    sc.fill_rounded_rect(x, y, 6, h, 3, accent.bg_sidebar, 190);
     let thumb_h = (((view_h as f32 / total_h as f32) * h as f32).round() as i32).clamp(24, h);
     let max_scroll = (total_h - view_h).max(1) as f32;
     let frac = (scroll_y as f32 / max_scroll).clamp(0.0, 1.0);
     let ty = y + ((h - thumb_h) as f32 * frac).round() as i32;
-    sc.fill_rounded_rect(x + 1, ty, 4, thumb_h, 2, accent.primary, 210);
+    sc.fill_rounded_rect(x + 1, ty, 4, thumb_h, 2, accent.primary, 225);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -907,9 +1002,9 @@ pub fn draw_status_bar(
     accent: AccentPalette,
 ) {
     let y = win_h - h;
-    sc.fill_rect(0, y, win_w, h, th::BG_SIDEBAR, 255);
-    sc.fill_rect(0, y, win_w, 1, th::BORDER_HAIRLINE, 255);
-    sc.fill_circle(14, y + h / 2, 3.0, accent.primary, 255);
+    sc.fill_rect(0, y, win_w, h, accent.bg_sidebar, 255);
+    sc.fill_rect(0, y, win_w, 1, accent.border_hairline, 255);
+    sc.fill_circle(14, y + h / 2, 3.2, accent.primary, 255);
     let rw = if right.is_empty() {
         0
     } else {
@@ -917,10 +1012,10 @@ pub fn draw_status_bar(
     };
     let max_lw = (win_w - 34 - rw).max(60);
     let ltxt = sc.truncate_text(fonts, left, 10.5, max_lw);
-    sc.draw_text(fonts, &ltxt, 24, y + h / 2 + 4, 10.5, th::TEXT_SECONDARY);
+    sc.draw_text(fonts, &ltxt, 24, y + h / 2 + 4, 10.5, accent.text_secondary);
     if !right.is_empty() {
         let rt_w = sc.measure_text(fonts, right, 10.5);
-        sc.draw_text(fonts, right, win_w - rt_w - 14, y + h / 2 + 4, 10.5, th::TEXT_MUTED);
+        sc.draw_text(fonts, right, win_w - rt_w - 14, y + h / 2 + 4, 10.5, accent.text_muted);
     }
 }
 
@@ -994,41 +1089,31 @@ impl ContextMenu {
     }
 
     pub fn draw(&self, sc: &mut ScaledCanvas, fonts: &mut FontCache, accent: AccentPalette) {
-        sc.fill_rounded_rect(self.x + 2, self.y + 4, self.w, self.h, 10, 0x05070B, 140);
-        sc.fill_vgradient_rounded_rect(
-            self.x,
-            self.y,
-            self.w,
-            self.h,
-            10,
-            th::SURFACE_ELEVATED,
-            th::BG_SIDEBAR,
-            255,
-        );
-        sc.stroke_rounded_rect(self.x, self.y, self.w, self.h, 10, th::BORDER_STRONG, 240);
+        sc.fill_rounded_rect(self.x + 2, self.y + 4, self.w, self.h, 18, 0x05070B, 130);
+        sc.fill_rounded_rect(self.x, self.y, self.w, self.h, 18, accent.surface_elevated, 255);
+        sc.stroke_rounded_rect(self.x, self.y, self.w, self.h, 18, accent.border_subtle, 220);
         for (i, (label, _, enabled)) in self.items.iter().enumerate() {
             let ry = self.y + self.pad + (i as i32) * self.row_h;
             let hov = self.hover == Some(i);
             if hov && *enabled {
-                sc.fill_vgradient_rounded_rect(
-                    self.x + 5,
+                sc.fill_rounded_rect(
+                    self.x + 6,
                     ry + 1,
-                    self.w - 10,
+                    self.w - 12,
                     self.row_h - 2,
-                    6,
-                    accent.primary,
-                    accent.dark,
+                    (self.row_h - 2) / 2,
+                    accent.soft_bg,
                     255,
                 );
             }
             let fg = if !*enabled {
-                th::TEXT_MUTED
+                accent.text_muted
             } else if hov {
-                0xFFFFFF
+                accent.soft_fg
             } else {
-                th::TEXT_PRIMARY
+                accent.text_primary
             };
-            sc.draw_text(fonts, label, self.x + 14, ry + 19, 11.5, fg);
+            sc.draw_text_w(fonts, label, self.x + 14, ry + 19, 11.5, fg, hov && *enabled);
         }
     }
 }
@@ -1329,33 +1414,30 @@ impl FileDialog {
     pub fn draw(&self, sc: &mut ScaledCanvas, fonts: &mut FontCache, win_w: i32, win_h: i32, accent: AccentPalette) {
         sc.fill_rect(0, 0, win_w, win_h, 0x040609, 175);
         let (bx, by, bw, bh) = Self::box_rect(win_w, win_h);
-        sc.fill_vgradient_rounded_rect(bx, by, bw, bh, 12, th::SURFACE_ELEVATED, th::BG_BASE, 255);
-        sc.stroke_rounded_rect(bx, by, bw, bh, 12, th::BORDER_STRONG, 255);
-        sc.draw_top_specular(bx, by + 1, bw, 12, 0xFFFFFF, 28);
+        sc.fill_rounded_rect(bx, by, bw, bh, 24, accent.bg_base, 255);
+        sc.stroke_rounded_rect(bx, by, bw, bh, 24, accent.border_subtle, 255);
 
-        sc.draw_text_bold(fonts, &self.title, bx + 16, by + 28, 14.5, th::TEXT_PRIMARY);
-        sc.fill_rect(bx + 1, by + 40, bw - 2, 1, th::BORDER_HAIRLINE, 255);
+        sc.draw_text_bold(fonts, &self.title, bx + 20, by + 28, 15.0, accent.text_primary);
+        sc.fill_rect(bx + 14, by + 40, bw - 28, 1, accent.border_hairline, 255);
 
         let sb_w = 136;
-        sc.fill_rect(bx + 1, by + 41, sb_w, bh - 95, th::BG_SIDEBAR, 255);
-        sc.fill_rect(bx + sb_w, by + 41, 1, bh - 95, th::BORDER_HAIRLINE, 255);
+        sc.fill_rounded_rect(bx + 8, by + 46, sb_w - 12, bh - 104, 16, accent.bg_sidebar, 255);
         for (i, (label, path)) in self.places.iter().enumerate() {
             let py = by + 54 + (i as i32) * 30;
             let act = self.dir == *path;
             let hov = self.hover == DialogHover::Place(i);
             if act {
-                sc.fill_rounded_rect(bx + 8, py, sb_w - 16, 26, 7, accent.soft_bg, 255);
-                sc.stroke_rounded_rect(bx + 8, py, sb_w - 16, 26, 7, accent.primary, 200);
+                sc.fill_rounded_rect(bx + 12, py, sb_w - 20, 26, 13, accent.soft_bg, 255);
             } else if hov {
-                sc.fill_rounded_rect(bx + 8, py, sb_w - 16, 26, 7, th::SURFACE_ACTIVE, 255);
+                sc.fill_rounded_rect(bx + 12, py, sb_w - 20, 26, 13, accent.surface_active, 255);
             }
             sc.draw_text_w(
                 fonts,
                 label,
-                bx + 18,
+                bx + 22,
                 py + 17,
                 11.5,
-                if act { accent.soft_fg } else { th::TEXT_PRIMARY },
+                if act { accent.soft_fg } else { accent.text_primary },
                 act,
             );
         }
@@ -1364,17 +1446,17 @@ impl FileDialog {
         let up_y = by + 48;
         draw_btn(sc, fonts, up_x, up_y, 48, 26, "Up", self.hover == DialogHover::UpBtn, false, accent);
         let dir_str = self.dir.to_string_lossy();
-        let path_disp = sc.truncate_text(fonts, &dir_str, 11.5, bw - sb_w - 78);
-        sc.fill_rounded_rect(up_x + 56, up_y, bw - sb_w - 78, 26, 7, th::INPUT_BG, 255);
-        sc.draw_text(fonts, &path_disp, up_x + 64, up_y + 17, 11.5, th::TEXT_SECONDARY);
+        let path_disp = sc.truncate_text(fonts, &dir_str, 11.5, bw - sb_w - 84);
+        sc.fill_rounded_rect(up_x + 56, up_y, bw - sb_w - 78, 26, 13, accent.input_bg, 255);
+        sc.draw_text(fonts, &path_disp, up_x + 68, up_y + 17, 11.5, accent.text_secondary);
 
         let list_x = bx + sb_w + 8;
         let list_y = by + 82;
         let list_w = bw - sb_w - 22;
         let vis = Self::visible_rows(bh);
         let list_h = (vis as i32) * 26;
-        sc.fill_rounded_rect(list_x, list_y, list_w, list_h, 8, th::INPUT_BG, 255);
-        sc.stroke_rounded_rect(list_x, list_y, list_w, list_h, 8, th::BORDER_HAIRLINE, 255);
+        sc.fill_rounded_rect(list_x, list_y, list_w, list_h, 16, accent.input_bg, 255);
+        sc.stroke_rounded_rect(list_x, list_y, list_w, list_h, 16, accent.border_hairline, 255);
 
         for row in 0..vis {
             let idx = self.scroll + row;
@@ -1383,33 +1465,33 @@ impl FileDialog {
             let sel = self.selected == Some(idx);
             let hov = self.hover == DialogHover::Row(idx);
             if sel {
-                sc.fill_rounded_rect(list_x + 3, ry + 1, list_w - 12, 24, 6, accent.soft_bg, 255);
+                sc.fill_rounded_rect(list_x + 4, ry + 1, list_w - 14, 24, 12, accent.soft_bg, 255);
             } else if hov {
-                sc.fill_rounded_rect(list_x + 3, ry + 1, list_w - 12, 24, 6, th::SURFACE_ACTIVE, 255);
+                sc.fill_rounded_rect(list_x + 4, ry + 1, list_w - 14, 24, 12, accent.surface_active, 255);
             }
-            let tag_col = if e.is_dir { accent.primary } else { th::TEXT_MUTED };
-            sc.fill_rounded_rect(list_x + 10, ry + 7, 12, 12, 3, tag_col, 220);
+            let tag_col = if e.is_dir { accent.primary } else { accent.text_muted };
+            sc.fill_rounded_rect(list_x + 12, ry + 7, 12, 12, 6, tag_col, 235);
             let name_disp = sc.truncate_text(fonts, &e.name, 11.5, list_w - 96);
             sc.draw_text_w(
                 fonts,
                 &name_disp,
-                list_x + 28,
+                list_x + 30,
                 ry + 17,
                 11.5,
-                if sel { 0xFFFFFF } else { th::TEXT_PRIMARY },
-                e.is_dir,
+                if sel { accent.soft_fg } else { accent.text_primary },
+                e.is_dir || sel,
             );
             if !e.is_dir {
                 let sz = fmt_bytes(e.size);
                 let sw = sc.measure_text(fonts, &sz, 10.5);
-                sc.draw_text(fonts, &sz, list_x + list_w - sw - 14, ry + 17, 10.5, th::TEXT_MUTED);
+                sc.draw_text(fonts, &sz, list_x + list_w - sw - 16, ry + 17, 10.5, accent.text_muted);
             }
         }
         draw_vscrollbar(
             sc,
             list_x + list_w - 7,
-            list_y + 2,
-            list_h - 4,
+            list_y + 6,
+            list_h - 12,
             self.entries.len() as i32,
             vis as i32,
             self.scroll as i32,
@@ -1417,7 +1499,7 @@ impl FileDialog {
         );
 
         let foot_y = by + bh - 46;
-        sc.fill_rect(bx + 1, foot_y - 6, bw - 2, 1, th::BORDER_HAIRLINE, 255);
+        sc.fill_rect(bx + 14, foot_y - 6, bw - 28, 1, accent.border_hairline, 255);
         if self.mode == FileDialogMode::SaveFile {
             draw_input(
                 sc,
@@ -1439,7 +1521,7 @@ impl FileDialog {
         };
         let ok_x = bx + bw - 96;
         let can_x = ok_x - 86;
-        draw_btn(sc, fonts, can_x, foot_y + 4, 78, 30, "Cancel", self.hover == DialogHover::Cancel, false, accent);
+        draw_outlined_btn(sc, fonts, can_x, foot_y + 4, 78, 30, "Cancel", self.hover == DialogHover::Cancel, accent);
         draw_primary_btn(sc, fonts, ok_x, foot_y + 4, 82, 30, ok_lbl, self.hover == DialogHover::Confirm, accent);
     }
 }

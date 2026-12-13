@@ -16,7 +16,7 @@ use rustx_common::app::{
 };
 use rustx_common::gfx::{union_expose_rect, FontCache, ScaledCanvas};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
-use rustx_common::theme::{self as th, AccentPalette};
+use rustx_common::theme::AccentPalette;
 use rustx_media::classify::launch_app_with_args;
 use rustx_media::image_decode::{
     decode_image_file, encode_rgba_to_png_bytes, save_rgba_encoded, save_rgba_png, DecodedImage,
@@ -653,11 +653,11 @@ fn draw_studio(
     accent: AccentPalette,
 ) {
     app.ensure_composited(fonts);
-    sc.fill_rect(0, 0, win_w, win_h, th::BG_BASE, 255);
+    sc.fill_rect(0, 0, win_w, win_h, accent.bg_base, 255);
 
     // Top Capture Bar
-    sc.fill_vgradient_rounded_rect(0, 0, win_w, TOP_H, 0, th::BG_HEADER, th::BG_SIDEBAR, 255);
-    sc.fill_rect(0, TOP_H - 1, win_w, 1, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(0, 0, win_w, TOP_H, accent.bg_header, 255);
+    sc.fill_rect(0, TOP_H - 1, win_w, 1, accent.border_hairline, 255);
     let delay = DELAYS[app.delay_idx % DELAYS.len()];
     for (bx, by, bw, bh, lbl, id) in top_buttons(!app.captures.is_empty(), delay, app.include_cursor, win_w) {
         let hov = app.hover == HoverZone::TopBtn(id);
@@ -672,20 +672,20 @@ fn draw_studio(
     }
 
     // Secondary Style Bar
-    sc.fill_rect(0, TOP_H, win_w, STYLE_H, th::BG_SIDEBAR, 255);
-    sc.fill_rect(0, TOP_H + STYLE_H - 1, win_w, 1, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(0, TOP_H, win_w, STYLE_H, accent.bg_sidebar, 255);
+    sc.fill_rect(0, TOP_H + STYLE_H - 1, win_w, 1, accent.border_hairline, 255);
     for (i, &col) in PALETTE_SWATCHES.iter().enumerate() {
         let sx = 12 + (i as i32) * 23;
         let sy = TOP_H + 9;
-        sc.fill_rounded_rect(sx, sy, 20, 20, 5, col, 255);
+        sc.fill_rounded_rect(sx, sy, 20, 20, 10, col, 255);
         let sel = app.custom_color.is_none() && app.color_idx == i;
         sc.stroke_rounded_rect(
             sx,
             sy,
             20,
             20,
-            5,
-            if sel { 0xFFFFFF } else { th::BORDER_STRONG },
+            10,
+            if sel { accent.text_primary } else { accent.border_subtle },
             255,
         );
     }
@@ -725,8 +725,8 @@ fn draw_studio(
     // Left Tool Rail
     let body_y = TOP_H + STYLE_H;
     let body_h = win_h - STATUS_H - body_y;
-    sc.fill_rect(0, body_y, RAIL_W, body_h, th::BG_SIDEBAR, 255);
-    sc.fill_rect(RAIL_W - 1, body_y, 1, body_h, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(0, body_y, RAIL_W, body_h, accent.bg_sidebar, 255);
+    sc.fill_rect(RAIL_W - 1, body_y, 1, body_h, accent.border_hairline, 255);
     let mut ry = body_y + 8;
     for (i, &(tool, lbl)) in TOOLS.iter().enumerate() {
         if ry + 26 > win_h - STATUS_H - 4 {
@@ -749,7 +749,7 @@ fn draw_studio(
 
     // Center Canvas
     let (vx, vy, vw, vh) = app.canvas_rect(win_w, win_h);
-    sc.fill_rect(vx, vy, vw, vh, th::BG_DEEP, 255);
+    sc.fill_rect(vx, vy, vw, vh, accent.bg_deep, 255);
 
     if let Some(ref img) = app.composited {
         if let Some((dx, dy, dw, dh, scale)) = app.image_display_rect(win_w, win_h) {
@@ -767,7 +767,7 @@ fn draw_studio(
                 vw,
                 vh,
             );
-            sc.stroke_rounded_rect(dx.max(vx), dy.max(vy), dw.min(vw), dh.min(vh), 2, th::BORDER_SUBTLE, 220);
+            sc.stroke_rounded_rect(dx.max(vx), dy.max(vy), dw.min(vw), dh.min(vh), 2, accent.border_subtle, 220);
 
             if app.drawing {
                 if let (Some((lx0, ly0)), Some((lx1, ly1))) = (
@@ -822,16 +822,16 @@ fn draw_studio(
         let cw = 440.min(vw - 32);
         let cx = vx + (vw - cw) / 2;
         let cy = vy + (vh - 150) / 2;
-        sc.fill_vgradient_rounded_rect(cx, cy, cw, 150, 12, th::SURFACE_ELEVATED, th::BG_HEADER, 255);
-        sc.stroke_rounded_rect(cx, cy, cw, 150, 12, th::BORDER_STRONG, 255);
-        sc.draw_text_bold(fonts, "RustX Shot Studio", cx + 24, cy + 38, 17.0, th::TEXT_PRIMARY);
+        sc.fill_rounded_rect(cx, cy, cw, 150, 22, accent.surface_elevated, 255);
+        sc.stroke_rounded_rect(cx, cy, cw, 150, 22, accent.border_hairline, 210);
+        sc.draw_text_bold(fonts, "RustX Shot Studio", cx + 24, cy + 38, 17.0, accent.text_primary);
         sc.draw_text(
             fonts,
             "Capture Fullscreen, Region (4x Loupe) or Window, or Open an image.",
             cx + 24,
             cy + 68,
             12.0,
-            th::TEXT_SECONDARY,
+            accent.text_secondary,
         );
         sc.draw_text(
             fonts,
@@ -843,12 +843,12 @@ fn draw_studio(
         );
     }
 
-    // Bottom Session Captures Strip
+    // Bottom Session Captures Strip (M3 14px pill items)
     let strip_y = win_h - STATUS_H - STRIP_H;
-    sc.fill_rect(RAIL_W, strip_y, vw, STRIP_H, th::BG_SIDEBAR, 255);
-    sc.fill_rect(RAIL_W, strip_y, vw, 1, th::BORDER_HAIRLINE, 255);
+    sc.fill_rect(RAIL_W, strip_y, vw, STRIP_H, accent.bg_sidebar, 255);
+    sc.fill_rect(RAIL_W, strip_y, vw, 1, accent.border_hairline, 255);
     if app.captures.is_empty() {
-        sc.draw_text(fonts, "Session captures appear here", RAIL_W + 14, strip_y + 32, 11.5, th::TEXT_MUTED);
+        sc.draw_text(fonts, "Session captures appear here", RAIL_W + 14, strip_y + 32, 11.5, accent.text_muted);
     } else {
         let mut sx = RAIL_W + 10;
         for (i, item) in app.captures.iter().enumerate() {
@@ -862,15 +862,15 @@ fn draw_studio(
                 strip_y + 10,
                 124,
                 34,
-                7,
-                if act { accent.soft_bg } else if hov { th::SURFACE_ACTIVE } else { th::SURFACE },
+                14,
+                if act { accent.soft_bg } else if hov { accent.surface_active } else { accent.surface },
                 255,
             );
-            sc.stroke_rounded_rect(sx, strip_y + 10, 124, 34, 7, if act { accent.primary } else { th::BORDER_HAIRLINE }, 255);
+            sc.stroke_rounded_rect(sx, strip_y + 10, 124, 34, 14, if act { accent.primary } else { accent.border_hairline }, 215);
             let t = sc.truncate_text_w(fonts, &item.label, 10.5, 110, act);
-            sc.draw_text_w(fonts, &t, sx + 8, strip_y + 26, 10.5, if act { accent.soft_fg } else { th::TEXT_PRIMARY }, act);
+            sc.draw_text_w(fonts, &t, sx + 10, strip_y + 26, 10.5, if act { accent.soft_fg } else { accent.text_primary }, act);
             let sub = format!("{}x{}", item.base.width, item.base.height);
-            sc.draw_text(fonts, &sub, sx + 8, strip_y + 39, 9.5, th::TEXT_MUTED);
+            sc.draw_text(fonts, &sub, sx + 10, strip_y + 39, 9.5, accent.text_muted);
             sx += 132;
         }
     }
@@ -948,7 +948,7 @@ fn main() {
     // Headless save shortcut
     if let Some(ref dest) = save_path {
         let cap_mode = mode.unwrap_or("full");
-        match capture_with_mode(cap_mode, delay, include_cursor, rustx_common::theme::ACCENTS[0]) {
+        match capture_with_mode(cap_mode, delay, include_cursor, rustx_common::theme::load_active_theme(None)) {
             Ok(Some((_, img, _))) => {
                 if let Some(parent) = dest.parent() {
                     if !parent.as_os_str().is_empty() {
@@ -982,7 +982,7 @@ fn main() {
             Err(e) => initial_notice = Some(e),
         }
     } else if let Some(cap_mode) = mode {
-        match capture_with_mode(cap_mode, delay, include_cursor, rustx_common::theme::ACCENTS[0]) {
+        match capture_with_mode(cap_mode, delay, include_cursor, rustx_common::theme::load_active_theme(None)) {
             Ok(Some((lbl, img, Some(RegionOutcome::Save(_, _, _, _))))) => {
                 match quick_save_screenshot(&img) {
                     Ok(p) => {

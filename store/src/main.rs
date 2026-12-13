@@ -140,6 +140,7 @@ fn main() {
 
     let mut ui_scale = read_ui_scale(&conn, screen.root);
     let mut win_scale = effective_win_scale(sw, sh, ui_scale);
+    let init_accent = rustx_common::theme::load_active_theme(Some((&conn, screen.root)));
     let _ = conn.change_window_attributes(
         screen.root,
         &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
@@ -186,7 +187,7 @@ fn main() {
         WindowClass::INPUT_OUTPUT,
         screen.root_visual,
         &CreateWindowAux::new()
-            .background_pixel(0x0D1119)
+            .background_pixel(init_accent.bg_base)
             .bit_gravity(Gravity::NORTH_WEST)
             .cursor(cur_default)
             .event_mask(
@@ -225,6 +226,7 @@ fn main() {
     let log_h = ((init_phys_h as f32) / win_scale).round() as i32;
 
     let mut state = StoreState::new(catalog, installed, installed_meta, pkg_mgr, log_w, log_h);
+    state.accent = init_accent;
     let mut fonts = FontCache::new();
     let mut icons = IconCache::new();
     let mut canvas = Canvas::new(init_phys_w, init_phys_h);
@@ -289,6 +291,15 @@ fn main() {
                         state.win_w = ((canvas.width as f32) / win_scale).round() as i32;
                         state.win_h = ((canvas.height as f32) / win_scale).round() as i32;
                         state.clamp_scroll();
+                        dirty = true;
+                    }
+                    let new_accent = rustx_common::theme::load_active_theme(Some((&conn, screen.root)));
+                    if new_accent != state.accent {
+                        state.accent = new_accent;
+                        let _ = conn.change_window_attributes(
+                            win,
+                            &ChangeWindowAttributesAux::new().background_pixel(state.accent.bg_base),
+                        );
                         dirty = true;
                     }
                 }
@@ -357,7 +368,7 @@ fn main() {
                                 dirty = true;
                             }
                             HitZone::RefreshBtn => {
-                                state.accent = rustx_common::theme::accent_by_idx(rustx_common::theme::load_saved_accent());
+                                state.accent = rustx_common::theme::load_active_theme(Some((&conn, screen.root)));
                                 refresh_requested = true;
                                 state.status_msg = Some((true, "Refreshing catalog & updates...".to_string()));
                                 spawn_catalog_refresh(tx.clone(), pipe.clone());

@@ -1,12 +1,12 @@
 mod sysstat;
 
 use rustx_common::app::{
-    draw_btn, draw_danger_btn, draw_input, draw_pill, draw_primary_btn, draw_status_bar,
-    draw_vscrollbar, fmt_bytes, fmt_duration, wait_x11_or_pipe, AppCursor, AppWindow, ContextMenu,
-    KEY_BACKSPACE, KEY_ESCAPE,
+    draw_btn, draw_danger_btn, draw_input, draw_primary_btn, draw_status_bar, draw_vscrollbar,
+    fmt_bytes, fmt_duration, wait_x11_or_pipe, AppCursor, AppWindow, ContextMenu, KEY_BACKSPACE,
+    KEY_ESCAPE,
 };
 use rustx_common::gfx::{union_expose_rect, Canvas, FontCache, ScaledCanvas};
-use rustx_common::theme::{self as th, AccentPalette};
+use rustx_common::theme::AccentPalette;
 use sysstat::{send_signal, ProcEntry, ProcSort, SysMonitorState};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
@@ -186,12 +186,12 @@ fn draw_app(
     scale: f32,
     accent: AccentPalette,
 ) {
-    canvas.clear(th::BG_BASE);
+    canvas.clear(accent.bg_base);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
-    // Header & Tabs
-    sc.fill_vgradient_rect(0, 0, win_w, HEADER_H, th::BG_HEADER, th::BG_SIDEBAR, 255);
-    sc.fill_rect(0, HEADER_H - 1, win_w, 1, th::BORDER_HAIRLINE, 255);
+    // Header & M3 Expressive Connected Segmented Tabs
+    sc.fill_rect(0, 0, win_w, HEADER_H, accent.bg_header, 255);
+    sc.fill_rect(0, HEADER_H - 1, win_w, 1, accent.border_hairline, 255);
     let tabs = [
         ("Overview", MonTab::Overview),
         ("Processes", MonTab::Processes),
@@ -200,18 +200,33 @@ fn draw_app(
     ];
     let mut tx = 14;
     for (i, (lbl, t)) in tabs.iter().enumerate() {
-        draw_pill(
-            &mut sc,
-            fonts,
-            tx,
-            9,
-            96,
-            26,
-            lbl,
-            app.tab == *t,
-            app.hover == HoverZone::Tab(i),
-            accent,
-        );
+        let act = app.tab == *t;
+        let hov = app.hover == HoverZone::Tab(i);
+        let (rl, rr) = match i {
+            0 => (13, 5),
+            3 => (5, 13),
+            _ => (5, 5),
+        };
+        let bg = if act {
+            if hov { accent.hover } else { accent.primary }
+        } else if hov {
+            accent.surface_elevated
+        } else {
+            accent.surface
+        };
+        let fg = if act {
+            accent.on_primary
+        } else if hov {
+            accent.text_primary
+        } else {
+            accent.text_secondary
+        };
+        sc.fill_rounded_rect_corners(tx, 9, 96, 26, rl, rr, rr, rl, bg, 255);
+        if !act {
+            sc.stroke_rounded_rect(tx, 9, 96, 26, 6, accent.border_hairline, 150);
+        }
+        let tw = sc.measure_text_w(fonts, lbl, 11.5, act);
+        sc.draw_text_w(fonts, lbl, tx + (96 - tw) / 2, 26, 11.5, fg, act);
         tx += 102;
     }
     draw_btn(
@@ -251,30 +266,30 @@ fn draw_app(
                     "Memory",
                     format!("{:.1}%", st.mem.used_pct()),
                     format!("{} / {}", fmt_bytes(st.mem.used_kb() * 1024), fmt_bytes(st.mem.total_kb * 1024)),
-                    0x10B981,
+                    accent.tertiary,
                 ),
                 (
                     "Network",
                     format!("↓ {}/s", fmt_bytes(st.net_rx_bps as u64)),
                     format!("↑ {}/s", fmt_bytes(st.net_tx_bps as u64)),
-                    0x06B6D4,
+                    accent.success,
                 ),
                 (
                     "Disk I/O",
                     format!("R {}/s", fmt_bytes(st.disk_read_bps as u64)),
                     format!("W {}/s", fmt_bytes(st.disk_write_bps as u64)),
-                    0xF59E0B,
+                    accent.soft_fg,
                 ),
             ];
             for (i, (title, val, sub, col)) in cards.iter().enumerate() {
                 let cx = pad + (i as i32) * (card_w + pad);
-                sc.fill_vgradient_rounded_rect(cx, cy, card_w, 84, 12, th::SURFACE_ELEVATED, th::BG_HEADER, 255);
-                sc.stroke_rounded_rect(cx, cy, card_w, 84, 12, th::BORDER_SUBTLE, 255);
-                sc.fill_circle(cx + 16, cy + 20, 4.0, *col, 255);
-                sc.draw_text(fonts, title, cx + 26, cy + 24, 11.5, th::TEXT_SECONDARY);
-                sc.draw_text_bold(fonts, val, cx + 14, cy + 52, 18.0, th::TEXT_PRIMARY);
+                sc.fill_rounded_rect(cx, cy, card_w, 84, 20, accent.surface, 255);
+                sc.stroke_rounded_rect(cx, cy, card_w, 84, 20, accent.border_hairline, 200);
+                sc.fill_circle(cx + 16, cy + 20, 4.5, *col, 255);
+                sc.draw_text(fonts, title, cx + 27, cy + 24, 11.5, accent.text_secondary);
+                sc.draw_text_bold(fonts, val, cx + 14, cy + 52, 18.0, accent.text_primary);
                 let s_sub = sc.truncate_text(fonts, sub, 10.5, card_w - 28);
-                sc.draw_text(fonts, &s_sub, cx + 14, cy + 72, 10.5, th::TEXT_MUTED);
+                sc.draw_text(fonts, &s_sub, cx + 14, cy + 72, 10.5, accent.text_muted);
             }
 
             let half_w = (win_w - pad * 3) / 2;
@@ -282,26 +297,26 @@ fn draw_app(
             let chart_h = ((win_h - chart_y - STATUS_H - 120) / 1).clamp(130, 210);
 
             // CPU History Card
-            sc.fill_vgradient_rounded_rect(pad, chart_y, half_w, chart_h, 12, th::SURFACE_ELEVATED, th::BG_HEADER, 255);
-            sc.stroke_rounded_rect(pad, chart_y, half_w, chart_h, 12, th::BORDER_SUBTLE, 255);
-            sc.draw_text_bold(fonts, "CPU Usage History (60s)", pad + 14, chart_y + 24, 13.0, th::TEXT_PRIMARY);
+            sc.fill_rounded_rect(pad, chart_y, half_w, chart_h, 20, accent.surface, 255);
+            sc.stroke_rounded_rect(pad, chart_y, half_w, chart_h, 20, accent.border_hairline, 200);
+            sc.draw_text_bold(fonts, "CPU Usage History (60s)", pad + 16, chart_y + 24, 13.0, accent.text_primary);
             let cpu_s: Vec<f32> = st.cpu_hist.iter().copied().collect();
-            sc.fill_sparkline(pad + 14, chart_y + 38, half_w - 28, chart_h - 52, &cpu_s, 100.0, accent.border, accent.primary);
+            sc.fill_sparkline(pad + 16, chart_y + 38, half_w - 32, chart_h - 52, &cpu_s, 100.0, accent.hover, accent.primary);
 
             // Memory History Card
             let mx = pad * 2 + half_w;
-            sc.fill_vgradient_rounded_rect(mx, chart_y, half_w, chart_h, 12, th::SURFACE_ELEVATED, th::BG_HEADER, 255);
-            sc.stroke_rounded_rect(mx, chart_y, half_w, chart_h, 12, th::BORDER_SUBTLE, 255);
-            sc.draw_text_bold(fonts, "Memory Usage History (60s)", mx + 14, chart_y + 24, 13.0, th::TEXT_PRIMARY);
+            sc.fill_rounded_rect(mx, chart_y, half_w, chart_h, 20, accent.surface, 255);
+            sc.stroke_rounded_rect(mx, chart_y, half_w, chart_h, 20, accent.border_hairline, 200);
+            sc.draw_text_bold(fonts, "Memory Usage History (60s)", mx + 16, chart_y + 24, 13.0, accent.text_primary);
             let mem_s: Vec<f32> = st.mem_hist.iter().copied().collect();
-            sc.fill_sparkline(mx + 14, chart_y + 38, half_w - 28, chart_h - 52, &mem_s, 100.0, 0x34D399, 0x10B981);
+            sc.fill_sparkline(mx + 16, chart_y + 38, half_w - 32, chart_h - 52, &mem_s, 100.0, accent.tertiary, accent.tertiary_fg);
 
             // Per-Core + Swap Card
             let bot_y = chart_y + chart_h + 14;
             let bot_h = (win_h - bot_y - STATUS_H - 12).max(90);
-            sc.fill_vgradient_rounded_rect(pad, bot_y, win_w - pad * 2, bot_h, 12, th::SURFACE_ELEVATED, th::BG_HEADER, 255);
-            sc.stroke_rounded_rect(pad, bot_y, win_w - pad * 2, bot_h, 12, th::BORDER_SUBTLE, 255);
-            sc.draw_text_bold(fonts, "Per-Core Utilization & Swap", pad + 14, bot_y + 24, 13.0, th::TEXT_PRIMARY);
+            sc.fill_rounded_rect(pad, bot_y, win_w - pad * 2, bot_h, 20, accent.surface, 255);
+            sc.stroke_rounded_rect(pad, bot_y, win_w - pad * 2, bot_h, 20, accent.border_hairline, 200);
+            sc.draw_text_bold(fonts, "Per-Core Utilization & Swap", pad + 16, bot_y + 24, 13.0, accent.text_primary);
             let swap_lbl = if st.mem.swap_total_kb > 0 {
                 format!(
                     "Swap: {} / {}  ·  Cached: {}",
@@ -313,24 +328,24 @@ fn draw_app(
                 format!("Cached: {}", fmt_bytes(st.mem.cached_kb * 1024))
             };
             let sw = sc.measure_text(fonts, &swap_lbl, 11.0);
-            sc.draw_text(fonts, &swap_lbl, win_w - pad - 14 - sw, bot_y + 24, 11.0, th::TEXT_SECONDARY);
+            sc.draw_text(fonts, &swap_lbl, win_w - pad - 16 - sw, bot_y + 24, 11.0, accent.text_secondary);
 
             let cols = st.core_pcts.len().clamp(1, 4);
             let bar_w = ((win_w - pad * 2 - 28 - (cols as i32 - 1) * 14) / cols as i32).max(60);
             for (i, &pct) in st.core_pcts.iter().take(12).enumerate() {
                 let c = (i % cols) as i32;
                 let r = (i / cols) as i32;
-                let bx = pad + 14 + c * (bar_w + 14);
+                let bx = pad + 16 + c * (bar_w + 14);
                 let by = bot_y + 38 + r * 26;
                 if by + 20 > bot_y + bot_h {
                     break;
                 }
-                sc.draw_text(fonts, &format!("Core {}  {:.0}%", i, pct), bx, by + 11, 10.5, th::TEXT_SECONDARY);
-                sc.fill_rounded_rect(bx + 76, by + 3, bar_w - 82, 8, 4, th::BG_BASE, 255);
+                sc.draw_text(fonts, &format!("Core {}  {:.0}%", i, pct), bx, by + 11, 10.5, accent.text_secondary);
+                sc.fill_rounded_rect(bx + 76, by + 2, bar_w - 82, 10, 5, accent.bg_deep, 255);
                 let fw = (((bar_w - 82) as f32) * (pct / 100.0).clamp(0.0, 1.0)).round() as i32;
                 if fw > 0 {
-                    let bcol = if pct > 80.0 { th::DANGER } else { accent.primary };
-                    sc.fill_rounded_rect(bx + 76, by + 3, fw.max(4), 8, 4, bcol, 255);
+                    let bcol = if pct > 80.0 { accent.danger } else { accent.primary };
+                    sc.fill_rounded_rect(bx + 76, by + 2, fw.max(5), 10, 5, bcol, 255);
                 }
             }
         }
@@ -372,14 +387,14 @@ fn draw_app(
             );
 
             let hy = bar_y + 34;
-            sc.fill_rect(0, hy, win_w, 26, th::BG_HEADER, 255);
-            sc.fill_rect(0, hy + 25, win_w, 1, th::BORDER_HAIRLINE, 255);
-            sc.draw_text_bold(fonts, "PID", 16, hy + 17, 10.5, th::TEXT_SECONDARY);
-            sc.draw_text_bold(fonts, "Process Name", 88, hy + 17, 10.5, th::TEXT_SECONDARY);
-            sc.draw_text_bold(fonts, "User", win_w - 300, hy + 17, 10.5, th::TEXT_SECONDARY);
-            sc.draw_text_bold(fonts, "State", win_w - 220, hy + 17, 10.5, th::TEXT_SECONDARY);
-            sc.draw_text_bold(fonts, "CPU %", win_w - 156, hy + 17, 10.5, th::TEXT_SECONDARY);
-            sc.draw_text_bold(fonts, "RAM", win_w - 86, hy + 17, 10.5, th::TEXT_SECONDARY);
+            sc.fill_rect(0, hy, win_w, 26, accent.bg_header, 255);
+            sc.fill_rect(0, hy + 25, win_w, 1, accent.border_hairline, 255);
+            sc.draw_text_bold(fonts, "PID", 16, hy + 17, 10.5, accent.text_secondary);
+            sc.draw_text_bold(fonts, "Process Name", 88, hy + 17, 10.5, accent.text_secondary);
+            sc.draw_text_bold(fonts, "User", win_w - 300, hy + 17, 10.5, accent.text_secondary);
+            sc.draw_text_bold(fonts, "State", win_w - 220, hy + 17, 10.5, accent.text_secondary);
+            sc.draw_text_bold(fonts, "CPU %", win_w - 156, hy + 17, 10.5, accent.text_secondary);
+            sc.draw_text_bold(fonts, "RAM", win_w - 86, hy + 17, 10.5, accent.text_secondary);
 
             let list_y = hy + 26;
             let vis = MonitorApp::visible_proc_rows(win_h);
@@ -389,19 +404,20 @@ fn draw_app(
                 let sel = app.selected_pid == Some(p.pid);
                 let hov = app.hover == HoverZone::ProcRow(app.scroll + r);
                 if sel {
-                    sc.fill_rounded_rect(8, ry + 2, win_w - 24, ROW_H - 4, 6, accent.soft_bg, 255);
+                    sc.fill_rounded_rect(8, ry + 2, win_w - 24, ROW_H - 4, 14, accent.soft_bg, 255);
+                    sc.stroke_rounded_rect(8, ry + 2, win_w - 24, ROW_H - 4, 14, accent.primary, 175);
                 } else if hov {
-                    sc.fill_rounded_rect(8, ry + 2, win_w - 24, ROW_H - 4, 6, th::SURFACE_ELEVATED, 255);
+                    sc.fill_rounded_rect(8, ry + 2, win_w - 24, ROW_H - 4, 14, accent.surface_elevated, 255);
                 }
-                sc.draw_text(fonts, &p.pid.to_string(), 16, ry + 18, 11.0, th::TEXT_MUTED);
+                sc.draw_text(fonts, &p.pid.to_string(), 16, ry + 18, 11.0, if sel { accent.soft_fg } else { accent.text_muted });
                 let pname = sc.truncate_text_w(fonts, &p.name, 11.5, (win_w - 396).max(80), sel);
-                sc.draw_text_w(fonts, &pname, 88, ry + 18, 11.5, th::TEXT_PRIMARY, sel);
+                sc.draw_text_w(fonts, &pname, 88, ry + 18, 11.5, if sel { accent.soft_fg } else { accent.text_primary }, sel);
                 let usr = sc.truncate_text(fonts, &p.user, 10.5, 72);
-                sc.draw_text(fonts, &usr, win_w - 300, ry + 18, 10.5, th::TEXT_SECONDARY);
-                sc.draw_text(fonts, &p.state.to_string(), win_w - 210, ry + 18, 10.5, th::TEXT_MUTED);
-                let c_col = if p.cpu_pct > 50.0 { th::DANGER_SOFT } else { accent.soft_fg };
+                sc.draw_text(fonts, &usr, win_w - 300, ry + 18, 10.5, accent.text_secondary);
+                sc.draw_text(fonts, &p.state.to_string(), win_w - 210, ry + 18, 10.5, accent.text_muted);
+                let c_col = if p.cpu_pct > 50.0 { accent.danger } else { accent.soft_fg };
                 sc.draw_text_bold(fonts, &format!("{:.1}%", p.cpu_pct), win_w - 156, ry + 18, 10.5, c_col);
-                sc.draw_text(fonts, &fmt_bytes(p.rss_kb * 1024), win_w - 86, ry + 18, 10.5, th::TEXT_SECONDARY);
+                sc.draw_text(fonts, &fmt_bytes(p.rss_kb * 1024), win_w - 86, ry + 18, 10.5, accent.text_secondary);
             }
 
             draw_vscrollbar(
@@ -421,11 +437,11 @@ fn draw_app(
                 if y + 64 > win_h - STATUS_H {
                     break;
                 }
-                sc.fill_vgradient_rounded_rect(16, y, win_w - 32, 58, 10, th::SURFACE_ELEVATED, th::BG_HEADER, 255);
-                sc.stroke_rounded_rect(16, y, win_w - 32, 58, 10, th::BORDER_SUBTLE, 255);
-                sc.draw_text_bold(fonts, &m.mount, 30, y + 22, 13.0, th::TEXT_PRIMARY);
+                sc.fill_rounded_rect(16, y, win_w - 32, 58, 18, accent.surface, 255);
+                sc.stroke_rounded_rect(16, y, win_w - 32, 58, 18, accent.border_hairline, 200);
+                sc.draw_text_bold(fonts, &m.mount, 30, y + 22, 13.0, accent.text_primary);
                 let meta = format!("{}  ·  {}", m.device, m.fstype);
-                sc.draw_text(fonts, &meta, 30, y + 40, 10.5, th::TEXT_MUTED);
+                sc.draw_text(fonts, &meta, 30, y + 40, 10.5, accent.text_muted);
                 let used = m.total_bytes.saturating_sub(m.avail_bytes);
                 let frac = (used as f32 / m.total_bytes.max(1) as f32).clamp(0.0, 1.0);
                 let right_lbl = format!(
@@ -436,14 +452,14 @@ fn draw_app(
                     fmt_bytes(m.avail_bytes)
                 );
                 let rw = sc.measure_text(fonts, &right_lbl, 11.0);
-                sc.draw_text(fonts, &right_lbl, win_w - 30 - rw, y + 22, 11.0, th::TEXT_SECONDARY);
+                sc.draw_text(fonts, &right_lbl, win_w - 30 - rw, y + 22, 11.0, accent.text_secondary);
                 let bw = (win_w - 340).max(120);
                 let bx = win_w - 30 - bw;
-                sc.fill_rounded_rect(bx, y + 34, bw, 8, 4, th::BG_BASE, 255);
+                sc.fill_rounded_rect(bx, y + 33, bw, 10, 5, accent.bg_deep, 255);
                 let fw = ((bw as f32) * frac).round() as i32;
-                let bar_col = if frac > 0.9 { th::DANGER } else { accent.primary };
+                let bar_col = if frac > 0.9 { accent.danger } else { accent.primary };
                 if fw > 0 {
-                    sc.fill_rounded_rect(bx, y + 34, fw.max(6), 8, 4, bar_col, 255);
+                    sc.fill_rounded_rect(bx, y + 33, fw.max(6), 10, 5, bar_col, 255);
                 }
                 y += 68;
             }
@@ -462,17 +478,17 @@ fn draw_app(
             let list_y = HEADER_H + 18;
             let rh = 44;
             let lh_tot = (rows.len() as i32) * rh;
-            sc.fill_rounded_rect(18, list_y, win_w - 36, lh_tot, 12, th::SURFACE, 255);
-            sc.stroke_rounded_rect(18, list_y, win_w - 36, lh_tot, 12, th::BORDER_SUBTLE, 255);
+            sc.fill_rounded_rect(18, list_y, win_w - 36, lh_tot, 20, accent.surface, 255);
+            sc.stroke_rounded_rect(18, list_y, win_w - 36, lh_tot, 20, accent.border_hairline, 200);
             for (i, (k, v)) in rows.iter().enumerate() {
                 let ry = list_y + (i as i32) * rh;
                 if i > 0 {
-                    sc.fill_rect(32, ry, win_w - 64, 1, th::BORDER_HAIRLINE, 255);
+                    sc.fill_rect(32, ry, win_w - 64, 1, accent.border_hairline, 255);
                 }
-                sc.draw_text(fonts, k, 34, ry + 27, 12.5, th::TEXT_SECONDARY);
+                sc.draw_text(fonts, k, 34, ry + 27, 12.5, accent.text_secondary);
                 let tv = sc.truncate_text_bold(fonts, v, 12.5, win_w - 230);
                 let vw = sc.measure_text_bold(fonts, &tv, 12.5);
-                sc.draw_text_bold(fonts, &tv, win_w - vw - 34, ry + 27, 12.5, th::TEXT_PRIMARY);
+                sc.draw_text_bold(fonts, &tv, win_w - vw - 34, ry + 27, 12.5, accent.text_primary);
             }
         }
     }
@@ -492,31 +508,31 @@ fn draw_app(
         menu.draw(&mut sc, fonts, accent);
     }
     if let Some((pid, ref name, sig)) = app.confirm_sig {
-        sc.fill_rect(0, 0, win_w, win_h, 0x040609, 175);
+        sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 175);
         let (bw, bh) = (390, 156);
         let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
-        sc.fill_vgradient_rounded_rect(bx, by, bw, bh, 12, th::SURFACE_ELEVATED, th::BG_BASE, 255);
-        sc.stroke_rounded_rect(bx, by, bw, bh, 12, th::BORDER_STRONG, 255);
+        sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
+        sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
         let title = if sig == libc::SIGKILL { "Force Kill Process" } else { "End Process" };
-        sc.draw_text_bold(fonts, title, bx + 18, by + 32, 14.5, th::TEXT_PRIMARY);
+        sc.draw_text_bold(fonts, title, bx + 18, by + 32, 14.5, accent.text_primary);
         sc.draw_text(
             fonts,
             &format!("Send {} to \"{}\" (PID {})?", if sig == libc::SIGKILL { "SIGKILL" } else { "SIGTERM" }, name, pid),
             bx + 18,
             by + 68,
             12.0,
-            th::TEXT_SECONDARY,
+            accent.text_secondary,
         );
         let y0 = by + bh - 46;
         draw_btn(&mut sc, fonts, bx + bw - 184, y0, 78, 30, "Cancel", app.hover == HoverZone::ModalCancel, false, accent);
         draw_danger_btn(&mut sc, fonts, bx + bw - 96, y0, 80, 30, "Confirm", app.hover == HoverZone::ModalOk);
     } else if let Some(ref p) = app.details_proc {
-        sc.fill_rect(0, 0, win_w, win_h, 0x040609, 175);
+        sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 175);
         let (bw, bh) = (390, 230);
         let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
-        sc.fill_vgradient_rounded_rect(bx, by, bw, bh, 12, th::SURFACE_ELEVATED, th::BG_BASE, 255);
-        sc.stroke_rounded_rect(bx, by, bw, bh, 12, th::BORDER_STRONG, 255);
-        sc.draw_text_bold(fonts, "Process Details", bx + 18, by + 30, 14.5, th::TEXT_PRIMARY);
+        sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
+        sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
+        sc.draw_text_bold(fonts, "Process Details", bx + 18, by + 30, 14.5, accent.text_primary);
         let rows = [
             ("Name / PID", format!("{} (PID {}, PPID {})", p.name, p.pid, p.ppid)),
             ("User / Threads", format!("{}  ·  {} threads", p.user, p.threads)),
@@ -525,9 +541,9 @@ fn draw_app(
         ];
         for (i, (k, v)) in rows.iter().enumerate() {
             let ry = by + 58 + (i as i32) * 28;
-            sc.draw_text(fonts, k, bx + 18, ry, 11.0, th::TEXT_SECONDARY);
+            sc.draw_text(fonts, k, bx + 18, ry, 11.0, accent.text_secondary);
             let tv = sc.truncate_text(fonts, v, 11.0, bw - 135);
-            sc.draw_text_bold(fonts, &tv, bx + 115, ry, 11.0, th::TEXT_PRIMARY);
+            sc.draw_text_bold(fonts, &tv, bx + 115, ry, 11.0, accent.text_primary);
         }
         let y0 = by + bh - 46;
         draw_primary_btn(&mut sc, fonts, bx + bw - 96, y0, 80, 30, "Close", app.hover == HoverZone::ModalOk, accent);
