@@ -455,7 +455,7 @@ fn default_screenshot_filename(ext: &str) -> String {
 fn quick_save_screenshot(img: &DecodedImage) -> Result<PathBuf, String> {
     let dir = default_screenshots_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("Failed creating dir: {}", e))?;
-    let p = dir.join(default_screenshot_filename("png"));
+    let p = dir.join(format!("Screenshot_{}.png", Local::now().format("%Y-%m-%d_%H-%M-%S%.9f")));
     save_rgba_png(&p, img)?;
     Ok(p)
 }
@@ -941,11 +941,13 @@ fn main() {
     let mut include_cursor = false;
     let mut save_path: Option<PathBuf> = None;
     let mut open_path: Option<PathBuf> = None;
+    let mut quick_full = false;
 
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
             "--full" => mode = Some("full"),
+            "--quick-full" => quick_full = true,
             "--region" => mode = Some("region"),
             "--window" => mode = Some("window"),
             "--cursor" => include_cursor = true,
@@ -964,13 +966,29 @@ fn main() {
             }
             "--clipboard" => {}
             "-h" | "--help" => {
-                println!("Usage: rustx-shot [--full|--region|--window] [--delay SECS] [--cursor|--no-cursor] [--save PATH] [IMAGE]");
+                println!("Usage: rustx-shot [--full|--region|--window|--quick-full] [--delay SECS] [--cursor|--no-cursor] [--save PATH] [IMAGE]");
                 return;
             }
             s if !s.starts_with('-') => open_path = Some(PathBuf::from(s)),
             _ => {}
         }
         i += 1;
+    }
+
+    if quick_full {
+        let result = capture_with_mode("full", 0, include_cursor, rustx_common::theme::load_active_theme(None))
+            .and_then(|capture| {
+                let (_, image, _) = capture.ok_or("Fullscreen capture unavailable")?;
+                quick_save_screenshot(&image)
+            });
+        match result {
+            Ok(path) => println!("{}", path.display()),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
     }
 
     // Headless save shortcut

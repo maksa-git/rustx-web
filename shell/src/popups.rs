@@ -26,6 +26,7 @@ pub const WINMENU_HEAD_H: i32 = 32;
 
 pub enum TopPopup {
     None,
+    Clipboard,
     Calendar {
         year: i32,
         month: u32,
@@ -91,9 +92,18 @@ pub fn winmenu_snap_for_row(row: usize) -> Option<SnapZone> {
     }
 }
 
+pub fn popup_radius(popup: &TopPopup) -> i32 {
+    if matches!(popup, TopPopup::Clipboard) {
+        crate::clipboard::RADIUS
+    } else {
+        POPUP_RADIUS
+    }
+}
+
 pub fn popup_logical_size(popup: &TopPopup) -> (i32, i32) {
     match popup {
         TopPopup::None => (1, 1),
+        TopPopup::Clipboard => (crate::clipboard::WIDTH, crate::clipboard::HEIGHT),
         TopPopup::Calendar { .. } => (CAL_W, CAL_H),
         TopPopup::Switcher { entries, .. } => {
             let rows = entries.len().clamp(1, 8) as i32;
@@ -170,10 +180,10 @@ pub fn draw_popup(
         canvas,
         win_x,
         win_y,
-        scale_i32(POPUP_RADIUS, scale),
+        scale_i32(popup_radius(popup), scale),
         accent.bg_header,
         accent.bg_sidebar,
-        if matches!(popup, TopPopup::Calendar { .. }) {
+        if matches!(popup, TopPopup::Calendar { .. } | TopPopup::Clipboard) {
             crate::glass::desktop_tint_alpha(transparency)
         } else {
             234
@@ -188,7 +198,7 @@ pub fn draw_popup(
     let mut sc = ScaledCanvas::new(canvas, scale);
 
     match popup {
-        TopPopup::None => {}
+        TopPopup::None | TopPopup::Clipboard => {}
         TopPopup::Calendar {
             year,
             month,
