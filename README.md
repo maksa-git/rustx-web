@@ -1,111 +1,107 @@
-<div align="center">
-
-<img src="docs/logo.svg" width="80" alt="rustx-web" />
-
 # rustx-web
 
-**A fast, pure-Rust Linux desktop built for containers and VMs — streamed to any browser.**
+A lightweight, pure-Rust Linux desktop environment for containers and VMs, streamed over HTTP/WebSocket to a web browser.
 
-[![CI](https://github.com/maksa-git/rustx-web/actions/workflows/ci.yml/badge.svg)](https://github.com/maksa-git/rustx-web/actions/workflows/ci.yml)
-[![Website](https://img.shields.io/badge/Website-GitHub%20Pages-3B82F6?style=flat-square)](https://maksa-git.github.io/rustx-web/)
-[![Binaries](https://img.shields.io/badge/14%20Static%20Binaries-46.05%20MB-6366F1?style=flat-square)](#whats-included)
-[![License: MIT](https://img.shields.io/badge/License-MIT-334155?style=flat-square)](LICENSE)
+`rustx-web` runs native X11 processes (`rustx-shell` and 12 built-in apps) on a virtual display (`Xorg` dummy driver or `Xvfb`) without GTK, Qt, XFCE, Openbox, or VNC. `rustx-web-daemon` captures the display, encodes dirty regions with TurboJPEG and lossless PNG tiles, streams PulseAudio output, and forwards keyboard, mouse, clipboard, and file transfers to the browser client.
 
-<br />
+![rustx-web desktop](docs/screenshots/desktop.png)
 
-<img src="docs/screenshots/desktop.png" alt="rustx-web desktop with dynamic wallpaper Material 3 palette, RustX Monitor and RustX Calc" width="100%" />
+## Overview
 
-</div>
+- **Browser-streamed X11 desktop:** Event-driven display capture, automatic viewport fitting, WebGL1 post-processing, PulseAudio sound, and drag-and-drop file transfer.
+- **Material 3 theming:** Extracts a dynamic color palette from the active preset or custom wallpaper (`Auto` or manual accent presets) and syncs it across the shell, native apps, terminal, and web portal.
+- **Self-contained native suite:** Compiled as static `musl` binaries covering window management, desktop shell, terminal, file manager (with XDG Trash), app store, document viewer, screenshot studio, media players, editor, system monitor, archive manager, and calculator.
 
-## Why rustx-web?
+## Installation
 
-- **Tiny footprint:** 14 static `musl` binaries (`46.05 MB` total) and `~118 MB` idle LXC RAM — no GTK, XFCE, Openbox, or VNC bloat.
-- **Dynamic Material 3 UI:** Extracts colors from your preset or custom wallpaper (`Auto` + 5 themes) and syncs them live across windows, apps, terminal, and web portal.
-- **Crisp, low-latency stream:** Event-driven X11 capture, parallel TurboJPEG + lossless PNG UI tiles, PulseAudio sound, drag-and-drop file transfer, and browser Auto-Fit.
-- **12 built-in apps + 103-app Store:** Files with Trash, Documents, Screenshot Studio, Calculator, Notepad, Archive Manager, System Monitor, Photo, Audio, Video, Terminal, and App Store.
+### Proxmox VE (LXC Container)
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/store.png" alt="RustX Store on Nebula Violet theme" /><br />
-      <sub><strong>103-App Store</strong> · 1-click bundles, Helium, browsers &amp; AI tools</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/apps.png" alt="RustX Files and RustX Notepad on Emerald Aurora theme" /><br />
-      <sub><strong>Built-In Apps</strong> · Files + XDG Trash &amp; syntax-highlighted Notepad</sub>
-    </td>
-  </tr>
-</table>
+Run on the Proxmox host to create and configure an unprivileged LXC container:
 
-## Quick Start
-
-**Proxmox VE Host** *(creates an unprivileged LXC container)*
 ```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/pve-install.sh)"
 ```
 
-**Existing Linux Container or VM** *(Debian, Ubuntu, Arch, Fedora, openSUSE, Alpine)*
+### Existing Linux Container or VM
+
+Supports Debian, Ubuntu, Arch, Fedora, openSUSE, and Alpine:
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/install.sh | bash
 ```
 
-**Arch Linux / CachyOS Desktop** *(runs on demand, leaves your main session untouched)*
+Unattended install with custom options:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/install.sh \
+  | bash -s -- -y --res 1920x1080 --port 8080 --fps 60 --quality 78 --password changeme --tls
+```
+
+### Arch Linux / CachyOS (On-Demand)
+
+Installs the `rustx` CLI launcher without modifying your primary desktop session:
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/arch-install.sh | bash
 rustx
 ```
 
-Open `http://<CONTAINER_IP>:8080` in your browser (`desk` / `rustx` on Proxmox wizard installs, `desk` / `desk` on standalone installs).  
-To update anytime, open **Settings → About System → Check Updates** or run `rustx-update`.
-
-<details>
-<summary>Docker, unattended install flags &amp; CLI examples</summary>
+### Docker
 
 ```bash
-# Docker
 docker compose up -d --build
-
-# Unattended install with custom resolution, port & password
-curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/install.sh \
-  | bash -s -- -y --res 1920x1080 --port 8080 --fps 60 --quality 78 --password changeme --tls
-
-# Handy CLI shortcuts
-rustx --open --res 2560x1440                      # Launch Arch on-demand session
-rustx-shot --region --save ~/Pictures/shot.png    # Region screenshot (4x pixel loupe)
-rustx-calc --eval "sin(30) + sqrt(144)"           # Evaluate math from terminal
-rustx-files --trash                               # Open Trash in RustX Files
 ```
 
-</details>
+### Access & Updates
 
-## What's Included
+- Open `http://<HOST_IP>:8080` in a browser (`desk` / `rustx` on Proxmox wizard installs, `desk` / `desk` on standalone installs).
+- Update an existing installation via **Settings → About System → Check Updates** or by running `rustx-update`.
 
-| Binary | Size | Role |
-|---|---:|---|
-| **`rustx-shell`** | `3.99 MB` | Window manager, top bar, dock, launcher, Trash & 4-tab Settings |
-| **`rustx-web-daemon`** | `5.33 MB` | X11 capture stream, TurboJPEG/PNG tiles, WebGL1 filter, audio & file portal |
-| **`rustx-store`** | `3.27 MB` | 103 curated apps (Helium, Brave, Chrome, AI tools), 5 bundles & APT Search |
-| **`rustx-documents`** | `11.11 MB` | PDF (search/unlock), DOCX/ODT/PPTX, Excel/ODS spreadsheets, EPUB/CBZ/Markdown |
-| **`rustx-shot`** | `3.94 MB` | Fullscreen, Window & Region (4× Loupe) capture + annotation Studio |
-| **`rustx-photo`** | `3.59 MB` | Fast image viewer, gallery navigation, Set as Wallpaper & slideshow |
-| **`rustx-audio`** | `2.99 MB` | Audio player with spectrum visualizer & wavy scrubber |
-| **`rustx-notepad`** | `2.12 MB` | Multi-tab text & code editor with syntax highlighting & Find/Replace |
-| **`rustx-archive`** | `2.03 MB` | Archive browser & extractor (`zip`, `tar.gz`, `7z`, `rar`) |
-| **`rustx-files`** | `1.63 MB` | File manager with XDG Trash, breadcrumbs, disk usage & archive hooks |
-| **`rustx-video`** | `1.63 MB` | Video player (`ffmpeg`/`ffprobe`) with speed controls & wavy scrubber |
-| **`rustx-calc`** | `1.53 MB` | Classic Basic & expandable Scientific calculator with history |
-| **`rustx-monitor`** | `1.45 MB` | Live CPU, RAM, network, disk sparklines & process manager |
-| **`rustx-terminal`** | `1.45 MB` | Pure-Rust PTY terminal synced to active wallpaper theme |
+## Components
 
-<details>
-<summary>Configuration &amp; workspace layout (`46.05 MB` total across 14 static binaries)</summary>
+| Binary | Crate | Role |
+| --- | --- | --- |
+| `rustx-shell` | [`shell/`](shell/) | Window manager, top bar, dock, app launcher, notifications, and Settings |
+| `rustx-web-daemon` | [`daemon/`](daemon/) | X11 capture stream, TurboJPEG/PNG tile encoder, audio stream, and web portal |
+| `rustx-store` | [`store/`](store/) | App catalog ([`catalog.json`](catalog.json)), software bundles, and package manager integration |
+| `rustx-terminal` | [`terminal/`](terminal/) | Pure-Rust PTY terminal synced to the active wallpaper palette |
+| `rustx-files` | [`files/`](files/) | File manager with XDG Trash, breadcrumbs, disk usage, and archive actions |
+| `rustx-notepad` | [`notepad/`](notepad/) | Multi-tab text and code editor with syntax highlighting and Find/Replace |
+| `rustx-documents` | [`documents/`](documents/) | Reader for PDF, DOCX/ODT/PPTX, XLSX/ODS/CSV, EPUB/CBZ, and Markdown |
+| `rustx-shot` | [`shot/`](shot/) | Fullscreen, window, and region screenshot capture with annotation studio |
+| `rustx-photo` | [`photo/`](photo/) | Image viewer with gallery navigation, slideshow, and wallpaper setter |
+| `rustx-audio` | [`audio/`](audio/) | Audio player with spectrum visualizer and playlist queue |
+| `rustx-video` | [`video/`](video/) | Video player (`ffmpeg`/`ffprobe`) with speed controls and seek bar |
+| `rustx-archive` | [`archive/`](archive/) | Archive browser and extractor (`zip`, `tar`, `tar.gz`, `7z`, `rar`) |
+| `rustx-monitor` | [`monitor/`](monitor/) | System monitor with per-CPU history, memory/network/disk graphs, and process manager |
+| `rustx-calc` | [`calc/`](calc/) | Basic and scientific calculator with history and `--eval` CLI mode |
 
-- `/etc/rustx-web/config.conf`: `DESKTOP`, `RESOLUTION`, `DISPLAY_NUM`, `HTTP_PORT`, `FPS_TARGET`, `JPEG_QUALITY`, `AUTH_PASSWORD`, `TLS_CERT`, `TLS_KEY`, `AUDIO_FIFO`
-- `~/.config/rustx-shell/settings.conf`: `WALLPAPER` (`0–5`), `ACCENT` (`0–5`, `0 = Auto`), `THEME_SEED`, `CUSTOM_WALLPAPER`, `SCALE` (`1.00–2.00`), `KEYBOARD_LAYOUT`, `KEYBOARD_LAYOUTS`
-- Workspace crates: `common/`, `media/`, `daemon/`, `shell/`, `store/`, `terminal/`, `notepad/`, `files/`, `archive/`, `monitor/`, `photo/`, `audio/`, `video/`, `documents/`, `shot/`, `calc/`
+Shared libraries live in [`common/`](common/) (`rustx-common`: X11 windowing, software canvas, Material 3 theme, shared UI widgets) and [`media/`](media/) (`rustx-media`: file classification, decoding, and PCM output).
 
-</details>
+## CLI Examples
+
+```bash
+rustx --open --res 2560x1440                    # Launch an on-demand session (Arch/CachyOS)
+rustx-shot --region --save ~/Pictures/shot.png  # Capture a screen region
+rustx-calc --eval "sin(30) + sqrt(144)"         # Evaluate an expression from the terminal
+rustx-files --trash                             # Open Trash in RustX Files
+```
+
+## Configuration
+
+- **Daemon & display (`/etc/rustx-web/config.conf`, or `RUSTX_CONFIG`):** `DESKTOP`, `RESOLUTION`, `DISPLAY_NUM`, `HTTP_PORT`, `FPS_TARGET`, `JPEG_QUALITY`, `AUTH_PASSWORD`, `TLS_CERT`, `TLS_KEY`, `AUDIO_FIFO`
+- **Desktop & appearance (`~/.config/rustx-shell/settings.conf`):** `WALLPAPER`, `ACCENT`, `THEME_SEED`, `CUSTOM_WALLPAPER`, `SCALE`, `KEYBOARD_LAYOUT`, `KEYBOARD_LAYOUTS`
+
+## Building from Source
+
+Requires a Rust toolchain and standard X11/build dependencies:
+
+```bash
+cargo build --release
+```
+
+For architecture notes, release history, and contribution guidelines, see [ARCHITECTURE.md](ARCHITECTURE.md), [CHANGELOG.md](CHANGELOG.md), and [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-MIT
+[MIT](LICENSE)
