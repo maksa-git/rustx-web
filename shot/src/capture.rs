@@ -511,8 +511,10 @@ pub fn run_region_selector_overlay(
 
                 let badge = format!("{} × {}  ({}, {})", sw, sh, sx, sy);
                 let py = (sy - 28).max(8);
-                canvas.fill_rounded_rect(sx.clamp(8, canvas.width as i32 - 190), py, 180, 22, 11, accent.bg_deep, 235);
-                canvas.draw_text_bold(&mut fonts, &badge, sx.clamp(8, canvas.width as i32 - 190) + 10, py + 15, 11.5, accent.text_primary);
+                let bw = fonts.measure_text_bold(&badge, 11.5) + 20;
+                let bx = sx.clamp(8, (canvas.width as i32 - bw - 8).max(8));
+                canvas.fill_rounded_rect(bx, py, bw, 22, 11, accent.input_bg, 255);
+                canvas.draw_text_bold(&mut fonts, &badge, bx + 10, py + 15, 11.5, accent.text_primary);
 
                 if drag == DragAction::None && sw >= 16 && sh >= 16 {
                     let (ax, ay, aw, ah) = action_bar_rect(sx, sy, sw, sh, canvas.width as i32, canvas.height as i32);

@@ -113,24 +113,6 @@ impl Category {
             Category::All | Category::Installed | Category::AptSearch | Category::Updates => None,
         }
     }
-
-    pub fn icon_name(self) -> &'static str {
-        match self {
-            Category::All => "cat-all",
-            Category::Browsers => "cat-browsers",
-            Category::Dev => "cat-dev",
-            Category::Files => "cat-files",
-            Category::System => "cat-system",
-            Category::Media => "cat-media",
-            Category::Graphics => "cat-graphics",
-            Category::Office => "cat-office",
-            Category::Comms => "cat-comms",
-            Category::Security => "cat-security",
-            Category::Installed => "cat-installed",
-            Category::AptSearch => "cat-apt",
-            Category::Updates => "preferences-system",
-        }
-    }
 }
 
 #[derive(Clone)]

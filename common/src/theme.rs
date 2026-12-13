@@ -31,6 +31,8 @@ pub const DANGER_BG: u32 = m3e::ERROR_CONTAINER;
 pub const DANGER_BORDER: u32 = m3e::ERROR;
 pub const UPSTREAM_FG: u32 = m3e::ON_TERTIARY_CONTAINER;
 pub const UPSTREAM_BG: u32 = m3e::TERTIARY_CONTAINER;
+pub const BADGE_PASTELS: [u32; 4] = [0x7FD8F5, 0xAFC4FF, 0xF5A9D0, 0xF7C48B];
+pub const BADGE_INK: u32 = 0x15182B;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccentPalette {
@@ -246,11 +248,7 @@ impl AccentPalette {
         }
         let (h, raw_s, _) = rgb_to_hsl(seed);
         let neutral = raw_s < 0.12;
-        let surf_s = if neutral {
-            0.06
-        } else {
-            (raw_s * 0.36).clamp(0.14, 0.28)
-        };
+        let surf_s = if neutral { 0.36 } else { (raw_s * 0.48).clamp(0.31, 0.44) };
         let accent_s = if neutral {
             0.22
         } else {
@@ -273,7 +271,7 @@ impl AccentPalette {
         let surface = hsl_to_rgb(eff_h, surf_s * 0.95, 0.165);
         let surface_elevated = hsl_to_rgb(eff_h, surf_s * 0.90, 0.210);
         let surface_active = hsl_to_rgb(eff_h, surf_s * 0.85, 0.265);
-        let input_bg = hsl_to_rgb(eff_h, surf_s * 0.95, 0.088);
+        let input_bg = INPUT_BG;
 
         let border_hairline = hsl_to_rgb(eff_h, surf_s * 0.72, 0.285);
         let border_subtle = hsl_to_rgb(eff_h, surf_s * 0.72, 0.360);

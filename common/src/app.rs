@@ -1012,6 +1012,22 @@ pub fn draw_vscrollbar(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn draw_toolbar_tooltip(
+    sc: &mut ScaledCanvas,
+    fonts: &mut FontCache,
+    x: i32,
+    y: i32,
+    window_w: i32,
+    label: &str,
+    accent: AccentPalette,
+) {
+    let w = sc.measure_text(fonts, label, 11.5) + 20;
+    let x = x.clamp(4, (window_w - w - 4).max(4));
+    sc.fill_rounded_rect(x, y, w, 24, 8, accent.input_bg, 255);
+    sc.stroke_rounded_rect(x, y, w, 24, 8, accent.border_subtle, 200);
+    sc.draw_text(fonts, label, x + 10, y + 16, 11.5, accent.text_primary);
+}
+
 pub fn draw_status_bar(
     sc: &mut ScaledCanvas,
     fonts: &mut FontCache,

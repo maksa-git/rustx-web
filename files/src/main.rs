@@ -6,10 +6,11 @@ use fsops::{
 };
 use rustx_common::app::{
     draw_btn, draw_danger_btn, draw_input, draw_primary_btn, draw_status_bar, draw_vscrollbar,
-    fmt_bytes, wait_x11_or_pipe, AppCursor, AppWindow, ContextMenu, SelfPipe, KEY_BACKSPACE,
+    draw_toolbar_tooltip, fmt_bytes, wait_x11_or_pipe, AppCursor, AppWindow, ContextMenu, SelfPipe, KEY_BACKSPACE,
     KEY_DELETE, KEY_ESCAPE, KEY_KP_ENTER, KEY_RETURN,
 };
 use rustx_common::gfx::{union_expose_rect, Canvas, FontCache, ScaledCanvas};
+use rustx_common::icons::{draw_symbol, Symbol};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
 use rustx_common::theme::{m3e, AccentPalette};
 use rustx_common::trash::{
@@ -28,6 +29,20 @@ use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 
 const SIDEBAR_W: i32 = 220;
+const NAV: [(Symbol, &str); 4] = [
+    (Symbol::Back, "Back"), (Symbol::Forward, "Forward"),
+    (Symbol::Up, "Up one folder"), (Symbol::Refresh, "Refresh"),
+];
+const TOOL_WIDTHS: [i32; 4] = [64, 54, 32, 72];
+
+fn nav_x(index: usize) -> i32 {
+    10 + index as i32 * 34
+}
+
+fn filter_rect(win_w: i32) -> (i32, i32) {
+    let x = nav_x(NAV.len()) + 8;
+    (x, (win_w - x - 258).clamp(90, 240))
+}
 const TOOLBAR_H: i32 = 42;
 const PATHBAR_H: i32 = 34;
 const HEADER_H: i32 = 26;
@@ -351,25 +366,22 @@ impl FilesApp {
         }
 
         if ly < TOOLBAR_H {
-            let mut x = 10;
-            for i in 0..4 {
-                let w = if i == 3 { 62 } else { 44 };
-                if lx >= x && lx <= x + w && ly >= 8 && ly <= 34 {
+            for i in 0..NAV.len() {
+                let x = nav_x(i);
+                if (x..x + 32).contains(&lx) && (8..34).contains(&ly) {
                     return HoverZone::NavBtn(i);
                 }
-                x += w + 5;
             }
-            let filter_x = (win_w - 436).max(x + 8);
-            let filter_w = (win_w - filter_x - 270).clamp(90, 180);
+            let (filter_x, filter_w) = filter_rect(win_w);
             if lx >= filter_x && lx <= filter_x + filter_w && ly >= 8 && ly <= 34 {
                 return HoverZone::FilterInput;
             }
-            let mut tx = win_w - 262;
-            for (i, w) in [64, 54, 58, 66].iter().enumerate() {
-                if lx >= tx && lx <= tx + *w && ly >= 8 && ly <= 34 {
+            let mut tx = win_w - 246;
+            for (i, w) in TOOL_WIDTHS.into_iter().enumerate() {
+                if (tx..tx + w).contains(&lx) && (8..34).contains(&ly) {
                     return HoverZone::ToolBtn(i);
                 }
-                tx += *w + 5;
+                tx += w + if i == 2 { 2 } else { 5 };
             }
             return HoverZone::None;
         }
@@ -464,48 +476,67 @@ fn draw_app(
     // Top Toolbar
     sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_header, 255);
     sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, accent.border_hairline, 255);
-    let mut x = 10;
-    for (i, lbl) in ["Back", "Fwd", "Up", "Refresh"].iter().enumerate() {
-        let w = if i == 3 { 62 } else { 44 };
-        draw_btn(&mut sc, fonts, x, 8, w, 26, lbl, app.hover == HoverZone::NavBtn(i), false, accent);
-        x += w + 5;
+    for (i, &(icon, _)) in NAV.iter().enumerate() {
+        let x = nav_x(i);
+        let left = if i == 0 { 13 } else { 4 };
+        let right = if i + 1 == NAV.len() { 13 } else { 4 };
+        let bg = if app.hover == HoverZone::NavBtn(i) { accent.surface_active } else { accent.secondary_bg };
+        sc.fill_rounded_rect_corners(x, 8, 32, 26, left, right, right, left, bg, 255);
+        draw_symbol(&mut sc, icon, x + 16, 21, 16, accent.secondary_fg);
     }
 
-    let filter_x = (win_w - 436).max(x + 8);
-    let filter_w = (win_w - filter_x - 270).clamp(90, 180);
-    draw_input(
-        &mut sc,
-        fonts,
-        filter_x,
-        8,
-        filter_w,
-        26,
-        &app.filter,
-        "Filter...",
-        app.filter_focused,
-        accent,
-    );
+    let (filter_x, filter_w) = filter_rect(win_w);
+    sc.fill_rounded_rect(filter_x, 8, filter_w, 26, 13, accent.input_bg, 255);
+    if app.filter_focused {
+        sc.stroke_rounded_rect(filter_x, 8, filter_w, 26, 13, accent.primary, 220);
+    }
+    draw_symbol(&mut sc, Symbol::Search, filter_x + 15, 21, 15, accent.text_secondary);
+    let (query, query_color) = if app.filter.is_empty() && !app.filter_focused {
+        ("Search files…".into(), accent.text_muted)
+    } else {
+        (format!("{}{}", app.filter, if app.filter_focused { "|" } else { "" }), accent.text_primary)
+    };
+    let query = sc.truncate_text(fonts, &query, 11.5, filter_w - 39);
+    sc.draw_text(fonts, &query, filter_x + 28, 25, 11.5, query_color);
 
-    let mut tx = win_w - 262;
+    let mut tx = win_w - 246;
     let sort_lbl = format!("{}{}", app.sort_key.label(), if app.sort_asc { "↑" } else { "↓" });
-    let tool_defs: [(String, i32, bool); 4] = if app.in_trash {
+    let tool_defs = if app.in_trash {
         [
-            ("Restore".into(), 64, !app.selected.is_empty()),
-            ("Delete".into(), 54, false),
-            ("Empty".into(), 58, !app.trash_entries.is_empty()),
-            (sort_lbl, 66, false),
+            ("Restore", !app.selected.is_empty()),
+            ("Delete", false),
+            ("Empty", !app.trash_entries.is_empty()),
+            (sort_lbl.as_str(), false),
         ]
     } else {
         [
-            ("+ Folder".into(), 64, false),
-            ("+ File".into(), 54, false),
-            ("Hidden".into(), 58, app.show_hidden),
-            (sort_lbl, 66, false),
+            ("+ Folder", false),
+            ("+ File", false),
+            ("Hidden", app.show_hidden),
+            (sort_lbl.as_str(), false),
         ]
     };
-    for (i, (lbl, w, act)) in tool_defs.iter().enumerate() {
-        draw_btn(&mut sc, fonts, tx, 8, *w, 26, lbl, app.hover == HoverZone::ToolBtn(i), *act, accent);
-        tx += *w + 5;
+    for (i, ((lbl, act), w)) in tool_defs.into_iter().zip(TOOL_WIDTHS).enumerate() {
+        let hot = app.hover == HoverZone::ToolBtn(i);
+        if i < 2 {
+            draw_btn(&mut sc, fonts, tx, 8, w, 26, lbl, hot, act, accent);
+        } else {
+            let (bg, fg) = if act {
+                (if hot { accent.hover } else { accent.primary }, accent.on_primary)
+            } else {
+                (if hot { accent.surface_active } else { accent.secondary_bg }, accent.secondary_fg)
+            };
+            let (l, r) = if i == 2 { (13, 4) } else { (4, 13) };
+            sc.fill_rounded_rect_corners(tx, 8, w, 26, l, r, r, l, bg, 255);
+            if i == 2 {
+                let icon = if app.in_trash { Symbol::Delete } else if app.show_hidden { Symbol::Eye } else { Symbol::EyeOff };
+                draw_symbol(&mut sc, icon, tx + w / 2, 21, 16, fg);
+            } else {
+                draw_symbol(&mut sc, Symbol::Sort, tx + 13, 21, 14, fg);
+                sc.draw_text(fonts, lbl, tx + 23, 25, 10.5, fg);
+            }
+        }
+        tx += w + if i == 2 { 2 } else { 5 };
     }
 
     // Sidebar (M3 Navigation Drawer pills)
@@ -755,6 +786,15 @@ fn draw_app(
         app.cur_dir.to_string_lossy().into_owned()
     };
     draw_status_bar(&mut sc, fonts, win_w, win_h, STATUS_H, &left, &right, accent);
+
+    match app.hover {
+        HoverZone::NavBtn(i) => draw_toolbar_tooltip(&mut sc, fonts, nav_x(i), 38, win_w, NAV[i].1, accent),
+        HoverZone::ToolBtn(2) => {
+            let label = if app.in_trash { "Empty Trash" } else if app.show_hidden { "Hide hidden files" } else { "Show hidden files" };
+            draw_toolbar_tooltip(&mut sc, fonts, win_w - 121, 38, win_w, label, accent);
+        }
+        _ => {}
+    }
 
     if let Some(ref menu) = app.ctx_menu {
         menu.draw(&mut sc, fonts, accent);
@@ -1008,6 +1048,11 @@ fn main() {
                         });
                         dirty = true;
                     }
+                }
+                Event::LeaveNotify(_) if app.hover != HoverZone::None => {
+                    app.hover = HoverZone::None;
+                    win.set_cursor(AppCursor::Default);
+                    dirty = true;
                 }
                 Event::ButtonPress(e) => {
                     let (lx, ly) = win.to_logical(e.event_x, e.event_y);

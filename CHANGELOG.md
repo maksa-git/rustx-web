@@ -2,6 +2,12 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## v2.3.2 — Pixel-inspired Material 3 Expressive
+
+- Added twilight-indigo surfaces, periwinkle controls, and pastel icon badges to the native desktop and apps, with opaque app canvases and more visible wallpaper blur behind the top bar, dock, calendar, and launcher.
+- Refined the shared window controls, Settings card groups and scale slider, and compact vector toolbars in Shot, Files, Store, and Notepad.
+- Kept the seven v2.3.1 snap zones and rebuilt the static x86-64 and ARM64 bundles.
+
 ## v2.3.1 — Window Snapping & Native Expressive Polish
 
 - Preserved the native half, quarter, and maximize snap zones and restored reliable drag-to-snap previews and drops, including when dragging an already snapped window.

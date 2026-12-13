@@ -483,7 +483,8 @@ pub fn draw_top_bar(
     let border_h = scale_i32(1, scale).max(1);
 
     backdrop.fill_frosted_bar(canvas, 0, 0, accent.bg_header, accent.bg_deep, crate::glass::desktop_tint_alpha(transparency));
-    canvas.fill_rect(0, phys_h - border_h, phys_w, border_h, accent.border_hairline, 95);
+    canvas.fill_rect(0, 0, phys_w, 1, crate::glass::GLASS_RIM, crate::glass::GLASS_RIM_ALPHA);
+    canvas.fill_rect(0, phys_h - border_h, phys_w, border_h, crate::glass::GLASS_RIM, crate::glass::GLASS_RIM_ALPHA);
 
     let act_w = top_bar_act_w(fonts, scale);
     let w = ((canvas.width as f32) / scale).round() as i32;
@@ -687,8 +688,8 @@ pub fn draw_dock(
         accent.surface,
         accent.bg_deep,
         crate::glass::desktop_tint_alpha(transparency),
-        accent.border_subtle,
-        130,
+        crate::glass::GLASS_RIM,
+        crate::glass::GLASS_RIM_ALPHA,
         0,
     );
 

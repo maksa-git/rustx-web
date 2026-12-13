@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-rustx-common = { path = "../common", features = ["gfx"] }
+rustx-common = { path = "../common", features = ["gfx", "icons"] }
 rustx-media = { path = "../media" }
 x11rb = { workspace = true, features = ["xfixes"] }
 libc.workspace = true

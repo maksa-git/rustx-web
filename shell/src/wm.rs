@@ -1542,8 +1542,9 @@ impl WindowManager {
         };
         let outer_contour = self.accent.bg_deep;
         let title_hairline = self.accent.border_hairline;
-        let btn_hover_bg = self.accent.surface_active;
-        let btn_close_hover = self.accent.danger_solid;
+        let btn_hover_bg = self.accent.secondary_bg;
+        let btn_close_hover = rustx_common::theme::state_layer(title_bg, self.accent.danger, 18);
+        let btn_close_fg = self.accent.danger;
 
         // Draw crisp side & bottom cavity + 3-layer rim (dark outer contour + metallic rim),
         // skipping top/bottom corner bands unless those regions are actually being repainted.
@@ -1710,12 +1711,12 @@ impl WindowManager {
         let r_btn = 12.0 * self.scale;
         let close_cx = cw - s(22);
         let max_cx = cw - s(52);
-        let min_cx = if is_internal_settings { cw - s(52) } else { cw - s(82) };
+        let min_cx = cw - s(82);
 
         let idle_fg = if is_active { accent_sub } else { accent_muted };
         let min_fg = if hover_btn == 1 { accent_text } else { idle_fg };
-        let max_fg = if hover_btn == 2 { accent_text } else { idle_fg };
-        let close_fg = if hover_btn == 3 { 0xFFFFFF } else { idle_fg };
+        let max_fg = if is_internal_settings { title_hairline } else if hover_btn == 2 { accent_text } else { idle_fg };
+        let close_fg = if hover_btn == 3 { btn_close_fg } else { idle_fg };
 
         // Minimize button
         if hover_btn == 1 {
@@ -1725,32 +1726,30 @@ impl WindowManager {
         let mh = t.max(2);
         tb.fill_rect(min_cx - mw / 2, cy - mh / 2, mw, mh, min_fg, 255);
 
-        // Maximize / Restore button (only for resizable windows)
-        if !is_internal_settings {
-            if hover_btn == 2 {
-                tb.fill_circle(max_cx, cy, r_btn, btn_hover_bg, 255);
-            }
-            if maximized {
-                let o = s(2).max(2);
-                let bx_s = s(7).max(5);
-                let total = bx_s + o;
-                let left = max_cx - total / 2;
-                let top = cy - total / 2;
-                tb.fill_rect(left + o, top, bx_s, t, max_fg, 255);
-                tb.fill_rect(left + o + bx_s - t, top, t, bx_s, max_fg, 255);
-                tb.fill_rect(left, top + o, bx_s, t, max_fg, 255);
-                tb.fill_rect(left, top + o + bx_s - t, bx_s, t, max_fg, 255);
-                tb.fill_rect(left, top + o, t, bx_s, max_fg, 255);
-                tb.fill_rect(left + bx_s - t, top + o, t, bx_s, max_fg, 255);
-            } else {
-                let full = s(9).max(7);
-                let x0 = max_cx - full / 2;
-                let y0 = cy - full / 2;
-                tb.fill_rect(x0, y0, full, t, max_fg, 255);
-                tb.fill_rect(x0, y0 + full - t, full, t, max_fg, 255);
-                tb.fill_rect(x0, y0, t, full, max_fg, 255);
-                tb.fill_rect(x0 + full - t, y0, t, full, max_fg, 255);
-            }
+        // Fixed-size Settings shares the layout with a disabled maximize glyph.
+        if hover_btn == 2 {
+            tb.fill_circle(max_cx, cy, r_btn, btn_hover_bg, 255);
+        }
+        if maximized {
+            let o = s(2).max(2);
+            let bx_s = s(7).max(5);
+            let total = bx_s + o;
+            let left = max_cx - total / 2;
+            let top = cy - total / 2;
+            tb.fill_rect(left + o, top, bx_s, t, max_fg, 255);
+            tb.fill_rect(left + o + bx_s - t, top, t, bx_s, max_fg, 255);
+            tb.fill_rect(left, top + o, bx_s, t, max_fg, 255);
+            tb.fill_rect(left, top + o + bx_s - t, bx_s, t, max_fg, 255);
+            tb.fill_rect(left, top + o, t, bx_s, max_fg, 255);
+            tb.fill_rect(left + bx_s - t, top + o, t, bx_s, max_fg, 255);
+        } else {
+            let full = s(9).max(7);
+            let x0 = max_cx - full / 2;
+            let y0 = cy - full / 2;
+            tb.fill_rect(x0, y0, full, t, max_fg, 255);
+            tb.fill_rect(x0, y0 + full - t, full, t, max_fg, 255);
+            tb.fill_rect(x0, y0, t, full, max_fg, 255);
+            tb.fill_rect(x0 + full - t, y0, t, full, max_fg, 255);
         }
 
         // Close button
@@ -1814,20 +1813,15 @@ impl WindowManager {
             if (close_cx - half..=close_cx + half).contains(&fx) {
                 return FrameHit::BtnClose;
             }
-            if c.is_internal_settings {
-                let min_cx = w - scale_i32(52, self.scale);
-                if (min_cx - half..=min_cx + half).contains(&fx) {
-                    return FrameHit::BtnMin;
-                }
-            } else {
+            if !c.is_internal_settings {
                 let max_cx = w - scale_i32(52, self.scale);
-                let min_cx = w - scale_i32(82, self.scale);
                 if (max_cx - half..=max_cx + half).contains(&fx) {
                     return FrameHit::BtnMax;
                 }
-                if (min_cx - half..=min_cx + half).contains(&fx) {
-                    return FrameHit::BtnMin;
-                }
+            }
+            let min_cx = w - scale_i32(82, self.scale);
+            if (min_cx - half..=min_cx + half).contains(&fx) {
+                return FrameHit::BtnMin;
             }
             return FrameHit::Titlebar;
         }
