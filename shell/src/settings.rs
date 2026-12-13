@@ -1,6 +1,7 @@
 use crate::apps::IconCache;
-use rustx_common::app::{draw_btn, draw_outlined_btn, draw_primary_btn, draw_slider, draw_vscrollbar, draw_wavy_progress};
+use rustx_common::app::{draw_btn, draw_outlined_btn, draw_primary_btn, draw_vscrollbar, draw_wavy_progress};
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
+use rustx_common::icons::{draw_symbol, Symbol};
 use rustx_common::theme::{self as th, AccentPalette, ACCENT_COUNT, ACCENT_PRESETS};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,8 +30,12 @@ pub fn scale_from_frac(f: f32) -> f32 {
 }
 
 // Slider geometry (logical px, shared by hit-testing and drawing).
-const SLIDER_X: i32 = SIDEBAR_W + 24 + 14;
-const SLIDER_W: i32 = SETTINGS_W as i32 - SIDEBAR_W - 48 - 28;
+const SLIDER_X: i32 = SIDEBAR_W + 24 + 16;
+const SLIDER_W: i32 = SETTINGS_W as i32 - SIDEBAR_W - 48 - 32;
+const KEYBOARD_ROW_H: i32 = 44;
+const KEYBOARD_ROW_Y: i32 = 84;
+const SEGMENT_GAP: i32 = 3;
+const GROUP_GAP: i32 = 14;
 pub const SCALE_SLIDER_Y: i32 = 150;
 
 /// Converts a physical pointer x into a 0..1 slider fraction.
@@ -612,7 +617,7 @@ pub fn hit_test(
 
     match tab {
         SettingsTab::Appearance => {
-            if (content_x..content_x + content_w).contains(&x) && (502..534).contains(&y) {
+            if (content_x..content_x + content_w).contains(&x) && (497..529).contains(&y) {
                 return SettingsHit::Transparency;
             }
             for i in 0..ACCENT_COUNT {
@@ -693,11 +698,9 @@ pub fn hit_test(
                 return SettingsHit::None;
             }
 
-            let row_h = 44;
-            let gap = 8;
-            let start_y = 84;
+            let row_h = KEYBOARD_ROW_H;
             for i in 0..kbd_layouts.len().min(8) {
-                let ry = start_y + (i as i32) * (row_h + gap);
+                let ry = KEYBOARD_ROW_Y + (i as i32) * (row_h + SEGMENT_GAP);
                 if y >= ry && y <= ry + row_h && x >= content_x && x <= content_x + content_w {
                     if kbd_layouts.len() > 1 {
                         let rx = content_x + content_w - 34;
@@ -762,7 +765,6 @@ pub fn draw_settings(
     canvas.fill_rect(0, 0, sb_w, phys_h, accent.bg_sidebar, 255);
 
     let h_ico_px = scale_u32(28, scale);
-    let t_ico_px = scale_u32(16, scale);
     let a_ico_px = scale_u32(46, scale);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
@@ -777,11 +779,10 @@ pub fn draw_settings(
     draw_sidebar_tab(
         &mut sc,
         fonts,
-        icons,
-        t_ico_px,
         66,
         "Appearance",
-        "sys-appearance",
+        Symbol::Palette,
+        th::BADGE_PASTELS[3],
         tab == SettingsTab::Appearance,
         hover == SettingsHit::TabAppearance,
         accent,
@@ -789,11 +790,10 @@ pub fn draw_settings(
     draw_sidebar_tab(
         &mut sc,
         fonts,
-        icons,
-        t_ico_px,
         110,
         "Display",
-        "sys-display",
+        Symbol::Display,
+        th::BADGE_PASTELS[0],
         tab == SettingsTab::Display,
         hover == SettingsHit::TabDisplay,
         accent,
@@ -801,11 +801,10 @@ pub fn draw_settings(
     draw_sidebar_tab(
         &mut sc,
         fonts,
-        icons,
-        t_ico_px,
         154,
         "Keyboard",
-        "cat-system",
+        Symbol::Keyboard,
+        th::BADGE_PASTELS[2],
         tab == SettingsTab::Keyboard,
         hover == SettingsHit::TabKeyboard,
         accent,
@@ -813,11 +812,10 @@ pub fn draw_settings(
     draw_sidebar_tab(
         &mut sc,
         fonts,
-        icons,
-        t_ico_px,
         198,
         "About System",
-        "rustx-logo",
+        Symbol::Info,
+        th::BADGE_PASTELS[1],
         tab == SettingsTab::About,
         hover == SettingsHit::TabAbout,
         accent,
@@ -849,8 +847,7 @@ pub fn draw_settings(
             );
 
             // Dynamic Material 3 Expressive Theme Picker Bar
-            sc.fill_rounded_rect(content_x, 68, content_w, 48, 20, accent.surface, 255);
-            sc.stroke_rounded_rect(content_x, 68, content_w, 48, 20, accent.border_hairline, 200);
+            sc.fill_rounded_rect(content_x, 66, content_w, 48, 20, accent.surface_elevated, 255);
             sc.draw_text_bold(fonts, "Theme", content_x + 16, 97, 12.0, accent.text_primary);
 
             for (i, &(pname, _)) in ACCENT_PRESETS.iter().enumerate() {
@@ -862,15 +859,14 @@ pub fn draw_settings(
                 };
                 let is_sel = i == active_accent;
                 let is_hov = hover == SettingsHit::Accent(i);
-                let (bg, brd, fg) = if is_sel {
-                    (pal.soft_bg, pal.primary, pal.soft_fg)
+                let (bg, fg) = if is_sel {
+                    (pal.secondary_bg, pal.secondary_fg)
                 } else if is_hov {
-                    (accent.surface_active, accent.border_strong, accent.text_primary)
+                    (accent.surface_active, accent.text_primary)
                 } else {
-                    (accent.bg_sidebar, accent.border_hairline, accent.text_secondary)
+                    (accent.bg_sidebar, accent.text_secondary)
                 };
                 sc.fill_rounded_rect(ax, ay, aw, ah, 14, bg, 255);
-                sc.stroke_rounded_rect(ax, ay, aw, ah, 14, brd, if is_sel { 240 } else { 180 });
                 sc.fill_circle(ax + 11, ay + 14, 4.2, pal.primary, 255);
                 sc.draw_text_w(fonts, pname, ax + 19, ay + 18, 10.5, fg, is_sel);
             }
@@ -895,33 +891,16 @@ pub fn draw_settings(
                 } else if is_hover {
                     accent.surface_active
                 } else {
-                    accent.surface
+                    accent.surface_elevated
                 };
-                sc.fill_rounded_rect(cx, cy, card_w, card_h, 18, card_bg, 255);
-                sc.blit_canvas_rounded_scaled(cx + 4, cy + 4, 14, &thumbs.thumbs[i]);
+                sc.fill_rounded_rect(cx, cy, card_w, card_h, 20, card_bg, 255);
+                sc.blit_canvas_rounded_scaled(cx + 4, cy + 4, 16, &thumbs.thumbs[i]);
 
                 if is_active {
-                    sc.stroke_rounded_rect(cx, cy, card_w, card_h, 18, accent.primary, 255);
-                    sc.stroke_rounded_rect(cx + 1, cy + 1, card_w - 2, card_h - 2, 17, accent.primary, 210);
                     let bx = cx + card_w - 16;
                     let by = cy + 16;
                     sc.fill_circle(bx, by, 7.5, accent.primary, 255);
-                    for d in 0i32..=2 {
-                        sc.draw_stroke_dot(bx - 3 + d, by + d, accent.on_primary, 255);
-                    }
-                    for d in 0i32..=4 {
-                        sc.draw_stroke_dot(bx - 1 + d, by + 2 - d, accent.on_primary, 255);
-                    }
-                } else {
-                    sc.stroke_rounded_rect(
-                        cx,
-                        cy,
-                        card_w,
-                        card_h,
-                        18,
-                        if is_hover { accent.border_strong } else { accent.border_hairline },
-                        210,
-                    );
+                    draw_symbol(&mut sc, Symbol::Check, bx, by, 12, accent.on_primary);
                 }
 
                 let label = WALLPAPER_NAMES[i];
@@ -938,8 +917,7 @@ pub fn draw_settings(
             }
 
             // Custom Image Wallpapers section
-            sc.fill_rounded_rect(content_x, 362, content_w, 132, 20, accent.surface, 255);
-            sc.stroke_rounded_rect(content_x, 362, content_w, 132, 20, accent.border_hairline, 210);
+            sc.fill_rounded_rect_corners(content_x, 362, content_w, 132, 20, 20, 4, 4, accent.surface_elevated, 255);
             sc.draw_text_bold(fonts, "Custom Wallpapers", content_x + 16, 386, 12.5, accent.text_primary);
 
             let reset_x = content_x + content_w - 14 - 88;
@@ -1007,11 +985,9 @@ pub fn draw_settings(
                     } else if is_hov {
                         accent.surface_active
                     } else {
-                        accent.surface_elevated
+                        accent.bg_sidebar
                     };
-                    let bd = if is_act { accent.primary } else { accent.border_hairline };
                     sc.fill_rounded_rect(cx, cy, chip_w, chip_h, 17, bg, 255);
-                    sc.stroke_rounded_rect(cx, cy, chip_w, chip_h, 17, bd, 210);
                     if is_act {
                         sc.fill_circle(cx + 12, cy + 17, 3.2, accent.primary, 255);
                     }
@@ -1044,14 +1020,14 @@ pub fn draw_settings(
                     }
                 }
             }
-            let fill = if hover == SettingsHit::Transparency { accent.surface_active } else { accent.surface };
-            sc.fill_rounded_rect(content_x, 502, content_w, 32, 16, fill, 255);
-            sc.draw_text_bold(fonts, "Desktop transparency", content_x + 16, 523, 12.5, accent.text_primary);
+            let fill = if hover == SettingsHit::Transparency { accent.surface_active } else { accent.surface_elevated };
+            sc.fill_rounded_rect_corners(content_x, 497, content_w, 32, 4, 4, 20, 20, fill, 255);
+            sc.draw_text_bold(fonts, "Desktop transparency", content_x + 16, 518, 12.5, accent.text_primary);
             let sx = content_x + content_w - 58;
             let track = if transparency { accent.primary } else { accent.surface_active };
-            sc.fill_rounded_rect(sx, 507, 42, 22, 11, track, 255);
+            sc.fill_rounded_rect(sx, 502, 42, 22, 11, track, 255);
             let (cx, thumb) = if transparency { (sx + 31, accent.on_primary) } else { (sx + 11, accent.text_secondary) };
-            sc.fill_circle(cx, 518, 7.0, thumb, 255);
+            sc.fill_circle(cx, 513, 7.0, thumb, 255);
         }
         SettingsTab::Display => {
             sc.draw_text_bold(fonts, "Display & Scaling", content_x, 42, 26.0, accent.text_primary);
@@ -1072,26 +1048,32 @@ pub fn draw_settings(
             sc.fill_circle(pill_x + 12, 35, 3.0, accent.primary, 255);
             sc.draw_text_bold(fonts, &status_txt, pill_x + 19, 39, 11.0, accent.soft_fg);
 
-            let sl_x = content_x + 16;
-            let sl_w = content_w - 32;
+            let sl_x = SLIDER_X;
+            let sl_w = SLIDER_W;
 
             // --- Display Scale M3 thick slider ---
-            sc.fill_rounded_rect(content_x, 78, content_w, 120, 20, accent.surface, 255);
+            sc.fill_rounded_rect(content_x, 78, content_w, 120, 20, accent.surface_elevated, 255);
             sc.draw_text_bold(fonts, "Display Scale", content_x + 16, 105, 17.0, accent.text_primary);
             let prev_pct = (scale_preview * 100.0).round() as u32;
             let prev_dpi = (96.0 * scale_preview).round() as u32;
             let live_lbl = format!("{}% · {} DPI", prev_pct, prev_dpi);
             let lw = sc.measure_text_bold(fonts, &live_lbl, 12.5);
             sc.draw_text_bold(fonts, &live_lbl, content_x + content_w - 16 - lw, 104, 12.5, accent.primary);
-            draw_slider(
-                &mut sc,
-                sl_x,
-                SCALE_SLIDER_Y,
-                sl_w,
-                (scale_preview - SCALE_MIN) / (SCALE_MAX - SCALE_MIN),
-                hover == SettingsHit::ScaleSlider,
-                accent,
-            );
+            let fraction = ((scale_preview - SCALE_MIN) / (SCALE_MAX - SCALE_MIN)).clamp(0.0, 1.0);
+            let cy = SCALE_SLIDER_Y;
+            let thumb_x = sl_x + (sl_w as f32 * fraction).round() as i32;
+            let left = (thumb_x - sl_x - 7).max(0);
+            let right = (sl_x + sl_w - thumb_x - 7).max(0);
+            sc.fill_rounded_rect_corners(sl_x, cy - 12, left, 24, 10, 3, 3, 10, accent.primary, 255);
+            sc.fill_rounded_rect_corners(thumb_x + 7, cy - 12, right, 24, 3, 10, 10, 3, accent.input_bg, 255);
+            let (icon_x, ink) = if right >= 30 {
+                (sl_x + sl_w - 15, accent.primary)
+            } else {
+                (sl_x + left - 15, accent.on_primary)
+            };
+            draw_symbol(&mut sc, Symbol::Display, icon_x, cy, 16, ink);
+            let handle = if hover == SettingsHit::ScaleSlider { accent.hover } else { accent.primary };
+            sc.fill_rounded_rect(thumb_x - 2, cy - 17, 4, 34, 2, handle, 255);
             sc.draw_text(fonts, "Low", sl_x, 182, 10.5, accent.text_muted);
             let hw = sc.measure_text(fonts, "High", 10.5);
             sc.draw_text(fonts, "High", sl_x + sl_w - hw, 182, 10.5, accent.text_muted);
@@ -1099,7 +1081,7 @@ pub fn draw_settings(
             sc.draw_text(fonts, "Applies live on release", sl_x + (sl_w - mw) / 2, 182, 10.5, accent.success);
 
             // --- Read-only Auto-Fit Resolution status card ---
-            sc.fill_rounded_rect(content_x, 214, content_w, 78, 20, accent.surface, 255);
+            sc.fill_rounded_rect(content_x, 198 + GROUP_GAP, content_w, 78, 20, accent.surface_elevated, 255);
             sc.draw_text_bold(fonts, "Display Resolution", content_x + 16, 242, 17.0, accent.text_primary);
             let af_lbl = "Auto-Fit Active";
             let afw = sc.measure_text_bold(fonts, af_lbl, 11.5);
@@ -1141,25 +1123,24 @@ pub fn draw_settings(
                 accent,
             );
 
-            let row_h = 44;
-            let gap = 8;
-            let start_y = 84;
+            let row_h = KEYBOARD_ROW_H;
             for (i, code) in kbd_layouts.iter().take(8).enumerate() {
-                let ry = start_y + (i as i32) * (row_h + gap);
+                let ry = KEYBOARD_ROW_Y + (i as i32) * (row_h + SEGMENT_GAP);
                 let is_active = active_kbd.eq_ignore_ascii_case(code);
                 let is_row_hov = hover == SettingsHit::SelectKeyboard(i);
                 let is_sp_hov = hover == SettingsHit::SetPrimaryKeyboard(i);
                 let is_rm_hov = hover == SettingsHit::RemoveKeyboard(i);
 
-                let (bg, border) = if is_active {
-                    (accent.soft_bg, accent.primary)
+                let bg = if is_active {
+                    accent.secondary_bg
                 } else if is_row_hov || is_sp_hov || is_rm_hov {
-                    (accent.surface_active, accent.border_strong)
+                    accent.surface_active
                 } else {
-                    (accent.surface, accent.border_hairline)
+                    accent.surface_elevated
                 };
-                sc.fill_rounded_rect(content_x, ry, content_w, row_h, 18, bg, 255);
-                sc.stroke_rounded_rect(content_x, ry, content_w, row_h, 18, border, 210);
+                let top = if i == 0 { 20 } else { 4 };
+                let bottom = if i + 1 == kbd_layouts.len().min(8) { 20 } else { 4 };
+                sc.fill_rounded_rect_corners(content_x, ry, content_w, row_h, top, top, bottom, bottom, bg, 255);
 
                 // Code badge
                 let bx = content_x + 12;
@@ -1325,13 +1306,13 @@ pub fn draw_settings(
                 ("Uptime", &sys.uptime),
             ];
 
-            let list_y = 118;
+            let list_y = 24 + 78 + GROUP_GAP;
             let row_h = 54;
             let outer = th::m3e::SHAPE_LARGE_INCREASED;
             let inner = th::m3e::SHAPE_EXTRA_SMALL;
 
             for (idx, (k, v)) in rows.iter().enumerate() {
-                let ry = list_y + (idx as i32) * (row_h + 4);
+                let ry = list_y + (idx as i32) * (row_h + SEGMENT_GAP);
                 let top = if idx == 0 { outer } else { inner };
                 let bottom = if idx + 1 == rows.len() { outer } else { inner };
                 sc.fill_rounded_rect_corners(content_x, ry, content_w, row_h, top, top, bottom, bottom, accent.surface_elevated, 255);
@@ -1348,11 +1329,10 @@ pub fn draw_settings(
 fn draw_sidebar_tab(
     sc: &mut ScaledCanvas,
     fonts: &mut FontCache,
-    icons: &mut IconCache,
-    ico_px: u32,
     y: i32,
     label: &str,
-    icon_name: &str,
+    symbol: Symbol,
+    badge: u32,
     active: bool,
     hovered: bool,
     accent: AccentPalette,
@@ -1362,15 +1342,12 @@ fn draw_sidebar_tab(
     } else if hovered {
         sc.fill_rounded_rect(12, y, SIDEBAR_W - 24, 38, 19, accent.surface_elevated, 255);
     }
-    if let Some(ico) = icons.get(icon_name, ico_px) {
-        sc.blit_rgba_scaled(22, y + 11, ico.width, ico.height, &ico.data);
-    } else {
-        sc.fill_circle(31, y + 19, 4.5, if active { accent.secondary_fg } else { accent.primary }, 255);
-    }
+    sc.fill_circle(31, y + 19, 12.0, badge, 255);
+    draw_symbol(sc, symbol, 31, y + 19, 16, th::BADGE_INK);
     sc.draw_text_w(
         fonts,
         label,
-        46,
+        51,
         y + 24,
         13.5,
         if active { accent.secondary_fg } else { accent.text_primary },

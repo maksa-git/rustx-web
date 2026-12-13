@@ -951,8 +951,7 @@ pub fn draw_calc(
     // Header bar: M3 Expressive connected segmented control
     let (tab_basic, tab_sci) = header_rects();
     let pill_w = 136;
-    sc.fill_rounded_rect(PAD, 8, pill_w, 26, 13, accent.surface, 255);
-    sc.stroke_rounded_rect(PAD, 8, pill_w, 26, 13, accent.border_hairline, 210);
+    sc.fill_rounded_rect(PAD, 8, pill_w, 26, 13, accent.bg_sidebar, 255);
 
     for (mode, rect, label, is_left) in [
         (CalcMode::Basic, tab_basic, "Basic", true),
@@ -1015,8 +1014,7 @@ pub fn draw_calc(
     // Display Card (M3 22px container)
     let (disp_r, keypad_r, strip_y) = body_rects(app.mode, lw, lh);
     let (dx, dy, dw, dh) = disp_r;
-    sc.fill_rounded_rect(dx, dy, dw, dh, 22, accent.bg_header, 255);
-    sc.stroke_rounded_rect(dx, dy, dw, dh, 22, accent.border_hairline, 210);
+    sc.fill_rounded_rect(dx, dy, dw, dh, 20, accent.input_bg, 255);
 
     let inner_max_w = dw - 28;
     if app.copied_until.is_some_and(|t| Instant::now() < t) {

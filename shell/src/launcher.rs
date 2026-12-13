@@ -1,7 +1,8 @@
 use crate::apps::{glyph_for_name, ids_match, AppEntry, IconCache, PinnedApp};
-use crate::glass::{desktop_tint_alpha, BackdropBlur};
+use crate::glass::{desktop_tint_alpha, BackdropBlur, GLASS_RIM, GLASS_RIM_ALPHA};
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
-use rustx_common::theme::{m3e, AccentPalette};
+use rustx_common::icons::{draw_symbol, Symbol};
+use rustx_common::theme::{m3e, AccentPalette, BADGE_INK, BADGE_PASTELS};
 
 pub const LAUNCHER_W: u32 = 600;
 pub const LAUNCHER_H: u32 = 542;
@@ -60,22 +61,18 @@ pub fn draw_launcher(
         accent.bg_header,
         accent.bg_deep,
         desktop_tint_alpha(transparency),
-        accent.border_subtle,
-        145,
+        GLASS_RIM,
+        GLASS_RIM_ALPHA,
         0,
     );
 
-    let ico_px = scale_u32(32, scale);
+    let ico_px = scale_u32(20, scale);
     let mut sc = ScaledCanvas::new(canvas, scale);
     let w = LAUNCHER_W as i32;
     let h = LAUNCHER_H as i32;
 
-    sc.fill_rounded_rect(20, 20, w - 40, 44, 22, accent.surface_elevated, 255);
-    sc.fill_circle(40, 40, 5.5, accent.text_secondary, 255);
-    sc.fill_circle(40, 40, 3.6, accent.surface_elevated, 255);
-    for d in 0i32..=4 {
-        sc.draw_stroke_dot(44 + d, 44 + d, accent.text_secondary, 255);
-    }
+    sc.fill_rounded_rect(20, 20, w - 40, 44, 22, accent.input_bg, 255);
+    draw_symbol(&mut sc, Symbol::Search, 41, 42, 18, accent.text_secondary);
 
     if query.is_empty() {
         sc.draw_text(fonts, "Search apps & tools...", 58, 47, 14.0, accent.text_muted);
@@ -102,16 +99,34 @@ pub fn draw_launcher(
             let last = i + 1 == max_rows || abs_idx + 1 == filtered.len();
             let bottom = if last { m3e::SHAPE_LARGE_INCREASED } else { m3e::SHAPE_EXTRA_SMALL };
             let fill = if is_selected { accent.secondary_bg } else { accent.surface_elevated };
-            sc.fill_rounded_rect_corners(18, ry, w - 40, LAUNCHER_CARD_H, top, top, bottom, bottom, fill, 255);
+            sc.fill_rounded_rect_corners(18, ry, w - 40, LAUNCHER_CARD_H, top, top, bottom, bottom, fill, 230);
 
             let app_id = app.app_id();
-            if let Some(ico) = icons.get_first(&[&app.icon_name, &app_id, "application-x-executable"], ico_px) {
-                sc.blit_rgba_scaled(30, ry + 12, ico.width, ico.height, &ico.data);
+            let symbol = match app_id.as_str() {
+                "__rustx_settings__" => Some(Symbol::Palette),
+                "rustx-store" => Some(Symbol::Bag),
+                "rustx-files" => Some(Symbol::Folder),
+                "rustx-notepad" | "rustx-documents" => Some(Symbol::New),
+                "rustx-shot" => Some(Symbol::Camera),
+                "rustx-calc" => Some(Symbol::Calc),
+                "rustx-terminal" => Some(Symbol::Code),
+                "rustx-monitor" => Some(Symbol::Display),
+                "rustx-archive" => Some(Symbol::Layers),
+                "rustx-video" => Some(Symbol::Play),
+                "rustx-photo" => Some(Symbol::Photo),
+                "rustx-audio" => Some(Symbol::Music),
+                _ => None,
+            };
+            let badge = app_id.bytes().map(usize::from).sum::<usize>() % BADGE_PASTELS.len();
+            sc.fill_circle(46, ry + 27, 16.0, BADGE_PASTELS[badge], 255);
+            if let Some(symbol) = symbol {
+                draw_symbol(&mut sc, symbol, 46, ry + 27, 20, BADGE_INK);
+            } else if let Some(ico) = icons.get_first(&[&app.icon_name, &app_id], ico_px) {
+                sc.blit_rgba_scaled(36, ry + 17, ico.width, ico.height, &ico.data);
             } else {
                 let initial = glyph_for_name(&app.name, &app.icon_name);
-                sc.fill_rounded_rect(30, ry + 12, 32, 32, m3e::SHAPE_MEDIUM, accent.surface_active, 255);
                 let iw = sc.measure_text_bold(fonts, &initial, 14.0);
-                sc.draw_text_bold(fonts, &initial, 30 + (32 - iw) / 2, ry + 33, 14.0, accent.primary);
+                sc.draw_text_bold(fonts, &initial, 46 - iw / 2, ry + 32, 14.0, BADGE_INK);
             }
 
             let disp_name = sc.truncate_text_bold(fonts, &app.name, 13.5, text_max_w);

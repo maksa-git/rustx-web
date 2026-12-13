@@ -1,5 +1,10 @@
 use std::io::Cursor;
 
+#[cfg(feature = "gfx")]
+mod ui;
+#[cfg(feature = "gfx")]
+pub use ui::{draw_symbol, Symbol};
+
 #[derive(Clone)]
 pub struct RgbaIcon {
     pub width: u32,

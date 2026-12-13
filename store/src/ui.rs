@@ -1,5 +1,6 @@
 use rustx_common::gfx::{scale_u32, Canvas, FontCache, ScaledCanvas};
 use rustx_common::app::draw_wavy_progress;
+use rustx_common::icons::{draw_symbol, Symbol};
 use rustx_common::theme::{self as th, AccentPalette};
 use crate::catalog::{parse_hex_color, Catalog, Category, InstalledPkgMeta, StoreApp};
 use crate::icons::IconCache;
@@ -20,7 +21,7 @@ const CARD_GAP: i32 = 12;
 const CARD_PAD: i32 = 18;
 const CARD_ACTION_Y: i32 = 82;
 const CARD_ACTION_H: i32 = 28;
-const BUNDLES_Y: i32 = 438;
+const BUNDLES_Y: i32 = 452;
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum HitZone {
@@ -249,7 +250,7 @@ fn sub_action_rect(win_w: i32) -> (i32, i32, i32, i32) {
 
 fn cat_row_rect(idx: usize) -> (i32, i32, i32, i32) {
     let extra = if idx >= 10 { 8 } else { 0 };
-    (12, 86 + (idx as i32) * 25 + extra, SIDEBAR_W - 24, 24)
+    (12, 86 + (idx as i32) * 25 + extra, SIDEBAR_W - 24, 23)
 }
 
 fn bundle_row_rect(idx: usize, win_h: i32) -> Option<(i32, i32, i32, i32)> {
@@ -530,16 +531,16 @@ fn draw_app_card(
         let tw = sc.measure_text_bold(fonts, "Selected", 11.5);
         sc.draw_text_bold(fonts, "Selected", bx + (114 - tw) / 2, by + 18, 11.5, accent.on_primary);
     } else {
-        let t_bg = if card_hover { accent.secondary_bg } else { accent.surface_active };
+        let t_bg = if state.hover == HitZone::CardToggle(app_idx) { accent.hover } else { accent.primary };
         sc.fill_rounded_rect(bx, by, 114, CARD_ACTION_H, CARD_ACTION_H / 2, t_bg, 255);
-        let tw = sc.measure_text(fonts, "+ Add to Queue", 11.5);
-        sc.draw_text(
+        let tw = sc.measure_text_bold(fonts, "+ Add to Queue", 11.5);
+        sc.draw_text_bold(
             fonts,
             "+ Add to Queue",
             bx + (114 - tw) / 2,
             by + 18,
             11.5,
-            accent.text_primary,
+            accent.on_primary,
         );
     }
 }
@@ -593,8 +594,8 @@ fn draw_apt_card(
     let (label, fill, fg) = if is_queued {
         ("Selected", accent.primary, accent.on_primary)
     } else {
-        let fill = if is_hover { accent.secondary_bg } else { accent.surface_active };
-        ("+ Add Package", fill, accent.text_primary)
+        let fill = if is_hover { accent.hover } else { accent.primary };
+        ("+ Add Package", fill, accent.on_primary)
     };
     let by = y + CARD_ACTION_Y;
     sc.fill_rounded_rect(x + CARD_PAD, by, 114, CARD_ACTION_H, CARD_ACTION_H / 2, fill, 255);
@@ -653,8 +654,8 @@ fn draw_update_card(
     let (label, fill, fg) = if is_queued {
         ("Queued", accent.primary, accent.on_primary)
     } else {
-        let fill = if is_hover { accent.secondary_bg } else { accent.surface_active };
-        ("+ Queue Update", fill, accent.text_primary)
+        let fill = if is_hover { accent.hover } else { accent.primary };
+        ("+ Queue Update", fill, accent.on_primary)
     };
     let by = y + CARD_ACTION_Y;
     sc.fill_rounded_rect(x + CARD_PAD, by, 126, CARD_ACTION_H, CARD_ACTION_H / 2, fill, 255);
@@ -678,7 +679,6 @@ pub fn draw_ui(
 
     let card_ico_px = scale_u32(36, scale);
     let apt_ico_px = scale_u32(30, scale);
-    let cat_ico_px = scale_u32(15, scale);
 
     let mut sc = ScaledCanvas::new(canvas, scale);
 
@@ -775,11 +775,7 @@ pub fn draw_ui(
     if state.search_focused {
         sc.stroke_rounded_rect(sx, sy, sw, sh, 18, accent.primary, 220);
     }
-    sc.fill_circle(sx + 18, sy + 17, 5.0, accent.text_secondary, 255);
-    sc.fill_circle(sx + 18, sy + 17, 3.2, accent.input_bg, 255);
-    for d in 0..=4 {
-        sc.fill_rect(sx + 21 + d, sy + 20 + d, 2, 2, accent.text_secondary, 255);
-    }
+    draw_symbol(&mut sc, Symbol::Search, sx + 18, sy + 18, 17, accent.text_secondary);
     if state.query.is_empty() {
         let ph_owned;
         let ph = if state.category == Category::AptSearch {
@@ -798,10 +794,9 @@ pub fn draw_ui(
     // Refresh pill button
     let (rx, ry, rw, rh) = refresh_btn_rect(w);
     let r_hov = state.hover == HitZone::RefreshBtn;
-    sc.fill_rounded_rect(rx, ry, rw, rh, 18, if r_hov { accent.surface_active } else { accent.surface_elevated }, 255);
-    let rtxt = "Refresh";
-    let rtw = sc.measure_text(fonts, rtxt, 12.0);
-    sc.draw_text(fonts, rtxt, rx + (rw - rtw) / 2, ry + 22, 12.0, accent.text_primary);
+    sc.fill_rounded_rect(rx, ry, rw, rh, 18, if r_hov { accent.surface_active } else { accent.secondary_bg }, 255);
+    draw_symbol(&mut sc, Symbol::Refresh, rx + 18, ry + rh / 2, 16, accent.secondary_fg);
+    sc.draw_text(fonts, "Refresh", rx + 31, ry + 22, 12.0, accent.secondary_fg);
 
     // Sub-bar label & action
     let sub_title = match state.category {
@@ -858,15 +853,35 @@ pub fn draw_ui(
         let (bx, by, bw, bh) = cat_row_rect(idx);
         let active = state.category == cat;
         let hov = state.hover == HitZone::Category(idx);
-        if active {
-            sc.fill_rounded_rect(bx, by, bw, bh, bh / 2, accent.secondary_bg, 255);
-        } else if hov {
-            sc.fill_rounded_rect(bx, by, bw, bh, bh / 2, accent.surface_elevated, 255);
+        let grouped = matches!(cat, Category::Installed | Category::AptSearch | Category::Updates);
+        if active || hov || grouped {
+            let (top, bottom) = match cat {
+                Category::Installed => (11, 4),
+                Category::AptSearch => (4, 4),
+                Category::Updates => (4, 11),
+                _ => (11, 11),
+            };
+            let fill = if active { accent.primary } else if hov { accent.surface_active } else { accent.secondary_bg };
+            sc.fill_rounded_rect_corners(bx, by, bw, bh, top, top, bottom, bottom, fill, 255);
         }
-        if let Some(ico) = icons.get(cat.icon_name(), cat_ico_px) {
-            sc.blit_rgba_scaled(bx + 10, by + 4, ico.width, ico.height, &ico.data);
-        }
-        let col = if active { accent.secondary_fg } else { accent.text_secondary };
+        let (symbol, badge) = match cat {
+            Category::All => (Symbol::Grid, 1),
+            Category::Browsers => (Symbol::Globe, 0),
+            Category::Dev => (Symbol::Code, 3),
+            Category::Files => (Symbol::Folder, 1),
+            Category::System => (Symbol::Display, 0),
+            Category::Media => (Symbol::Play, 2),
+            Category::Graphics => (Symbol::Palette, 3),
+            Category::Office => (Symbol::New, 1),
+            Category::Comms => (Symbol::Chat, 2),
+            Category::Security => (Symbol::Shield, 0),
+            Category::Installed => (Symbol::Check, 1),
+            Category::AptSearch => (Symbol::Search, 2),
+            Category::Updates => (Symbol::Refresh, 3),
+        };
+        sc.fill_circle(bx + 15, by + 11, 9.0, th::BADGE_PASTELS[badge], 255);
+        draw_symbol(&mut sc, symbol, bx + 15, by + 11, 13, th::BADGE_INK);
+        let col = if active { accent.on_primary } else { accent.text_secondary };
         sc.draw_text_w(fonts, cat.label(), bx + 32, by + 16, 12.0, col, active);
         let cnt = state.category_count(cat);
         if cnt > 0 || (cat != Category::AptSearch && cat != Category::Updates) {
@@ -878,7 +893,7 @@ pub fn draw_ui(
                 bx + bw - cw - 8,
                 by + 16,
                 10.5,
-                if active { accent.secondary_fg } else { accent.text_muted },
+                if active { accent.on_primary } else { accent.text_muted },
                 active,
             );
         }

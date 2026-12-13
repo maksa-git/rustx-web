@@ -144,7 +144,7 @@
         }
         const [h, rawS] = rgbToHsl(rgb);
         const neutral = rawS < 0.12;
-        const surfS = neutral ? 0.06 : Math.max(0.14, Math.min(0.28, rawS * 0.36));
+        const surfS = neutral ? 0.36 : Math.max(0.31, Math.min(0.44, rawS * 0.48));
         const accS = neutral ? 0.22 : Math.max(0.58, Math.min(0.90, rawS));
         const effH = neutral ? 225.0 : h;
         const hTert = (effH >= 340 || effH <= 25) ? (effH + 44) % 360 : (effH + 56) % 360;

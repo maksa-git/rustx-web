@@ -10,11 +10,12 @@ use capture::{
 };
 use chrono::Local;
 use rustx_common::app::{
-    draw_btn, draw_input, draw_pill, draw_primary_btn, draw_status_bar, fmt_bytes,
+    draw_btn, draw_input, draw_status_bar, draw_toolbar_tooltip, fmt_bytes,
     wait_x11_or_pipe, AppCursor, AppWindow, FileDialog, FileDialogMode, FileDialogOutcome,
     SelfPipe, KEY_BACKSPACE, KEY_ESCAPE, KEY_KP_ENTER, KEY_RETURN,
 };
 use rustx_common::gfx::{union_expose_rect, FontCache, ScaledCanvas};
+use rustx_common::icons::{draw_symbol, Symbol};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
 use rustx_common::theme::AccentPalette;
 use rustx_media::classify::launch_app_with_args;
@@ -31,7 +32,9 @@ use x11rb::protocol::Event;
 
 const TOP_H: i32 = 44;
 const STYLE_H: i32 = 38;
-const RAIL_W: i32 = 96;
+const RAIL_W: i32 = 102;
+const TOOL_SIZE: i32 = 28;
+const TOOL_STEP: i32 = 32;
 const STRIP_H: i32 = 54;
 const STATUS_H: i32 = 24;
 
@@ -54,23 +57,51 @@ enum Tool {
     Eyedropper,
 }
 
-const TOOLS: &[(Tool, &str)] = &[
-    (Tool::Pan, "Move/Pan"),
-    (Tool::Arrow, "Arrow"),
-    (Tool::Line, "Line"),
-    (Tool::Rect, "Rect"),
-    (Tool::RoundRect, "RoundBox"),
-    (Tool::FillBox, "Fill Box"),
-    (Tool::Ellipse, "Ellipse"),
-    (Tool::Pen, "Freehand"),
-    (Tool::Highlight, "Highlight"),
-    (Tool::Text, "Text"),
-    (Tool::StepBadge, "Step #"),
-    (Tool::Pixelate, "Pixelate"),
-    (Tool::Redact, "Redact"),
-    (Tool::Crop, "Crop"),
-    (Tool::Eyedropper, "Picker"),
+const TOOLS: &[(Tool, &str, Symbol)] = &[
+    (Tool::Pan, "Move / Pan", Symbol::Pan),
+    (Tool::Arrow, "Arrow", Symbol::Arrow),
+    (Tool::Line, "Line", Symbol::Line),
+    (Tool::Rect, "Rectangle", Symbol::Rect),
+    (Tool::RoundRect, "Rounded rectangle", Symbol::RoundRect),
+    (Tool::FillBox, "Filled rectangle", Symbol::FillBox),
+    (Tool::Ellipse, "Ellipse", Symbol::Ellipse),
+    (Tool::Pen, "Freehand", Symbol::Pen),
+    (Tool::Highlight, "Highlight", Symbol::Highlight),
+    (Tool::Text, "Text", Symbol::Text),
+    (Tool::StepBadge, "Step number", Symbol::Number),
+    (Tool::Pixelate, "Pixelate", Symbol::Pixelate),
+    (Tool::Redact, "Redact", Symbol::Redact),
+    (Tool::Crop, "Crop", Symbol::Crop),
+    (Tool::Eyedropper, "Color picker", Symbol::Picker),
 ];
+
+const STYLE_ACTIONS: [(Symbol, &str); 9] = [
+    (Symbol::Sparkle, "Beautify"),
+    (Symbol::Layers, "Next frame preset"),
+    (Symbol::Undo, "Undo"),
+    (Symbol::Redo, "Redo"),
+    (Symbol::Delete, "Clear annotations"),
+    (Symbol::NoCrop, "Remove crop"),
+    (Symbol::Fit, "Fit to window"),
+    (Symbol::ActualSize, "Actual size (100%)"),
+    (Symbol::Number, "Reset step number"),
+];
+
+const CAPTURE_SYMBOLS: [Symbol; 8] = [
+    Symbol::Timer, Symbol::Cursor, Symbol::Folder, Symbol::Save,
+    Symbol::New, Symbol::Copy, Symbol::Photo, Symbol::Forward,
+];
+
+fn tool_rect(index: usize, win_h: i32) -> (i32, i32) {
+    let start_y = TOP_H + STYLE_H + 8;
+    let two_column_end = start_y + ((TOOLS.len() - 1) / 2) as i32 * TOOL_STEP + TOOL_SIZE;
+    let columns = if two_column_end <= win_h - STATUS_H { 2 } else { 3 };
+    let start_x = (RAIL_W - (columns as i32 - 1) * TOOL_STEP - TOOL_SIZE) / 2;
+    (
+        start_x + (index % columns) as i32 * TOOL_STEP,
+        start_y + (index / columns) as i32 * TOOL_STEP,
+    )
+}
 
 const PALETTE_SWATCHES: [u32; 8] = [
     0xEF4444, // Red
@@ -465,7 +496,6 @@ fn capture_with_mode(
     let frozen = capture_root_region(&conn, &screen, 0, 0, sw, sh, include_cursor)?;
 
     match mode {
-        "full" => Ok(Some((format!("Full {}x{}", sw, sh), frozen, None))),
         "region" => {
             let outcome = run_region_selector_overlay(&frozen, accent)?;
             match outcome {
@@ -474,14 +504,14 @@ fn capture_with_mode(
                 | RegionOutcome::Copy(x, y, w, h)
                 | RegionOutcome::Save(x, y, w, h) => {
                     let sub = crop_image(&frozen, x, y, w, h);
-                    Ok(Some((format!("Region {}x{}", w, h), sub, Some(outcome))))
+                    Ok(Some(("Region".into(), sub, Some(outcome))))
                 }
             }
         }
         "window" => {
             let wins = list_capture_windows(&conn, &screen, 0);
             if wins.is_empty() {
-                return Ok(Some((format!("Full {}x{}", sw, sh), frozen, None)));
+                return Ok(Some(("Full".into(), frozen, None)));
             }
             if let Some(w) = run_window_picker_overlay(&frozen, &wins, accent)? {
                 let sub = crop_image(&frozen, w.x.max(0) as u32, w.y.max(0) as u32, w.w, w.h);
@@ -490,7 +520,7 @@ fn capture_with_mode(
                 Ok(None)
             }
         }
-        _ => Ok(Some((format!("Full {}x{}", sw, sh), frozen, None))),
+        _ => Ok(Some(("Full".into(), frozen, None))),
     }
 }
 
@@ -534,14 +564,14 @@ fn top_buttons(has_img: bool, delay: u64, cursor: bool, win_w: i32) -> Vec<(i32,
         ("Fullscreen".into(), 78, 0, true),
         ("Region".into(), 58, 1, true),
         ("Window".into(), 62, 2, true),
-        (format!("Delay: {}s", delay), 74, 3, true),
-        (format!("Cursor: {}", if cursor { "On" } else { "Off" }), 82, 4, true),
-        ("Open".into(), 50, 5, true),
-        ("Save".into(), 50, 6, has_img),
-        ("Save As".into(), 62, 7, has_img),
-        ("Copy Image".into(), 82, 8, has_img),
-        ("Wallpaper".into(), 72, 9, has_img),
-        ("Photo".into(), 52, 10, has_img),
+        (format!("Delay: {}s", delay), 54, 3, true),
+        (format!("Cursor: {}", if cursor { "On" } else { "Off" }), 30, 4, true),
+        ("Open image".into(), 30, 5, true),
+        ("Save image".into(), 30, 6, has_img),
+        ("Save As".into(), 30, 7, has_img),
+        ("Copy Image".into(), 30, 8, has_img),
+        ("Set as wallpaper".into(), 30, 9, has_img),
+        ("Open in RustX Photo".into(), 30, 10, has_img),
     ];
     let mut x = 10;
     let mut out = Vec::new();
@@ -558,28 +588,10 @@ fn top_buttons(has_img: bool, delay: u64, cursor: bool, win_w: i32) -> Vec<(i32,
     out
 }
 
-fn style_action_buttons(win_w: i32) -> Vec<(i32, i32, i32, i32, &'static str, usize)> {
-    let defs: &[(&str, i32, usize)] = &[
-        ("Beautify", 66, 0),
-        ("Preset", 52, 1),
-        ("Undo", 46, 2),
-        ("Redo", 46, 3),
-        ("Clear", 46, 4),
-        ("NoCrop", 58, 5),
-        ("Fit", 36, 6),
-        ("100%", 44, 7),
-        ("#1", 34, 8),
-    ];
-    let mut x = 10 + 188 + 148 + 8;
-    let mut out = Vec::new();
-    for &(lbl, w, id) in defs {
-        if x + w > win_w - 8 {
-            break;
-        }
-        out.push((x, TOP_H + 6, w, 26, lbl, id));
-        x += w + 5;
-    }
-    out
+fn style_action_buttons(win_w: i32) -> impl Iterator<Item = (usize, i32)> {
+    (0..STYLE_ACTIONS.len())
+        .map(|id| (id, 338 + id as i32 * 30))
+        .take_while(move |&(_, x)| x + 26 <= win_w - 8)
 }
 
 fn hit_test_studio(app: &ShotApp, lx: i32, ly: i32, win_w: i32, win_h: i32) -> HoverZone {
@@ -608,20 +620,22 @@ fn hit_test_studio(app: &ShotApp, lx: i32, ly: i32, win_w: i32, win_h: i32) -> H
                 return HoverZone::StrokeBtn(i);
             }
         }
-        for (bx, by, bw, bh, _, id) in style_action_buttons(win_w) {
-            if lx >= bx && lx <= bx + bw && ly >= by && ly <= by + bh {
+        for (id, bx) in style_action_buttons(win_w) {
+            if (bx..bx + 26).contains(&lx) && (TOP_H + 6..TOP_H + 32).contains(&ly) {
                 return HoverZone::StyleAction(id);
             }
         }
         return HoverZone::None;
     }
     if lx < RAIL_W && ly < win_h - STATUS_H {
-        let mut ry = TOP_H + STYLE_H + 8;
         for (i, _) in TOOLS.iter().enumerate() {
-            if lx >= 8 && lx <= RAIL_W - 8 && ly >= ry && ly <= ry + 26 {
+            let (x, y) = tool_rect(i, win_h);
+            if y + TOOL_SIZE <= win_h - STATUS_H
+                && (x..x + TOOL_SIZE).contains(&lx)
+                && (y..y + TOOL_SIZE).contains(&ly)
+            {
                 return HoverZone::ToolBtn(i);
             }
-            ry += 30;
         }
         return HoverZone::None;
     }
@@ -654,6 +668,7 @@ fn draw_studio(
 ) {
     app.ensure_composited(fonts);
     sc.fill_rect(0, 0, win_w, win_h, accent.bg_base, 255);
+    let mut tooltip = None;
 
     // Top Capture Bar
     sc.fill_rect(0, 0, win_w, TOP_H, accent.bg_header, 255);
@@ -664,10 +679,21 @@ fn draw_studio(
         let active = (id == 4 && app.include_cursor) || (id == 3 && delay > 0);
         if id <= 2 {
             draw_btn(sc, fonts, bx, by, bw, bh, &lbl, hov, id == 1 && app.captures.is_empty(), accent);
-        } else if id == 6 || id == 8 {
-            draw_primary_btn(sc, fonts, bx, by, bw, bh, &lbl, hov, accent);
         } else {
-            draw_btn(sc, fonts, bx, by, bw, bh, &lbl, hov, active, accent);
+            let (bg, fg) = if active || id == 6 {
+                (if hov { accent.hover } else { accent.primary }, accent.on_primary)
+            } else {
+                (if hov { accent.surface_active } else { accent.secondary_bg }, accent.secondary_fg)
+            };
+            sc.fill_rounded_rect(bx, by, bw, bh, if active { 9 } else { 13 }, bg, 255);
+            let cx = if id == 3 { bx + 14 } else { bx + bw / 2 };
+            draw_symbol(sc, CAPTURE_SYMBOLS[id - 3], cx, by + bh / 2, 16, fg);
+            if id == 3 {
+                sc.draw_text_bold(fonts, &format!("{delay}s"), bx + 25, by + 17, 11.0, fg);
+            }
+            if hov {
+                tooltip = Some((bx, TOP_H + STYLE_H + 4, lbl));
+            }
         }
     }
 
@@ -692,34 +718,36 @@ fn draw_studio(
     let stroke_x = 12 + 8 * 23 + 8;
     for (i, &sz) in STROKE_SIZES.iter().enumerate() {
         let bx = stroke_x + (i as i32) * 33;
-        let lbl = format!("{}px", sz as i32);
-        draw_pill(
-            sc,
-            fonts,
-            bx,
-            TOP_H + 7,
-            30,
-            24,
-            &lbl,
-            app.stroke_idx == i,
-            app.hover == HoverZone::StrokeBtn(i),
-            accent,
-        );
+        let active = app.stroke_idx == i;
+        let hot = app.hover == HoverZone::StrokeBtn(i);
+        let (bg, fg) = if active {
+            (accent.primary, accent.on_primary)
+        } else {
+            (if hot { accent.surface_active } else { accent.secondary_bg }, accent.secondary_fg)
+        };
+        let (l, r) = (if i == 0 { 12 } else { 4 }, if i + 1 == STROKE_SIZES.len() { 12 } else { 4 });
+        sc.fill_rounded_rect_corners(bx, TOP_H + 7, 30, 24, l, r, r, l, bg, 255);
+        let thickness = (sz * 0.6).ceil() as i32;
+        sc.fill_rounded_rect(bx + 7, TOP_H + 19 - thickness / 2, 16, thickness, thickness / 2, fg, 255);
+        if hot {
+            tooltip = Some((bx, TOP_H + STYLE_H + 4, format!("{sz}px stroke")));
+        }
     }
     let beautify_on = app.current().map(|c| c.beautify.enabled).unwrap_or(false);
-    for (bx, by, bw, bh, lbl, id) in style_action_buttons(win_w) {
-        draw_btn(
-            sc,
-            fonts,
-            bx,
-            by,
-            bw,
-            bh,
-            lbl,
-            app.hover == HoverZone::StyleAction(id),
-            id == 0 && beautify_on,
-            accent,
-        );
+    for (id, bx) in style_action_buttons(win_w) {
+        let (symbol, label) = STYLE_ACTIONS[id];
+        let hot = app.hover == HoverZone::StyleAction(id);
+        let active = (id == 0 && beautify_on) || (id == 6 && app.fit_mode);
+        let (bg, fg) = if active {
+            (accent.primary, accent.on_primary)
+        } else {
+            (if hot { accent.surface_active } else { accent.secondary_bg }, accent.secondary_fg)
+        };
+        sc.fill_rounded_rect(bx, TOP_H + 6, 26, 26, if active { 9 } else { 13 }, bg, 255);
+        draw_symbol(sc, symbol, bx + 13, TOP_H + 19, 16, fg);
+        if hot {
+            tooltip = Some((bx, TOP_H + STYLE_H + 4, label.into()));
+        }
     }
 
     // Left Tool Rail
@@ -727,24 +755,23 @@ fn draw_studio(
     let body_h = win_h - STATUS_H - body_y;
     sc.fill_rect(0, body_y, RAIL_W, body_h, accent.bg_sidebar, 255);
     sc.fill_rect(RAIL_W - 1, body_y, 1, body_h, accent.border_hairline, 255);
-    let mut ry = body_y + 8;
-    for (i, &(tool, lbl)) in TOOLS.iter().enumerate() {
-        if ry + 26 > win_h - STATUS_H - 4 {
+    for (i, &(tool, label, symbol)) in TOOLS.iter().enumerate() {
+        let (x, y) = tool_rect(i, win_h);
+        if y + TOOL_SIZE > win_h - STATUS_H {
             break;
         }
-        draw_btn(
-            sc,
-            fonts,
-            8,
-            ry,
-            RAIL_W - 16,
-            26,
-            lbl,
-            app.hover == HoverZone::ToolBtn(i),
-            app.tool == tool,
-            accent,
-        );
-        ry += 30;
+        let hot = app.hover == HoverZone::ToolBtn(i);
+        let active = tool == app.tool;
+        let (bg, fg) = if active {
+            (if hot { accent.hover } else { accent.primary }, accent.on_primary)
+        } else {
+            (if hot { accent.surface_active } else { accent.secondary_bg }, accent.secondary_fg)
+        };
+        sc.fill_rounded_rect(x, y, TOOL_SIZE, TOOL_SIZE, if active { 12 } else { TOOL_SIZE / 2 }, bg, 255);
+        draw_symbol(sc, symbol, x + TOOL_SIZE / 2, y + TOOL_SIZE / 2, 18, fg);
+        if hot {
+            tooltip = Some((RAIL_W + 5, y + 4, label.into()));
+        }
     }
 
     // Center Canvas
@@ -866,11 +893,10 @@ fn draw_studio(
                 if act { accent.soft_bg } else if hov { accent.surface_active } else { accent.surface },
                 255,
             );
-            sc.stroke_rounded_rect(sx, strip_y + 10, 124, 34, 14, if act { accent.primary } else { accent.border_hairline }, 215);
-            let t = sc.truncate_text_w(fonts, &item.label, 10.5, 110, act);
-            sc.draw_text_w(fonts, &t, sx + 10, strip_y + 26, 10.5, if act { accent.soft_fg } else { accent.text_primary }, act);
-            let sub = format!("{}x{}", item.base.width, item.base.height);
-            sc.draw_text(fonts, &sub, sx + 10, strip_y + 39, 9.5, accent.text_muted);
+            let t = sc.truncate_text_w(fonts, &item.label, 10.5, 104, act);
+            sc.draw_text_w(fonts, &t, sx + 10, strip_y + 24, 10.5, if act { accent.soft_fg } else { accent.text_primary }, act);
+            let sub = format!("{} × {}", item.base.width, item.base.height);
+            sc.draw_text(fonts, &sub, sx + 10, strip_y + 37, 10.5, accent.text_secondary);
             sx += 132;
         }
     }
@@ -903,6 +929,8 @@ fn draw_studio(
 
     if let Some((ref dlg, _)) = app.dialog {
         dlg.draw(sc, fonts, win_w, win_h, accent);
+    } else if let Some((x, y, label)) = tooltip {
+        draw_toolbar_tooltip(sc, fonts, x, y, win_w, &label, accent);
     }
 }
 
@@ -1106,6 +1134,10 @@ fn main() {
                             dirty = true;
                         }
                     }
+                    Event::LeaveNotify(_) if app.hover != HoverZone::None => {
+                        app.hover = HoverZone::None;
+                        dirty = true;
+                    }
                     Event::ButtonPress(e) => {
                         let (lx, ly) = win.to_logical(e.event_x, e.event_y);
                         if let Some((ref mut dlg, purpose)) = app.dialog {
@@ -1250,7 +1282,7 @@ fn main() {
                                     _ => {}
                                 },
                                 HoverZone::ToolBtn(i) => {
-                                    if let Some(&(t, _)) = TOOLS.get(i) {
+                                    if let Some(&(t, _, _)) = TOOLS.get(i) {
                                         app.tool = t;
                                         app.text_edit = None;
                                     }

@@ -1,5 +1,6 @@
 use crate::apps::IconCache;
 use crate::glass::BackdropBlur;
+use rustx_common::icons::{draw_symbol, Symbol};
 use crate::wm::{SnapZone, SwitcherEntry};
 use chrono::{Datelike, Local, NaiveDate};
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
@@ -177,8 +178,8 @@ pub fn draw_popup(
         } else {
             234
         },
-        accent.border_subtle,
-        150,
+        crate::glass::GLASS_RIM,
+        crate::glass::GLASS_RIM_ALPHA,
         0,
     );
 
@@ -202,10 +203,10 @@ pub fn draw_popup(
 
             // Prev / Next pill buttons
             sc.fill_rounded_rect(14, 10, 28, 24, 12, if *hover_prev { accent.surface_active } else { accent.surface_elevated }, 220);
-            sc.draw_text(fonts, "<", 24, 27, 13.0, accent.text_primary);
+            draw_symbol(&mut sc, Symbol::Back, 28, 22, 15, accent.secondary_fg);
 
             sc.fill_rounded_rect(lw - 42, 10, 28, 24, 12, if *hover_next { accent.surface_active } else { accent.surface_elevated }, 220);
-            sc.draw_text(fonts, ">", lw - 32, 27, 13.0, accent.text_primary);
+            draw_symbol(&mut sc, Symbol::Forward, lw - 28, 22, 15, accent.secondary_fg);
 
             sc.fill_rect(14, 42, lw - 28, 1, accent.border_hairline, 180);
 
@@ -214,7 +215,7 @@ pub fn draw_popup(
             for (i, d) in dows.iter().enumerate() {
                 let cx = 12 + (i as i32) * cell_w;
                 let dw = sc.measure_text(fonts, d, 11.0);
-                sc.draw_text(fonts, d, cx + (cell_w - dw) / 2, 62, 11.0, accent.text_muted);
+                sc.draw_text(fonts, d, cx + (cell_w - dw) / 2, 62, 11.0, accent.text_secondary);
             }
 
             let first_offset = NaiveDate::from_ymd_opt(*year, *month, 1)
@@ -232,7 +233,7 @@ pub fn draw_popup(
                 let cy = grid_y0 + row * row_h;
                 let is_today = *year == now.year() && *month == now.month() && day as u32 == now.day();
                 if is_today {
-                    sc.fill_rounded_rect(cx + 3, cy + 1, cell_w - 6, row_h - 4, 13, accent.primary, 255);
+                    sc.fill_rounded_rect(cx + 3, cy + 1, cell_w - 6, row_h - 4, 9, accent.primary, 255);
                 }
                 let s = day.to_string();
                 let sw = sc.measure_text_w(fonts, &s, 12.0, is_today);
@@ -251,8 +252,8 @@ pub fn draw_popup(
             let tlabel = now.format("Today: %a %b %-d, %Y").to_string();
             let tlw = sc.measure_text(fonts, &tlabel, 11.5);
             let bx = 14;
-            sc.fill_rounded_rect(bx, lh - 31, lw - 28, 24, 12, if *hover_today { accent.hover } else { accent.soft_bg }, 230);
-            sc.draw_text_bold(fonts, &tlabel, bx + (lw - 28 - tlw) / 2, lh - 15, 11.5, if *hover_today { accent.on_primary } else { accent.soft_fg });
+            sc.fill_rounded_rect(bx, lh - 31, lw - 28, 24, 12, if *hover_today { accent.surface_active } else { accent.secondary_bg }, 255);
+            sc.draw_text_bold(fonts, &tlabel, bx + (lw - 28 - tlw) / 2, lh - 15, 11.5, accent.secondary_fg);
         }
         TopPopup::Switcher {
             entries,

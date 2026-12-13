@@ -3,6 +3,9 @@ use x11rb::protocol::shape::{ConnectionExt as ShapeExt, SK, SO};
 use x11rb::protocol::xproto::{ClipOrdering, Rectangle, Window};
 use x11rb::rust_connection::RustConnection;
 
+pub const GLASS_RIM: u32 = 0xC8D6FF;
+pub const GLASS_RIM_ALPHA: u8 = 36;
+
 /// Generates `YX_BANDED`-sorted bounding rectangles for a rounded rectangle window mask.
 pub fn rounded_shape_rects(w: u32, h: u32, radius: i32) -> Vec<Rectangle> {
     if radius <= 0 || w < 4 || h < 4 {
@@ -73,7 +76,7 @@ pub fn apply_rounded_shape(conn: &RustConnection, win: Window, w: u32, h: u32, r
 }
 
 pub fn desktop_tint_alpha(transparency: bool) -> u8 {
-    if transparency { 202 } else { 255 }
+    if transparency { 177 } else { 255 }
 }
 
 /// Cached 1/4-resolution Gaussian-blurred wallpaper backdrop.

@@ -8,6 +8,7 @@ use rustx_common::app::{
     KEY_KP_ENTER, KEY_LEFT, KEY_PAGE_DOWN, KEY_PAGE_UP, KEY_RETURN, KEY_RIGHT, KEY_TAB, KEY_UP,
 };
 use rustx_common::gfx::{scale_i32, union_expose_rect, Canvas, FontCache, MonoFontCache, ScaledCanvas};
+use rustx_common::icons::{draw_symbol, Symbol};
 use rustx_common::notify::send_toast;
 use rustx_common::theme::{self as th, AccentPalette};
 use std::path::PathBuf;
@@ -235,6 +236,10 @@ impl NotepadApp {
 }
 
 const TOOL_LABELS: [&str; 10] = ["New", "Open", "Save", "Save As", "Undo", "Redo", "Find", "Wrap", "A-", "A+"];
+const TOOL_SYMBOLS: [Option<Symbol>; 10] = [
+    Some(Symbol::New), Some(Symbol::Folder), Some(Symbol::Save), None,
+    Some(Symbol::Undo), Some(Symbol::Redo), Some(Symbol::Search), None, None, None,
+];
 const TOOL_GROUP_STARTS: [usize; 4] = [0, 4, 6, 8];
 const FIND_ACTIONS: [(&str, i32); 5] = [("Prev", 44), ("Next", 44), ("Replace", 62), ("All", 38), ("x", 26)];
 
@@ -248,7 +253,8 @@ fn tool_buttons(win_w: i32) -> Vec<(i32, i32, i32, i32, &'static str)> {
         let w = match lbl {
             "Save As" => 66,
             "A-" | "A+" => 34,
-            _ => 50,
+            "Wrap" => 50,
+            _ => 62,
         };
         if x + w > win_w - 8 {
             break;
@@ -274,7 +280,7 @@ fn draw_app(
     scale: f32,
     accent: AccentPalette,
 ) {
-    canvas.clear(accent.bg_deep);
+    canvas.clear(accent.input_bg);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
     // Toolbar
@@ -292,11 +298,18 @@ fn draw_app(
             (accent.secondary_bg, accent.secondary_fg)
         };
         let fill = if hov { th::state_layer(fill, text, 8) } else { fill };
-        let left = if TOOL_GROUP_STARTS.contains(&i) { bh / 2 } else { 6 };
-        let right = if i + 1 == buttons.len() || TOOL_GROUP_STARTS.contains(&(i + 1)) { bh / 2 } else { 6 };
+        let left = if TOOL_GROUP_STARTS.contains(&i) { bh / 2 } else { 4 };
+        let right = if i + 1 == buttons.len() || TOOL_GROUP_STARTS.contains(&(i + 1)) { bh / 2 } else { 4 };
         sc.fill_rounded_rect_corners(bx, by, bw, bh, left, right, right, left, fill, 255);
         let tw = sc.measure_text_bold(fonts, lbl, 11.5);
-        sc.draw_text_bold(fonts, lbl, bx + (bw - tw) / 2, by + (bh + 9) / 2, 11.5, text);
+        let tx = if let Some(symbol) = TOOL_SYMBOLS[i] {
+            let start = bx + (bw - tw - 17) / 2;
+            draw_symbol(&mut sc, symbol, start + 6, by + bh / 2, 14, text);
+            start + 17
+        } else {
+            bx + (bw - tw) / 2
+        };
+        sc.draw_text_bold(fonts, lbl, tx, by + (bh + 9) / 2, 11.5, text);
     }
 
     // Tab Bar (M3 full-pill tabs)
