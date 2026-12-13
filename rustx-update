@@ -286,6 +286,15 @@ EOF
 
 echo "${REMOTE_SHA:0:12}" > "$VER_FILE"
 
+# A running Monitor keeps its old executable after install replaces it.
+# Close only those stale instances so reopening Monitor uses the new binary.
+for exe in /proc/[0-9]*/exe; do
+    if [ "$(readlink "$exe" 2>/dev/null || true)" = "/usr/local/bin/rustx-monitor (deleted)" ]; then
+        pid="${exe#/proc/}"
+        kill -TERM "${pid%/exe}" 2>/dev/null || true
+    fi
+done
+
 if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
     systemctl --no-block restart rustx-web
 elif command -v rc-service >/dev/null 2>&1; then

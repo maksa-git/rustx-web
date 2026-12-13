@@ -15,14 +15,28 @@ use x11rb::protocol::Event;
 const HEADER_H: i32 = 44;
 const STATUS_H: i32 = 24;
 const ROW_H: i32 = 28;
-const OVERVIEW_CHART_Y: i32 = HEADER_H + 112;
+const OVERVIEW_CORES_Y: i32 = HEADER_H + 112;
 const CORE_ROW_H: i32 = 58;
 
 fn overview_core_grid(w: i32, h: i32, count: usize) -> (i32, usize, usize) {
-    let chart_h = (h - OVERVIEW_CHART_Y - STATUS_H - 134).clamp(65, 210);
+    let available = h - OVERVIEW_CORES_Y - STATUS_H - 12;
+    let chart_h = if available >= 38 + CORE_ROW_H + 14 + 65 {
+        (available / 3).clamp(65, 170)
+    } else {
+        0
+    };
+    let chart_space = if chart_h > 0 { chart_h + 14 } else { 0 };
     let cols = (((w - 64) / 150).clamp(1, 6) as usize).min(count.max(1));
-    let rows = ((h - STATUS_H - 64 - OVERVIEW_CHART_Y - chart_h) / CORE_ROW_H).max(0);
+    let rows = ((available - chart_space - 38) / CORE_ROW_H).max(0);
     (chart_h, cols, rows as usize)
+}
+
+#[test]
+fn overview_keeps_cpu_graphs_visible_in_a_short_window() {
+    let (chart_h, cols, rows) = overview_core_grid(470, 300, 48);
+    assert_eq!(chart_h, 0);
+    assert_eq!(cols, 2);
+    assert!(rows >= 1);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -303,27 +317,29 @@ fn draw_app(
             }
 
             let half_w = (win_w - pad * 3) / 2;
-            let chart_y = OVERVIEW_CHART_Y;
             let (chart_h, cols, rows) = overview_core_grid(win_w, win_h, st.cores.len());
+            let chart_y = win_h - STATUS_H - 12 - chart_h;
 
-            // CPU History Card
-            sc.fill_rounded_rect(pad, chart_y, half_w, chart_h, 20, accent.surface, 255);
-            sc.stroke_rounded_rect(pad, chart_y, half_w, chart_h, 20, accent.border_hairline, 200);
-            sc.draw_text_bold(fonts, "CPU Usage History (60s)", pad + 16, chart_y + 24, 13.0, accent.text_primary);
-            let cpu_s: Vec<f32> = st.cpu_hist.iter().copied().collect();
-            sc.fill_sparkline(pad + 16, chart_y + 38, half_w - 32, chart_h - 52, &cpu_s, 100.0, accent.hover, accent.primary);
+            if chart_h > 0 {
+                // CPU History Card
+                sc.fill_rounded_rect(pad, chart_y, half_w, chart_h, 20, accent.surface, 255);
+                sc.stroke_rounded_rect(pad, chart_y, half_w, chart_h, 20, accent.border_hairline, 200);
+                sc.draw_text_bold(fonts, "CPU Usage History (60s)", pad + 16, chart_y + 24, 13.0, accent.text_primary);
+                let cpu_s: Vec<f32> = st.cpu_hist.iter().copied().collect();
+                sc.fill_sparkline(pad + 16, chart_y + 38, half_w - 32, chart_h - 52, &cpu_s, 100.0, accent.hover, accent.primary);
 
-            // Memory History Card
-            let mx = pad * 2 + half_w;
-            sc.fill_rounded_rect(mx, chart_y, half_w, chart_h, 20, accent.surface, 255);
-            sc.stroke_rounded_rect(mx, chart_y, half_w, chart_h, 20, accent.border_hairline, 200);
-            sc.draw_text_bold(fonts, "Memory Usage History (60s)", mx + 16, chart_y + 24, 13.0, accent.text_primary);
-            let mem_s: Vec<f32> = st.mem_hist.iter().copied().collect();
-            sc.fill_sparkline(mx + 16, chart_y + 38, half_w - 32, chart_h - 52, &mem_s, 100.0, accent.tertiary, accent.tertiary_fg);
+                // Memory History Card
+                let mx = pad * 2 + half_w;
+                sc.fill_rounded_rect(mx, chart_y, half_w, chart_h, 20, accent.surface, 255);
+                sc.stroke_rounded_rect(mx, chart_y, half_w, chart_h, 20, accent.border_hairline, 200);
+                sc.draw_text_bold(fonts, "Memory Usage History (60s)", mx + 16, chart_y + 24, 13.0, accent.text_primary);
+                let mem_s: Vec<f32> = st.mem_hist.iter().copied().collect();
+                sc.fill_sparkline(mx + 16, chart_y + 38, half_w - 32, chart_h - 52, &mem_s, 100.0, accent.tertiary, accent.tertiary_fg);
+            }
 
             // Per-Core + Swap Card
-            let bot_y = chart_y + chart_h + 14;
-            let bot_h = win_h - bot_y - STATUS_H - 12;
+            let bot_y = OVERVIEW_CORES_Y;
+            let bot_h = chart_y - bot_y - if chart_h > 0 { 14 } else { 0 };
             if bot_h < 38 {
                 break 'overview;
             }
@@ -331,7 +347,11 @@ fn draw_app(
             sc.stroke_rounded_rect(pad, bot_y, win_w - pad * 2, bot_h, 20, accent.border_hairline, 200);
             let total_rows = st.cores.len().div_ceil(cols);
             let first_row = app.core_scroll.min(total_rows.saturating_sub(rows));
-            let title = if total_rows > rows {
+            let title = if st.cores.is_empty() {
+                "Per-CPU History: no CPU data"
+            } else if rows == 0 {
+                "Per-CPU History: enlarge the window to see graphs"
+            } else if total_rows > rows {
                 "Per-CPU History (scroll for more)"
             } else {
                 "Per-CPU History"
