@@ -18,7 +18,7 @@ pub const TOP_KBD_W: i32 = 48;
 pub const TOP_TERM_W: i32 = 34;
 
 pub const DOCK_H: u32 = 66;
-pub const DOCK_MARGIN_B: i32 = 10;
+pub const DOCK_MARGIN_B: i32 = 14;
 pub const DOCK_RADIUS: i32 = 33;
 pub const DOCK_TILE: i32 = 42;
 pub const DOCK_PAD_X: i32 = 16;
@@ -481,7 +481,7 @@ pub fn draw_top_bar(
     let phys_h = canvas.height as i32;
     let border_h = scale_i32(1, scale).max(1);
 
-    backdrop.fill_frosted_bar(canvas, 0, 0, accent.bg_base, accent.bg_deep, 214);
+    backdrop.fill_frosted_bar(canvas, 0, 0, accent.bg_header, accent.bg_deep, 255);
     canvas.fill_rect(0, phys_h - border_h, phys_w, border_h, accent.border_hairline, 95);
 
     let act_w = top_bar_act_w(fonts, scale);
@@ -682,9 +682,9 @@ pub fn draw_dock(
         win_x,
         win_y,
         scale_i32(DOCK_RADIUS, scale),
-        accent.bg_sidebar,
+        accent.surface,
         accent.bg_deep,
-        220,
+        255,
         accent.border_subtle,
         130,
         0,
@@ -749,14 +749,14 @@ pub fn draw_dock(
                     sc.fill_rounded_rect(cx - 10, iy, 14, 3, 1, accent.primary, 255);
                     sc.fill_rounded_rect(cx + 7, iy, 4, 3, 1, accent.tertiary, 255);
                 } else {
-                    sc.fill_rounded_rect(cx - 9, iy, 18, 3, 1, accent.primary, 255);
+                    sc.fill_rounded_rect(cx - 8, iy, 16, 4, 2, accent.primary, 255);
                 }
             } else if !slot.all_minimized {
                 if count >= 2 {
                     sc.fill_rounded_rect(cx - 6, iy, 5, 3, 1, accent.text_secondary, 240);
                     sc.fill_rounded_rect(cx + 2, iy, 5, 3, 1, accent.text_secondary, 240);
                 } else {
-                    sc.fill_rounded_rect(cx - 5, iy, 10, 3, 1, accent.text_secondary, 235);
+                    sc.fill_rounded_rect(cx - 8, iy, 16, 4, 2, accent.primary, 230);
                 }
             } else {
                 sc.fill_rounded_rect(cx - 3, iy, 6, 3, 1, accent.text_muted, 220);

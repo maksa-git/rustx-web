@@ -742,18 +742,16 @@ pub fn draw_btn(
     active: bool,
     accent: AccentPalette,
 ) {
-    let (bg, brd, fg, rad) = if active {
-        (accent.soft_bg, accent.primary, accent.soft_fg, (h / 2).min(12))
-    } else if hover {
-        (accent.surface_active, accent.border_subtle, accent.text_primary, h / 2)
+    let (fill, fg, rad) = if active {
+        (accent.primary, accent.on_primary, (h / 2).min(th::m3e::SHAPE_MEDIUM))
     } else {
-        (accent.surface_elevated, accent.border_hairline, accent.text_primary, h / 2)
+        (accent.secondary_bg, accent.secondary_fg, h / 2)
     };
+    let bg = if hover { th::state_layer(fill, fg, 8) } else { fill };
     sc.fill_rounded_rect(x, y, w, h, rad, bg, 255);
-    sc.stroke_rounded_rect(x, y, w, h, rad, brd, if active { 190 } else { 150 });
-    let tw = sc.measure_text_w(fonts, label, 11.5, active);
+    let tw = sc.measure_text_bold(fonts, label, 11.5);
     let ty = y + (h + 9) / 2;
-    sc.draw_text_w(fonts, label, x + (w - tw) / 2, ty, 11.5, fg, active);
+    sc.draw_text_bold(fonts, label, x + (w - tw) / 2, ty, 11.5, fg);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -829,7 +827,7 @@ pub fn draw_danger_btn(
     hover: bool,
 ) {
     let (bg, brd, fg) = if hover {
-        (0xE11D48, th::DANGER_SOFT, 0xFFFFFF)
+        (th::state_layer(th::DANGER_BG, th::DANGER_TEXT, 8), th::DANGER_SOFT, th::DANGER_TEXT)
     } else {
         (th::DANGER_BG, th::DANGER_BORDER, th::DANGER_TEXT)
     };
@@ -926,8 +924,8 @@ pub fn draw_slider(
     let track_h = 16;
     let ty = cy - track_h / 2;
     let outer_r = track_h / 2;
-    let inner_r = 4;
-    let gap = 5;
+    let inner_r = 2;
+    let gap = 8;
     let kx = x + ((w - 4) as f32 * frac).round() as i32 + 2;
 
     let left_w = kx - gap - x;
@@ -937,10 +935,33 @@ pub fn draw_slider(
     let rx = kx + gap;
     let right_w = x + w - rx;
     if right_w > 2 {
-        sc.fill_rounded_rect_corners(rx, ty, right_w, track_h, inner_r, outer_r, outer_r, inner_r, accent.surface_active, 255);
+        sc.fill_rounded_rect_corners(rx, ty, right_w, track_h, inner_r, outer_r, outer_r, inner_r, accent.secondary_bg, 255);
+        if right_w >= 10 {
+            sc.fill_circle(x + w - 6, cy, 2.0, accent.primary, 255);
+        }
     }
     let handle_col = if hot { accent.hover } else { accent.primary };
-    sc.fill_rounded_rect(kx - 2, cy - 12, 4, 24, 2, handle_col, 255);
+    sc.fill_rounded_rect(kx - 2, cy - 22, 4, 44, 2, handle_col, 255);
+}
+
+pub fn draw_wavy_progress(
+    sc: &mut ScaledCanvas,
+    x: i32,
+    y: i32,
+    width: i32,
+    fraction: f32,
+    phase: f32,
+    accent: AccentPalette,
+) {
+    let end = x + (width as f32 * fraction.clamp(0.0, 1.0)).round() as i32;
+    if end > x {
+        sc.draw_wavy_segment(x, end, y, 3.0, 28.0, phase, 2.0, accent.primary, 255);
+    }
+    let track = end + 4;
+    if track < x + width {
+        sc.fill_rounded_rect(track, y - 2, x + width - track, 4, 2, accent.secondary_bg, 255);
+        sc.fill_circle(x + width - 2, y, 2.0, accent.primary, 255);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1089,9 +1110,10 @@ impl ContextMenu {
     }
 
     pub fn draw(&self, sc: &mut ScaledCanvas, fonts: &mut FontCache, accent: AccentPalette) {
-        sc.fill_rounded_rect(self.x + 2, self.y + 4, self.w, self.h, 18, 0x05070B, 130);
-        sc.fill_rounded_rect(self.x, self.y, self.w, self.h, 18, accent.surface_elevated, 255);
-        sc.stroke_rounded_rect(self.x, self.y, self.w, self.h, 18, accent.border_subtle, 220);
+        let radius = th::m3e::SHAPE_LARGE;
+        sc.fill_rounded_rect(self.x + 2, self.y + 4, self.w, self.h, radius, accent.input_bg, 130);
+        sc.fill_rounded_rect(self.x, self.y, self.w, self.h, radius, accent.surface, 255);
+        sc.stroke_rounded_rect(self.x, self.y, self.w, self.h, radius, accent.border_subtle, 220);
         for (i, (label, _, enabled)) in self.items.iter().enumerate() {
             let ry = self.y + self.pad + (i as i32) * self.row_h;
             let hov = self.hover == Some(i);
@@ -1412,10 +1434,11 @@ impl FileDialog {
     }
 
     pub fn draw(&self, sc: &mut ScaledCanvas, fonts: &mut FontCache, win_w: i32, win_h: i32, accent: AccentPalette) {
-        sc.fill_rect(0, 0, win_w, win_h, 0x040609, 175);
+        sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 140);
         let (bx, by, bw, bh) = Self::box_rect(win_w, win_h);
-        sc.fill_rounded_rect(bx, by, bw, bh, 24, accent.bg_base, 255);
-        sc.stroke_rounded_rect(bx, by, bw, bh, 24, accent.border_subtle, 255);
+        let radius = th::m3e::SHAPE_EXTRA_LARGE;
+        sc.fill_rounded_rect(bx, by, bw, bh, radius, accent.surface_elevated, 255);
+        sc.stroke_rounded_rect(bx, by, bw, bh, radius, accent.border_subtle, 255);
 
         sc.draw_text_bold(fonts, &self.title, bx + 20, by + 28, 15.0, accent.text_primary);
         sc.fill_rect(bx + 14, by + 40, bw - 28, 1, accent.border_hairline, 255);

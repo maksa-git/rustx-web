@@ -2,16 +2,18 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="rustx-ui-version" content="__UI_VERSION__">
     <title>rustx-web</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+    <link rel="stylesheet" href="/m3e-tokens.css">
     <link rel="stylesheet" href="/style.css">
 </head>
 <body>
     <div id="app">
         <!-- Floating Bottom-Right Material 3 Expressive Control Bar -->
         <header id="control-bar" class="collapsed">
-            <button id="btn-toggle-menu" class="btn-menu-icon" title="Toggle Control Menu">
+            <button id="btn-toggle-menu" class="btn-menu-icon" aria-controls="bar-content" aria-expanded="false" title="Toggle Control Menu">
                 <svg class="icon-expand" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
                 <svg class="icon-compress" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
             </button>
@@ -23,11 +25,15 @@
                 </div>
                 <span class="bar-sep"></span>
                 <div class="bar-right">
-                    <button id="btn-audio" class="btn-pill" title="Enable / Mute Desktop Audio">
+                    <button id="btn-audio" class="btn-pill" title="Enable / Mute Desktop Audio" aria-pressed="false">
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
                         <span class="btn-label">Muted</span>
                     </button>
-                    <input id="audio-vol" class="vol-slider hidden" type="range" min="0" max="100" value="85" title="Volume">
+                    <div id="audio-slider" class="vol-slider hidden">
+                        <input id="audio-vol" type="range" min="0" max="100" value="85" aria-label="Volume">
+                        <span class="slider-handle" aria-hidden="true"></span>
+                        <span class="slider-value" aria-hidden="true">85%</span>
+                    </div>
                     <button id="btn-files" class="btn-pill" title="Browse, Upload &amp; Download Container Files">
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
                         <span class="btn-label">Files</span>
@@ -47,6 +53,10 @@
                     <button id="btn-logout" class="btn-pill hidden" title="Lock Session / Log Out">
                         <span class="btn-label">Lock</span>
                     </button>
+                    <button id="btn-settings" class="btn-pill" title="Browser Settings">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M4 17h16"/><path d="M9 4v6m6 4v6"/></svg>
+                        <span class="btn-label">Settings</span>
+                    </button>
                 </div>
             </div>
         </header>
@@ -64,7 +74,7 @@
         </div>
 
         <!-- Portal Status Toast -->
-        <div id="portal-toast" class="portal-toast hidden"></div>
+        <div id="portal-toast" class="portal-toast hidden" role="status"></div>
 
         <!-- Files Drawer -->
         <aside id="files-drawer" class="drawer hidden">
@@ -83,16 +93,25 @@
                 <button id="btn-files-upload" class="btn-primary">Upload</button>
                 <input id="file-upload-input" type="file" multiple class="hidden">
             </div>
-            <div id="files-progress" class="files-progress hidden">
-                <div id="files-progress-fill" class="files-progress-fill"></div>
+            <div id="files-progress" class="files-progress hidden" role="progressbar" aria-label="File upload" aria-valuenow="0">
+                <div class="files-progress-fill">
+                    <svg aria-hidden="true" viewBox="0 0 512 16" preserveAspectRatio="xMinYMid slice">
+                        <defs>
+                            <pattern id="progress-wave" width="32" height="16" patternUnits="userSpaceOnUse">
+                                <path d="M0 8 Q8 2 16 8 T32 8" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+                            </pattern>
+                        </defs>
+                        <rect width="512" height="16" fill="url(#progress-wave)"/>
+                    </svg>
+                </div>
             </div>
             <div id="files-list" class="files-list"></div>
         </aside>
 
         <!-- Two-Way Clipboard Modal -->
-        <div id="paste-modal" class="modal hidden">
+        <div id="paste-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="paste-title">
             <div class="modal-box">
-                <h3>Two-Way Clipboard</h3>
+                <h3 id="paste-title">Two-Way Clipboard</h3>
                 <div id="remote-clip-wrap" class="clip-remote hidden">
                     <div class="clip-remote-head">
                         <span>Latest from Container</span>
@@ -100,9 +119,10 @@
                     </div>
                     <pre id="remote-clip-preview"></pre>
                 </div>
-                <textarea id="paste-input" placeholder="Paste or type text to sync with container clipboard or type directly..."></textarea>
+                <label class="field-label" for="paste-input">Clipboard text</label>
+                <textarea id="paste-input" placeholder="Paste or type text…"></textarea>
                 <div class="modal-actions">
-                    <button id="btn-paste-cancel">Cancel</button>
+                    <button id="btn-paste-cancel" class="btn-text">Cancel</button>
                     <button id="btn-clip-sync">Sync Clipboard</button>
                     <button id="btn-paste-send" class="btn-primary">Type into Window</button>
                 </div>
@@ -110,28 +130,47 @@
         </div>
 
         <!-- Authentication Modal -->
-        <div id="login-modal" class="modal hidden">
+        <div id="login-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="login-title">
             <form id="login-form" class="modal-box login-box">
                 <div class="brand-lockup">
                     <img src="/favicon.svg" width="32" height="32" alt="rustx-web" style="display:block;flex-shrink:0">
                     <div>
-                        <h3>Unlock rustx-web Desktop</h3>
+                        <h3 id="login-title">Unlock rustx-web Desktop</h3>
                         <p class="login-sub">Enter container access password to connect.</p>
                     </div>
                 </div>
-                <input id="login-password" type="password" autocomplete="current-password" placeholder="Password" required>
-                <div id="login-error" class="login-err hidden"></div>
+                <label class="field-label" for="login-password">Password</label>
+                <input id="login-password" type="password" autocomplete="current-password" required>
+                <div id="login-error" class="login-err hidden" role="alert"></div>
                 <div class="modal-actions">
                     <button type="submit" id="btn-login-submit" class="btn-primary">Unlock</button>
                 </div>
             </form>
         </div>
 
+        <dialog id="browser-settings" class="modal-box" aria-labelledby="browser-settings-title">
+            <h3 id="browser-settings-title">Browser settings</h3>
+            <p class="settings-description">Change how the browser controls look over your desktop.</p>
+            <div class="settings-group">
+                <label class="settings-row">
+                    <span>Transparency &amp; Blur</span>
+                    <input id="transparency-switch" class="m3e-switch" type="checkbox" role="switch" checked>
+                </label>
+                <label class="settings-row">
+                    <span>Light theme</span>
+                    <input id="theme-switch" class="m3e-switch" type="checkbox" role="switch">
+                </label>
+            </div>
+            <form method="dialog" class="modal-actions">
+                <button class="btn-primary">Done</button>
+            </form>
+        </dialog>
+
         <!-- Connection Overlay -->
         <div id="overlay" class="overlay hidden">
             <img src="/favicon.svg" width="48" height="48" alt="rustx-web" style="display:block">
             <div class="spinner"></div>
-            <p id="overlay-msg">Connecting to rustx-shell...</p>
+            <p id="overlay-msg" role="status">Connecting to rustx-shell...</p>
         </div>
     </div>
 

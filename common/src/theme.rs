@@ -2,31 +2,35 @@ use std::f32::consts::TAU;
 use std::fs;
 use std::path::PathBuf;
 
-// Material 3 Expressive default fallback palette constants (Periwinkle / Dynamic Auto default).
-pub const BG_DEEP: u32 = 0x0E1118;
-pub const BG_BASE: u32 = 0x131720;
-pub const BG_SIDEBAR: u32 = 0x171C27;
-pub const BG_HEADER: u32 = 0x1C222F;
-pub const SURFACE: u32 = 0x1E2432;
-pub const SURFACE_ELEVATED: u32 = 0x262D3E;
-pub const SURFACE_ACTIVE: u32 = 0x30384D;
-pub const INPUT_BG: u32 = 0x10141C;
-pub const BORDER_HAIRLINE: u32 = 0x333B4F;
-pub const BORDER_SUBTLE: u32 = 0x414B63;
-pub const BORDER_STRONG: u32 = 0x626E8C;
-pub const TEXT_PRIMARY: u32 = 0xE8ECF8;
-pub const TEXT_SECONDARY: u32 = 0xBAC2D9;
-pub const TEXT_MUTED: u32 = 0x8791AD;
-pub const SUCCESS: u32 = 0x6EE7B7;
+pub mod m3e {
+    include!(concat!(env!("OUT_DIR"), "/m3e_tokens.rs"));
+}
+
+pub const DAWN_SEED: u32 = m3e::PRIMARY;
+pub const BG_DEEP: u32 = m3e::SURFACE_DIM;
+pub const BG_BASE: u32 = m3e::SURFACE;
+pub const BG_SIDEBAR: u32 = m3e::SURFACE_CONTAINER_LOW;
+pub const BG_HEADER: u32 = m3e::SURFACE_CONTAINER;
+pub const SURFACE: u32 = m3e::SURFACE_CONTAINER;
+pub const SURFACE_ELEVATED: u32 = m3e::SURFACE_CONTAINER_HIGH;
+pub const SURFACE_ACTIVE: u32 = m3e::SURFACE_CONTAINER_HIGHEST;
+pub const INPUT_BG: u32 = m3e::SURFACE_CONTAINER_LOWEST;
+pub const BORDER_HAIRLINE: u32 = m3e::OUTLINE_VARIANT;
+pub const BORDER_SUBTLE: u32 = m3e::OUTLINE_VARIANT;
+pub const BORDER_STRONG: u32 = m3e::OUTLINE;
+pub const TEXT_PRIMARY: u32 = m3e::ON_SURFACE;
+pub const TEXT_SECONDARY: u32 = m3e::ON_SURFACE_VARIANT;
+pub const TEXT_MUTED: u32 = m3e::OUTLINE;
+pub const SUCCESS: u32 = m3e::SUCCESS;
 pub const SUCCESS_SOFT: u32 = 0xA7F3D0;
 pub const SUCCESS_BG: u32 = 0x14352A;
-pub const DANGER: u32 = 0xFDA4AF;
-pub const DANGER_SOFT: u32 = 0xFECDD3;
-pub const DANGER_TEXT: u32 = 0xFFDAD9;
-pub const DANGER_BG: u32 = 0x4C1624;
-pub const DANGER_BORDER: u32 = 0x8C2D44;
-pub const UPSTREAM_FG: u32 = 0xE0C6FF;
-pub const UPSTREAM_BG: u32 = 0x2F224A;
+pub const DANGER: u32 = m3e::ERROR;
+pub const DANGER_SOFT: u32 = m3e::ON_ERROR_CONTAINER;
+pub const DANGER_TEXT: u32 = m3e::ON_ERROR_CONTAINER;
+pub const DANGER_BG: u32 = m3e::ERROR_CONTAINER;
+pub const DANGER_BORDER: u32 = m3e::ERROR;
+pub const UPSTREAM_FG: u32 = m3e::ON_TERTIARY_CONTAINER;
+pub const UPSTREAM_BG: u32 = m3e::TERTIARY_CONTAINER;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccentPalette {
@@ -197,7 +201,49 @@ fn calibrate_dark_on(h: f32, s: f32, fg_pastel: u32, min_contrast: f32) -> u32 {
 }
 
 impl AccentPalette {
+    fn dawn() -> Self {
+        Self {
+            name: "Auto",
+            seed: DAWN_SEED,
+            bg_deep: BG_DEEP,
+            bg_base: BG_BASE,
+            bg_sidebar: BG_SIDEBAR,
+            bg_header: BG_HEADER,
+            surface: SURFACE,
+            surface_elevated: SURFACE_ELEVATED,
+            surface_active: SURFACE_ACTIVE,
+            input_bg: INPUT_BG,
+            border_hairline: BORDER_HAIRLINE,
+            border_subtle: BORDER_SUBTLE,
+            border_strong: BORDER_STRONG,
+            text_primary: TEXT_PRIMARY,
+            text_secondary: TEXT_SECONDARY,
+            text_muted: TEXT_MUTED,
+            primary: m3e::PRIMARY,
+            on_primary: m3e::ON_PRIMARY,
+            hover: state_layer(m3e::PRIMARY, m3e::ON_PRIMARY, 8),
+            dark: m3e::PRIMARY_CONTAINER,
+            border: m3e::PRIMARY,
+            soft_bg: m3e::PRIMARY_CONTAINER,
+            soft_fg: m3e::ON_PRIMARY_CONTAINER,
+            secondary_bg: m3e::SECONDARY_CONTAINER,
+            secondary_fg: m3e::ON_SECONDARY_CONTAINER,
+            tertiary: m3e::TERTIARY,
+            on_tertiary: m3e::ON_TERTIARY,
+            tertiary_bg: m3e::TERTIARY_CONTAINER,
+            tertiary_fg: m3e::ON_TERTIARY_CONTAINER,
+            success: SUCCESS,
+            danger: DANGER,
+            danger_bg: DANGER_BG,
+            danger_fg: DANGER_TEXT,
+            danger_solid: DANGER_BG,
+        }
+    }
+
     pub fn from_seed(seed: u32, name: &'static str) -> Self {
+        if name == "Auto" && seed == DAWN_SEED {
+            return Self::dawn();
+        }
         let (h, raw_s, _) = rgb_to_hsl(seed);
         let neutral = raw_s < 0.12;
         let surf_s = if neutral {
@@ -289,13 +335,13 @@ impl AccentPalette {
             danger: DANGER,
             danger_bg: DANGER_BG,
             danger_fg: DANGER_TEXT,
-            danger_solid: 0xE11D48,
+            danger_solid: DANGER_BG,
         }
     }
 }
 
 pub const ACCENT_PRESETS: [(&str, u32); 6] = [
-    ("Auto", 0x7BA3FF),
+    ("Auto", DAWN_SEED),
     ("Cobalt", 0x7BA3FF),
     ("Orchid", 0xC084FC),
     ("Sage", 0x6EC286),
@@ -304,6 +350,15 @@ pub const ACCENT_PRESETS: [(&str, u32); 6] = [
 ];
 
 pub const ACCENT_COUNT: usize = ACCENT_PRESETS.len();
+
+pub fn state_layer(fill: u32, foreground: u32, percent: u32) -> u32 {
+    let blend = |shift: u32| {
+        let background = (fill >> shift) & 255;
+        let layer = (foreground >> shift) & 255;
+        (background * (100 - percent) + layer * percent + 50) / 100
+    };
+    (blend(16) << 16) | (blend(8) << 8) | blend(0)
+}
 
 #[inline]
 pub fn accent_by_idx(idx: usize) -> AccentPalette {

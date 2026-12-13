@@ -1,4 +1,5 @@
 use rustx_common::gfx::{scale_u32, Canvas, FontCache, ScaledCanvas};
+use rustx_common::app::draw_wavy_progress;
 use rustx_common::theme::{self as th, AccentPalette};
 use crate::catalog::{parse_hex_color, Catalog, Category, InstalledPkgMeta, StoreApp};
 use crate::icons::IconCache;
@@ -457,7 +458,7 @@ fn draw_app_card(
 
     // Subtle status pill (top-right)
     let (tag_txt, tag_bg, tag_fg, tag_brd, dot_col) = if is_inst {
-        ("Installed", th::SUCCESS_BG, accent.success, 0x1D4A3A, Some(accent.success))
+        ("Installed", th::SUCCESS_BG, accent.success, th::SUCCESS_BG, Some(accent.success))
     } else if is_queued {
         ("Queued", accent.soft_bg, accent.soft_fg, accent.primary, Some(accent.soft_fg))
     } else if app.source == "upstream" {
@@ -514,7 +515,7 @@ fn draw_app_card(
 
         let r_hover = state.hover == HitZone::CardRemove(app_idx);
         let (r_bg, r_fg) = if r_hover {
-            (accent.danger_solid, 0xFFFFFF)
+            (accent.danger_solid, accent.danger_fg)
         } else {
             (accent.danger_bg, accent.danger_fg)
         };
@@ -583,7 +584,6 @@ fn draw_apt_card(
         let tw = sc.measure_text(fonts, "Installed", 10.0) + 23;
         let tx = x + w - 14 - tw;
         sc.fill_rounded_rect(tx, y + 13, tw, 20, 10, th::SUCCESS_BG, 255);
-        sc.stroke_rounded_rect(tx, y + 13, tw, 20, 10, 0x1D4A3A, 190);
         sc.fill_circle(tx + 9, y + 23, 2.6, accent.success, 255);
         sc.draw_text(fonts, "Installed", tx + 16, y + 27, 10.0, accent.success);
     }
@@ -680,6 +680,7 @@ pub fn draw_ui(
     icons: &mut IconCache,
     state: &StoreState,
     scale: f32,
+    progress_phase: f32,
 ) {
     let accent = state.accent;
     let w = state.win_w;
@@ -865,7 +866,6 @@ pub fn draw_ui(
 
     // 4. Sidebar (M3 Navigation Drawer)
     sc.fill_rect(0, 0, SIDEBAR_W, h, accent.bg_sidebar, 255);
-    sc.fill_rect(SIDEBAR_W - 1, 0, 1, h, accent.border_hairline, 255);
     if let Some(ico) = icons.get("rustx-store", card_ico_px) {
         sc.blit_rgba_scaled(16, 11, ico.width, ico.height, &ico.data);
     }
@@ -883,14 +883,14 @@ pub fn draw_ui(
         let active = state.category == cat;
         let hov = state.hover == HitZone::Category(idx);
         if active {
-            sc.fill_rounded_rect(bx, by, bw, bh, 10, accent.soft_bg, 255);
+            sc.fill_rounded_rect(bx, by, bw, bh, bh / 2, accent.secondary_bg, 255);
         } else if hov {
-            sc.fill_rounded_rect(bx, by, bw, bh, 10, accent.surface_elevated, 255);
+            sc.fill_rounded_rect(bx, by, bw, bh, bh / 2, accent.surface_elevated, 255);
         }
         if let Some(ico) = icons.get(cat.icon_name(), cat_ico_px) {
             sc.blit_rgba_scaled(bx + 8, by + 2, ico.width, ico.height, &ico.data);
         }
-        let col = if active { accent.soft_fg } else { accent.text_secondary };
+        let col = if active { accent.secondary_fg } else { accent.text_secondary };
         sc.draw_text_w(fonts, cat.label(), bx + 28, by + 14, 11.5, col, active);
         let cnt = state.category_count(cat);
         if cnt > 0 || (cat != Category::AptSearch && cat != Category::Updates) {
@@ -902,7 +902,7 @@ pub fn draw_ui(
                 bx + bw - cw - 8,
                 by + 14,
                 10.5,
-                if active { accent.soft_fg } else { accent.text_muted },
+                if active { accent.secondary_fg } else { accent.text_muted },
                 active,
             );
         }
@@ -959,20 +959,11 @@ pub fn draw_ui(
 
     if state.busy {
         let total = state.progress_total.max(1);
-        let frac = (state.progress_done as f32 / total as f32).clamp(0.05, 1.0);
+        let frac = (state.progress_done as f32 / total as f32).clamp(0.0, 1.0);
         let bar_w = (w - SIDEBAR_W - 140).max(120);
         let stage = sc.truncate_text_bold(fonts, &state.stage, 12.0, bar_w);
         sc.draw_text_bold(fonts, &stage, SIDEBAR_W + 16, fy + 22, 12.0, accent.text_primary);
-        sc.fill_rounded_rect(SIDEBAR_W + 16, fy + 31, bar_w, 10, 5, accent.surface_active, 255);
-        sc.fill_rounded_rect(
-            SIDEBAR_W + 16,
-            fy + 31,
-            ((bar_w as f32) * frac).round() as i32,
-            10,
-            5,
-            accent.primary,
-            255,
-        );
+        draw_wavy_progress(&mut sc, SIDEBAR_W + 16, fy + 37, bar_w, frac, progress_phase, accent);
 
         let lhov = state.hover == HitZone::FooterLogs;
         sc.fill_rounded_rect(w - 96, fy + 10, 76, 36, 18, if lhov { accent.surface_active } else { accent.surface_elevated }, 255);

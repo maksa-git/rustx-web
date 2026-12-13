@@ -1,4 +1,22 @@
 fn main() {
+    use std::hash::{DefaultHasher, Hasher};
+
+    let mut version = DefaultHasher::new();
+    for asset in [
+        "../web-client/index.html",
+        "../web-client/style.css",
+        "../web-client/m3e-tokens.css",
+        "../web-client/player.js",
+        "../web-client/favicon.svg",
+        "../shell/assets/gsflex-regular.ttf",
+        "../shell/assets/gsflex-semibold.ttf",
+    ] {
+        println!("cargo:rerun-if-changed={asset}");
+        version.write(&std::fs::read(asset).expect("read embedded UI asset"));
+    }
+    println!("cargo:rustc-env=RUSTX_UI_VERSION={:016x}", version.finish());
+    println!("cargo:rerun-if-env-changed=MUSL_TURBOJPEG_DIR");
+
     let target = std::env::var("TARGET").unwrap_or_default();
     if target.contains("musl") {
         let dir = std::env::var("MUSL_TURBOJPEG_DIR")

@@ -2,6 +2,13 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## v2.3.0 — Twilight Material 3 Expressive
+
+- Shared the twilight-blue and sunrise-amber palette between the browser client and native tools. Updated the desktop chrome, launcher, Settings, Files, Store, and shared controls.
+- Added **Browser settings** with a light theme and a **Transparency & Blur** switch. Frosted browser overlays are on by default; turning them off makes those surfaces opaque.
+- Embedded revisioned browser assets in the daemon. An already-open tab from v2.2 or earlier may need one normal reload after updating; newer clients detect asset changes on reconnect.
+- Rebuilt the x86-64 binaries used by existing installations on `master` and packaged both architectures as release artifacts.
+
 ## v2.2.0 — Material 3 Expressive Redesign, Dynamic Wallpaper Palette & Google Sans Flex
 
 - **Dynamic Wallpaper-Driven Palette (`common/src/theme.rs`, `shell/src/main.rs`):** Added `extract_wallpaper_seed` and full Material 3 dark tonal generation (`AccentPalette::from_seed`) with WCAG-calibrated bright pastel accents (`primary` / `tertiary`), matching dark `on_primary` / `on_tertiary` foreground ink, and tinted surface hierarchy (`bg_deep`..`surface_active`). Defaults to `Auto` alongside 5 curated presets (`Cobalt`, `Orchid`, `Sage`, `Coral`, `Sky`), broadcast live over X11 `RESOURCE_MANAGER` (`RustX.seed: #RRGGBB`) and persisted via `THEME_SEED=`.

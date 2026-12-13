@@ -323,6 +323,10 @@ pub async fn require_auth(
         || path == "/favicon.svg"
         || path == "/player.js"
         || path == "/style.css"
+        || path == "/m3e-tokens.css"
+        || path == "/gsflex-regular.ttf"
+        || path == "/gsflex-semibold.ttf"
+        || path == "/ui-version"
         || path.starts_with("/api/auth/")
     {
         return next.run(req).await;

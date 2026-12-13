@@ -1,18 +1,19 @@
 use crate::apps::{glyph_for_name, ids_match, AppEntry, IconCache, PinnedApp};
 use crate::glass::BackdropBlur;
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
-use rustx_common::theme::AccentPalette;
+use rustx_common::theme::{m3e, AccentPalette};
 
 pub const LAUNCHER_W: u32 = 600;
-pub const LAUNCHER_H: u32 = 476;
-pub const LAUNCHER_RADIUS: i32 = 28;
+pub const LAUNCHER_H: u32 = 542;
+pub const LAUNCHER_RADIUS: i32 = m3e::SHAPE_EXTRA_LARGE;
 pub const LAUNCHER_MAX_ROWS: usize = 7;
-pub const LAUNCHER_ROW_H: i32 = 48;
+pub const LAUNCHER_ROW_H: i32 = 58;
 pub const LAUNCHER_LIST_Y: i32 = 78;
 pub const SB_X: i32 = LAUNCHER_W as i32 - 14;
 pub const SB_W: i32 = 5;
 pub const PIN_BTN_W: i32 = 74;
 pub const PIN_BTN_H: i32 = 26;
+pub const PIN_BTN_Y: i32 = 15;
 pub const PIN_BTN_X: i32 = LAUNCHER_W as i32 - 30 - PIN_BTN_W;
 
 /// Returns `(thumb_y, thumb_h)` in logical pixels for the launcher's right-hand scrollbar.
@@ -54,9 +55,9 @@ pub fn draw_launcher(
         win_x,
         win_y,
         scale_i32(LAUNCHER_RADIUS, scale),
-        accent.bg_sidebar,
+        accent.bg_header,
         accent.bg_deep,
-        232,
+        255,
         accent.border_subtle,
         145,
         0,
@@ -67,10 +68,9 @@ pub fn draw_launcher(
     let w = LAUNCHER_W as i32;
     let h = LAUNCHER_H as i32;
 
-    sc.fill_rounded_rect(20, 20, w - 40, 44, 22, accent.input_bg, 220);
-    sc.stroke_rounded_rect(20, 20, w - 40, 44, 22, accent.primary, 210);
+    sc.fill_rounded_rect(20, 20, w - 40, 44, 22, accent.surface_elevated, 255);
     sc.fill_circle(40, 40, 5.5, accent.text_secondary, 255);
-    sc.fill_circle(40, 40, 3.6, accent.input_bg, 255);
+    sc.fill_circle(40, 40, 3.6, accent.surface_elevated, 255);
     for d in 0i32..=4 {
         sc.draw_stroke_dot(44 + d, 44 + d, accent.text_secondary, 255);
     }
@@ -97,31 +97,35 @@ pub fn draw_launcher(
             let ry = start_y + (i as i32) * row_h;
             let is_selected = abs_idx == selected;
             if is_selected {
-                sc.fill_rounded_rect(18, ry, w - 40, row_h - 4, 18, accent.soft_bg, 240);
-                sc.stroke_rounded_rect(18, ry, w - 40, row_h - 4, 18, accent.primary, 150);
+                sc.fill_rounded_rect(18, ry, w - 40, row_h - 2, m3e::SHAPE_LARGE_INCREASED, accent.secondary_bg, 255);
+            } else {
+                let top = if i == 0 { m3e::SHAPE_LARGE_INCREASED } else { m3e::SHAPE_EXTRA_SMALL };
+                let last = i + 1 == max_rows || abs_idx + 1 == filtered.len();
+                let bottom = if last { m3e::SHAPE_LARGE_INCREASED } else { m3e::SHAPE_EXTRA_SMALL };
+                sc.fill_rounded_rect_corners(18, ry, w - 40, row_h - 2, top, top, bottom, bottom, accent.surface_elevated, 255);
             }
 
             let app_id = app.app_id();
             if let Some(ico) = icons.get_first(&[&app.icon_name, &app_id, "application-x-executable"], ico_px) {
-                sc.blit_rgba_scaled(30, ry + 6, ico.width, ico.height, &ico.data);
+                sc.blit_rgba_scaled(30, ry + 12, ico.width, ico.height, &ico.data);
             } else {
                 let initial = glyph_for_name(&app.name, &app.icon_name);
-                sc.fill_rounded_rect(30, ry + 6, 32, 32, 12, accent.surface_elevated, 255);
+                sc.fill_rounded_rect(30, ry + 12, 32, 32, m3e::SHAPE_MEDIUM, accent.surface_active, 255);
                 let iw = sc.measure_text_bold(fonts, &initial, 14.0);
-                sc.draw_text_bold(fonts, &initial, 30 + (32 - iw) / 2, ry + 27, 14.0, accent.primary);
+                sc.draw_text_bold(fonts, &initial, 30 + (32 - iw) / 2, ry + 33, 14.0, accent.primary);
             }
 
             let disp_name = sc.truncate_text_bold(fonts, &app.name, 13.5, text_max_w);
-            sc.draw_text_bold(fonts, &disp_name, 74, ry + 21, 13.5, if is_selected { accent.soft_fg } else { accent.text_primary });
+            sc.draw_text_bold(fonts, &disp_name, 74, ry + 26, 13.5, if is_selected { accent.secondary_fg } else { accent.text_primary });
             if !app.comment.is_empty() {
                 let short = sc.truncate_text(fonts, &app.comment, 11.0, text_max_w);
                 let sub_color = accent.text_secondary;
-                sc.draw_text(fonts, &short, 74, ry + 36, 11.0, sub_color);
+                sc.draw_text(fonts, &short, 74, ry + 42, 11.0, sub_color);
             }
 
             let is_pinned = pinned_apps.iter().any(|p| ids_match(&p.id, &app_id));
             let is_pin_hover = pin_hover_row == Some(i);
-            let py = ry + 9;
+            let py = ry + PIN_BTN_Y;
 
             if is_pinned {
                 let bg = if is_pin_hover { accent.hover } else { accent.primary };

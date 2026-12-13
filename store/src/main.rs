@@ -36,12 +36,12 @@ extern "C" {
     fn poll(fds: *mut PollFd, nfds: usize, timeout: i32) -> i32;
 }
 
-fn wait_events(x11_fd: i32, pipe_fd: i32) -> (bool, bool, bool) {
+fn wait_events(x11_fd: i32, pipe_fd: i32, timeout: i32) -> (bool, bool, bool) {
     let mut fds = [
         PollFd { fd: x11_fd, events: POLLIN, revents: 0 },
         PollFd { fd: pipe_fd, events: POLLIN, revents: 0 },
     ];
-    let rc = unsafe { poll(fds.as_mut_ptr(), 2, -1) };
+    let rc = unsafe { poll(fds.as_mut_ptr(), 2, timeout) };
     if rc <= 0 {
         return (false, false, false);
     }
@@ -242,6 +242,7 @@ fn main() {
 
     let mut carry_over: Option<Event> = None;
     let mut cur_cursor = cur_default;
+    let animation_clock = std::time::Instant::now();
 
     loop {
         let mut x11_broken = false;
@@ -663,8 +664,9 @@ fn main() {
             }
         }
 
-        if dirty {
-            draw_ui(&mut canvas, &mut fonts, &mut icons, &state, win_scale);
+        if dirty || state.busy {
+            let phase = -animation_clock.elapsed().as_secs_f32() * 7.0;
+            draw_ui(&mut canvas, &mut fonts, &mut icons, &state, win_scale, phase);
             canvas.put_to_x11(&conn, win, gc, depth);
             dirty = false;
             expose_rect = None;
@@ -681,7 +683,7 @@ fn main() {
             Err(_) => break,
         }
 
-        let (_, _, x_err) = wait_events(x11_fd, pipe.rd());
+        let (_, _, x_err) = wait_events(x11_fd, pipe.rd(), if state.busy { 80 } else { -1 });
         if x_err {
             break;
         }

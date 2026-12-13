@@ -1,5 +1,5 @@
 use crate::apps::IconCache;
-use rustx_common::app::{draw_btn, draw_outlined_btn, draw_primary_btn, draw_slider, draw_vscrollbar};
+use rustx_common::app::{draw_btn, draw_outlined_btn, draw_primary_btn, draw_slider, draw_vscrollbar, draw_wavy_progress};
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 use rustx_common::theme::{self as th, AccentPalette, ACCENT_COUNT, ACCENT_PRESETS};
 use std::fs;
@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub const SETTINGS_W: u32 = 732;
-pub const SETTINGS_H: u32 = 516;
-pub const SIDEBAR_W: i32 = 198;
+pub const SETTINGS_H: u32 = 538;
+pub const SIDEBAR_W: i32 = 220;
 
 pub const WALLPAPER_NAMES: [&str; 6] = [
-    "Aurora Cobalt",
+    "Dawn Lake",
     "Nebula Violet",
     "Emerald Aurora",
     "Ember Dusk",
@@ -658,7 +658,7 @@ pub fn hit_test(
             }
         }
         SettingsTab::Display => {
-            if x >= SLIDER_X - 12 && x <= SLIDER_X + SLIDER_W + 12 && (y - SCALE_SLIDER_Y).abs() <= 14 {
+            if x >= SLIDER_X - 12 && x <= SLIDER_X + SLIDER_W + 12 && (y - SCALE_SLIDER_Y).abs() <= 22 {
                 return SettingsHit::ScaleSlider;
             }
         }
@@ -739,6 +739,7 @@ pub fn draw_settings(
     kbd_add_scroll: usize,
     update_status: &str,
     update_ready: bool,
+    update_elapsed: Option<f32>,
     hover: SettingsHit,
     sys: &SystemInfo,
 ) {
@@ -749,7 +750,6 @@ pub fn draw_settings(
 
     canvas.clear(accent.bg_base);
     canvas.fill_rect(0, 0, sb_w, phys_h, accent.bg_sidebar, 255);
-    canvas.fill_rect(sb_w, 0, 1, phys_h, accent.border_hairline, 180);
 
     let h_ico_px = scale_u32(28, scale);
     let t_ico_px = scale_u32(16, scale);
@@ -763,7 +763,6 @@ pub fn draw_settings(
         sc.draw_text_bold(fonts, "RX", 21, 37, 12.0, accent.on_primary);
     }
     sc.draw_text_bold(fonts, "Settings", 52, 38, 16.0, accent.text_primary);
-    sc.fill_rect(16, 55, SIDEBAR_W - 32, 1, accent.border_hairline, 180);
 
     draw_sidebar_tab(
         &mut sc,
@@ -822,7 +821,7 @@ pub fn draw_settings(
     } else {
         sc.fill_circle(28, h - 26, 3.0, accent.primary, 255);
     }
-    sc.draw_text(fonts, "rustx-web 2.2", 42, h - 22, 11.0, accent.text_secondary);
+    sc.draw_text(fonts, "rustx-web", 42, h - 22, 11.0, accent.text_secondary);
 
     let content_x = SIDEBAR_W + 24;
     let content_w = w - SIDEBAR_W - 48;
@@ -1244,34 +1243,55 @@ pub fn draw_settings(
             }
         }
         SettingsTab::About => {
-            sc.fill_rounded_rect(content_x, 24, content_w, 78, 22, accent.surface, 255);
-            sc.stroke_rounded_rect(content_x, 24, content_w, 78, 22, accent.border_hairline, 210);
+            let card = if update_ready { accent.tertiary_bg } else { accent.surface_elevated };
+            let heading = if update_ready { accent.tertiary_fg } else { accent.text_primary };
+            sc.fill_rounded_rect(content_x, 24, content_w, 78, th::m3e::SHAPE_LARGE_INCREASED, card, 255);
             if let Some(ico) = icons.get("rustx-logo", a_ico_px) {
                 sc.blit_rgba_scaled(content_x + 17, 40, ico.width, ico.height, &ico.data);
             } else {
                 sc.fill_rounded_rect(content_x + 16, 39, 48, 48, 16, accent.primary, 255);
                 sc.draw_text_bold(fonts, "RX", content_x + 27, 69, 18.5, accent.on_primary);
             }
-            sc.draw_text_bold(fonts, &sys.hostname, content_x + 78, 55, 17.0, accent.text_primary);
+            let bx = content_x + content_w - 128;
+            let available = bx - (content_x + 78) - 12;
+            let hostname = sc.truncate_text_bold(fonts, &sys.hostname, 17.0, available);
+            sc.draw_text_bold(fonts, &hostname, content_x + 78, 55, 17.0, heading);
             let sub = if update_status.is_empty() {
                 "rustx-web · Material 3 Expressive Desktop"
             } else {
                 update_status
             };
+            let sub = sc.truncate_text(fonts, sub, 11.0, available);
             sc.draw_text(
                 fonts,
-                sub,
+                &sub,
                 content_x + 78,
                 77,
                 11.0,
-                if update_ready { accent.primary } else { accent.text_secondary },
+                if update_ready { heading } else { accent.text_secondary },
             );
 
-            let bx = content_x + content_w - 128;
             let btn_hov = hover == SettingsHit::AboutUpdateBtn;
             let ulabel = if update_ready { "Update RustX" } else { "Check Updates" };
-            if update_ready {
-                let bg = if btn_hov { accent.tertiary_fg } else { accent.tertiary };
+            if let Some(elapsed) = update_elapsed {
+                if update_ready {
+                    // The legacy updater provides no byte count; show ongoing work without a percentage.
+                    let start = bx + ((elapsed * 3.0).sin() * 28.0 + 28.0).round() as i32;
+                    sc.fill_rounded_rect(bx, 61, 114, 4, 2, accent.secondary_bg, 255);
+                    draw_wavy_progress(&mut sc, start, 63, 54, 1.0, -elapsed * 7.0, accent);
+                } else {
+                    let center = bx + 57;
+                    let radius = 9.0 + elapsed.sin() * 2.0;
+                    for lobe in 0..5 {
+                        let angle = elapsed * 3.0 + lobe as f32 * std::f32::consts::TAU / 5.0;
+                        let offset = 8.0 + (elapsed * 3.0).sin() * 4.0;
+                        let x = center + (angle.cos() * offset).round() as i32;
+                        let y = 63 + (angle.sin() * offset).round() as i32;
+                        sc.fill_circle(x, y, radius, accent.primary, 255);
+                    }
+                }
+            } else if update_ready {
+                let bg = if btn_hov { th::state_layer(accent.tertiary, accent.on_tertiary, 8) } else { accent.tertiary };
                 sc.fill_rounded_rect(bx, 49, 114, 28, 14, bg, 255);
                 let ulw = sc.measure_text_bold(fonts, ulabel, 11.0);
                 sc.draw_text_bold(fonts, ulabel, bx + (114 - ulw) / 2, 67, 11.0, accent.on_tertiary);
@@ -1290,19 +1310,19 @@ pub fn draw_settings(
             ];
 
             let list_y = 118;
-            let row_h = 46;
-            let list_h = (rows.len() as i32) * row_h;
-            sc.fill_rounded_rect(content_x, list_y, content_w, list_h, 20, accent.surface, 255);
-            sc.stroke_rounded_rect(content_x, list_y, content_w, list_h, 20, accent.border_hairline, 210);
+            let row_h = 56;
+            let outer = th::m3e::SHAPE_LARGE_INCREASED;
+            let inner = th::m3e::SHAPE_EXTRA_SMALL;
 
             for (idx, (k, v)) in rows.iter().enumerate() {
-                let ry = list_y + (idx as i32) * row_h;
-                if idx > 0 {
-                    sc.fill_rect(content_x + 18, ry, content_w - 36, 1, accent.border_hairline, 180);
-                }
-                sc.draw_text(fonts, k, content_x + 18, ry + 28, 13.0, accent.text_secondary);
-                let vw = sc.measure_text_bold(fonts, v, 12.5);
-                sc.draw_text_bold(fonts, v, content_x + content_w - vw - 18, ry + 28, 12.5, accent.text_primary);
+                let ry = list_y + (idx as i32) * (row_h + 2);
+                let top = if idx == 0 { outer } else { inner };
+                let bottom = if idx + 1 == rows.len() { outer } else { inner };
+                sc.fill_rounded_rect_corners(content_x, ry, content_w, row_h, top, top, bottom, bottom, accent.surface_elevated, 255);
+                sc.draw_text(fonts, k, content_x + 16, ry + 33, 13.0, accent.text_secondary);
+                let value = sc.truncate_text_bold(fonts, v, 12.5, content_w - 132);
+                let vw = sc.measure_text_bold(fonts, &value, 12.5);
+                sc.draw_text_bold(fonts, &value, content_x + content_w - vw - 16, ry + 33, 12.5, accent.text_primary);
             }
         }
     }
@@ -1322,14 +1342,14 @@ fn draw_sidebar_tab(
     accent: AccentPalette,
 ) {
     if active {
-        sc.fill_rounded_rect(12, y, SIDEBAR_W - 24, 38, 19, accent.soft_bg, 255);
+        sc.fill_rounded_rect(12, y, SIDEBAR_W - 24, 38, 19, accent.secondary_bg, 255);
     } else if hovered {
         sc.fill_rounded_rect(12, y, SIDEBAR_W - 24, 38, 19, accent.surface_elevated, 255);
     }
     if let Some(ico) = icons.get(icon_name, ico_px) {
         sc.blit_rgba_scaled(22, y + 11, ico.width, ico.height, &ico.data);
     } else {
-        sc.fill_circle(31, y + 19, 4.5, if active { accent.soft_fg } else { accent.primary }, 255);
+        sc.fill_circle(31, y + 19, 4.5, if active { accent.secondary_fg } else { accent.primary }, 255);
     }
     sc.draw_text_w(
         fonts,
@@ -1337,7 +1357,7 @@ fn draw_sidebar_tab(
         46,
         y + 24,
         13.5,
-        if active { accent.soft_fg } else { accent.text_primary },
+        if active { accent.secondary_fg } else { accent.text_primary },
         active,
     );
 }
