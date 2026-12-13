@@ -1,7 +1,7 @@
 use crate::engine::{close_open_parens, eval_expr, eval_forgiving, format_number, AngleMode, CalcEnv};
-use rustx_common::app::draw_btn;
 use rustx_common::gfx::{FontCache, ScaledCanvas};
 use rustx_common::theme::AccentPalette;
+use rustx_common::ui::draw_btn;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;

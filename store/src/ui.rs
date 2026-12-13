@@ -1,7 +1,7 @@
 use rustx_common::gfx::{scale_u32, Canvas, FontCache, ScaledCanvas};
-use rustx_common::app::draw_wavy_progress;
 use rustx_common::icons::{draw_symbol, Symbol};
 use rustx_common::theme::{self as th, AccentPalette};
+use rustx_common::ui::draw_wavy_progress;
 use crate::catalog::{parse_hex_color, Catalog, Category, InstalledPkgMeta, StoreApp};
 use crate::icons::IconCache;
 use crate::installer::{AptSearchHit, PkgMgr, UpgradablePkg};

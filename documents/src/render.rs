@@ -2,16 +2,21 @@ use crate::model::{
     spans_plain_text, DocBlock, DocContent, DocMetadata, InlineSpan, JumpTarget, LoadedDoc,
     SheetData, Slide,
 };
-use rustx_common::app::{
-    draw_btn, draw_input, draw_pill, draw_primary_btn, draw_status_bar, draw_vscrollbar,
-    fmt_bytes, FileDialog,
-};
+use rustx_common::app::fmt_bytes;
 use rustx_common::gfx::{FontCache, ScaledCanvas};
 use rustx_common::theme::AccentPalette;
+use rustx_common::ui::{
+    draw_btn, draw_input, draw_modal_surface, draw_pill, draw_primary_btn, draw_status_bar,
+    draw_toolbar_background, draw_vscrollbar, toolbar_hit, ButtonStyle, FileDialog, Rect,
+    ToolbarButton, ToolbarLayout,
+};
 use rustx_media::image_decode::DecodedImage;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
+
+const INFO_MODAL_SIZE: (i32, i32) = (440, 320);
+const PASSWORD_MODAL_SIZE: (i32, i32) = (380, 180);
 
 pub const TOOLBAR_H: i32 = 44;
 pub const FINDBAR_H: i32 = 34;
@@ -765,7 +770,7 @@ fn wrap_spans(
     lines
 }
 
-pub fn toolbar_buttons(win_w: i32, state: &DocState) -> Vec<(i32, i32, i32, i32, &'static str, usize)> {
+fn toolbar_buttons(win_w: i32, state: &DocState) -> Vec<ToolbarButton<usize, &'static str>> {
     let has_doc = state.doc.is_some();
     let is_visual = matches!(
         state.doc.as_ref().map(|d| &d.content),
@@ -790,28 +795,25 @@ pub fn toolbar_buttons(win_w: i32, state: &DocState) -> Vec<(i32, i32, i32, i32,
         ("Info", 42, 15, has_doc),
     ];
 
-    let mut x = 10;
-    let mut out = Vec::new();
-    for &(lbl, w, id, enabled) in defs {
-        if !enabled && id > 0 {
+    let mut layout = ToolbarLayout::new(Rect::new(10, 9, win_w - 20, 26), 5);
+    let mut buttons = Vec::new();
+    for &(label, width, id, enabled) in defs {
+        if !enabled {
             continue;
         }
         if id == 3 {
-            x += 78; // reserve space for "1 / 12" pill between < and >
+            layout.advance(78); // Reserve the page counter between Previous and Next.
         }
-        if x + w > win_w - 10 {
-            break;
-        }
-        out.push((x, 9, w, 26, lbl, id));
-        x += w + 5;
+        let Some(bounds) = layout.place(width) else { break };
+        buttons.push(ToolbarButton::new(id, bounds, label));
     }
-    out
+    buttons
 }
 
 pub fn hit_test_ui(state: &DocState, lx: i32, ly: i32, win_w: i32, win_h: i32) -> HoverZone {
     if state.password_prompt.is_some() {
-        let (bw, bh) = (380, 180);
-        let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
+        let (bw, bh) = PASSWORD_MODAL_SIZE;
+        let Rect { x: bx, y: by, .. } = Rect::centered((win_w, win_h), (bw, bh));
         if lx >= bx + 20 && lx <= bx + bw - 20 && ly >= by + 76 && ly <= by + 108 {
             return HoverZone::PwdInput;
         }
@@ -827,8 +829,8 @@ pub fn hit_test_ui(state: &DocState, lx: i32, ly: i32, win_w: i32, win_h: i32) -
     }
 
     if state.show_info {
-        let (bw, bh) = (440, 320);
-        let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
+        let (bw, bh) = INFO_MODAL_SIZE;
+        let Rect { x: bx, y: by, .. } = Rect::centered((win_w, win_h), (bw, bh));
         if lx >= bx + bw - 96 && lx <= bx + bw - 16 && ly >= by + bh - 44 && ly <= by + bh - 14 {
             return HoverZone::ModalCancel;
         }
@@ -836,12 +838,8 @@ pub fn hit_test_ui(state: &DocState, lx: i32, ly: i32, win_w: i32, win_h: i32) -
     }
 
     if ly < TOOLBAR_H {
-        for (bx, by, bw, bh, _, id) in toolbar_buttons(win_w, state) {
-            if lx >= bx && lx <= bx + bw && ly >= by && ly <= by + bh {
-                return HoverZone::Tool(id);
-            }
-        }
-        return HoverZone::None;
+        return toolbar_hit(&toolbar_buttons(win_w, state), lx, ly)
+            .map_or(HoverZone::None, HoverZone::Tool);
     }
 
     if state.find_open && ly >= TOOLBAR_H && ly < TOOLBAR_H + FINDBAR_H {
@@ -974,8 +972,7 @@ fn draw_toolbar(
     win_w: i32,
     accent: AccentPalette,
 ) {
-    sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_header, 255);
-    sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, accent.border_hairline, 255);
+    draw_toolbar_background(sc, win_w, TOOLBAR_H, accent);
     let btns = toolbar_buttons(win_w, state);
     let total_pages = state
         .doc
@@ -990,7 +987,8 @@ fn draw_toolbar(
         _ => state.cur_page + 1,
     };
 
-    for &(bx, by, bw, bh, lbl, id) in &btns {
+    for button in btns {
+        let id = button.action;
         let hov = state.hover == HoverZone::Tool(id);
         let active = match id {
             1 => state.sidebar_open,
@@ -1002,9 +1000,10 @@ fn draw_toolbar(
             15 => state.show_info,
             _ => false,
         };
-        draw_btn(sc, fonts, bx, by, bw, bh, lbl, hov, active, accent);
+        button.draw(sc, fonts, hov, ButtonStyle::Tonal { selected: active }, accent);
         if id == 2 {
-            let px = bx + bw + 5;
+            let Rect { x, y: by, width, height: bh } = button.bounds;
+            let px = x + width + 5;
             sc.fill_rounded_rect(px, by, 72, bh, bh / 2, accent.input_bg, 255);
             sc.stroke_rounded_rect(px, by, 72, bh, bh / 2, accent.border_hairline, 210);
             let txt = format!("{} / {}", cur, total_pages);
@@ -1890,11 +1889,9 @@ fn draw_info_modal(
     accent: AccentPalette,
 ) {
     let Some(ref doc) = state.doc else { return };
-    sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 170);
-    let (bw, bh) = (440, 320);
-    let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
-    sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
-    sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
+    let bounds = Rect::centered((win_w, win_h), INFO_MODAL_SIZE);
+    draw_modal_surface(sc, (win_w, win_h), bounds, accent);
+    let Rect { x: bx, y: by, width: bw, height: bh } = bounds;
     sc.draw_text_bold(fonts, "Document Properties", bx + 20, by + 32, 15.0, accent.text_primary);
     sc.fill_rect(bx + 1, by + 44, bw - 2, 1, accent.border_hairline, 255);
 
@@ -1929,11 +1926,9 @@ fn draw_password_modal(
     accent: AccentPalette,
 ) {
     let Some((_, ref pwd, ref err)) = state.password_prompt else { return };
-    sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 175);
-    let (bw, bh) = (380, 180);
-    let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
-    sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
-    sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
+    let bounds = Rect::centered((win_w, win_h), PASSWORD_MODAL_SIZE);
+    draw_modal_surface(sc, (win_w, win_h), bounds, accent);
+    let Rect { x: bx, y: by, width: bw, height: bh } = bounds;
     sc.draw_text_bold(fonts, "Encrypted PDF", bx + 20, by + 32, 14.5, accent.text_primary);
     sc.draw_text(fonts, "Enter password to unlock this document:", bx + 20, by + 56, 11.5, accent.text_secondary);
     let masked: String = "•".repeat(pwd.chars().count());

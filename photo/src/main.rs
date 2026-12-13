@@ -1,12 +1,16 @@
 use rustx_common::app::{
-    draw_btn, draw_danger_btn, draw_status_bar, fmt_bytes, wait_x11_or_pipe, AppCursor, AppWindow,
-    ContextMenu, FileDialog, FileDialogMode, FileDialogOutcome, SelfPipe, KEY_ESCAPE, KEY_LEFT,
+    fmt_bytes, AppCursor, AppFrame, AppWindow, SelfPipe, WindowEvent, KEY_ESCAPE, KEY_LEFT,
     KEY_RIGHT, KEY_SPACE,
 };
-use rustx_common::gfx::{union_expose_rect, Canvas, FontCache, ScaledCanvas};
+use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
 use rustx_common::theme::AccentPalette;
 use rustx_common::trash::trash_move;
+use rustx_common::ui::{
+    draw_btn, draw_danger_btn, draw_modal_surface, draw_status_bar, draw_toolbar_background,
+    toolbar_hit, ButtonStyle, ContextMenu, FileDialog, FileDialogMode, FileDialogOutcome, Rect,
+    ToolbarButton, ToolbarLayout,
+};
 use rustx_media::classify::is_image_ext;
 use rustx_media::image_decode::{
     decode_image_file, flip_horizontal, flip_vertical, rotate_90_ccw, rotate_90_cw, save_rgba_png,
@@ -15,9 +19,10 @@ use rustx_media::image_decode::{
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
+
+const TRASH_MODAL_SIZE: (i32, i32) = (360, 152);
 
 const TOOLBAR_H: i32 = 42;
 const STATUS_H: i32 = 24;
@@ -53,24 +58,20 @@ const TOOL_LABELS: [&str; 13] = [
     "Delete",
 ];
 
-fn tool_buttons(win_w: i32) -> Vec<(i32, i32, i32, i32, &'static str)> {
-    let mut x = 10;
-    let mut out = Vec::new();
-    for &lbl in &TOOL_LABELS {
-        let w = match lbl {
+fn tool_buttons(win_w: i32) -> Vec<ToolbarButton<usize, &'static str>> {
+    let mut layout = ToolbarLayout::new(Rect::new(10, 8, win_w - 18, 26), 5);
+    let mut buttons = Vec::new();
+    for (id, &label) in TOOL_LABELS.iter().enumerate() {
+        let width = match label {
             "Wallpaper" => 78,
             "Delete" | "Flip H" => 54,
-            "Open" | "Prev" | "Next" | "100%" | "Rot L" | "Rot R" | "Save" | "Slide" | "Info" => 48,
             "Fit" => 36,
             _ => 48,
         };
-        if x + w > win_w - 8 {
-            break;
-        }
-        out.push((x, 8, w, 26, lbl));
-        x += w + 5;
+        let Some(bounds) = layout.place(width) else { break };
+        buttons.push(ToolbarButton::new(id, bounds, label));
     }
-    out
+    buttons
 }
 
 pub fn discover_gallery_images(path: &Path) -> Vec<PathBuf> {
@@ -162,8 +163,8 @@ impl PhotoApp {
 
     fn hit_test(&self, lx: i32, ly: i32, win_w: i32, win_h: i32) -> HoverZone {
         if self.confirm_delete.is_some() {
-            let (bw, bh) = (360, 152);
-            let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
+            let (bw, bh) = TRASH_MODAL_SIZE;
+            let Rect { x: bx, y: by, .. } = Rect::centered((win_w, win_h), (bw, bh));
             let y0 = by + bh - 46;
             if ly >= y0 && ly <= y0 + 30 {
                 if lx >= bx + bw - 120 && lx <= bx + bw - 16 {
@@ -176,12 +177,8 @@ impl PhotoApp {
             return HoverZone::None;
         }
         if ly < TOOLBAR_H {
-            for (i, (bx, by, bw, bh, _)) in tool_buttons(win_w).iter().enumerate() {
-                if lx >= *bx && lx <= *bx + *bw && ly >= *by && ly <= *by + *bh {
-                    return HoverZone::ToolBtn(i);
-                }
-            }
-            return HoverZone::None;
+            return toolbar_hit(&tool_buttons(win_w), lx, ly)
+                .map_or(HoverZone::None, HoverZone::ToolBtn);
         }
         if ly < win_h - STATUS_H {
             return HoverZone::Viewport;
@@ -214,21 +211,6 @@ fn draw_app(
     canvas.clear(accent.bg_deep);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
-    // Toolbar
-    sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_header, 255);
-    sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, accent.border_hairline, 255);
-    for (i, &(bx, by, bw, bh, lbl)) in tool_buttons(win_w).iter().enumerate() {
-        let hov = app.hover == HoverZone::ToolBtn(i);
-        let act = (lbl == "Fit" && app.fit_mode)
-            || (lbl == "Slide" && app.slideshow)
-            || (lbl == "Info" && app.show_info);
-        if lbl == "Delete" {
-            draw_danger_btn(&mut sc, fonts, bx, by, bw, bh, lbl, hov);
-        } else {
-            draw_btn(&mut sc, fonts, bx, by, bw, bh, lbl, hov, act, accent);
-        }
-    }
-
     let view_y = TOOLBAR_H;
     let view_h = (win_h - TOOLBAR_H - STATUS_H).max(40);
 
@@ -254,21 +236,17 @@ fn draw_app(
         );
     }
 
-    // Re-draw toolbar and status bar margins cleanly in case image panned over them
-    if app.image.is_some() {
-        sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_header, 255);
-        sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, accent.border_hairline, 255);
-        for (i, &(bx, by, bw, bh, lbl)) in tool_buttons(win_w).iter().enumerate() {
-            let hov = app.hover == HoverZone::ToolBtn(i);
-            let act = (lbl == "Fit" && app.fit_mode)
-                || (lbl == "Slide" && app.slideshow)
-                || (lbl == "Info" && app.show_info);
-            if lbl == "Delete" {
-                draw_danger_btn(&mut sc, fonts, bx, by, bw, bh, lbl, hov);
-            } else {
-                draw_btn(&mut sc, fonts, bx, by, bw, bh, lbl, hov, act, accent);
-            }
-        }
+    // Paint the toolbar after the viewport so a panned image can't cover it.
+    draw_toolbar_background(&mut sc, win_w, TOOLBAR_H, accent);
+    for button in tool_buttons(win_w) {
+        let selected = match button.label {
+            "Fit" => app.fit_mode,
+            "Slide" => app.slideshow,
+            "Info" => app.show_info,
+            _ => false,
+        };
+        let style = if button.label == "Delete" { ButtonStyle::Danger } else { ButtonStyle::Tonal { selected } };
+        button.draw(&mut sc, fonts, app.hover == HoverZone::ToolBtn(button.action), style, accent);
     }
 
     if app.show_info {
@@ -330,11 +308,9 @@ fn draw_app(
         dlg.draw(&mut sc, fonts, win_w, win_h, accent);
     }
     if let Some(ref p) = app.confirm_delete {
-        sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 175);
-        let (bw, bh) = (360, 152);
-        let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
-        sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
-        sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
+        let bounds = Rect::centered((win_w, win_h), TRASH_MODAL_SIZE);
+        draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
+        let Rect { x: bx, y: by, width: bw, height: bh } = bounds;
         sc.draw_text_bold(fonts, "Move to Trash?", bx + 18, by + 32, 14.5, accent.text_primary);
         let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("image");
         let msg = sc.truncate_text(fonts, &format!("Move \"{}\" to Trash?", fname), 12.0, bw - 36);
@@ -398,8 +374,7 @@ fn main() {
         spawn_decode(p, tx.clone(), pipe.clone());
     }
 
-    let mut dirty = true;
-    let mut expose_rect: Option<(i32, i32, i32, i32)> = None;
+    let mut frame = AppFrame::default();
     let mut last_slide = std::time::Instant::now();
 
     let open_gallery_idx = |app: &mut PhotoApp, idx: usize, win: &AppWindow| {
@@ -420,7 +395,7 @@ fn main() {
         let mut x11_broken = false;
         let mut should_exit = false;
         loop {
-            let ev = match win.conn.poll_for_event() {
+            let ev = match win.poll_event() {
                 Ok(v) => v,
                 Err(_) => {
                     x11_broken = true;
@@ -428,53 +403,34 @@ fn main() {
                 }
             };
             let Some(event) = ev else { break };
+            match frame.handle_event(&mut win, &mut canvas, &event) {
+                WindowEvent::Resized => {
+                    if app.fit_mode {
+                        let (lw, lh) = win.logical_size(&canvas);
+                        app.fit_now(lw, lh);
+                    }
+                    continue;
+                }
+                WindowEvent::CloseRequested | WindowEvent::Destroyed => {
+                    should_exit = true;
+                    break;
+                }
+                WindowEvent::Unhandled => {}
+                _ => continue,
+            }
             match event {
-                Event::Expose(e) => {
-                    expose_rect = union_expose_rect(
-                        expose_rect,
-                        e.x as i32,
-                        e.y as i32,
-                        e.width as i32,
-                        e.height as i32,
-                    );
-                }
-                Event::ConfigureNotify(e) => {
-                    let nw = e.width as u32;
-                    let nh = e.height as u32;
-                    if nw != canvas.width || nh != canvas.height {
-                        canvas.resize(nw, nh);
-                        if app.fit_mode {
-                            let (lw, lh) = win.logical_size(&canvas);
-                            app.fit_now(lw, lh);
-                        }
-                        dirty = true;
-                    }
-                }
-                Event::PropertyNotify(e) if e.window == win.screen.root => {
-                    if win.refresh_scale_and_accent() {
-                        dirty = true;
-                    }
-                }
-                Event::ClientMessage(e) if win.is_close_msg(&e) => {
-                    should_exit = true;
-                    break;
-                }
-                Event::DestroyNotify(e) if e.window == win.win => {
-                    should_exit = true;
-                    break;
-                }
                 Event::MotionNotify(e) => {
                     let (lx, ly) = win.to_logical(e.event_x, e.event_y);
                     let (lw, lh) = win.logical_size(&canvas);
                     if let Some((ref mut dlg, _)) = app.dialog {
                         if dlg.handle_motion(lx, ly, lw, lh) {
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
                     if let Some(ref mut menu) = app.ctx_menu {
                         if menu.set_hover(lx, ly) {
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
@@ -483,7 +439,7 @@ fn main() {
                         app.pan_y += (ly - app.drag_last.1) as f32;
                         app.drag_last = (lx, ly);
                         app.fit_mode = false;
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
                     let nh = app.hit_test(lx, ly, lw, lh);
@@ -494,7 +450,7 @@ fn main() {
                             HoverZone::ToolBtn(_) | HoverZone::ModalCancel | HoverZone::ModalOk => AppCursor::Pointer,
                             _ => AppCursor::Default,
                         });
-                        dirty = true;
+                        frame.invalidate();
                     }
                 }
                 Event::ButtonRelease(e) if e.detail == 1 => {
@@ -510,7 +466,7 @@ fn main() {
                     if let Some((mut dlg, purpose)) = app.dialog.take() {
                         if e.detail == 4 || e.detail == 5 {
                             if dlg.handle_wheel(if e.detail == 4 { -1 } else { 1 }, lh) {
-                                dirty = true;
+                                frame.invalidate();
                             }
                             app.dialog = Some((dlg, purpose));
                         } else if e.detail == 1 {
@@ -535,7 +491,7 @@ fn main() {
                                     }
                                 },
                             }
-                            dirty = true;
+                            frame.invalidate();
                         } else {
                             app.dialog = Some((dlg, purpose));
                         }
@@ -556,7 +512,7 @@ fn main() {
                             app.pan_x += (lx as f32 - cx) * (1.0 - ratio);
                             app.pan_y += (ly as f32 - cy) * (1.0 - ratio);
                             let _ = img;
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
@@ -604,10 +560,10 @@ fn main() {
                                 }
                                 _ => {}
                             }
-                            dirty = true;
+                            frame.invalidate();
                             continue;
                         }
-                        dirty = true;
+                        frame.invalidate();
                         if menu.contains(lx, ly) {
                             continue;
                         }
@@ -628,7 +584,7 @@ fn main() {
                             lw,
                             lh,
                         ));
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
 
@@ -746,7 +702,7 @@ fn main() {
                             }
                             _ => {}
                         }
-                        dirty = true;
+                        frame.invalidate();
                     }
                 }
                 Event::KeyPress(e) => {
@@ -769,30 +725,30 @@ fn main() {
                                 }
                             }
                         }
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
                     if app.confirm_delete.is_some() && sym == KEY_ESCAPE {
                         app.confirm_delete = None;
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
                     match sym {
                         KEY_LEFT if !app.gallery.is_empty() => {
                             let prev = if app.gallery_idx == 0 { app.gallery.len() - 1 } else { app.gallery_idx - 1 };
                             open_gallery_idx(&mut app, prev, &win);
-                            dirty = true;
+                            frame.invalidate();
                         }
                         KEY_RIGHT | KEY_SPACE if !app.gallery.is_empty() => {
                             let next = (app.gallery_idx + 1) % app.gallery.len();
                             open_gallery_idx(&mut app, next, &win);
-                            dirty = true;
+                            frame.invalidate();
                         }
                         _ if ch == Some('v') => {
                             if let Some(img) = app.image.take() {
                                 app.image = Some(flip_vertical(&img));
                                 app.modified_pixels = true;
-                                dirty = true;
+                                frame.invalidate();
                             }
                         }
                         _ => {}
@@ -817,7 +773,7 @@ fn main() {
                         app.status_msg = Some(err);
                     }
                 }
-                dirty = true;
+                frame.invalidate();
             }
         }
 
@@ -825,28 +781,19 @@ fn main() {
             last_slide = std::time::Instant::now();
             let next = (app.gallery_idx + 1) % app.gallery.len();
             open_gallery_idx(&mut app, next, &win);
-            dirty = true;
+            frame.invalidate();
         }
 
         if x11_broken || should_exit {
             break;
         }
-        if dirty {
-            let (lw, lh) = win.logical_size(&canvas);
-            draw_app(&mut canvas, &mut fonts, &app, lw, lh, win.win_scale, win.accent);
-        }
-        if dirty || expose_rect.is_some() {
-            win.present(&canvas, dirty, expose_rect);
-            dirty = false;
-            expose_rect = None;
-        }
+        frame.present(&win, &mut canvas, |canvas| {
+            let (lw, lh) = win.logical_size(canvas);
+            draw_app(canvas, &mut fonts, &app, lw, lh, win.win_scale, win.accent);
+        });
 
         let timeout = if app.slideshow { 1000 } else { -1 };
-        let (_, pipe_in, x_err) = wait_x11_or_pipe(win.x11_fd, pipe.fd(), timeout);
-        if pipe_in {
-            pipe.drain();
-        }
-        if x_err {
+        if win.wait_for_work(Some(&pipe), timeout).is_none() {
             break;
         }
     }

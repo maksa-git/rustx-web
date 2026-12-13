@@ -1,16 +1,20 @@
 mod sysstat;
 
 use rustx_common::app::{
-    draw_btn, draw_danger_btn, draw_input, draw_primary_btn, draw_status_bar, draw_vscrollbar,
-    fmt_bytes, fmt_duration, wait_x11_or_pipe, AppCursor, AppWindow, ContextMenu, KEY_BACKSPACE,
-    KEY_ESCAPE,
+    fmt_bytes, fmt_duration, AppCursor, AppFrame, AppWindow, WindowEvent, KEY_BACKSPACE, KEY_ESCAPE,
 };
-use rustx_common::gfx::{union_expose_rect, Canvas, FontCache, ScaledCanvas};
+use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
 use rustx_common::theme::AccentPalette;
+use rustx_common::ui::{
+    draw_btn, draw_danger_btn, draw_input, draw_modal_surface, draw_primary_btn, draw_status_bar,
+    draw_vscrollbar, ContextMenu, Rect,
+};
 use sysstat::{send_signal, ProcEntry, ProcSort, SysMonitorState};
-use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
+
+const CONFIRM_MODAL_SIZE: (i32, i32) = (390, 156);
+const DETAILS_MODAL_SIZE: (i32, i32) = (390, 230);
 
 const HEADER_H: i32 = 44;
 const STATUS_H: i32 = 24;
@@ -133,9 +137,8 @@ impl MonitorApp {
 
     fn hit_test(&self, lx: i32, ly: i32, win_w: i32, win_h: i32) -> HoverZone {
         if self.confirm_sig.is_some() || self.details_proc.is_some() {
-            let bw = 390;
-            let bh = if self.details_proc.is_some() { 230 } else { 156 };
-            let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
+            let (bw, bh) = if self.details_proc.is_some() { DETAILS_MODAL_SIZE } else { CONFIRM_MODAL_SIZE };
+            let Rect { x: bx, y: by, .. } = Rect::centered((win_w, win_h), (bw, bh));
             let y0 = by + bh - 46;
             if ly >= y0 && ly <= y0 + 30 {
                 if lx >= bx + bw - 96 && lx <= bx + bw - 16 {
@@ -568,11 +571,9 @@ fn draw_app(
         menu.draw(&mut sc, fonts, accent);
     }
     if let Some((pid, ref name, sig)) = app.confirm_sig {
-        sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 175);
-        let (bw, bh) = (390, 156);
-        let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
-        sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
-        sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
+        let bounds = Rect::centered((win_w, win_h), CONFIRM_MODAL_SIZE);
+        draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
+        let Rect { x: bx, y: by, width: bw, height: bh } = bounds;
         let title = if sig == libc::SIGKILL { "Force Kill Process" } else { "End Process" };
         sc.draw_text_bold(fonts, title, bx + 18, by + 32, 14.5, accent.text_primary);
         sc.draw_text(
@@ -587,11 +588,9 @@ fn draw_app(
         draw_btn(&mut sc, fonts, bx + bw - 184, y0, 78, 30, "Cancel", app.hover == HoverZone::ModalCancel, false, accent);
         draw_danger_btn(&mut sc, fonts, bx + bw - 96, y0, 80, 30, "Confirm", app.hover == HoverZone::ModalOk);
     } else if let Some(ref p) = app.details_proc {
-        sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 175);
-        let (bw, bh) = (390, 230);
-        let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
-        sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
-        sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
+        let bounds = Rect::centered((win_w, win_h), DETAILS_MODAL_SIZE);
+        draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
+        let Rect { x: bx, y: by, width: bw, height: bh } = bounds;
         sc.draw_text_bold(fonts, "Process Details", bx + 18, by + 30, 14.5, accent.text_primary);
         let rows = [
             ("Name / PID", format!("{} (PID {}, PPID {})", p.name, p.pid, p.ppid)),
@@ -641,15 +640,14 @@ fn main() {
     };
     app.rebuild_procs();
 
-    let mut dirty = true;
-    let mut expose_rect: Option<(i32, i32, i32, i32)> = None;
+    let mut frame = AppFrame::default();
     let mut last_tick = std::time::Instant::now();
 
     loop {
         let mut x11_broken = false;
         let mut should_exit = false;
         loop {
-            let ev = match win.conn.poll_for_event() {
+            let ev = match win.poll_event() {
                 Ok(v) => v,
                 Err(_) => {
                     x11_broken = true;
@@ -657,43 +655,21 @@ fn main() {
                 }
             };
             let Some(event) = ev else { break };
+            match frame.handle_event(&mut win, &mut canvas, &event) {
+                WindowEvent::CloseRequested | WindowEvent::Destroyed => {
+                    should_exit = true;
+                    break;
+                }
+                WindowEvent::Unhandled => {}
+                _ => continue,
+            }
             match event {
-                Event::Expose(e) => {
-                    expose_rect = union_expose_rect(
-                        expose_rect,
-                        e.x as i32,
-                        e.y as i32,
-                        e.width as i32,
-                        e.height as i32,
-                    );
-                }
-                Event::ConfigureNotify(e) => {
-                    let nw = e.width as u32;
-                    let nh = e.height as u32;
-                    if nw != canvas.width || nh != canvas.height {
-                        canvas.resize(nw, nh);
-                        dirty = true;
-                    }
-                }
-                Event::PropertyNotify(e) if e.window == win.screen.root => {
-                    if win.refresh_scale_and_accent() {
-                        dirty = true;
-                    }
-                }
-                Event::ClientMessage(e) if win.is_close_msg(&e) => {
-                    should_exit = true;
-                    break;
-                }
-                Event::DestroyNotify(e) if e.window == win.win => {
-                    should_exit = true;
-                    break;
-                }
                 Event::MotionNotify(e) => {
                     let (lx, ly) = win.to_logical(e.event_x, e.event_y);
                     let (lw, lh) = win.logical_size(&canvas);
                     if let Some(ref mut menu) = app.ctx_menu {
                         if menu.set_hover(lx, ly) {
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
@@ -705,7 +681,7 @@ fn main() {
                             HoverZone::None => AppCursor::Default,
                             _ => AppCursor::Pointer,
                         });
-                        dirty = true;
+                        frame.invalidate();
                     }
                 }
                 Event::ButtonPress(e) => {
@@ -723,7 +699,7 @@ fn main() {
                             } else {
                                 (current + 1).min(max_scroll)
                             };
-                            dirty = true;
+                            frame.invalidate();
                         } else if app.tab == MonTab::Processes {
                             let vis = MonitorApp::visible_proc_rows(lh);
                             let max_s = app.sorted_procs.len().saturating_sub(vis);
@@ -734,7 +710,7 @@ fn main() {
                             };
                             if next != app.scroll {
                                 app.scroll = next;
-                                dirty = true;
+                                frame.invalidate();
                             }
                         }
                         continue;
@@ -750,10 +726,10 @@ fn main() {
                                     _ => {}
                                 }
                             }
-                            dirty = true;
+                            frame.invalidate();
                             continue;
                         }
-                        dirty = true;
+                        frame.invalidate();
                         if menu.contains(lx, ly) {
                             continue;
                         }
@@ -774,7 +750,7 @@ fn main() {
                                     lw,
                                     lh,
                                 ));
-                                dirty = true;
+                                frame.invalidate();
                             }
                         }
                         continue;
@@ -851,7 +827,7 @@ fn main() {
                             }
                             HoverZone::SearchInput | HoverZone::None => {}
                         }
-                        dirty = true;
+                        frame.invalidate();
                     }
                 }
                 Event::KeyPress(e) => {
@@ -861,7 +837,7 @@ fn main() {
                         if sym == KEY_ESCAPE {
                             app.confirm_sig = None;
                             app.details_proc = None;
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
@@ -879,7 +855,7 @@ fn main() {
                                 app.rebuild_procs();
                             }
                         }
-                        dirty = true;
+                        frame.invalidate();
                     }
                 }
                 _ => {}
@@ -890,25 +866,19 @@ fn main() {
             app.stats.refresh();
             app.rebuild_procs();
             last_tick = std::time::Instant::now();
-            dirty = true;
+            frame.invalidate();
         }
 
         if x11_broken || should_exit {
             break;
         }
-        if dirty {
-            let (lw, lh) = win.logical_size(&canvas);
-            draw_app(&mut canvas, &mut fonts, &app, lw, lh, win.win_scale, win.accent);
-        }
-        if dirty || expose_rect.is_some() {
-            win.present(&canvas, dirty, expose_rect);
-            dirty = false;
-            expose_rect = None;
-        }
+        frame.present(&win, &mut canvas, |canvas| {
+            let (lw, lh) = win.logical_size(canvas);
+            draw_app(canvas, &mut fonts, &app, lw, lh, win.win_scale, win.accent);
+        });
 
         let timeout = if app.paused { -1 } else { 1000 };
-        let (_, _, x_err) = wait_x11_or_pipe(win.x11_fd, -1, timeout);
-        if x_err {
+        if win.wait_for_work(None, timeout).is_none() {
             break;
         }
     }

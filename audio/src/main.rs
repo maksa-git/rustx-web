@@ -1,15 +1,18 @@
 use rustx_common::app::{
-    draw_btn, draw_input, draw_pill, draw_slider, draw_status_bar, draw_vscrollbar, draw_wavy_slider,
-    fmt_duration, wait_x11_or_pipe, AppCursor, AppWindow, ContextMenu, FileDialog, FileDialogMode,
-    FileDialogOutcome, SelfPipe, KEY_BACKSPACE, KEY_ESCAPE, KEY_SPACE,
+    fmt_duration, AppCursor, AppFrame, AppWindow, SelfPipe, WindowEvent, KEY_BACKSPACE, KEY_ESCAPE,
+    KEY_SPACE,
 };
-use rustx_common::gfx::{union_expose_rect, Canvas, FontCache, ScaledCanvas};
+use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
 use rustx_common::theme::AccentPalette;
+use rustx_common::ui::{
+    draw_btn, draw_input, draw_pill, draw_slider, draw_status_bar, draw_vscrollbar,
+    draw_wavy_slider, toolbar_hit, ButtonStyle, ContextMenu, FileDialog, FileDialogMode,
+    FileDialogOutcome, Rect, ToolbarButton,
+};
 use rustx_media::audio_decode::{probe_audio_meta, AudioPlayer, PlaybackState, TrackMeta};
 use rustx_media::classify::is_audio_ext;
 use std::fs;
 use std::path::{Path, PathBuf};
-use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 
@@ -193,6 +196,12 @@ impl AudioApp {
         ((win_h - CARD_H - QUEUE_BAR_H - STATUS_H) / ROW_H).max(3) as usize
     }
 
+    const QUEUE_BUTTONS: [ToolbarButton<HoverZone, &'static str>; 3] = [
+        ToolbarButton::new(HoverZone::AddFileBtn, Rect::new(14, CARD_H + 6, 64, 26), "+ File"),
+        ToolbarButton::new(HoverZone::AddFolderBtn, Rect::new(84, CARD_H + 6, 78, 26), "+ Folder"),
+        ToolbarButton::new(HoverZone::ClearBtn, Rect::new(168, CARD_H + 6, 52, 26), "Clear"),
+    ];
+
     fn hit_test(&self, lx: i32, ly: i32, win_w: i32, win_h: i32) -> HoverZone {
         if ly < CARD_H {
             if ly >= 142 && ly <= 170 {
@@ -235,20 +244,11 @@ impl AudioApp {
         }
 
         if ly < CARD_H + QUEUE_BAR_H {
-            let y = CARD_H + 6;
-            if ly >= y && ly <= y + 26 {
-                if lx >= 14 && lx <= 78 {
-                    return HoverZone::AddFileBtn;
-                }
-                if lx >= 84 && lx <= 162 {
-                    return HoverZone::AddFolderBtn;
-                }
-                if lx >= 168 && lx <= 220 {
-                    return HoverZone::ClearBtn;
-                }
-                if lx >= win_w - 220 && lx <= win_w - 14 {
-                    return HoverZone::SearchInput;
-                }
+            if let Some(action) = toolbar_hit(&Self::QUEUE_BUTTONS, lx, ly) {
+                return action;
+            }
+            if Rect::new(win_w - 220, CARD_H + 6, 206, 26).contains(lx, ly) {
+                return HoverZone::SearchInput;
             }
             return HoverZone::None;
         }
@@ -399,9 +399,9 @@ fn draw_app(
     // Queue Toolbar
     sc.fill_rect(0, CARD_H, win_w, QUEUE_BAR_H, accent.bg_sidebar, 255);
     sc.fill_rect(0, CARD_H + QUEUE_BAR_H - 1, win_w, 1, accent.border_hairline, 255);
-    draw_btn(&mut sc, fonts, 14, CARD_H + 6, 64, 26, "+ File", app.hover == HoverZone::AddFileBtn, false, accent);
-    draw_btn(&mut sc, fonts, 84, CARD_H + 6, 78, 26, "+ Folder", app.hover == HoverZone::AddFolderBtn, false, accent);
-    draw_btn(&mut sc, fonts, 168, CARD_H + 6, 52, 26, "Clear", app.hover == HoverZone::ClearBtn, false, accent);
+    for button in &AudioApp::QUEUE_BUTTONS {
+        button.draw(&mut sc, fonts, app.hover == button.action, ButtonStyle::Tonal { selected: false }, accent);
+    }
     draw_input(
         &mut sc,
         fonts,
@@ -541,14 +541,13 @@ fn main() {
         app.play_idx(0, &pipe, &win);
     }
 
-    let mut dirty = true;
-    let mut expose_rect: Option<(i32, i32, i32, i32)> = None;
+    let mut frame = AppFrame::default();
 
     loop {
         let mut x11_broken = false;
         let mut should_exit = false;
         loop {
-            let ev = match win.conn.poll_for_event() {
+            let ev = match win.poll_event() {
                 Ok(v) => v,
                 Err(_) => {
                     x11_broken = true;
@@ -556,49 +555,27 @@ fn main() {
                 }
             };
             let Some(event) = ev else { break };
+            match frame.handle_event(&mut win, &mut canvas, &event) {
+                WindowEvent::CloseRequested | WindowEvent::Destroyed => {
+                    should_exit = true;
+                    break;
+                }
+                WindowEvent::Unhandled => {}
+                _ => continue,
+            }
             match event {
-                Event::Expose(e) => {
-                    expose_rect = union_expose_rect(
-                        expose_rect,
-                        e.x as i32,
-                        e.y as i32,
-                        e.width as i32,
-                        e.height as i32,
-                    );
-                }
-                Event::ConfigureNotify(e) => {
-                    let nw = e.width as u32;
-                    let nh = e.height as u32;
-                    if nw != canvas.width || nh != canvas.height {
-                        canvas.resize(nw, nh);
-                        dirty = true;
-                    }
-                }
-                Event::PropertyNotify(e) if e.window == win.screen.root => {
-                    if win.refresh_scale_and_accent() {
-                        dirty = true;
-                    }
-                }
-                Event::ClientMessage(e) if win.is_close_msg(&e) => {
-                    should_exit = true;
-                    break;
-                }
-                Event::DestroyNotify(e) if e.window == win.win => {
-                    should_exit = true;
-                    break;
-                }
                 Event::MotionNotify(e) => {
                     let (lx, ly) = win.to_logical(e.event_x, e.event_y);
                     let (lw, lh) = win.logical_size(&canvas);
                     if let Some((ref mut dlg, _)) = app.dialog {
                         if dlg.handle_motion(lx, ly, lw, lh) {
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
                     if let Some(ref mut menu) = app.ctx_menu {
                         if menu.set_hover(lx, ly) {
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
@@ -611,14 +588,14 @@ fn main() {
                         let frac = ((lx - seek_x) as f64 / seek_w as f64).clamp(0.0, 1.0);
                         let ms = (frac * app.player.duration_secs() * 1000.0).round() as u64;
                         app.player.seek_ms(ms);
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
                     if app.dragging_vol {
                         let frac = ((lx - vol_x) as f32 / vol_w as f32).clamp(0.0, 1.0);
                         app.volume = (frac * 100.0).round() as u8;
                         app.player.set_volume(app.volume);
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
                     let nh = app.hit_test(lx, ly, lw, lh);
@@ -629,7 +606,7 @@ fn main() {
                             HoverZone::None => AppCursor::Default,
                             _ => AppCursor::Pointer,
                         });
-                        dirty = true;
+                        frame.invalidate();
                     }
                 }
                 Event::ButtonRelease(e) if e.detail == 1 => {
@@ -643,7 +620,7 @@ fn main() {
                     if let Some((mut dlg, purpose)) = app.dialog.take() {
                         if e.detail == 4 || e.detail == 5 {
                             if dlg.handle_wheel(if e.detail == 4 { -1 } else { 1 }, lh) {
-                                dirty = true;
+                                frame.invalidate();
                             }
                             app.dialog = Some((dlg, purpose));
                         } else if e.detail == 1 {
@@ -661,7 +638,7 @@ fn main() {
                                     }
                                 }
                             }
-                            dirty = true;
+                            frame.invalidate();
                         } else {
                             app.dialog = Some((dlg, purpose));
                         }
@@ -678,7 +655,7 @@ fn main() {
                         };
                         if next != app.scroll {
                             app.scroll = next;
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
@@ -708,10 +685,10 @@ fn main() {
                                 }
                                 _ => {}
                             }
-                            dirty = true;
+                            frame.invalidate();
                             continue;
                         }
-                        dirty = true;
+                        frame.invalidate();
                         if menu.contains(lx, ly) {
                             continue;
                         }
@@ -732,7 +709,7 @@ fn main() {
                                     lw,
                                     lh,
                                 ));
-                                dirty = true;
+                                frame.invalidate();
                             }
                         }
                         continue;
@@ -829,7 +806,7 @@ fn main() {
                             }
                             _ => {}
                         }
-                        dirty = true;
+                        frame.invalidate();
                     }
                 }
                 Event::KeyPress(e) => {
@@ -849,7 +826,7 @@ fn main() {
                                 }
                             }
                         }
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
                     if app.filter_focused {
@@ -866,10 +843,10 @@ fn main() {
                                 app.rebuild_filter();
                             }
                         }
-                        dirty = true;
+                        frame.invalidate();
                     } else if sym == KEY_SPACE {
                         app.player.toggle_pause();
-                        dirty = true;
+                        frame.invalidate();
                     }
                 }
                 _ => {}
@@ -883,34 +860,27 @@ fn main() {
                     app.play_idx(next, &pipe, &win);
                 }
             }
-            dirty = true;
+            frame.invalidate();
         }
 
         if x11_broken || should_exit {
             break;
         }
-        if dirty {
-            let (lw, lh) = win.logical_size(&canvas);
-            draw_app(&mut canvas, &mut fonts, &app, lw, lh, win.win_scale, win.accent);
-        }
-        if dirty || expose_rect.is_some() {
-            win.present(&canvas, dirty, expose_rect);
-            dirty = false;
-            expose_rect = None;
-        }
+        frame.present(&win, &mut canvas, |canvas| {
+            let (lw, lh) = win.logical_size(canvas);
+            draw_app(canvas, &mut fonts, &app, lw, lh, win.win_scale, win.accent);
+        });
 
         let timeout = if app.player.state() == PlaybackState::Playing {
             80
         } else {
             -1
         };
-        let (_, pipe_in, x_err) = wait_x11_or_pipe(win.x11_fd, pipe.fd(), timeout);
-        if pipe_in {
-            pipe.drain();
-            dirty = true;
-        }
-        if x_err {
+        let Some(pipe_in) = win.wait_for_work(Some(&pipe), timeout) else {
             break;
+        };
+        if pipe_in {
+            frame.invalidate();
         }
     }
 }

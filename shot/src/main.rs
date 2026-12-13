@@ -10,14 +10,18 @@ use capture::{
 };
 use chrono::Local;
 use rustx_common::app::{
-    draw_btn, draw_input, draw_status_bar, draw_toolbar_tooltip, fmt_bytes,
-    wait_x11_or_pipe, AppCursor, AppWindow, FileDialog, FileDialogMode, FileDialogOutcome,
-    SelfPipe, KEY_BACKSPACE, KEY_ESCAPE, KEY_KP_ENTER, KEY_RETURN,
+    fmt_bytes, AppCursor, AppFrame, AppWindow, WindowEvent, KEY_BACKSPACE, KEY_ESCAPE,
+    KEY_KP_ENTER, KEY_RETURN,
 };
-use rustx_common::gfx::{union_expose_rect, FontCache, ScaledCanvas};
+use rustx_common::gfx::{FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_symbol, Symbol};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
 use rustx_common::theme::AccentPalette;
+use rustx_common::ui::{
+    draw_input, draw_status_bar, draw_tonal_segment, draw_toolbar_background, draw_toolbar_tooltip,
+    toolbar_hit, ButtonStyle, FileDialog, FileDialogMode, FileDialogOutcome, Rect, ToolbarButton,
+    ToolbarLayout,
+};
 use rustx_media::classify::launch_app_with_args;
 use rustx_media::image_decode::{
     decode_image_file, encode_rgba_to_png_bytes, save_rgba_encoded, save_rgba_png, DecodedImage,
@@ -559,7 +563,7 @@ fn perform_capture_from_studio(win: &AppWindow, app: &mut ShotApp, mode: &str) {
     }
 }
 
-fn top_buttons(has_img: bool, delay: u64, cursor: bool, win_w: i32) -> Vec<(i32, i32, i32, i32, String, usize)> {
+fn top_buttons(has_img: bool, delay: u64, cursor: bool, win_w: i32) -> Vec<ToolbarButton<usize, String>> {
     let defs = [
         ("Fullscreen".into(), 78, 0, true),
         ("Region".into(), 58, 1, true),
@@ -573,19 +577,16 @@ fn top_buttons(has_img: bool, delay: u64, cursor: bool, win_w: i32) -> Vec<(i32,
         ("Set as wallpaper".into(), 30, 9, has_img),
         ("Open in RustX Photo".into(), 30, 10, has_img),
     ];
-    let mut x = 10;
-    let mut out = Vec::new();
-    for (lbl, w, id, en) in defs {
-        if !en {
+    let mut layout = ToolbarLayout::new(Rect::new(10, 9, win_w - 20, 26), 5);
+    let mut buttons = Vec::new();
+    for (label, width, id, enabled) in defs {
+        if !enabled {
             continue;
         }
-        if x + w > win_w - 10 {
-            break;
-        }
-        out.push((x, 9, w, 26, lbl, id));
-        x += w + 5;
+        let Some(bounds) = layout.place(width) else { break };
+        buttons.push(ToolbarButton::new(id, bounds, label));
     }
-    out
+    buttons
 }
 
 fn style_action_buttons(win_w: i32) -> impl Iterator<Item = (usize, i32)> {
@@ -598,12 +599,8 @@ fn hit_test_studio(app: &ShotApp, lx: i32, ly: i32, win_w: i32, win_h: i32) -> H
     let has_img = !app.captures.is_empty();
     let delay = DELAYS[app.delay_idx % DELAYS.len()];
     if ly < TOP_H {
-        for (bx, by, bw, bh, _, id) in top_buttons(has_img, delay, app.include_cursor, win_w) {
-            if lx >= bx && lx <= bx + bw && ly >= by && ly <= by + bh {
-                return HoverZone::TopBtn(id);
-            }
-        }
-        return HoverZone::None;
+        return toolbar_hit(&top_buttons(has_img, delay, app.include_cursor, win_w), lx, ly)
+            .map_or(HoverZone::None, HoverZone::TopBtn);
     }
     if ly < TOP_H + STYLE_H {
         for i in 0..PALETTE_SWATCHES.len() {
@@ -671,14 +668,15 @@ fn draw_studio(
     let mut tooltip = None;
 
     // Top Capture Bar
-    sc.fill_rect(0, 0, win_w, TOP_H, accent.bg_header, 255);
-    sc.fill_rect(0, TOP_H - 1, win_w, 1, accent.border_hairline, 255);
+    draw_toolbar_background(sc, win_w, TOP_H, accent);
     let delay = DELAYS[app.delay_idx % DELAYS.len()];
-    for (bx, by, bw, bh, lbl, id) in top_buttons(!app.captures.is_empty(), delay, app.include_cursor, win_w) {
+    for button in top_buttons(!app.captures.is_empty(), delay, app.include_cursor, win_w) {
+        let id = button.action;
+        let Rect { x: bx, y: by, width: bw, height: bh } = button.bounds;
         let hov = app.hover == HoverZone::TopBtn(id);
         let active = (id == 4 && app.include_cursor) || (id == 3 && delay > 0);
         if id <= 2 {
-            draw_btn(sc, fonts, bx, by, bw, bh, &lbl, hov, id == 1 && app.captures.is_empty(), accent);
+            button.draw(sc, fonts, hov, ButtonStyle::Tonal { selected: id == 1 && app.captures.is_empty() }, accent);
         } else {
             let (bg, fg) = if active || id == 6 {
                 (if hov { accent.hover } else { accent.primary }, accent.on_primary)
@@ -692,7 +690,7 @@ fn draw_studio(
                 sc.draw_text_bold(fonts, &format!("{delay}s"), bx + 25, by + 17, 11.0, fg);
             }
             if hov {
-                tooltip = Some((bx, TOP_H + STYLE_H + 4, lbl));
+                tooltip = Some((bx, TOP_H + STYLE_H + 4, button.label));
             }
         }
     }
@@ -720,13 +718,8 @@ fn draw_studio(
         let bx = stroke_x + (i as i32) * 33;
         let active = app.stroke_idx == i;
         let hot = app.hover == HoverZone::StrokeBtn(i);
-        let (bg, fg) = if active {
-            (accent.primary, accent.on_primary)
-        } else {
-            (if hot { accent.surface_active } else { accent.secondary_bg }, accent.secondary_fg)
-        };
         let (l, r) = (if i == 0 { 12 } else { 4 }, if i + 1 == STROKE_SIZES.len() { 12 } else { 4 });
-        sc.fill_rounded_rect_corners(bx, TOP_H + 7, 30, 24, l, r, r, l, bg, 255);
+        let fg = draw_tonal_segment(sc, Rect::new(bx, TOP_H + 7, 30, 24), (l, r), hot, active, accent);
         let thickness = (sz * 0.6).ceil() as i32;
         sc.fill_rounded_rect(bx + 7, TOP_H + 19 - thickness / 2, 16, thickness, thickness / 2, fg, 255);
         if hot {
@@ -1054,474 +1047,438 @@ fn main() {
 
     let mut fonts = FontCache::new();
     let mut canvas = win.init_canvas();
-    let pipe = SelfPipe::new().expect("self-pipe");
     let mut app = ShotApp::new(initial_img);
     app.include_cursor = include_cursor;
     app.status_msg = initial_notice;
 
-    let mut dirty = true;
-    let mut expose_rect: Option<(i32, i32, i32, i32)> = None;
-    let mut running = true;
+    let mut frame = AppFrame::with_minimum_size(360, 260);
 
-    while running {
+    'app: loop {
         let (lw, lh) = win.logical_size(&canvas);
-        if dirty {
-            {
-                let mut sc = ScaledCanvas::new(&mut canvas, win.win_scale);
-                draw_studio(&mut sc, &mut fonts, &mut app, lw, lh, win.accent);
-            }
-            win.present(&canvas, true, None);
-            dirty = false;
-            expose_rect = None;
-        } else if expose_rect.is_some() {
-            win.present(&canvas, false, expose_rect);
-            expose_rect = None;
-        }
+        frame.present(&win, &mut canvas, |canvas| {
+            let mut sc = ScaledCanvas::new(canvas, win.win_scale);
+            draw_studio(&mut sc, &mut fonts, &mut app, lw, lh, win.accent);
+        });
 
-        let (x_in, _, x_err) = wait_x11_or_pipe(win.x11_fd, pipe.fd(), 150);
-        if x_err {
+        if win.wait_for_work(None, 150).is_none() {
             break;
         }
-        if x_in || win.conn.poll_for_event().ok().flatten().is_some() {
-            while let Ok(Some(ev)) = win.conn.poll_for_event() {
-                match ev {
-                    Event::Expose(e) => {
-                        expose_rect = union_expose_rect(
-                            expose_rect,
-                            e.x as i32,
-                            e.y as i32,
-                            e.width as i32,
-                            e.height as i32,
-                        );
-                    }
-                    Event::ConfigureNotify(e) => {
-                        let nw = (e.width as u32).max(360);
-                        let nh = (e.height as u32).max(260);
-                        if canvas.width != nw || canvas.height != nh {
-                            canvas.resize(nw, nh);
-                            dirty = true;
+        while let Ok(Some(event)) = win.poll_event() {
+            match frame.handle_event(&mut win, &mut canvas, &event) {
+                WindowEvent::CloseRequested | WindowEvent::Destroyed => break 'app,
+                WindowEvent::Unhandled => {}
+                _ => continue,
+            }
+            let (lw, lh) = win.logical_size(&canvas);
+            match event {
+                Event::MotionNotify(e) => {
+                    let (lx, ly) = win.to_logical(e.event_x, e.event_y);
+                    if let Some((ref mut dlg, _)) = app.dialog {
+                        if dlg.handle_motion(lx, ly, lw, lh) {
+                            frame.invalidate();
                         }
+                        continue;
                     }
-                    Event::PropertyNotify(e) => {
-                        if e.window == win.screen.root && win.refresh_scale_and_accent() {
-                            dirty = true;
-                        }
+                    if app.dragging_pan {
+                        app.pan_x += (lx - app.pan_last.0) as f32;
+                        app.pan_y += (ly - app.pan_last.1) as f32;
+                        app.pan_last = (lx, ly);
+                        frame.invalidate();
+                        continue;
                     }
-                    Event::SelectionRequest(req) => win.handle_selection_request(&req),
-                    Event::ClientMessage(cm) => {
-                        if win.is_close_msg(&cm) {
-                            running = false;
-                        }
-                    }
-                    Event::MotionNotify(e) => {
-                        let (lx, ly) = win.to_logical(e.event_x, e.event_y);
-                        if let Some((ref mut dlg, _)) = app.dialog {
-                            if dlg.handle_motion(lx, ly, lw, lh) {
-                                dirty = true;
+                    if app.drawing {
+                        if let Some((bx, by)) = app.logical_to_base_px(lx, ly, lw, lh) {
+                            app.drag_cur = (bx, by);
+                            if app.tool == Tool::Pen || app.tool == Tool::Highlight {
+                                app.pen_pts.push((bx, by));
                             }
-                            continue;
+                            frame.invalidate();
                         }
-                        if app.dragging_pan {
-                            app.pan_x += (lx - app.pan_last.0) as f32;
-                            app.pan_y += (ly - app.pan_last.1) as f32;
-                            app.pan_last = (lx, ly);
-                            dirty = true;
-                            continue;
-                        }
-                        if app.drawing {
-                            if let Some((bx, by)) = app.logical_to_base_px(lx, ly, lw, lh) {
-                                app.drag_cur = (bx, by);
-                                if app.tool == Tool::Pen || app.tool == Tool::Highlight {
-                                    app.pen_pts.push((bx, by));
-                                }
-                                dirty = true;
-                            }
-                            continue;
-                        }
-                        let next = hit_test_studio(&app, lx, ly, lw, lh);
-                        let cur = match next {
-                            HoverZone::Canvas if app.tool == Tool::Pan => AppCursor::Grab,
-                            HoverZone::Canvas if app.tool == Tool::Text => AppCursor::Text,
-                            HoverZone::Canvas if !app.captures.is_empty() => AppCursor::Crosshair,
-                            HoverZone::None | HoverZone::Canvas => AppCursor::Default,
-                            _ => AppCursor::Pointer,
-                        };
-                        win.set_cursor(cur);
-                        if next != app.hover {
-                            app.hover = next;
-                            dirty = true;
-                        }
+                        continue;
                     }
-                    Event::LeaveNotify(_) if app.hover != HoverZone::None => {
-                        app.hover = HoverZone::None;
-                        dirty = true;
+                    let next = hit_test_studio(&app, lx, ly, lw, lh);
+                    let cur = match next {
+                        HoverZone::Canvas if app.tool == Tool::Pan => AppCursor::Grab,
+                        HoverZone::Canvas if app.tool == Tool::Text => AppCursor::Text,
+                        HoverZone::Canvas if !app.captures.is_empty() => AppCursor::Crosshair,
+                        HoverZone::None | HoverZone::Canvas => AppCursor::Default,
+                        _ => AppCursor::Pointer,
+                    };
+                    win.set_cursor(cur);
+                    if next != app.hover {
+                        app.hover = next;
+                        frame.invalidate();
                     }
-                    Event::ButtonPress(e) => {
-                        let (lx, ly) = win.to_logical(e.event_x, e.event_y);
-                        if let Some((ref mut dlg, purpose)) = app.dialog {
-                            if e.detail == 4 || e.detail == 5 {
-                                if dlg.handle_wheel(if e.detail == 4 { -1 } else { 1 }, lh) {
-                                    dirty = true;
-                                }
-                                continue;
-                            }
-                            if e.detail == 1 {
-                                match dlg.handle_click(lx, ly, lw, lh) {
-                                    FileDialogOutcome::Cancelled => {
-                                        app.dialog = None;
-                                        dirty = true;
-                                    }
-                                    FileDialogOutcome::Confirmed(p) => {
-                                        app.dialog = None;
-                                        match purpose {
-                                            DialogPurpose::OpenImage => match decode_image_file(&p, 1600) {
-                                                Ok(img) => {
-                                                    let lbl = p.file_name().and_then(|s| s.to_str()).unwrap_or("Image").to_string();
-                                                    app.add_capture(lbl, img);
-                                                }
-                                                Err(err) => app.status_msg = Some(err),
-                                            },
-                                            DialogPurpose::SaveAs => {
-                                                app.ensure_composited(&mut fonts);
-                                                if let Some(ref img) = app.composited {
-                                                    match save_rgba_encoded(&p, img) {
-                                                        Ok(fmt) => {
-                                                            let msg = format!("Saved {} as {}", p.display(), fmt);
-                                                            app.status_msg = Some(msg.clone());
-                                                            send_toast("RustX Shot", "rustx-shot", "Screenshot Saved", &msg, 2600);
-                                                        }
-                                                        Err(err) => app.status_msg = Some(err),
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        dirty = true;
-                                    }
-                                    FileDialogOutcome::None => dirty = true,
-                                }
-                            }
-                            continue;
-                        }
-
+                }
+                Event::LeaveNotify(_) if app.hover != HoverZone::None => {
+                    app.hover = HoverZone::None;
+                    frame.invalidate();
+                }
+                Event::ButtonPress(e) => {
+                    let (lx, ly) = win.to_logical(e.event_x, e.event_y);
+                    if let Some((ref mut dlg, purpose)) = app.dialog {
                         if e.detail == 4 || e.detail == 5 {
-                            if app.hover == HoverZone::Canvas && app.composited.is_some() {
-                                let factor = if e.detail == 4 { 1.15 } else { 1.0 / 1.15 };
-                                let cur_z = app.image_display_rect(lw, lh).map(|r| r.4).unwrap_or(1.0);
-                                app.fit_mode = false;
-                                app.zoom = (cur_z * factor).clamp(0.1, 8.0);
-                                dirty = true;
+                            if dlg.handle_wheel(if e.detail == 4 { -1 } else { 1 }, lh) {
+                                frame.invalidate();
                             }
                             continue;
                         }
-
                         if e.detail == 1 {
-                            app.status_msg = None;
-                            let hit = hit_test_studio(&app, lx, ly, lw, lh);
-                            match hit {
-                                HoverZone::TopBtn(id) => match id {
-                                    0 => perform_capture_from_studio(&win, &mut app, "full"),
-                                    1 => perform_capture_from_studio(&win, &mut app, "region"),
-                                    2 => perform_capture_from_studio(&win, &mut app, "window"),
-                                    3 => app.delay_idx = (app.delay_idx + 1) % DELAYS.len(),
-                                    4 => app.include_cursor = !app.include_cursor,
-                                    5 => {
-                                        let dir = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()));
-                                        app.dialog = Some((
-                                            FileDialog::open(
-                                                FileDialogMode::OpenFile,
-                                                "Open Screenshot / Image",
-                                                &dir,
-                                                "",
-                                                &["png", "jpg", "jpeg", "webp", "bmp", "gif", "svg"],
-                                            ),
-                                            DialogPurpose::OpenImage,
-                                        ));
-                                    }
-                                    6 => {
-                                        app.ensure_composited(&mut fonts);
-                                        if let Some(ref img) = app.composited {
-                                            match quick_save_screenshot(img) {
-                                                Ok(p) => {
-                                                    let msg = format!("Saved {}", p.display());
-                                                    app.status_msg = Some(msg.clone());
-                                                    send_toast("RustX Shot", "rustx-shot", "Screenshot Saved", &msg, 2600);
-                                                }
-                                                Err(e) => app.status_msg = Some(e),
-                                            }
-                                        }
-                                    }
-                                    7 => {
-                                        let dir = default_screenshots_dir();
-                                        let _ = fs::create_dir_all(&dir);
-                                        app.dialog = Some((
-                                            FileDialog::open(
-                                                FileDialogMode::SaveFile,
-                                                "Save Screenshot As",
-                                                &dir,
-                                                &default_screenshot_filename("png"),
-                                                &[],
-                                            ),
-                                            DialogPurpose::SaveAs,
-                                        ));
-                                    }
-                                    8 => {
-                                        app.ensure_composited(&mut fonts);
-                                        if let Some(ref img) = app.composited {
-                                            match encode_rgba_to_png_bytes(img) {
-                                                Ok(png) => {
-                                                    let sz = png.len();
-                                                    win.copy_png_to_clipboard(png, format!("Screenshot {}x{}", img.width, img.height));
-                                                    app.status_msg = Some(format!("Copied PNG ({}) to X11 clipboard", fmt_bytes(sz as u64)));
-                                                    send_toast("RustX Shot", "rustx-shot", "Copied Image", "image/png ready in clipboard", 2400);
-                                                }
-                                                Err(e) => app.status_msg = Some(e),
-                                            }
-                                        }
-                                    }
-                                    9 => {
-                                        app.ensure_composited(&mut fonts);
-                                        if let Some(ref img) = app.composited {
-                                            let wp = default_screenshots_dir().join("rustx-shot-wallpaper.png");
-                                            let _ = fs::create_dir_all(wp.parent().unwrap_or(Path::new("/tmp")));
-                                            if save_rgba_png(&wp, img).and_then(|_| write_custom_wallpaper_setting(&wp)).is_ok() {
-                                                app.status_msg = Some("Wallpaper applied to desktop".into());
-                                                send_toast("RustX Shot", "rustx-shot", "Wallpaper Set", "Applied to desktop", 2600);
-                                            }
-                                        }
-                                    }
-                                    10 => {
-                                        app.ensure_composited(&mut fonts);
-                                        if let Some(ref img) = app.composited {
-                                            if let Ok(p) = quick_save_screenshot(img) {
-                                                launch_app_with_args("rustx-photo", &[&p]);
-                                            }
-                                        }
-                                    }
-                                    _ => {}
-                                },
-                                HoverZone::ToolBtn(i) => {
-                                    if let Some(&(t, _, _)) = TOOLS.get(i) {
-                                        app.tool = t;
-                                        app.text_edit = None;
-                                    }
+                            match dlg.handle_click(lx, ly, lw, lh) {
+                                FileDialogOutcome::Cancelled => {
+                                    app.dialog = None;
+                                    frame.invalidate();
                                 }
-                                HoverZone::Swatch(i) => {
-                                    app.color_idx = i;
-                                    app.custom_color = None;
-                                }
-                                HoverZone::StrokeBtn(i) => app.stroke_idx = i,
-                                HoverZone::StyleAction(id) => match id {
-                                    0 => {
-                                        if let Some(item) = app.current_mut() {
-                                            item.beautify.enabled = !item.beautify.enabled;
-                                            app.comp_dirty = true;
-                                        }
-                                    }
-                                    1 => {
-                                        if let Some(item) = app.current_mut() {
-                                            item.beautify.enabled = true;
-                                            item.beautify.preset = (item.beautify.preset + 1) % BEAUTIFY_PRESETS.len();
-                                            app.comp_dirty = true;
-                                        }
-                                    }
-                                    2 => app.undo(),
-                                    3 => app.redo(),
-                                    4 => {
-                                        app.push_undo();
-                                        if let Some(item) = app.current_mut() {
-                                            item.annotations.clear();
-                                            item.step_counter = 1;
-                                            app.comp_dirty = true;
-                                        }
-                                    }
-                                    5 => {
-                                        if let Some(item) = app.current_mut() {
-                                            item.crop = None;
-                                            app.comp_dirty = true;
-                                        }
-                                    }
-                                    6 => {
-                                        app.fit_mode = true;
-                                        app.pan_x = 0.0;
-                                        app.pan_y = 0.0;
-                                    }
-                                    7 => {
-                                        app.fit_mode = false;
-                                        app.zoom = 1.0;
-                                        app.pan_x = 0.0;
-                                        app.pan_y = 0.0;
-                                    }
-                                    8 => {
-                                        if let Some(item) = app.current_mut() {
-                                            item.step_counter = 1;
-                                            app.status_msg = Some("Step counter reset to #1".into());
-                                        }
-                                    }
-                                    _ => {}
-                                },
-                                HoverZone::StripItem(i) => {
-                                    if i < app.captures.len() {
-                                        app.active_idx = i;
-                                        app.fit_mode = true;
-                                        app.pan_x = 0.0;
-                                        app.pan_y = 0.0;
-                                        app.comp_dirty = true;
-                                    }
-                                }
-                                HoverZone::Canvas => {
-                                    if app.tool == Tool::Pan {
-                                        app.dragging_pan = true;
-                                        app.pan_last = (lx, ly);
-                                        win.set_cursor(AppCursor::Grabbing);
-                                    } else if let Some((bx, by)) = app.logical_to_base_px(lx, ly, lw, lh) {
-                                        match app.tool {
-                                            Tool::StepBadge => {
-                                                app.push_undo();
-                                                let color = app.active_color();
-                                                let rad = 12.0 + app.active_stroke();
-                                                if let Some(item) = app.current_mut() {
-                                                    let n = item.step_counter;
-                                                    item.step_counter += 1;
-                                                    item.annotations.push(Annotation::StepBadge {
-                                                        x: bx,
-                                                        y: by,
-                                                        number: n,
-                                                        color,
-                                                        radius: rad,
-                                                    });
-                                                    app.comp_dirty = true;
-                                                }
-                                            }
-                                            Tool::Text => {
-                                                app.text_edit = Some((bx, by, String::new()));
-                                            }
-                                            Tool::Eyedropper => {
-                                                app.ensure_composited(&mut fonts);
-                                                if let Some(item) = app.current() {
-                                                    let (r, g, b, hex) = sample_pixel_hex(
-                                                        &item.base,
-                                                        (bx as u32).min(item.base.width.saturating_sub(1)),
-                                                        (by as u32).min(item.base.height.saturating_sub(1)),
-                                                    );
-                                                    let col = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
-                                                    app.custom_color = Some(col);
-                                                    app.last_hex = hex.clone();
-                                                    win.copy_to_clipboard(hex.clone());
-                                                    app.status_msg = Some(format!("Picked & copied color {}", hex));
-                                                }
-                                            }
-                                            _ => {
-                                                app.drawing = true;
-                                                app.drag_start = (bx, by);
-                                                app.drag_cur = (bx, by);
-                                                app.pen_pts = vec![(bx, by)];
-                                            }
-                                        }
-                                    }
-                                }
-                                HoverZone::None => {}
-                            }
-                            dirty = true;
-                        }
-                    }
-                    Event::ButtonRelease(e) => {
-                        if e.detail == 1 && app.dragging_pan {
-                            app.dragging_pan = false;
-                            win.set_cursor(AppCursor::Default);
-                            dirty = true;
-                        }
-                        if e.detail == 1 && app.drawing {
-                            app.drawing = false;
-                            let dx = (app.drag_cur.0 - app.drag_start.0).abs();
-                            let dy = (app.drag_cur.1 - app.drag_start.1).abs();
-                            if app.tool == Tool::Crop {
-                                if dx >= 8.0 && dy >= 8.0 {
-                                    let cx = app.drag_start.0.min(app.drag_cur.0).max(0.0) as u32;
-                                    let cy = app.drag_start.1.min(app.drag_cur.1).max(0.0) as u32;
-                                    let cw = dx.round().max(8.0) as u32;
-                                    let ch = dy.round().max(8.0) as u32;
-                                    if let Some(item) = app.current_mut() {
-                                        item.crop = Some(CropRect {
-                                            x: cx.min(item.base.width.saturating_sub(1)),
-                                            y: cy.min(item.base.height.saturating_sub(1)),
-                                            w: cw.min(item.base.width.saturating_sub(cx)).max(1),
-                                            h: ch.min(item.base.height.saturating_sub(cy)).max(1),
-                                        });
-                                        app.comp_dirty = true;
-                                    }
-                                }
-                            } else if dx >= 3.0 || dy >= 3.0 || app.tool == Tool::Pen || app.tool == Tool::Highlight {
-                                if let Some(ann) = app.build_drag_annotation() {
-                                    app.push_undo();
-                                    if let Some(item) = app.current_mut() {
-                                        item.annotations.push(ann);
-                                        app.comp_dirty = true;
-                                    }
-                                }
-                            }
-                            app.pen_pts.clear();
-                            dirty = true;
-                        }
-                    }
-                    Event::KeyPress(e) => {
-                        let shift = e.state.contains(KeyButMask::SHIFT);
-                        let (sym, ch) = win.keymap.keycode_to_key(e.detail, shift);
-                        if let Some((ref mut dlg, purpose)) = app.dialog {
-                            match dlg.handle_key(sym, ch) {
-                                FileDialogOutcome::Cancelled => app.dialog = None,
                                 FileDialogOutcome::Confirmed(p) => {
                                     app.dialog = None;
-                                    if purpose == DialogPurpose::OpenImage {
-                                        if let Ok(img) = decode_image_file(&p, 1600) {
-                                            app.add_capture("Opened".into(), img);
+                                    match purpose {
+                                        DialogPurpose::OpenImage => match decode_image_file(&p, 1600) {
+                                            Ok(img) => {
+                                                let lbl = p.file_name().and_then(|s| s.to_str()).unwrap_or("Image").to_string();
+                                                app.add_capture(lbl, img);
+                                            }
+                                            Err(err) => app.status_msg = Some(err),
+                                        },
+                                        DialogPurpose::SaveAs => {
+                                            app.ensure_composited(&mut fonts);
+                                            if let Some(ref img) = app.composited {
+                                                match save_rgba_encoded(&p, img) {
+                                                    Ok(fmt) => {
+                                                        let msg = format!("Saved {} as {}", p.display(), fmt);
+                                                        app.status_msg = Some(msg.clone());
+                                                        send_toast("RustX Shot", "rustx-shot", "Screenshot Saved", &msg, 2600);
+                                                    }
+                                                    Err(err) => app.status_msg = Some(err),
+                                                }
+                                            }
                                         }
-                                    } else {
-                                        app.ensure_composited(&mut fonts);
-                                        if let Some(ref img) = app.composited {
-                                            let _ = save_rgba_encoded(&p, img);
+                                    }
+                                    frame.invalidate();
+                                }
+                                FileDialogOutcome::None => frame.invalidate(),
+                            }
+                        }
+                        continue;
+                    }
+
+                    if e.detail == 4 || e.detail == 5 {
+                        if app.hover == HoverZone::Canvas && app.composited.is_some() {
+                            let factor = if e.detail == 4 { 1.15 } else { 1.0 / 1.15 };
+                            let cur_z = app.image_display_rect(lw, lh).map(|r| r.4).unwrap_or(1.0);
+                            app.fit_mode = false;
+                            app.zoom = (cur_z * factor).clamp(0.1, 8.0);
+                            frame.invalidate();
+                        }
+                        continue;
+                    }
+
+                    if e.detail == 1 {
+                        app.status_msg = None;
+                        let hit = hit_test_studio(&app, lx, ly, lw, lh);
+                        match hit {
+                            HoverZone::TopBtn(id) => match id {
+                                0 => perform_capture_from_studio(&win, &mut app, "full"),
+                                1 => perform_capture_from_studio(&win, &mut app, "region"),
+                                2 => perform_capture_from_studio(&win, &mut app, "window"),
+                                3 => app.delay_idx = (app.delay_idx + 1) % DELAYS.len(),
+                                4 => app.include_cursor = !app.include_cursor,
+                                5 => {
+                                    let dir = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()));
+                                    app.dialog = Some((
+                                        FileDialog::open(
+                                            FileDialogMode::OpenFile,
+                                            "Open Screenshot / Image",
+                                            &dir,
+                                            "",
+                                            &["png", "jpg", "jpeg", "webp", "bmp", "gif", "svg"],
+                                        ),
+                                        DialogPurpose::OpenImage,
+                                    ));
+                                }
+                                6 => {
+                                    app.ensure_composited(&mut fonts);
+                                    if let Some(ref img) = app.composited {
+                                        match quick_save_screenshot(img) {
+                                            Ok(p) => {
+                                                let msg = format!("Saved {}", p.display());
+                                                app.status_msg = Some(msg.clone());
+                                                send_toast("RustX Shot", "rustx-shot", "Screenshot Saved", &msg, 2600);
+                                            }
+                                            Err(e) => app.status_msg = Some(e),
                                         }
                                     }
                                 }
-                                FileDialogOutcome::None => {}
+                                7 => {
+                                    let dir = default_screenshots_dir();
+                                    let _ = fs::create_dir_all(&dir);
+                                    app.dialog = Some((
+                                        FileDialog::open(
+                                            FileDialogMode::SaveFile,
+                                            "Save Screenshot As",
+                                            &dir,
+                                            &default_screenshot_filename("png"),
+                                            &[],
+                                        ),
+                                        DialogPurpose::SaveAs,
+                                    ));
+                                }
+                                8 => {
+                                    app.ensure_composited(&mut fonts);
+                                    if let Some(ref img) = app.composited {
+                                        match encode_rgba_to_png_bytes(img) {
+                                            Ok(png) => {
+                                                let sz = png.len();
+                                                win.copy_png_to_clipboard(png, format!("Screenshot {}x{}", img.width, img.height));
+                                                app.status_msg = Some(format!("Copied PNG ({}) to X11 clipboard", fmt_bytes(sz as u64)));
+                                                send_toast("RustX Shot", "rustx-shot", "Copied Image", "image/png ready in clipboard", 2400);
+                                            }
+                                            Err(e) => app.status_msg = Some(e),
+                                        }
+                                    }
+                                }
+                                9 => {
+                                    app.ensure_composited(&mut fonts);
+                                    if let Some(ref img) = app.composited {
+                                        let wp = default_screenshots_dir().join("rustx-shot-wallpaper.png");
+                                        let _ = fs::create_dir_all(wp.parent().unwrap_or(Path::new("/tmp")));
+                                        if save_rgba_png(&wp, img).and_then(|_| write_custom_wallpaper_setting(&wp)).is_ok() {
+                                            app.status_msg = Some("Wallpaper applied to desktop".into());
+                                            send_toast("RustX Shot", "rustx-shot", "Wallpaper Set", "Applied to desktop", 2600);
+                                        }
+                                    }
+                                }
+                                10 => {
+                                    app.ensure_composited(&mut fonts);
+                                    if let Some(ref img) = app.composited {
+                                        if let Ok(p) = quick_save_screenshot(img) {
+                                            launch_app_with_args("rustx-photo", &[&p]);
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            },
+                            HoverZone::ToolBtn(i) => {
+                                if let Some(&(t, _, _)) = TOOLS.get(i) {
+                                    app.tool = t;
+                                    app.text_edit = None;
+                                }
                             }
-                            dirty = true;
-                            continue;
-                        }
-                        if let Some((bx, by, mut buf)) = app.text_edit.take() {
-                            if sym == KEY_ESCAPE {
-                                // cancelled
-                            } else if sym == KEY_RETURN || sym == KEY_KP_ENTER {
-                                if !buf.trim().is_empty() {
-                                    let col = app.active_color();
-                                    let sz = 16.0 + app.active_stroke();
-                                    app.push_undo();
+                            HoverZone::Swatch(i) => {
+                                app.color_idx = i;
+                                app.custom_color = None;
+                            }
+                            HoverZone::StrokeBtn(i) => app.stroke_idx = i,
+                            HoverZone::StyleAction(id) => match id {
+                                0 => {
                                     if let Some(item) = app.current_mut() {
-                                        item.annotations.push(Annotation::Text {
-                                            x: bx,
-                                            y: by,
-                                            text: buf,
-                                            color: col,
-                                            size: sz,
-                                            backdrop: true,
-                                        });
+                                        item.beautify.enabled = !item.beautify.enabled;
                                         app.comp_dirty = true;
                                     }
                                 }
-                            } else {
-                                if sym == KEY_BACKSPACE {
-                                    buf.pop();
-                                } else if let Some(c) = ch {
-                                    if !c.is_control() {
-                                        buf.push(c);
+                                1 => {
+                                    if let Some(item) = app.current_mut() {
+                                        item.beautify.enabled = true;
+                                        item.beautify.preset = (item.beautify.preset + 1) % BEAUTIFY_PRESETS.len();
+                                        app.comp_dirty = true;
                                     }
                                 }
-                                app.text_edit = Some((bx, by, buf));
+                                2 => app.undo(),
+                                3 => app.redo(),
+                                4 => {
+                                    app.push_undo();
+                                    if let Some(item) = app.current_mut() {
+                                        item.annotations.clear();
+                                        item.step_counter = 1;
+                                        app.comp_dirty = true;
+                                    }
+                                }
+                                5 => {
+                                    if let Some(item) = app.current_mut() {
+                                        item.crop = None;
+                                        app.comp_dirty = true;
+                                    }
+                                }
+                                6 => {
+                                    app.fit_mode = true;
+                                    app.pan_x = 0.0;
+                                    app.pan_y = 0.0;
+                                }
+                                7 => {
+                                    app.fit_mode = false;
+                                    app.zoom = 1.0;
+                                    app.pan_x = 0.0;
+                                    app.pan_y = 0.0;
+                                }
+                                8 => {
+                                    if let Some(item) = app.current_mut() {
+                                        item.step_counter = 1;
+                                        app.status_msg = Some("Step counter reset to #1".into());
+                                    }
+                                }
+                                _ => {}
+                            },
+                            HoverZone::StripItem(i) => {
+                                if i < app.captures.len() {
+                                    app.active_idx = i;
+                                    app.fit_mode = true;
+                                    app.pan_x = 0.0;
+                                    app.pan_y = 0.0;
+                                    app.comp_dirty = true;
+                                }
                             }
-                            dirty = true;
+                            HoverZone::Canvas => {
+                                if app.tool == Tool::Pan {
+                                    app.dragging_pan = true;
+                                    app.pan_last = (lx, ly);
+                                    win.set_cursor(AppCursor::Grabbing);
+                                } else if let Some((bx, by)) = app.logical_to_base_px(lx, ly, lw, lh) {
+                                    match app.tool {
+                                        Tool::StepBadge => {
+                                            app.push_undo();
+                                            let color = app.active_color();
+                                            let rad = 12.0 + app.active_stroke();
+                                            if let Some(item) = app.current_mut() {
+                                                let n = item.step_counter;
+                                                item.step_counter += 1;
+                                                item.annotations.push(Annotation::StepBadge {
+                                                    x: bx,
+                                                    y: by,
+                                                    number: n,
+                                                    color,
+                                                    radius: rad,
+                                                });
+                                                app.comp_dirty = true;
+                                            }
+                                        }
+                                        Tool::Text => {
+                                            app.text_edit = Some((bx, by, String::new()));
+                                        }
+                                        Tool::Eyedropper => {
+                                            app.ensure_composited(&mut fonts);
+                                            if let Some(item) = app.current() {
+                                                let (r, g, b, hex) = sample_pixel_hex(
+                                                    &item.base,
+                                                    (bx as u32).min(item.base.width.saturating_sub(1)),
+                                                    (by as u32).min(item.base.height.saturating_sub(1)),
+                                                );
+                                                let col = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
+                                                app.custom_color = Some(col);
+                                                app.last_hex = hex.clone();
+                                                win.copy_to_clipboard(hex.clone());
+                                                app.status_msg = Some(format!("Picked & copied color {}", hex));
+                                            }
+                                        }
+                                        _ => {
+                                            app.drawing = true;
+                                            app.drag_start = (bx, by);
+                                            app.drag_cur = (bx, by);
+                                            app.pen_pts = vec![(bx, by)];
+                                        }
+                                    }
+                                }
+                            }
+                            HoverZone::None => {}
                         }
+                        frame.invalidate();
                     }
-                    _ => {}
                 }
+                Event::ButtonRelease(e) => {
+                    if e.detail == 1 && app.dragging_pan {
+                        app.dragging_pan = false;
+                        win.set_cursor(AppCursor::Default);
+                        frame.invalidate();
+                    }
+                    if e.detail == 1 && app.drawing {
+                        app.drawing = false;
+                        let dx = (app.drag_cur.0 - app.drag_start.0).abs();
+                        let dy = (app.drag_cur.1 - app.drag_start.1).abs();
+                        if app.tool == Tool::Crop {
+                            if dx >= 8.0 && dy >= 8.0 {
+                                let cx = app.drag_start.0.min(app.drag_cur.0).max(0.0) as u32;
+                                let cy = app.drag_start.1.min(app.drag_cur.1).max(0.0) as u32;
+                                let cw = dx.round().max(8.0) as u32;
+                                let ch = dy.round().max(8.0) as u32;
+                                if let Some(item) = app.current_mut() {
+                                    item.crop = Some(CropRect {
+                                        x: cx.min(item.base.width.saturating_sub(1)),
+                                        y: cy.min(item.base.height.saturating_sub(1)),
+                                        w: cw.min(item.base.width.saturating_sub(cx)).max(1),
+                                        h: ch.min(item.base.height.saturating_sub(cy)).max(1),
+                                    });
+                                    app.comp_dirty = true;
+                                }
+                            }
+                        } else if dx >= 3.0 || dy >= 3.0 || app.tool == Tool::Pen || app.tool == Tool::Highlight {
+                            if let Some(ann) = app.build_drag_annotation() {
+                                app.push_undo();
+                                if let Some(item) = app.current_mut() {
+                                    item.annotations.push(ann);
+                                    app.comp_dirty = true;
+                                }
+                            }
+                        }
+                        app.pen_pts.clear();
+                        frame.invalidate();
+                    }
+                }
+                Event::KeyPress(e) => {
+                    let shift = e.state.contains(KeyButMask::SHIFT);
+                    let (sym, ch) = win.keymap.keycode_to_key(e.detail, shift);
+                    if let Some((ref mut dlg, purpose)) = app.dialog {
+                        match dlg.handle_key(sym, ch) {
+                            FileDialogOutcome::Cancelled => app.dialog = None,
+                            FileDialogOutcome::Confirmed(p) => {
+                                app.dialog = None;
+                                if purpose == DialogPurpose::OpenImage {
+                                    if let Ok(img) = decode_image_file(&p, 1600) {
+                                        app.add_capture("Opened".into(), img);
+                                    }
+                                } else {
+                                    app.ensure_composited(&mut fonts);
+                                    if let Some(ref img) = app.composited {
+                                        let _ = save_rgba_encoded(&p, img);
+                                    }
+                                }
+                            }
+                            FileDialogOutcome::None => {}
+                        }
+                        frame.invalidate();
+                        continue;
+                    }
+                    if let Some((bx, by, mut buf)) = app.text_edit.take() {
+                        if sym == KEY_ESCAPE {
+                            // cancelled
+                        } else if sym == KEY_RETURN || sym == KEY_KP_ENTER {
+                            if !buf.trim().is_empty() {
+                                let col = app.active_color();
+                                let sz = 16.0 + app.active_stroke();
+                                app.push_undo();
+                                if let Some(item) = app.current_mut() {
+                                    item.annotations.push(Annotation::Text {
+                                        x: bx,
+                                        y: by,
+                                        text: buf,
+                                        color: col,
+                                        size: sz,
+                                        backdrop: true,
+                                    });
+                                    app.comp_dirty = true;
+                                }
+                            }
+                        } else {
+                            if sym == KEY_BACKSPACE {
+                                buf.pop();
+                            } else if let Some(c) = ch {
+                                if !c.is_control() {
+                                    buf.push(c);
+                                }
+                            }
+                            app.text_edit = Some((bx, by, buf));
+                        }
+                        frame.invalidate();
+                    }
+                }
+                _ => {}
             }
         }
     }

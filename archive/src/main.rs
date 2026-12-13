@@ -5,20 +5,25 @@ use backend::{
     list_archive, test_archive, ArchiveEntry, ArchiveStats, BackendCaps, CreateFormat,
 };
 use rustx_common::app::{
-    draw_btn, draw_input, draw_primary_btn, draw_status_bar, draw_vscrollbar, fmt_bytes,
-    wait_x11_or_pipe, AppCursor, AppWindow, ContextMenu, FileDialog, FileDialogMode,
-    FileDialogOutcome, SelfPipe, KEY_BACKSPACE, KEY_ESCAPE, KEY_KP_ENTER, KEY_RETURN,
+    fmt_bytes, AppCursor, AppFrame, AppWindow, SelfPipe, WindowEvent, KEY_BACKSPACE, KEY_ESCAPE,
+    KEY_KP_ENTER, KEY_RETURN,
 };
-use rustx_common::gfx::{union_expose_rect, Canvas, FontCache, ScaledCanvas};
+use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
 use rustx_common::notify::send_toast;
 use rustx_common::theme::AccentPalette;
+use rustx_common::ui::{
+    draw_btn, draw_input, draw_modal_surface, draw_primary_btn, draw_status_bar,
+    draw_toolbar_background, draw_vscrollbar, toolbar_hit, ButtonStyle, ContextMenu, FileDialog,
+    FileDialogMode, FileDialogOutcome, Rect, ToolbarButton, ToolbarLayout,
+};
 use rustx_media::classify::{open_file_in_rustx, spawn_pkg_install};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc;
-use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
+
+const CREATE_MODAL_SIZE: (i32, i32) = (440, 232);
 
 const TOOLBAR_H: i32 = 42;
 const BANNER_H: i32 = 40;
@@ -200,10 +205,27 @@ impl ArchiveApp {
         ((win_h - TOOLBAR_H - BANNER_H - NAV_H - HEADER_H - STATUS_H) / ROW_H).max(4) as usize
     }
 
+    fn toolbar_buttons(&self, win_w: i32) -> Vec<ToolbarButton<HoverZone, &'static str>> {
+        let labels = [("Open", 56), ("New Archive", 86), ("Extract All", 86), ("Extract Sel", 86), ("Add Files", 76), ("Test", 52)];
+        let install = !self.caps.has_7z || !self.caps.has_unrar;
+        let right = if install { win_w - 140 } else { win_w - 10 };
+        let mut layout = ToolbarLayout::new(Rect::new(10, 8, right - 10, 26), 6);
+        let mut buttons = Vec::new();
+        for (id, (label, width)) in labels.into_iter().enumerate() {
+            let Some(bounds) = layout.place(width) else { break };
+            buttons.push(ToolbarButton::new(HoverZone::ToolBtn(id), bounds, label));
+        }
+        if install {
+            let bounds = Rect::new(win_w - 134, 8, 124, 26);
+            buttons.push(ToolbarButton::new(HoverZone::InstallTools, bounds, "Install 7z/RAR"));
+        }
+        buttons
+    }
+
     fn hit_test(&self, lx: i32, ly: i32, win_w: i32, win_h: i32) -> HoverZone {
         if self.create_modal.is_some() {
-            let (bw, bh) = (440, 232);
-            let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
+            let (bw, bh) = CREATE_MODAL_SIZE;
+            let Rect { x: bx, y: by, .. } = Rect::centered((win_w, win_h), (bw, bh));
             if lx >= bx + 18 && lx <= bx + bw - 18 && ly >= by + 58 && ly <= by + 90 {
                 return HoverZone::CreateNameInput;
             }
@@ -226,17 +248,7 @@ impl ArchiveApp {
         }
 
         if ly < TOOLBAR_H {
-            let mut x = 10;
-            for (i, &w) in [56, 86, 86, 86, 76, 52].iter().enumerate() {
-                if lx >= x && lx <= x + w && ly >= 8 && ly <= 34 {
-                    return HoverZone::ToolBtn(i);
-                }
-                x += w + 6;
-            }
-            if (!self.caps.has_7z || !self.caps.has_unrar) && lx >= win_w - 134 && lx <= win_w - 10 && ly >= 8 && ly <= 34 {
-                return HoverZone::InstallTools;
-            }
-            return HoverZone::None;
+            return toolbar_hit(&self.toolbar_buttons(win_w), lx, ly).unwrap_or(HoverZone::None);
         }
 
         let ny = TOOLBAR_H + BANNER_H;
@@ -325,17 +337,14 @@ fn draw_app(
     canvas.clear(accent.bg_base);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
-    // Toolbar
-    sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_header, 255);
-    sc.fill_rect(0, TOOLBAR_H - 1, win_w, 1, accent.border_hairline, 255);
-    let mut x = 10;
-    let labels = [("Open", 56), ("New Archive", 86), ("Extract All", 86), ("Extract Sel", 86), ("Add Files", 76), ("Test", 52)];
-    for (i, (lbl, w)) in labels.iter().enumerate() {
-        draw_btn(&mut sc, fonts, x, 8, *w, 26, lbl, app.hover == HoverZone::ToolBtn(i), false, accent);
-        x += *w + 6;
-    }
-    if !app.caps.has_7z || !app.caps.has_unrar {
-        draw_primary_btn(&mut sc, fonts, win_w - 134, 8, 124, 26, "Install 7z/RAR", app.hover == HoverZone::InstallTools, accent);
+    draw_toolbar_background(&mut sc, win_w, TOOLBAR_H, accent);
+    for button in app.toolbar_buttons(win_w) {
+        let style = if button.action == HoverZone::InstallTools {
+            ButtonStyle::Primary
+        } else {
+            ButtonStyle::Tonal { selected: false }
+        };
+        button.draw(&mut sc, fonts, app.hover == button.action, style, accent);
     }
 
     // Banner
@@ -476,11 +485,9 @@ fn draw_app(
         dlg.draw(&mut sc, fonts, win_w, win_h, accent);
     }
     if let Some(ref cm) = app.create_modal {
-        sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 175);
-        let (bw, bh) = (440, 232);
-        let (bx, by) = ((win_w - bw) / 2, (win_h - bh) / 2);
-        sc.fill_rounded_rect(bx, by, bw, bh, 22, accent.surface_elevated, 255);
-        sc.stroke_rounded_rect(bx, by, bw, bh, 22, accent.border_subtle, 235);
+        let bounds = Rect::centered((win_w, win_h), CREATE_MODAL_SIZE);
+        draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
+        let Rect { x: bx, y: by, width: bw, height: bh } = bounds;
         sc.draw_text_bold(fonts, "Create Archive", bx + 18, by + 32, 14.5, accent.text_primary);
         sc.draw_text(
             fonts,
@@ -602,14 +609,13 @@ fn main() {
         spawn_load_archive(p, tx.clone(), pipe.clone());
     }
 
-    let mut dirty = true;
-    let mut expose_rect: Option<(i32, i32, i32, i32)> = None;
+    let mut frame = AppFrame::default();
 
     loop {
         let mut x11_broken = false;
         let mut should_exit = false;
         loop {
-            let ev = match win.conn.poll_for_event() {
+            let ev = match win.poll_event() {
                 Ok(v) => v,
                 Err(_) => {
                     x11_broken = true;
@@ -617,49 +623,27 @@ fn main() {
                 }
             };
             let Some(event) = ev else { break };
+            match frame.handle_event(&mut win, &mut canvas, &event) {
+                WindowEvent::CloseRequested | WindowEvent::Destroyed => {
+                    should_exit = true;
+                    break;
+                }
+                WindowEvent::Unhandled => {}
+                _ => continue,
+            }
             match event {
-                Event::Expose(e) => {
-                    expose_rect = union_expose_rect(
-                        expose_rect,
-                        e.x as i32,
-                        e.y as i32,
-                        e.width as i32,
-                        e.height as i32,
-                    );
-                }
-                Event::ConfigureNotify(e) => {
-                    let nw = e.width as u32;
-                    let nh = e.height as u32;
-                    if nw != canvas.width || nh != canvas.height {
-                        canvas.resize(nw, nh);
-                        dirty = true;
-                    }
-                }
-                Event::PropertyNotify(e) if e.window == win.screen.root => {
-                    if win.refresh_scale_and_accent() {
-                        dirty = true;
-                    }
-                }
-                Event::ClientMessage(e) if win.is_close_msg(&e) => {
-                    should_exit = true;
-                    break;
-                }
-                Event::DestroyNotify(e) if e.window == win.win => {
-                    should_exit = true;
-                    break;
-                }
                 Event::MotionNotify(e) => {
                     let (lx, ly) = win.to_logical(e.event_x, e.event_y);
                     let (lw, lh) = win.logical_size(&canvas);
                     if let Some((ref mut dlg, _)) = app.dialog {
                         if dlg.handle_motion(lx, ly, lw, lh) {
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
                     if let Some(ref mut menu) = app.ctx_menu {
                         if menu.set_hover(lx, ly) {
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
@@ -671,7 +655,7 @@ fn main() {
                             HoverZone::None => AppCursor::Default,
                             _ => AppCursor::Pointer,
                         });
-                        dirty = true;
+                        frame.invalidate();
                     }
                 }
                 Event::ButtonPress(e) => {
@@ -682,7 +666,7 @@ fn main() {
                     if let Some((mut dlg, purpose)) = app.dialog.take() {
                         if e.detail == 4 || e.detail == 5 {
                             if dlg.handle_wheel(if e.detail == 4 { -1 } else { 1 }, lh) {
-                                dirty = true;
+                                frame.invalidate();
                             }
                             app.dialog = Some((dlg, purpose));
                         } else if e.detail == 1 {
@@ -747,7 +731,7 @@ fn main() {
                                     }
                                 },
                             }
-                            dirty = true;
+                            frame.invalidate();
                         } else {
                             app.dialog = Some((dlg, purpose));
                         }
@@ -764,7 +748,7 @@ fn main() {
                         };
                         if next != app.scroll {
                             app.scroll = next;
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
@@ -793,10 +777,10 @@ fn main() {
                                 }
                                 _ => {}
                             }
-                            dirty = true;
+                            frame.invalidate();
                             continue;
                         }
-                        dirty = true;
+                        frame.invalidate();
                         if menu.contains(lx, ly) {
                             continue;
                         }
@@ -819,7 +803,7 @@ fn main() {
                                 lw,
                                 lh,
                             ));
-                            dirty = true;
+                            frame.invalidate();
                         }
                         continue;
                     }
@@ -981,7 +965,7 @@ fn main() {
                             }
                             _ => {}
                         }
-                        dirty = true;
+                        frame.invalidate();
                     }
                 }
                 Event::KeyPress(e) => {
@@ -1004,7 +988,7 @@ fn main() {
                                 }
                             }
                         }
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
                     if let Some(ref mut cm) = app.create_modal {
@@ -1023,7 +1007,7 @@ fn main() {
                                 cm.name.push(c);
                             }
                         }
-                        dirty = true;
+                        frame.invalidate();
                         continue;
                     }
                     if app.filter_focused {
@@ -1040,7 +1024,7 @@ fn main() {
                                 app.rebuild_rows();
                             }
                         }
-                        dirty = true;
+                        frame.invalidate();
                     }
                 }
                 _ => {}
@@ -1086,26 +1070,17 @@ fn main() {
                     }
                 }
             }
-            dirty = true;
+            frame.invalidate();
         }
 
         if x11_broken || should_exit {
             break;
         }
-        if dirty {
-            let (lw, lh) = win.logical_size(&canvas);
-            draw_app(&mut canvas, &mut fonts, &app, lw, lh, win.win_scale, win.accent);
-        }
-        if dirty || expose_rect.is_some() {
-            win.present(&canvas, dirty, expose_rect);
-            dirty = false;
-            expose_rect = None;
-        }
-        let (_, pipe_in, x_err) = wait_x11_or_pipe(win.x11_fd, pipe.fd(), -1);
-        if pipe_in {
-            pipe.drain();
-        }
-        if x_err {
+        frame.present(&win, &mut canvas, |canvas| {
+            let (lw, lh) = win.logical_size(canvas);
+            draw_app(canvas, &mut fonts, &app, lw, lh, win.win_scale, win.accent);
+        });
+        if win.wait_for_work(Some(&pipe), -1).is_none() {
             break;
         }
     }
