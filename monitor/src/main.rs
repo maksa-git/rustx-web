@@ -17,6 +17,9 @@ const STATUS_H: i32 = 24;
 const ROW_H: i32 = 28;
 const OVERVIEW_CORES_Y: i32 = HEADER_H + 112;
 const CORE_ROW_H: i32 = 58;
+const CORE_TILE_H: i32 = CORE_ROW_H - 6;
+const CORE_TILE_GAP: i32 = 8;
+const CORE_TILE_PAD: i32 = 8;
 
 fn overview_core_grid(w: i32, h: i32, count: usize) -> (i32, usize, usize) {
     let available = h - OVERVIEW_CORES_Y - STATUS_H - 12;
@@ -372,15 +375,37 @@ fn draw_app(
             sc.draw_text(fonts, &swap_lbl, win_w - pad - 16 - sw, bot_y + 24, 11.0, accent.text_secondary);
 
             let cell_w = (win_w - pad * 2 - 40) / cols as i32;
+            let tile_w = cell_w - CORE_TILE_GAP;
             for (i, core) in st.cores.iter().skip(first_row * cols).take(rows * cols).enumerate() {
                 let c = (i % cols) as i32;
                 let r = (i / cols) as i32;
                 let bx = pad + 16 + c * cell_w;
                 let by = bot_y + 38 + r * CORE_ROW_H;
-                let pct = core.history.back().copied().unwrap_or_default();
-                sc.draw_text(fonts, &format!("CPU {}  {:.0}%", core.id, pct), bx, by + 11, 10.5, accent.text_secondary);
+                sc.fill_rounded_rect(bx, by, tile_w, CORE_TILE_H, 10, accent.bg_deep, 255);
+                sc.stroke_rounded_rect(bx, by, tile_w, CORE_TILE_H, 10, accent.border_hairline, 255);
+
+                let label = format!("CPU {}", core.id);
+                let usage = format!("{:.0}%", core.history.back().copied().unwrap_or_default());
+                let usage_w = sc.measure_text(fonts, &usage, 10.5);
+                sc.draw_text(
+                    fonts, &label, bx + CORE_TILE_PAD, by + 14, 10.5, accent.text_secondary,
+                );
+                sc.draw_text(
+                    fonts, &usage, bx + tile_w - CORE_TILE_PAD - usage_w, by + 14, 10.5,
+                    accent.text_primary,
+                );
+
                 let samples: Vec<_> = core.history.iter().copied().collect();
-                sc.fill_sparkline(bx, by + 16, cell_w - 12, 32, &samples, 100.0, accent.hover, accent.primary);
+                sc.fill_sparkline(
+                    bx + CORE_TILE_PAD,
+                    by + 20,
+                    tile_w - CORE_TILE_PAD * 2,
+                    CORE_TILE_H - 20 - CORE_TILE_PAD,
+                    &samples,
+                    100.0,
+                    accent.hover,
+                    accent.primary,
+                );
             }
             if rows > 0 && total_rows > rows {
                 draw_vscrollbar(&mut sc, win_w - pad - 10, bot_y + 38, rows as i32 * CORE_ROW_H - 4,
