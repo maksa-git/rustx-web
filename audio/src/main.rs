@@ -3,10 +3,11 @@ use rustx_common::app::{
     KEY_SPACE,
 };
 use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
+use rustx_common::icons::{draw_icon_badge, draw_icon_btn, Symbol};
 use rustx_common::theme::AccentPalette;
 use rustx_common::ui::{
-    draw_btn, draw_input, draw_pill, draw_slider, draw_status_bar, draw_vscrollbar,
-    draw_wavy_slider, toolbar_hit, ButtonStyle, ContextMenu, FileDialog, FileDialogMode,
+    draw_input, draw_pill, draw_slider, draw_status_bar, draw_vscrollbar,
+    draw_wavy_slider, toolbar_hit, ContextMenu, FileDialog, FileDialogMode,
     FileDialogOutcome, Rect, ToolbarButton,
 };
 use rustx_media::audio_decode::{probe_audio_meta, AudioPlayer, PlaybackState, TrackMeta};
@@ -284,6 +285,9 @@ fn draw_app(
     // Artwork / Live Spectrum Card
     sc.fill_rounded_rect(18, 16, 156, 194, 18, accent.bg_sidebar, 255);
     sc.stroke_rounded_rect(18, 16, 156, 194, 18, accent.border_hairline, 210);
+    if app.active_idx.is_none() {
+        draw_icon_badge(&mut sc, Rect::new(72, 28, 48, 48), Symbol::Music, true, accent.soft_bg, accent.primary, 24);
+    }
     let bars = app.player.spectrum_bars();
     for (i, &val) in bars.iter().enumerate() {
         let bx = 28 + (i as i32) * 6;
@@ -328,27 +332,15 @@ fn draw_app(
         PlaybackState::Paused => "Resume",
         PlaybackState::Stopped => "Play",
     };
-    draw_btn(&mut sc, fonts, 190, 142, 48, 28, "Prev", app.hover == HoverZone::PrevBtn, false, accent);
+    draw_icon_btn(&mut sc, fonts, Rect::new(190, 142, 48, 28), "", Symbol::PrevTrack, app.hover == HoverZone::PrevBtn, false, accent);
     let play_rad = if st == PlaybackState::Playing { 10 } else { 14 };
     let play_bg = if app.hover == HoverZone::PlayBtn { accent.hover } else { accent.primary };
     sc.fill_rounded_rect(244, 142, 72, 28, play_rad, play_bg, 255);
-    let ptw = sc.measure_text_bold(fonts, play_lbl, 11.5);
-    sc.draw_text_bold(fonts, play_lbl, 244 + (72 - ptw) / 2, 160, 11.5, accent.on_primary);
-    draw_btn(&mut sc, fonts, 322, 142, 48, 28, "Stop", app.hover == HoverZone::StopBtn, false, accent);
-    draw_btn(&mut sc, fonts, 376, 142, 48, 28, "Next", app.hover == HoverZone::NextBtn, false, accent);
-    draw_btn(&mut sc, fonts, 438, 142, 66, 28, "Shuffle", app.hover == HoverZone::ShuffleBtn, app.shuffle, accent);
-    draw_btn(
-        &mut sc,
-        fonts,
-        510,
-        142,
-        86,
-        28,
-        app.repeat.label(),
-        app.hover == HoverZone::RepeatBtn,
-        app.repeat != RepeatMode::Off,
-        accent,
-    );
+    rustx_common::icons::draw_icon_label(&mut sc, fonts, Rect::new(244, 142, 72, 28), play_lbl, if st == PlaybackState::Playing { Symbol::Pause } else { Symbol::Play }, st == PlaybackState::Playing, accent.on_primary);
+    draw_icon_btn(&mut sc, fonts, Rect::new(322, 142, 48, 28), "", Symbol::Stop, app.hover == HoverZone::StopBtn, false, accent);
+    draw_icon_btn(&mut sc, fonts, Rect::new(376, 142, 48, 28), "", Symbol::NextTrack, app.hover == HoverZone::NextBtn, false, accent);
+    draw_icon_btn(&mut sc, fonts, Rect::new(438, 142, 66, 28), "", Symbol::Shuffle, app.hover == HoverZone::ShuffleBtn, app.shuffle, accent);
+    draw_icon_btn(&mut sc, fonts, Rect::new(510, 142, 86, 28), app.repeat.label(), Symbol::Repeat, app.hover == HoverZone::RepeatBtn, app.repeat != RepeatMode::Off, accent);
 
     // Seek + Volume Row
     let pos_s = app.player.position_secs();
@@ -374,18 +366,7 @@ fn draw_app(
     );
     sc.draw_text(fonts, &fmt_duration(dur_s), seek_x + seek_w + 10, 200, 11.0, accent.text_muted);
 
-    draw_btn(
-        &mut sc,
-        fonts,
-        mute_x,
-        184,
-        48,
-        24,
-        if app.muted { "Muted" } else { "Vol" },
-        app.hover == HoverZone::MuteBtn,
-        app.muted,
-        accent,
-    );
+    draw_icon_btn(&mut sc, fonts, Rect::new(mute_x, 184, 48, 24), "", if app.muted { Symbol::VolumeMute } else { Symbol::Volume }, app.hover == HoverZone::MuteBtn, app.muted, accent);
     draw_slider(
         &mut sc,
         vol_x,
@@ -400,7 +381,12 @@ fn draw_app(
     sc.fill_rect(0, CARD_H, win_w, QUEUE_BAR_H, accent.bg_sidebar, 255);
     sc.fill_rect(0, CARD_H + QUEUE_BAR_H - 1, win_w, 1, accent.border_hairline, 255);
     for button in &AudioApp::QUEUE_BUTTONS {
-        button.draw(&mut sc, fonts, app.hover == button.action, ButtonStyle::Tonal { selected: false }, accent);
+        let (label, symbol) = match button.action {
+            HoverZone::AddFileBtn => ("File", Symbol::Plus),
+            HoverZone::AddFolderBtn => ("Folder", Symbol::Folder),
+            _ => ("", Symbol::Delete),
+        };
+        draw_icon_btn(&mut sc, fonts, button.bounds, label, symbol, app.hover == button.action, false, accent);
     }
     draw_input(
         &mut sc,

@@ -9,7 +9,7 @@ use rustx_common::app::{
     KEY_ESCAPE, KEY_KP_ENTER, KEY_RETURN,
 };
 use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
-use rustx_common::icons::{draw_symbol, Symbol};
+use rustx_common::icons::{draw_icon_btn, draw_icon_input, draw_symbol, draw_symbol_state, Symbol};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
 use rustx_common::theme::{m3e, AccentPalette};
 use rustx_common::trash::{
@@ -498,20 +498,9 @@ fn draw_app(
     }
 
     let (filter_x, filter_w) = filter_rect(win_w);
-    sc.fill_rounded_rect(filter_x, 8, filter_w, 26, 13, accent.input_bg, 255);
-    if app.filter_focused {
-        sc.stroke_rounded_rect(filter_x, 8, filter_w, 26, 13, accent.primary, 220);
-    }
-    draw_symbol(&mut sc, Symbol::Search, filter_x + 15, 21, 15, accent.text_secondary);
-    let (query, query_color) = if app.filter.is_empty() && !app.filter_focused {
-        ("Search files…".into(), accent.text_muted)
-    } else {
-        (format!("{}{}", app.filter, if app.filter_focused { "|" } else { "" }), accent.text_primary)
-    };
-    let query = sc.truncate_text(fonts, &query, 11.5, filter_w - 39);
-    sc.draw_text(fonts, &query, filter_x + 28, 25, 11.5, query_color);
+    draw_icon_input(&mut sc, fonts, Rect::new(filter_x, 8, filter_w, 26), &app.filter, "Search files…", Symbol::Search, app.filter_focused, accent);
 
-    let sort_lbl = format!("{}{}", app.sort_key.label(), if app.sort_asc { "↑" } else { "↓" });
+    let sort_lbl = app.sort_key.label().to_string();
     let tool_defs = if app.in_trash {
         [
             ("Restore", !app.selected.is_empty()),
@@ -521,25 +510,26 @@ fn draw_app(
         ]
     } else {
         [
-            ("+ Folder", false),
-            ("+ File", false),
+            ("Folder", false),
+            ("File", false),
             ("Hidden", app.show_hidden),
             (sort_lbl.as_str(), false),
         ]
     };
     for ((i, bounds), (lbl, act)) in toolbar_actions(win_w).zip(tool_defs) {
-        let Rect { x: tx, y, width: w, height: h } = bounds;
+        let Rect { x: tx, width: w, .. } = bounds;
         let hot = app.hover == HoverZone::ToolBtn(i);
         if i < 2 {
-            draw_btn(&mut sc, fonts, tx, y, w, h, lbl, hot, act, accent);
+            let symbol = if app.in_trash { if i == 0 { Symbol::Refresh } else { Symbol::Delete } } else { Symbol::Plus };
+            draw_icon_btn(&mut sc, fonts, bounds, lbl, symbol, hot, act, accent);
         } else {
             let radii = if i == 2 { (13, 4) } else { (4, 13) };
             let fg = draw_tonal_segment(&mut sc, bounds, radii, hot, act, accent);
             if i == 2 {
                 let icon = if app.in_trash { Symbol::Delete } else if app.show_hidden { Symbol::Eye } else { Symbol::EyeOff };
-                draw_symbol(&mut sc, icon, tx + w / 2, 21, 16, fg);
+                draw_symbol_state(&mut sc, icon, act, tx + w / 2, 21, 16, fg);
             } else {
-                draw_symbol(&mut sc, Symbol::Sort, tx + 13, 21, 14, fg);
+                draw_symbol(&mut sc, if app.sort_asc { Symbol::ChevronUp } else { Symbol::ChevronDown }, tx + 13, 21, 14, fg);
                 sc.draw_text(fonts, lbl, tx + 23, 25, 10.5, fg);
             }
         }
@@ -560,11 +550,12 @@ fn draw_app(
         } else if hov {
             sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, 13, accent.surface_elevated, 255);
         }
-        let disp = sc.truncate_text(fonts, lbl, 11.5, SIDEBAR_W - 36);
+        draw_symbol_state(&mut sc, if lbl == "Home" { Symbol::Home } else { Symbol::Folder }, act, 22, py + 13, 15, if act { accent.secondary_fg } else { accent.text_secondary });
+        let disp = sc.truncate_text(fonts, lbl, 11.5, SIDEBAR_W - 50);
         sc.draw_text_w(
             fonts,
             &disp,
-            20,
+            36,
             py + 17,
             11.5,
             if act { accent.secondary_fg } else { accent.text_primary },
@@ -587,10 +578,11 @@ fn draw_app(
         } else {
             "Trash".to_string()
         };
+        draw_symbol_state(&mut sc, Symbol::Trash, act, 22, ty + 13, 15, if act { accent.secondary_fg } else { accent.text_secondary });
         sc.draw_text_w(
             fonts,
             &t_lbl,
-            20,
+            36,
             ty + 17,
             11.5,
             if act { accent.secondary_fg } else { accent.text_primary },

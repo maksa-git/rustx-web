@@ -1,11 +1,10 @@
 use crate::{
     charts::{self, History},
-    icons::{self, Glyph, Icon},
     scroll_index,
     sysstat::{Device, Kind, SysMonitorState},
     ui_other::{capacity, mount_card},
 };
-use rustx_common::icons::Symbol;
+use rustx_common::icons::{draw_icon_badge, draw_icon_label, Symbol};
 use rustx_common::{
     app::{fmt_bytes, fmt_duration},
     gfx::{FontCache, ScaledCanvas},
@@ -22,13 +21,13 @@ enum Resource {
 }
 
 impl Resource {
-    fn icon(&self) -> Icon {
+    fn icon(&self) -> Symbol {
         match self {
-            Self::Cpu => Icon::Cpu,
-            Self::Memory => Icon::Memory,
-            Self::Device(Kind::Disk, _) => Icon::Disk,
-            Self::Device(Kind::Network, _) => Icon::Network,
-            Self::Device(Kind::Gpu, _) => Icon::Gpu,
+            Self::Cpu => Symbol::Cpu,
+            Self::Memory => Symbol::Memory,
+            Self::Device(Kind::Disk, _) => Symbol::Disk,
+            Self::Device(Kind::Network, _) => Symbol::Network,
+            Self::Device(Kind::Gpu, _) => Symbol::Gpu,
         }
     }
 }
@@ -488,7 +487,7 @@ impl Performance {
             if active {
                 sc.fill_rounded_rect(r.x + 3, r.y + 13, 3, r.height - 26, 1, a.primary, 255);
             }
-            icons::badge(
+            draw_icon_badge(
                 sc,
                 Rect::new(r.x + 9, r.y + 6, 24, 24),
                 card.key.icon(),
@@ -529,7 +528,7 @@ impl Performance {
             first as i32,
             a,
         );
-        icons::badge(
+        draw_icon_badge(
             sc,
             Rect::new(detail.x, detail.y, 36, 36),
             selected.key.icon(),
@@ -583,15 +582,15 @@ impl Performance {
                     self.logical == (i == 1),
                     a,
                 );
-                icons::label(
+                draw_icon_label(
                     sc,
                     fonts,
                     r,
                     label,
                     if i == 0 {
-                        Glyph::Custom(Icon::Activity)
+                        Symbol::Activity
                     } else {
-                        Glyph::Shared(Symbol::Grid)
+                        Symbol::Grid
                     },
                     self.logical == (i == 1),
                     fg,
