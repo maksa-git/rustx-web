@@ -1,4 +1,4 @@
-# rustx-web
+# <img src="docs/logo.svg" width="32" align="absmiddle" alt="" /> rustx-web
 
 A lightweight, pure-Rust Linux desktop environment for containers and VMs, streamed over HTTP/WebSocket to a web browser.
 
