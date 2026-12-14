@@ -1,0 +1,891 @@
+use crate::*;
+
+pub(crate) fn draw_app(
+    canvas: &mut Canvas,
+    fonts: &mut FontCache,
+    thumbs: &mut thumbs::Thumbnails,
+    app: &FilesApp,
+    win_w: i32,
+    win_h: i32,
+    scale: f32,
+    accent: AccentPalette,
+) {
+    canvas.clear(accent.bg_base);
+    let mut sc = ScaledCanvas::new(canvas, scale);
+
+    // Top Toolbar
+    draw_toolbar_background(&mut sc, win_w, TOOLBAR_H, accent);
+    extras::draw_tabs(&mut sc, fonts, app, win_w, accent);
+    for (i, &(icon, _)) in NAV.iter().enumerate() {
+        let x = nav_x(i);
+        let left = if i == 0 { 13 } else { 4 };
+        let right = if i + 1 == NAV.len() { 13 } else { 4 };
+        let fg = draw_tonal_segment(
+            &mut sc,
+            Rect::new(x, TAB_H + 8, 32, 26),
+            (left, right),
+            app.hover == HoverZone::NavBtn(i),
+            false,
+            accent,
+        );
+        draw_symbol(&mut sc, icon, x + 16, TAB_H + 21, 16, fg);
+    }
+
+    let (filter_x, filter_w) = filter_rect(win_w);
+    sc.fill_rounded_rect(filter_x, TAB_H + 8, filter_w, 26, 13, accent.input_bg, 255);
+    if app.filter_focused {
+        sc.stroke_rounded_rect(filter_x, TAB_H + 8, filter_w, 26, 13, accent.primary, 220);
+    }
+    draw_symbol(
+        &mut sc,
+        Symbol::Search,
+        filter_x + 15,
+        TAB_H + 21,
+        15,
+        accent.text_secondary,
+    );
+    let (query, query_color) = if app.filter.is_empty() && !app.filter_focused {
+        ("Search files…".into(), accent.text_muted)
+    } else {
+        (
+            format!(
+                "{}{}",
+                app.filter,
+                if app.filter_focused { "|" } else { "" }
+            ),
+            accent.text_primary,
+        )
+    };
+    let query = sc.truncate_text(fonts, &query, 11.5, filter_w - 39);
+    sc.draw_text(fonts, &query, filter_x + 28, TAB_H + 25, 11.5, query_color);
+
+    let sort_lbl = format!(
+        "{}{}",
+        app.sort_key.label(),
+        if app.sort_asc { "↑" } else { "↓" }
+    );
+    let tool_defs = if app.in_trash {
+        [
+            ("Restore", !app.selected.is_empty()),
+            ("Delete", false),
+            ("Empty", !app.trash_entries.is_empty()),
+            (sort_lbl.as_str(), false),
+        ]
+    } else {
+        [("+ Folder", false), ("⋮", false), ("", false), ("", false)]
+    };
+    for ((i, bounds), (lbl, act)) in toolbar_actions(win_w, app.in_trash).zip(tool_defs) {
+        let Rect {
+            x: tx,
+            y,
+            width: w,
+            height: h,
+        } = bounds;
+        let hot = app.hover == HoverZone::ToolBtn(i);
+        if i < 2 {
+            draw_btn(&mut sc, fonts, tx, y, w, h, lbl, hot, act, accent);
+        } else {
+            let radii = if i == 2 { (13, 4) } else { (4, 13) };
+            let fg = draw_tonal_segment(&mut sc, bounds, radii, hot, act, accent);
+            if i == 2 {
+                draw_symbol(&mut sc, Symbol::Delete, tx + w / 2, TAB_H + 21, 16, fg);
+            } else {
+                draw_symbol(&mut sc, Symbol::Sort, tx + 13, TAB_H + 21, 14, fg);
+                sc.draw_text(fonts, lbl, tx + 23, TAB_H + 25, 10.5, fg);
+            }
+        }
+    }
+
+    // Sidebar (M3 Navigation Drawer pills)
+    let body_y = TOOLBAR_H;
+    let body_h = (win_h - TOOLBAR_H - STATUS_H).max(40);
+    sc.fill_rect(0, body_y, SIDEBAR_W, body_h, accent.bg_sidebar, 255);
+
+    let places = app.sidebar_range(win_h);
+    let vis_places = places.len();
+    for (slot, i) in places.enumerate() {
+        let (lbl, path) = &app.places[i];
+        let py = body_y + PATHBAR_H + 10 + (slot as i32) * 30;
+        let act = !app.in_trash && app.cur_dir == *path;
+        let hov = app.hover == HoverZone::Place(i);
+        if act {
+            sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, 13, accent.secondary_bg, 255);
+        } else if hov {
+            sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, 13, accent.surface_elevated, 255);
+        }
+        let disp = sc.truncate_text(fonts, lbl, 11.5, SIDEBAR_W - 36);
+        sc.draw_text_w(
+            fonts,
+            &disp,
+            20,
+            py + 17,
+            11.5,
+            if act {
+                accent.secondary_fg
+            } else {
+                accent.text_primary
+            },
+            act,
+        );
+    }
+
+    // Trash sidebar item right below visible Places
+    {
+        let ty = body_y + PATHBAR_H + 10 + (vis_places as i32) * 30;
+        let act = app.in_trash;
+        let hov = app.hover == HoverZone::TrashPlace;
+        if act {
+            sc.fill_rounded_rect(10, ty, SIDEBAR_W - 20, 26, 13, accent.secondary_bg, 255);
+        } else if hov {
+            sc.fill_rounded_rect(10, ty, SIDEBAR_W - 20, 26, 13, accent.surface_elevated, 255);
+        }
+        let t_lbl = if app.trash_items_count > 0 {
+            format!("Trash ({})", app.trash_items_count)
+        } else {
+            "Trash".to_string()
+        };
+        sc.draw_text_w(
+            fonts,
+            &t_lbl,
+            20,
+            ty + 17,
+            11.5,
+            if act {
+                accent.secondary_fg
+            } else {
+                accent.text_primary
+            },
+            act,
+        );
+    }
+
+    if let Some((avail, total)) = app.disk_free {
+        let dy = win_h - STATUS_H - 44;
+        sc.fill_rounded_rect(10, dy, SIDEBAR_W - 20, 36, 14, accent.surface, 255);
+        sc.stroke_rounded_rect(10, dy, SIDEBAR_W - 20, 36, 14, accent.border_hairline, 200);
+        let used = total.saturating_sub(avail);
+        let frac = if total > 0 {
+            (used as f32 / total as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        sc.draw_text(
+            fonts,
+            &format!("{} free", fmt_bytes(avail)),
+            18,
+            dy + 15,
+            10.5,
+            accent.text_secondary,
+        );
+        sc.fill_rounded_rect(18, dy + 22, SIDEBAR_W - 36, 6, 3, accent.bg_deep, 255);
+        let fw = (((SIDEBAR_W - 36) as f32) * frac).round() as i32;
+        if fw > 0 {
+            sc.fill_rounded_rect(18, dy + 22, fw.max(4), 6, 3, accent.primary, 255);
+        }
+    }
+
+    // Pathbar
+    let pb_x = SIDEBAR_W + 1;
+    let pb_w = win_w - pb_x;
+    sc.fill_rect(pb_x, TOOLBAR_H, pb_w, PATHBAR_H, accent.surface, 255);
+    sc.fill_rect(
+        pb_x,
+        TOOLBAR_H + PATHBAR_H - 1,
+        pb_w,
+        1,
+        accent.border_hairline,
+        255,
+    );
+    if app.in_trash {
+        sc.fill_rounded_rect(
+            SIDEBAR_W + 10,
+            TOOLBAR_H + 5,
+            62,
+            24,
+            12,
+            accent.tertiary_bg,
+            255,
+        );
+        sc.draw_text_bold(
+            fonts,
+            "Trash",
+            SIDEBAR_W + 22,
+            TOOLBAR_H + 21,
+            11.5,
+            accent.tertiary_fg,
+        );
+        let cnt = format!(
+            "{} item{}",
+            app.trash_entries.len(),
+            if app.trash_entries.len() == 1 {
+                ""
+            } else {
+                "s"
+            }
+        );
+        sc.draw_text(
+            fonts,
+            &cnt,
+            SIDEBAR_W + 84,
+            TOOLBAR_H + 21,
+            11.5,
+            accent.text_secondary,
+        );
+    } else if let Some(ref edit) = app.path_edit {
+        draw_input(
+            &mut sc,
+            fonts,
+            SIDEBAR_W + 10,
+            TOOLBAR_H + 4,
+            pb_w - 20,
+            26,
+            edit,
+            "/path...",
+            true,
+            accent,
+        );
+    } else {
+        for (i, lbl, path, rect) in app.crumb_rects(win_w) {
+            let (px, bw) = (rect.x, rect.width);
+            let act = path == app.cur_dir;
+            let hov = app.hover == HoverZone::PathSeg(i);
+            sc.fill_rounded_rect(
+                px,
+                TOOLBAR_H + 5,
+                bw,
+                24,
+                12,
+                if act {
+                    accent.soft_bg
+                } else if hov {
+                    accent.surface_active
+                } else {
+                    accent.bg_sidebar
+                },
+                255,
+            );
+            let txt = sc.truncate_text(fonts, &lbl, 11.0, bw - 10);
+            sc.draw_text_w(
+                fonts,
+                &txt,
+                px + 8,
+                TOOLBAR_H + 21,
+                11.0,
+                if act {
+                    accent.soft_fg
+                } else {
+                    accent.text_secondary
+                },
+                act,
+            );
+        }
+    }
+    for (_, label, rect) in extras::selection_actions(app, win_w) {
+        draw_btn(
+            &mut sc,
+            fonts,
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            label,
+            false,
+            false,
+            accent,
+        );
+    }
+
+    for (i, (label, mode)) in [
+        ("☰", ViewMode::Details),
+        ("▦", ViewMode::Medium),
+        ("▣", ViewMode::Large),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = win_w - 112 + i as i32 * 34;
+        let fg = draw_tonal_segment(
+            &mut sc,
+            Rect::new(x, TOOLBAR_H + 5, 34, 24),
+            (if i == 0 { 12 } else { 4 }, if i == 2 { 12 } else { 4 }),
+            app.hover == HoverZone::View(i),
+            app.view == mode,
+            accent,
+        );
+        sc.draw_text(fonts, label, x + 9, TOOLBAR_H + 22, 14.0, fg);
+    }
+
+    // Column Header
+    let (pane_left, pane_right) = extras::active_bounds(app, win_w);
+    let (pb_x, pb_w) = (pane_left + 3, pane_right - pane_left - 6);
+    let hy = TOOLBAR_H + PATHBAR_H;
+    sc.fill_rounded_rect(
+        pb_x,
+        hy,
+        pb_w,
+        (win_h - STATUS_H - hy).max(0),
+        16,
+        accent.surface,
+        255,
+    );
+    let col_name_x = pane_left + 44;
+    let compact = pb_w < 430;
+    let col_kind_x = if compact {
+        pane_right - 104
+    } else if app.in_trash {
+        pane_right - 360.min((pb_w / 2).max(240))
+    } else {
+        pane_right - 240
+    };
+    let col_size_x = if app.in_trash {
+        pane_right - 196
+    } else {
+        pane_right - 150
+    };
+    let col_mod_x = if app.in_trash {
+        pane_right - 132
+    } else {
+        pane_right - 78
+    };
+    if app.view == ViewMode::Details {
+        sc.fill_rect(pb_x, hy, pb_w, HEADER_H, accent.bg_header, 255);
+        sc.draw_text_bold(
+            fonts,
+            "Name",
+            col_name_x,
+            hy + 17,
+            10.5,
+            accent.text_secondary,
+        );
+        sc.draw_text_bold(
+            fonts,
+            if app.in_trash {
+                "Original Location"
+            } else {
+                "Type"
+            },
+            col_kind_x,
+            hy + 17,
+            10.5,
+            accent.text_secondary,
+        );
+        if !compact {
+            sc.draw_text_bold(
+                fonts,
+                "Size",
+                col_size_x,
+                hy + 17,
+                10.5,
+                accent.text_secondary,
+            );
+            sc.draw_text_bold(
+                fonts,
+                if app.in_trash { "Deleted" } else { "Modified" },
+                col_mod_x,
+                hy + 17,
+                10.5,
+                accent.text_secondary,
+            );
+        }
+    }
+
+    // Rows
+    let list_y = hy + HEADER_H;
+    let vis = app.visible_rows(win_w, win_h);
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    if app.filtered_indices.is_empty() {
+        let empty_msg = if app.in_trash {
+            "Trash is empty"
+        } else {
+            "Folder is empty"
+        };
+        sc.draw_text(
+            fonts,
+            empty_msg,
+            pane_left + (pb_w - 90) / 2,
+            list_y + 80,
+            13.0,
+            accent.text_muted,
+        );
+    }
+
+    for r in 0..vis {
+        let Some(&idx) = app.filtered_indices.get(app.scroll + r) else {
+            break;
+        };
+        let item = &app.items[idx];
+        let row_idx = app.scroll + r;
+        let sel = app.selected.contains(&row_idx);
+        let hov = app.hover == HoverZone::Row(row_idx);
+        if let Some((cw, ch)) = app.view.cell() {
+            let cols = app.columns(win_w);
+            let cw = cw.min((pane_right - pane_left - 20).max(1));
+            let x = pane_left + 10 + (r % cols) as i32 * cw;
+            let y = list_y + (r / cols) as i32 * ch;
+            if sel || hov {
+                sc.fill_rounded_rect(
+                    x + 3,
+                    y + 3,
+                    cw - 6,
+                    ch - 6,
+                    18,
+                    if sel {
+                        accent.secondary_bg
+                    } else {
+                        accent.surface_active
+                    },
+                    255,
+                );
+            }
+            let size = (if app.view == ViewMode::Medium { 64 } else { 96 }).min(cw);
+            let icon_x = x + (cw - size) / 2;
+            if !thumbs.draw(&mut sc, item, icon_x, y + 9, size, accent.surface_elevated) {
+                icons::draw_file_icon_sized(&mut sc, item, icon_x, y + 9, size, accent);
+            }
+            let name = sc.truncate_text(fonts, &item.name, 11.5, cw - 18);
+            sc.draw_text(
+                fonts,
+                &name,
+                x + 9,
+                y + ch - 16,
+                11.5,
+                if sel {
+                    accent.secondary_fg
+                } else {
+                    accent.text_primary
+                },
+            );
+            continue;
+        }
+        let ry = list_y + (r as i32) * ROW_H;
+        if sel {
+            sc.fill_rounded_rect(
+                pane_left + 6,
+                ry + 1,
+                pb_w - 20,
+                ROW_H - 2,
+                14,
+                accent.secondary_bg,
+                255,
+            );
+        } else if hov {
+            sc.fill_rounded_rect(
+                pane_left + 6,
+                ry + 1,
+                pb_w - 20,
+                ROW_H - 2,
+                14,
+                accent.surface_active,
+                255,
+            );
+        } else {
+            sc.fill_rounded_rect(
+                pane_left + 6,
+                ry + 1,
+                pb_w - 20,
+                ROW_H - 2,
+                m3e::SHAPE_EXTRA_SMALL,
+                accent.surface_elevated,
+                255,
+            );
+        }
+
+        icons::draw_file_icon(&mut sc, item, pane_left + 15, ry + 4, accent);
+
+        let name_w = (col_kind_x - col_name_x - 10).max(0);
+        let disp_name = sc.truncate_text_w(fonts, &item.name, 12.0, name_w, item.is_dir);
+        sc.draw_text_w(
+            fonts,
+            &disp_name,
+            col_name_x,
+            ry + 19,
+            12.0,
+            if sel {
+                accent.soft_fg
+            } else if item.is_hidden
+                || app
+                    .clip
+                    .as_ref()
+                    .is_some_and(|c| c.cut && c.paths.contains(&item.path))
+            {
+                accent.text_secondary
+            } else {
+                accent.text_primary
+            },
+            item.is_dir,
+        );
+        if compact {
+            let label = sc.truncate_text(fonts, item.type_label(), 10.5, 94);
+            sc.draw_text(
+                fonts,
+                &label,
+                col_kind_x,
+                ry + 19,
+                10.5,
+                accent.text_secondary,
+            );
+        } else if app.in_trash {
+            if let Some(te) = app.trash_entries.get(idx) {
+                let orig = te
+                    .orig_path
+                    .parent()
+                    .unwrap_or(Path::new("/"))
+                    .to_string_lossy()
+                    .into_owned();
+                let orig_disp =
+                    sc.truncate_text(fonts, &orig, 10.5, (col_size_x - col_kind_x - 10).max(60));
+                sc.draw_text(
+                    fonts,
+                    &orig_disp,
+                    col_kind_x,
+                    ry + 19,
+                    10.5,
+                    accent.text_secondary,
+                );
+                let sz = if item.is_dir {
+                    "—".to_string()
+                } else {
+                    fmt_bytes(item.size)
+                };
+                sc.draw_text(fonts, &sz, col_size_x, ry + 19, 10.5, accent.text_secondary);
+                let del_fmt = te.deleted_at.replace('T', " ");
+                let del_short = sc.truncate_text(
+                    fonts,
+                    if del_fmt.is_empty() { "—" } else { &del_fmt },
+                    10.0,
+                    122,
+                );
+                sc.draw_text(
+                    fonts,
+                    &del_short,
+                    col_mod_x,
+                    ry + 19,
+                    10.0,
+                    accent.text_muted,
+                );
+            }
+        } else {
+            let label = sc.truncate_text(
+                fonts,
+                item.type_label(),
+                10.5,
+                (col_size_x - col_kind_x - 8).max(0),
+            );
+            sc.draw_text(
+                fonts,
+                &label,
+                col_kind_x,
+                ry + 19,
+                10.5,
+                accent.text_secondary,
+            );
+            let sz = if item.is_dir {
+                "—".to_string()
+            } else {
+                fmt_bytes(item.size)
+            };
+            sc.draw_text(fonts, &sz, col_size_x, ry + 19, 10.5, accent.text_secondary);
+            sc.draw_text(
+                fonts,
+                &format_rel_age(item.modified_secs, now_secs),
+                col_mod_x,
+                ry + 19,
+                10.5,
+                accent.text_muted,
+            );
+        }
+    }
+
+    if app.view == ViewMode::Details {
+        draw_vscrollbar(
+            &mut sc,
+            pane_right - 9,
+            list_y + 2,
+            (vis as i32) * ROW_H - 4,
+            app.filtered_indices.len() as i32,
+            vis as i32,
+            app.scroll as i32,
+            accent,
+        );
+    }
+
+    extras::draw_other_pane(&mut sc, fonts, thumbs, app, win_w, win_h, accent);
+    extras::draw_preview(&mut sc, fonts, thumbs, app, win_w, win_h, accent);
+
+    // Status bar
+    let sel_items = app.selected_items();
+    let sel_bytes: u64 = sel_items.iter().map(|i| i.size).sum();
+    let left = if let Some(ref msg) = app.status_msg {
+        msg.clone()
+    } else if !sel_items.is_empty() {
+        format!(
+            "{} items  ·  {} selected ({})",
+            app.filtered_indices.len(),
+            sel_items.len(),
+            fmt_bytes(sel_bytes)
+        )
+    } else {
+        format!("{} items", app.filtered_indices.len())
+    };
+    let right = if app.in_trash {
+        "Trash".to_string()
+    } else {
+        app.cur_dir.to_string_lossy().into_owned()
+    };
+    draw_status_bar(
+        &mut sc, fonts, win_w, win_h, STATUS_H, &left, &right, accent,
+    );
+
+    match app.hover {
+        HoverZone::NavBtn(i) => draw_toolbar_tooltip(
+            &mut sc,
+            fonts,
+            nav_x(i),
+            TAB_H + 38,
+            win_w,
+            NAV[i].1,
+            accent,
+        ),
+        HoverZone::ToolBtn(2) => {
+            let label = if app.in_trash {
+                "Empty Trash"
+            } else if app.show_hidden {
+                "Hide hidden files"
+            } else {
+                "Show hidden files"
+            };
+            draw_toolbar_tooltip(
+                &mut sc,
+                fonts,
+                win_w - 121,
+                TAB_H + 38,
+                win_w,
+                label,
+                accent,
+            );
+        }
+        HoverZone::View(i) => draw_toolbar_tooltip(
+            &mut sc,
+            fonts,
+            win_w - 112 + i as i32 * 34,
+            TOOLBAR_H + 30,
+            win_w,
+            ["Details", "Medium icons", "Large icons"][i],
+            accent,
+        ),
+        HoverZone::WindowTool(i) => draw_toolbar_tooltip(
+            &mut sc,
+            fonts,
+            extras::top_buttons(win_w)[i].x,
+            TAB_H,
+            win_w,
+            ["New Tab", "Split View", "Preview"][i],
+            accent,
+        ),
+        _ => {}
+    }
+
+    extras::draw_overlays(&mut sc, fonts, app, win_w, win_h, accent);
+    if let Some(ref menu) = app.ctx_menu {
+        menu.draw(&mut sc, fonts, accent);
+    }
+
+    // Prompt / Delete / Properties modals (M3 22px flat tonal surface)
+    if let Some((kind, ref txt, _)) = app.prompt {
+        let bounds = Rect::centered((win_w, win_h), ACTION_MODAL_SIZE);
+        draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
+        let Rect {
+            x: bx,
+            y: by,
+            width: bw,
+            height: bh,
+        } = bounds;
+        let title = match kind {
+            PromptKind::NewFolder => "Create New Folder",
+            PromptKind::NewFile => "Create New Text File",
+            PromptKind::Rename => "Rename Item",
+        };
+        sc.draw_text_bold(fonts, title, bx + 18, by + 30, 14.5, accent.text_primary);
+        draw_input(
+            &mut sc,
+            fonts,
+            bx + 18,
+            by + 54,
+            bw - 36,
+            32,
+            txt,
+            "Enter name...",
+            true,
+            accent,
+        );
+        let y0 = by + bh - 46;
+        draw_btn(
+            &mut sc,
+            fonts,
+            bx + bw - 184,
+            y0,
+            78,
+            30,
+            "Cancel",
+            app.hover == HoverZone::ModalCancel,
+            false,
+            accent,
+        );
+        draw_primary_btn(
+            &mut sc,
+            fonts,
+            bx + bw - 96,
+            y0,
+            80,
+            30,
+            "Confirm",
+            app.hover == HoverZone::ModalOk,
+            accent,
+        );
+    } else if let Some(ref action) = app.confirm_modal {
+        let bounds = Rect::centered((win_w, win_h), ACTION_MODAL_SIZE);
+        draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
+        let Rect {
+            x: bx,
+            y: by,
+            width: bw,
+            height: bh,
+        } = bounds;
+        let (title, msg, ok_lbl) = match action {
+            ConfirmAction::DeletePaths(targets) => (
+                "Confirm Permanent Delete",
+                if targets.len() == 1 {
+                    format!(
+                        "Delete \"{}\" permanently? (Cannot be undone)",
+                        targets[0]
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("item")
+                    )
+                } else {
+                    format!("Delete {} selected items permanently?", targets.len())
+                },
+                "Delete",
+            ),
+            ConfirmAction::DeleteTrash(entries) => (
+                "Delete Permanently from Trash",
+                if entries.len() == 1 {
+                    format!(
+                        "Permanently erase \"{}\" from Trash?",
+                        entries[0].trash_name
+                    )
+                } else {
+                    format!("Permanently erase {} items from Trash?", entries.len())
+                },
+                "Erase",
+            ),
+            ConfirmAction::EmptyTrash => (
+                "Empty Trash?",
+                format!(
+                    "Permanently erase all {} item{} in Trash?",
+                    app.trash_entries.len(),
+                    if app.trash_entries.len() == 1 {
+                        ""
+                    } else {
+                        "s"
+                    }
+                ),
+                "Empty",
+            ),
+        };
+        sc.draw_text_bold(fonts, title, bx + 18, by + 32, 14.5, accent.text_primary);
+        let msg_disp = sc.truncate_text(fonts, &msg, 12.0, bw - 36);
+        sc.draw_text(
+            fonts,
+            &msg_disp,
+            bx + 18,
+            by + 68,
+            12.0,
+            accent.text_secondary,
+        );
+        let y0 = by + bh - 46;
+        draw_btn(
+            &mut sc,
+            fonts,
+            bx + bw - 184,
+            y0,
+            78,
+            30,
+            "Cancel",
+            app.hover == HoverZone::ModalCancel,
+            false,
+            accent,
+        );
+        draw_danger_btn(
+            &mut sc,
+            fonts,
+            bx + bw - 96,
+            y0,
+            80,
+            30,
+            ok_lbl,
+            app.hover == HoverZone::ModalOk,
+        );
+    } else if let Some(ref item) = app.props_item {
+        let bounds = Rect::centered((win_w, win_h), PROPERTIES_MODAL_SIZE);
+        draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
+        let Rect {
+            x: bx,
+            y: by,
+            width: bw,
+            height: bh,
+        } = bounds;
+        sc.draw_text_bold(
+            fonts,
+            "Properties",
+            bx + 18,
+            by + 30,
+            14.5,
+            accent.text_primary,
+        );
+        let rows = [
+            ("Name", item.name.clone()),
+            ("Kind", item.type_label().to_string()),
+            ("Path", item.path.to_string_lossy().into_owned()),
+            (
+                "Size",
+                if item.is_dir {
+                    "Directory".into()
+                } else {
+                    fmt_bytes(item.size)
+                },
+            ),
+            (
+                "Permissions",
+                format!(
+                    "{} ({:03o})",
+                    format_mode(item.mode, item.is_dir),
+                    item.mode
+                ),
+            ),
+            ("Modified", format_rel_age(item.modified_secs, now_secs)),
+        ];
+        for (i, (k, v)) in rows.iter().enumerate() {
+            let ry = by + 58 + (i as i32) * 26;
+            sc.draw_text(fonts, k, bx + 18, ry, 11.5, accent.text_secondary);
+            let tv = sc.truncate_text(fonts, v, 11.5, bw - 135);
+            sc.draw_text_bold(fonts, &tv, bx + 115, ry, 11.5, accent.text_primary);
+        }
+        let y0 = by + bh - 46;
+        draw_primary_btn(
+            &mut sc,
+            fonts,
+            bx + bw - 96,
+            y0,
+            80,
+            30,
+            "Close",
+            app.hover == HoverZone::ModalOk,
+            accent,
+        );
+    }
+}

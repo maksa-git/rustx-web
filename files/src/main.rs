@@ -1,33 +1,42 @@
+mod extras;
 mod fsops;
+mod icons;
+mod jobs;
+mod state;
+mod thumbs;
+mod ui;
+mod view;
+mod watch;
 
 use fsops::{
-    copy_recursive, delete_recursive, discover_mounts, disk_usage, format_mode, format_rel_age,
-    move_item, scan_dir, unique_copy_name, FileItem, SortKey,
+    delete_recursive, discover_mounts, disk_usage, format_mode, format_rel_age, scan_dir,
+    unique_copy_name, FileItem, SortKey,
 };
 use rustx_common::app::{
     fmt_bytes, AppCursor, AppFrame, AppWindow, SelfPipe, WindowEvent, KEY_BACKSPACE, KEY_DELETE,
-    KEY_ESCAPE, KEY_KP_ENTER, KEY_RETURN,
+    KEY_DOWN, KEY_END, KEY_ESCAPE, KEY_HOME, KEY_KP_ENTER, KEY_LEFT, KEY_RETURN, KEY_RIGHT, KEY_UP,
 };
 use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_symbol, Symbol};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
 use rustx_common::theme::{m3e, AccentPalette};
 use rustx_common::trash::{
-    trash_count, trash_delete_permanent, trash_empty, trash_list, trash_move, trash_restore,
-    TrashEntry,
+    trash_count, trash_delete_permanent, trash_list, trash_move, trash_restore, TrashEntry,
 };
 use rustx_common::ui::{
     draw_btn, draw_danger_btn, draw_input, draw_modal_surface, draw_primary_btn, draw_status_bar,
-    draw_tonal_segment, draw_toolbar_background, draw_toolbar_tooltip, draw_vscrollbar,
-    ContextMenu, Rect,
+    draw_tonal_segment, draw_toolbar_background, draw_toolbar_tooltip, draw_vscrollbar, Rect,
 };
-use rustx_media::classify::{launch_app_with_args, open_file_in_rustx, resolve_rustx_bin, FileKind};
+use rustx_media::classify::{
+    launch_app_with_args, open_file_in_rustx, resolve_rustx_bin, FileKind,
+};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
+use view::ViewMode;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 
@@ -36,8 +45,10 @@ const PROPERTIES_MODAL_SIZE: (i32, i32) = (420, 264);
 
 const SIDEBAR_W: i32 = 220;
 const NAV: [(Symbol, &str); 4] = [
-    (Symbol::Back, "Back"), (Symbol::Forward, "Forward"),
-    (Symbol::Up, "Up one folder"), (Symbol::Refresh, "Refresh"),
+    (Symbol::Back, "Back"),
+    (Symbol::Forward, "Forward"),
+    (Symbol::Up, "Up one folder"),
+    (Symbol::Refresh, "Refresh"),
 ];
 const TOOL_WIDTHS: [i32; 4] = [64, 54, 32, 72];
 
@@ -45,10 +56,14 @@ fn nav_x(index: usize) -> i32 {
     10 + index as i32 * 34
 }
 
-fn toolbar_actions(win_w: i32) -> impl Iterator<Item = (usize, Rect)> {
-    let mut x = win_w - 246;
-    TOOL_WIDTHS.into_iter().enumerate().map(move |(id, width)| {
-        let bounds = Rect::new(x, 8, width, 26);
+fn toolbar_actions(win_w: i32, trash: bool) -> impl Iterator<Item = (usize, Rect)> {
+    let (mut x, widths): (_, &[i32]) = if trash {
+        (win_w - 246, &TOOL_WIDTHS)
+    } else {
+        (win_w - 116, &[68, 32])
+    };
+    widths.iter().copied().enumerate().map(move |(id, width)| {
+        let bounds = Rect::new(x, TAB_H + 8, width, 26);
         x += width + if id == 2 { 2 } else { 5 };
         (id, bounds)
     })
@@ -58,7 +73,8 @@ fn filter_rect(win_w: i32) -> (i32, i32) {
     let x = nav_x(NAV.len()) + 8;
     (x, (win_w - x - 258).clamp(90, 240))
 }
-const TOOLBAR_H: i32 = 42;
+const TAB_H: i32 = 34;
+const TOOLBAR_H: i32 = 42 + TAB_H;
 const PATHBAR_H: i32 = 34;
 const HEADER_H: i32 = 26;
 const ROW_H: i32 = 30;
@@ -90,13 +106,23 @@ enum HoverZone {
     FilterInput,
     ColHead(usize),
     Row(usize),
+    View(usize),
+    WindowTool(usize),
     ModalCancel,
     ModalOk,
 }
 
 enum WorkerDone {
-    Reload(String),
-    Error(String),
+    Batch {
+        completed: usize,
+        errors: Vec<String>,
+    },
+    FileJob {
+        original: Vec<PathBuf>,
+        completed: Vec<PathBuf>,
+        errors: Vec<String>,
+        cut: bool,
+    },
 }
 
 struct ClipOp {
@@ -104,13 +130,58 @@ struct ClipOp {
     paths: Vec<PathBuf>,
 }
 
+#[derive(Clone)]
+struct Location {
+    directory: PathBuf,
+    trash: bool,
+}
+
+macro_rules! pane_state {
+    ($($field:ident: $ty:ty),+ $(,)?) => {
+        #[derive(Default, Clone)]
+        struct PaneState { $($field: $ty,)+ }
+
+        impl FilesApp {
+            fn save_pane(&mut self) {
+                *self.workspace.tabs[self.workspace.active].active_mut() =
+                    PaneState { $($field: self.$field.clone(),)+ };
+            }
+
+            fn restore_pane(&mut self) {
+                let pane = self.workspace.tabs[self.workspace.active].active().clone();
+                $(self.$field = pane.$field;)+
+                self.filter_focused = false;
+                self.path_edit = None;
+                self.last_click = None;
+                self.refresh_preserving_selection();
+            }
+        }
+    }
+}
+
+pane_state! {
+    cur_dir: PathBuf, in_trash: bool, history_back: Vec<Location>, history_fwd: Vec<Location>,
+    filter: String, scroll: usize, selected: HashSet<usize>, anchor_row: Option<usize>,
+    items: Vec<FileItem>, filtered_indices: Vec<usize>,
+}
+
+impl PaneState {
+    fn watched_path(&self) -> PathBuf {
+        if self.in_trash {
+            rustx_common::trash::trash_info_dir()
+        } else {
+            self.cur_dir.clone()
+        }
+    }
+}
+
 struct FilesApp {
     cur_dir: PathBuf,
     in_trash: bool,
     trash_entries: Vec<TrashEntry>,
     trash_items_count: usize,
-    history_back: Vec<PathBuf>,
-    history_fwd: Vec<PathBuf>,
+    history_back: Vec<Location>,
+    history_fwd: Vec<Location>,
     places: Vec<(String, PathBuf)>,
     items: Vec<FileItem>,
     filtered_indices: Vec<usize>,
@@ -123,15 +194,24 @@ struct FilesApp {
     sort_key: SortKey,
     sort_asc: bool,
     scroll: usize,
+    view: ViewMode,
     disk_free: Option<(u64, u64)>,
     clip: Option<ClipOp>,
+    progress: Option<jobs::Progress>,
     status_msg: Option<String>,
     hover: HoverZone,
-    ctx_menu: Option<ContextMenu>,
+    ctx_menu: Option<extras::FileMenu>,
     prompt: Option<(PromptKind, String, Option<PathBuf>)>,
     confirm_modal: Option<ConfirmAction>,
     props_item: Option<FileItem>,
     last_click: Option<(usize, std::time::Instant)>,
+    workspace: state::Workspace<PaneState>,
+    pins: Vec<PathBuf>,
+    preview: bool,
+    folder_sizes: extras::FolderSizes,
+    gesture: Option<extras::Gesture>,
+    menu_folder: Option<PathBuf>,
+    sidebar_scroll: usize,
 }
 
 impl FilesApp {
@@ -139,7 +219,7 @@ impl FilesApp {
         let home = std::env::var("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("/tmp"));
-        let mut out: Vec<(String, PathBuf)> = [
+        [
             ("Home", home.clone()),
             ("Desktop", home.join("Desktop")),
             ("Documents", home.join("Documents")),
@@ -151,20 +231,23 @@ impl FilesApp {
         .into_iter()
         .filter(|(_, p)| p.is_dir())
         .map(|(l, p)| (l.to_string(), p))
-        .collect();
-        for (lbl, mp) in discover_mounts() {
-            if !out.iter().any(|(_, p)| p == &mp) {
-                out.push((lbl, mp));
-            }
-        }
-        if !out.iter().any(|(_, p)| p == Path::new("/")) {
-            out.push(("Root /".to_string(), PathBuf::from("/")));
-        }
-        out
+        .collect()
     }
 
     fn reload(&mut self) {
         self.places = Self::build_places();
+        for path in &self.pins {
+            self.places
+                .push((format!("★ {}", extras::title(path)), path.clone()));
+        }
+        for (label, mount) in discover_mounts() {
+            if !self.places.iter().any(|(_, path)| *path == mount) {
+                self.places.push((label, mount));
+            }
+        }
+        if !self.places.iter().any(|(_, path)| path == Path::new("/")) {
+            self.places.push(("Root /".into(), PathBuf::from("/")));
+        }
         self.trash_items_count = trash_count();
         self.disk_free = disk_usage(&self.cur_dir);
         if self.in_trash {
@@ -175,19 +258,25 @@ impl FilesApp {
                     return dir_ord;
                 }
                 let ord = match self.sort_key {
-                    SortKey::Name => a.trash_name.to_lowercase().cmp(&b.trash_name.to_lowercase()),
-                    SortKey::Size => a
-                        .size
-                        .cmp(&b.size)
-                        .then_with(|| a.trash_name.to_lowercase().cmp(&b.trash_name.to_lowercase())),
-                    SortKey::Modified => a
-                        .deleted_at
-                        .cmp(&b.deleted_at)
-                        .then_with(|| a.trash_name.to_lowercase().cmp(&b.trash_name.to_lowercase())),
-                    SortKey::Type => a
-                        .orig_path
-                        .cmp(&b.orig_path)
-                        .then_with(|| a.trash_name.to_lowercase().cmp(&b.trash_name.to_lowercase())),
+                    SortKey::Name => a
+                        .trash_name
+                        .to_lowercase()
+                        .cmp(&b.trash_name.to_lowercase()),
+                    SortKey::Size => a.size.cmp(&b.size).then_with(|| {
+                        a.trash_name
+                            .to_lowercase()
+                            .cmp(&b.trash_name.to_lowercase())
+                    }),
+                    SortKey::Modified => a.deleted_at.cmp(&b.deleted_at).then_with(|| {
+                        a.trash_name
+                            .to_lowercase()
+                            .cmp(&b.trash_name.to_lowercase())
+                    }),
+                    SortKey::Type => a.orig_path.cmp(&b.orig_path).then_with(|| {
+                        a.trash_name
+                            .to_lowercase()
+                            .cmp(&b.trash_name.to_lowercase())
+                    }),
                 };
                 if self.sort_asc {
                     ord
@@ -208,8 +297,14 @@ impl FilesApp {
                     is_dir: e.is_dir,
                     size: e.size,
                     modified_secs: 0,
+                    modified_at: fs::metadata(&e.file_path)
+                        .ok()
+                        .and_then(|m| m.modified().ok()),
                     is_hidden: e.trash_name.starts_with('.'),
                     mode: 0o644,
+                    is_symlink: fs::symlink_metadata(&e.file_path)
+                        .map(|m| m.file_type().is_symlink())
+                        .unwrap_or(false),
                 })
                 .collect();
             self.trash_entries = entries;
@@ -218,7 +313,12 @@ impl FilesApp {
             return;
         }
         self.trash_entries.clear();
-        match scan_dir(&self.cur_dir, self.show_hidden, self.sort_key, self.sort_asc) {
+        match scan_dir(
+            &self.cur_dir,
+            self.show_hidden,
+            self.sort_key,
+            self.sort_asc,
+        ) {
             Ok(list) => {
                 self.items = list;
                 self.rebuild_filter();
@@ -231,11 +331,119 @@ impl FilesApp {
         }
     }
 
-    fn navigate_to_trash(&mut self) {
-        self.in_trash = true;
-        self.path_edit = None;
-        self.filter.clear();
+    fn toggle_pin(&mut self, path: PathBuf) {
+        let mut pins = self.pins.clone();
+        if pins.contains(&path) {
+            pins.retain(|pin| pin != &path);
+        } else {
+            pins.push(path);
+        }
+        match state::save_pins(&state::pins_path(), &pins) {
+            Ok(()) => {
+                self.pins = pins;
+                self.refresh_preserving_selection();
+            }
+            Err(error) => self.status_msg = Some(format!("Could not save bookmarks: {error}")),
+        }
+    }
+
+    fn new_tab(&mut self, path: PathBuf) {
+        self.save_pane();
+        self.workspace.add(PaneState {
+            cur_dir: path,
+            ..PaneState::default()
+        });
+        self.restore_pane();
+    }
+
+    fn refresh_preserving_selection(&mut self) {
+        let selected: HashSet<PathBuf> = self
+            .selected_items()
+            .iter()
+            .map(|i| i.path.clone())
+            .collect();
+        let anchor = self
+            .anchor_row
+            .and_then(|row| self.filtered_indices.get(row))
+            .map(|&i| self.items[i].path.clone());
+        let old_scroll = self.scroll;
         self.reload();
+        self.selected = self
+            .filtered_indices
+            .iter()
+            .enumerate()
+            .filter_map(|(row, &idx)| selected.contains(&self.items[idx].path).then_some(row))
+            .collect();
+        self.anchor_row = anchor
+            .and_then(|path| {
+                self.filtered_indices
+                    .iter()
+                    .position(|&index| self.items[index].path == path)
+            })
+            .or_else(|| self.selected.iter().min().copied());
+        self.scroll = old_scroll.min(self.filtered_indices.len().saturating_sub(1));
+    }
+
+    fn refresh_other_pane(&mut self) {
+        let index = self.workspace.active;
+        if self.workspace.tabs[index].secondary.is_none() {
+            return;
+        }
+        let status = self.status_msg.take();
+        let focus = self.filter_focused;
+        let path_edit = self.path_edit.take();
+        let last_click = self.last_click;
+        self.save_pane();
+        self.workspace.tabs[index].right ^= true;
+        self.restore_pane();
+        self.save_pane();
+        self.workspace.tabs[index].right ^= true;
+        self.restore_pane();
+        self.filter_focused = focus;
+        self.path_edit = path_edit;
+        self.last_click = last_click;
+        self.status_msg = status.or(self.status_msg.take());
+    }
+
+    fn navigate_to_trash(&mut self) {
+        if !self.in_trash {
+            self.history_back.push(self.location());
+            self.history_fwd.clear();
+            self.load_location(Location {
+                directory: self.cur_dir.clone(),
+                trash: true,
+            });
+        }
+    }
+
+    fn location(&self) -> Location {
+        Location {
+            directory: self.cur_dir.clone(),
+            trash: self.in_trash,
+        }
+    }
+
+    fn load_location(&mut self, location: Location) {
+        self.cur_dir = location.directory;
+        self.in_trash = location.trash;
+        self.path_edit = None;
+        self.filter_focused = false;
+        self.filter.clear();
+        self.last_click = None;
+        self.reload();
+    }
+
+    fn history_step(&mut self, forward: bool) {
+        let current = self.location();
+        let (from, to) = if forward {
+            (&mut self.history_fwd, &mut self.history_back)
+        } else {
+            (&mut self.history_back, &mut self.history_fwd)
+        };
+        if let Some(next) = from.pop() {
+            to.push(current);
+            self.load_location(next);
+        }
     }
 
     fn selected_trash_entries(&self) -> Vec<TrashEntry> {
@@ -251,51 +459,50 @@ impl FilesApp {
             .collect()
     }
 
-    fn move_paths_to_trash(&mut self, paths: &[PathBuf]) {
-        if paths.is_empty() {
+    fn batch<T: Send + 'static>(
+        &mut self,
+        label: &'static str,
+        items: Vec<T>,
+        tx: &mpsc::Sender<WorkerDone>,
+        pipe: &SelfPipe,
+        work: impl FnMut(&T) -> Result<(), String> + Send + 'static,
+    ) {
+        if items.is_empty() || self.progress.is_some() {
             return;
         }
-        let mut moved = 0usize;
-        let mut last_err = None;
-        for p in paths {
-            match trash_move(p) {
-                Ok(_) => moved += 1,
-                Err(e) => last_err = Some(e),
-            }
-        }
-        self.reload();
-        if let Some(err) = last_err {
-            self.status_msg = Some(err);
-        } else if moved > 0 {
-            self.status_msg = Some(format!(
-                "Moved {} item{} to Trash",
-                moved,
-                if moved == 1 { "" } else { "s" }
-            ));
-        }
+        let progress = jobs::Progress::new(label, items.len());
+        self.progress = Some(progress.clone());
+        let (tx, pipe) = (tx.clone(), pipe.clone());
+        std::thread::spawn(move || {
+            let (completed, errors) = jobs::run_batch(items, &progress, &pipe, work);
+            let _ = tx.send(WorkerDone::Batch {
+                completed: completed.len(),
+                errors,
+            });
+            pipe.wake();
+        });
     }
 
-    fn restore_trash_entries(&mut self, entries: &[TrashEntry]) {
-        if entries.is_empty() {
-            return;
-        }
-        let mut restored = 0usize;
-        let mut last_err = None;
-        for e in entries {
-            match trash_restore(e) {
-                Ok(_) => restored += 1,
-                Err(err) => last_err = Some(err),
+    fn confirm_job(
+        &mut self,
+        action: ConfirmAction,
+        tx: &mpsc::Sender<WorkerDone>,
+        pipe: &SelfPipe,
+    ) {
+        match action {
+            ConfirmAction::DeletePaths(paths) => {
+                self.batch("Deleting", paths, tx, pipe, |p| delete_recursive(p))
             }
-        }
-        self.reload();
-        if let Some(err) = last_err {
-            self.status_msg = Some(err);
-        } else if restored > 0 {
-            self.status_msg = Some(format!(
-                "Restored {} item{}",
-                restored,
-                if restored == 1 { "" } else { "s" }
-            ));
+            ConfirmAction::DeleteTrash(entries) => {
+                self.batch("Deleting", entries, tx, pipe, trash_delete_permanent)
+            }
+            ConfirmAction::EmptyTrash => self.batch(
+                "Emptying Trash",
+                self.trash_entries.clone(),
+                tx,
+                pipe,
+                trash_delete_permanent,
+            ),
         }
     }
 
@@ -313,20 +520,19 @@ impl FilesApp {
         self.scroll = 0;
     }
 
-    fn navigate_to(&mut self, dir: PathBuf, record_history: bool) {
+    fn navigate_to(&mut self, dir: PathBuf) {
         if !dir.is_dir() {
             self.status_msg = Some(format!("Not a folder: {}", dir.display()));
             return;
         }
-        if record_history && !self.in_trash && dir != self.cur_dir {
-            self.history_back.push(self.cur_dir.clone());
+        if self.in_trash || dir != self.cur_dir {
+            self.history_back.push(self.location());
             self.history_fwd.clear();
         }
-        self.in_trash = false;
-        self.cur_dir = dir;
-        self.path_edit = None;
-        self.filter.clear();
-        self.reload();
+        self.load_location(Location {
+            directory: dir,
+            trash: false,
+        });
     }
 
     fn breadcrumbs(&self) -> Vec<(String, PathBuf)> {
@@ -346,25 +552,168 @@ impl FilesApp {
         out
     }
 
+    fn crumb_rects(&self, width: i32) -> Vec<(usize, String, PathBuf, Rect)> {
+        let end = extras::selection_actions(self, width)
+            .first()
+            .map_or(width - 120, |a| a.2.x - 5);
+        let mut cursor = end;
+        let mut visible = Vec::new();
+        for (i, (name, path)) in self.breadcrumbs().into_iter().enumerate().rev() {
+            let available = cursor - SIDEBAR_W - 26;
+            if available < 28 {
+                break;
+            }
+            let w = (name.chars().count() as i32 * 7 + 16)
+                .clamp(24, 150)
+                .min(available);
+            cursor -= w;
+            visible.push((i, name, path, Rect::new(cursor, TOOLBAR_H + 5, w, 24)));
+            cursor -= 5;
+        }
+        visible.reverse();
+        visible
+    }
+
     fn selected_items(&self) -> Vec<&FileItem> {
         let mut idxs: Vec<usize> = self.selected.iter().copied().collect();
         idxs.sort_unstable();
         idxs.into_iter()
-            .filter_map(|row| self.filtered_indices.get(row).and_then(|&i| self.items.get(i)))
+            .filter_map(|row| {
+                self.filtered_indices
+                    .get(row)
+                    .and_then(|&i| self.items.get(i))
+            })
             .collect()
     }
 
-    fn visible_rows(win_h: i32) -> usize {
-        ((win_h - TOOLBAR_H - PATHBAR_H - HEADER_H - STATUS_H) / ROW_H).max(4) as usize
+    fn paste(&mut self, tx: mpsc::Sender<WorkerDone>, pipe: SelfPipe) {
+        if self.in_trash || self.progress.is_some() {
+            return;
+        }
+        let Some(clip) = &self.clip else { return };
+        let paths = clip.paths.clone();
+        let cut = clip.cut;
+        self.start_transfer(paths, cut, tx, pipe);
+    }
+
+    fn start_transfer(
+        &mut self,
+        paths: Vec<PathBuf>,
+        cut: bool,
+        tx: mpsc::Sender<WorkerDone>,
+        pipe: SelfPipe,
+    ) {
+        if !self.in_trash {
+            self.transfer_to(paths, self.cur_dir.clone(), cut, tx, pipe);
+        }
+    }
+
+    fn transfer_to(
+        &mut self,
+        paths: Vec<PathBuf>,
+        dir: PathBuf,
+        cut: bool,
+        tx: mpsc::Sender<WorkerDone>,
+        pipe: SelfPipe,
+    ) {
+        if self.progress.is_some() || paths.is_empty() {
+            return;
+        }
+        let progress = jobs::Progress::new(if cut { "Moving" } else { "Copying" }, paths.len());
+        self.progress = Some(progress.clone());
+        std::thread::spawn(move || {
+            let original = paths.clone();
+            let destination = fs::canonicalize(&dir).ok();
+            let (completed, errors) = jobs::run_batch(paths, &progress, &pipe, |src| {
+                if cut
+                    && destination.is_some()
+                    && src.parent().and_then(|p| fs::canonicalize(p).ok()) == destination
+                    && fs::symlink_metadata(src).is_ok()
+                {
+                    return Ok(());
+                }
+                let name = src.file_name().ok_or("Invalid filename")?;
+                let dst = unique_copy_name(&dir, name);
+                fsops::transfer(src, &dst, cut, &|| progress.cancelled())
+            });
+            let _ = tx.send(WorkerDone::FileJob {
+                original,
+                completed,
+                errors,
+                cut,
+            });
+            pipe.wake();
+        });
+    }
+
+    fn apply_prompt(&mut self, kind: PromptKind, name: &str, orig: Option<PathBuf>) {
+        let name = name.trim();
+        if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+            self.status_msg = Some("Enter a valid file name".into());
+            return;
+        }
+        let target = self.cur_dir.join(name);
+        let result = match kind {
+            PromptKind::NewFolder => fs::create_dir(&target),
+            PromptKind::NewFile => fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+                .map(|_| ()),
+            PromptKind::Rename => match orig {
+                Some(src) if src == target => Ok(()),
+                Some(src) => fsops::rename_no_replace(&src, &target),
+                None => Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Missing source",
+                )),
+            },
+        };
+        match result {
+            Ok(()) => {
+                if kind == PromptKind::NewFile {
+                    launch_app_with_args("rustx-notepad", &[&target]);
+                }
+                self.reload();
+            }
+            Err(err) => self.status_msg = Some(format!("Could not complete operation: {}", err)),
+        }
+    }
+
+    fn visible_rows(&self, win_w: i32, win_h: i32) -> usize {
+        let (left, right) = extras::active_bounds(self, win_w);
+        self.view.visible(
+            right - left - 20,
+            win_h - TOOLBAR_H - PATHBAR_H - HEADER_H - STATUS_H,
+        )
+    }
+
+    fn columns(&self, width: i32) -> usize {
+        let (left, right) = extras::active_bounds(self, width);
+        self.view.columns(right - left - 20)
+    }
+
+    fn modal_open(&self) -> bool {
+        self.prompt.is_some() || self.confirm_modal.is_some() || self.props_item.is_some()
     }
 
     fn max_visible_places(win_h: i32) -> usize {
         (((win_h - TOOLBAR_H - PATHBAR_H - STATUS_H - 92) / 30).max(1)) as usize
     }
 
+    fn sidebar_range(&self, height: i32) -> std::ops::Range<usize> {
+        let visible = self.places.len().min(Self::max_visible_places(height));
+        let start = self.sidebar_scroll.min(self.places.len() - visible);
+        start..start + visible
+    }
+
     fn hit_test(&self, lx: i32, ly: i32, win_w: i32, win_h: i32) -> HoverZone {
         if self.prompt.is_some() || self.confirm_modal.is_some() || self.props_item.is_some() {
-            let (bw, bh) = if self.props_item.is_some() { PROPERTIES_MODAL_SIZE } else { ACTION_MODAL_SIZE };
+            let (bw, bh) = if self.props_item.is_some() {
+                PROPERTIES_MODAL_SIZE
+            } else {
+                ACTION_MODAL_SIZE
+            };
             let Rect { x: bx, y: by, .. } = Rect::centered((win_w, win_h), (bw, bh));
             let y0 = by + bh - 46;
             if ly >= y0 && ly <= y0 + 30 {
@@ -378,18 +727,25 @@ impl FilesApp {
             return HoverZone::None;
         }
 
+        if ly < TAB_H {
+            return extras::top_buttons(win_w)
+                .iter()
+                .position(|r| r.contains(lx, ly))
+                .map_or(HoverZone::None, HoverZone::WindowTool);
+        }
         if ly < TOOLBAR_H {
             for i in 0..NAV.len() {
                 let x = nav_x(i);
-                if (x..x + 32).contains(&lx) && (8..34).contains(&ly) {
+                if (x..x + 32).contains(&lx) && (TAB_H + 8..TAB_H + 34).contains(&ly) {
                     return HoverZone::NavBtn(i);
                 }
             }
             let (filter_x, filter_w) = filter_rect(win_w);
-            if lx >= filter_x && lx <= filter_x + filter_w && ly >= 8 && ly <= 34 {
+            if lx >= filter_x && lx <= filter_x + filter_w && (TAB_H + 8..TAB_H + 34).contains(&ly)
+            {
                 return HoverZone::FilterInput;
             }
-            for (id, bounds) in toolbar_actions(win_w) {
+            for (id, bounds) in toolbar_actions(win_w, self.in_trash) {
                 if bounds.contains(lx, ly) {
                     return HoverZone::ToolBtn(id);
                 }
@@ -398,18 +754,18 @@ impl FilesApp {
         }
 
         if ly < TOOLBAR_H + PATHBAR_H {
+            if lx >= win_w - 112 && lx < win_w - 10 && ly >= TOOLBAR_H + 5 && ly < TOOLBAR_H + 29 {
+                return HoverZone::View(((lx - (win_w - 112)) / 34) as usize);
+            }
             if !self.in_trash {
                 if self.path_edit.is_none() {
-                    let mut px = SIDEBAR_W + 10;
-                    for (i, (lbl, _)) in self.breadcrumbs().iter().enumerate() {
-                        let bw = (lbl.len() as i32 * 7 + 16).clamp(24, 150);
-                        if lx >= px && lx <= px + bw && ly >= TOOLBAR_H + 5 && ly <= TOOLBAR_H + 29 {
+                    for (i, _, _, rect) in self.crumb_rects(win_w) {
+                        if rect.contains(lx, ly) {
                             return HoverZone::PathSeg(i);
                         }
-                        px += bw + 10;
                     }
                 }
-                if lx >= SIDEBAR_W + 6 {
+                if lx >= SIDEBAR_W + 6 && lx < win_w - 120 {
                     return HoverZone::PathBarInput;
                 }
             }
@@ -418,23 +774,30 @@ impl FilesApp {
 
         if lx < SIDEBAR_W {
             let base_y = TOOLBAR_H + PATHBAR_H + 10;
-            let vis_places = self.places.len().min(Self::max_visible_places(win_h));
+            let places = self.sidebar_range(win_h);
             if ly >= base_y {
                 let idx = ((ly - base_y) / 30) as usize;
-                if idx < vis_places {
-                    return HoverZone::Place(idx);
+                if idx < places.len() {
+                    return HoverZone::Place(places.start + idx);
                 }
-                if idx == vis_places {
+                if idx == places.len() {
                     return HoverZone::TrashPlace;
                 }
             }
             return HoverZone::None;
         }
 
+        let (left, right) = extras::active_bounds(self, win_w);
+        if !(left..right).contains(&lx) {
+            return HoverZone::None;
+        }
         let hy = TOOLBAR_H + PATHBAR_H;
-        if ly >= hy && ly < hy + HEADER_H {
-            let col_w = win_w - SIDEBAR_W;
-            let rel_x = lx - SIDEBAR_W;
+        if self.view == ViewMode::Details && ly >= hy && ly < hy + HEADER_H {
+            let col_w = right - left;
+            let rel_x = lx - left;
+            if col_w < 436 {
+                return HoverZone::ColHead(if lx < right - 104 { 0 } else { 1 });
+            }
             if rel_x < col_w - 240 {
                 return HoverZone::ColHead(0);
             } else if rel_x < col_w - 150 {
@@ -447,472 +810,279 @@ impl FilesApp {
         }
 
         let list_y = hy + HEADER_H;
-        let vis = Self::visible_rows(win_h);
+        let vis = self.visible_rows(win_w, win_h);
         if ly >= list_y && ly < win_h - STATUS_H {
-            let row = ((ly - list_y) / ROW_H) as usize;
-            if row < vis && self.scroll + row < self.filtered_indices.len() {
-                return HoverZone::Row(self.scroll + row);
+            if lx < left + 6 || lx >= right - 10 {
+                return HoverZone::None;
+            }
+            let index = if let Some((cw, ch)) = self.view.cell() {
+                let x = lx - left - 10;
+                let columns = self.columns(win_w);
+                if x < 0 || x / cw >= columns as i32 {
+                    return HoverZone::None;
+                }
+                if !(3..cw - 3).contains(&(x % cw)) || !(3..ch - 3).contains(&((ly - list_y) % ch))
+                {
+                    return HoverZone::None;
+                }
+                ((ly - list_y) / ch) as usize * columns + (x / cw) as usize
+            } else {
+                ((ly - list_y) / ROW_H) as usize
+            };
+            if index < vis && self.scroll + index < self.filtered_indices.len() {
+                return HoverZone::Row(self.scroll + index);
             }
         }
         HoverZone::None
     }
 }
 
-fn kind_badge_color(kind: FileKind, accent: AccentPalette) -> (u32, u32, &'static str) {
-    match kind {
-        FileKind::Directory => (accent.soft_bg, accent.soft_fg, "DIR"),
-        FileKind::Text => (accent.secondary_bg, accent.secondary_fg, "TXT"),
-        FileKind::Document => (accent.secondary_bg, accent.secondary_fg, "DOC"),
-        FileKind::Image => (accent.tertiary_bg, accent.tertiary_fg, "IMG"),
-        FileKind::Video => (accent.tertiary_bg, accent.tertiary_fg, "VID"),
-        FileKind::Audio => (accent.tertiary_bg, accent.tertiary_fg, "AUD"),
-        FileKind::Archive => (accent.secondary_bg, accent.secondary_fg, "ARC"),
-        FileKind::Executable => (accent.danger_bg, accent.danger_fg, "BIN"),
-        FileKind::Other => (accent.surface_active, accent.text_secondary, "DAT"),
+fn run_archive_action(
+    app: &mut FilesApp,
+    flag: &'static str,
+    path: PathBuf,
+    tx: &mpsc::Sender<WorkerDone>,
+    pipe: &SelfPipe,
+) {
+    use std::os::unix::process::CommandExt;
+    if app.progress.is_some() {
+        return;
     }
+    let progress = jobs::Progress::new("Extracting", 1);
+    app.progress = Some(progress.clone());
+    let (tx, pipe) = (tx.clone(), pipe.clone());
+    std::thread::spawn(move || {
+        let (completed, errors) = jobs::run_batch(vec![path], &progress, &pipe, |path| {
+            let mut child = Command::new(resolve_rustx_bin("rustx-archive"))
+                .arg(flag)
+                .arg(path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()
+                .map_err(|error| error.to_string())?;
+            loop {
+                if progress.cancelled() {
+                    unsafe {
+                        libc::kill(-(child.id() as i32), libc::SIGTERM);
+                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("Cancelled".into());
+                }
+                if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+                    return if status.success() {
+                        Ok(())
+                    } else {
+                        Err(format!("Extraction failed: {status}"))
+                    };
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+        });
+        let _ = tx.send(WorkerDone::Batch {
+            completed: completed.len(),
+            errors,
+        });
+        pipe.wake();
+    });
 }
 
-fn draw_app(
-    canvas: &mut Canvas,
-    fonts: &mut FontCache,
-    app: &FilesApp,
-    win_w: i32,
-    win_h: i32,
-    scale: f32,
-    accent: AccentPalette,
+fn dispatch_action(
+    app: &mut FilesApp,
+    win: &mut AppWindow,
+    act: usize,
+    tx: &mpsc::Sender<WorkerDone>,
+    pipe: &SelfPipe,
 ) {
-    canvas.clear(accent.bg_base);
-    let mut sc = ScaledCanvas::new(canvas, scale);
-
-    // Top Toolbar
-    draw_toolbar_background(&mut sc, win_w, TOOLBAR_H, accent);
-    for (i, &(icon, _)) in NAV.iter().enumerate() {
-        let x = nav_x(i);
-        let left = if i == 0 { 13 } else { 4 };
-        let right = if i + 1 == NAV.len() { 13 } else { 4 };
-        let fg = draw_tonal_segment(
-            &mut sc, Rect::new(x, 8, 32, 26), (left, right),
-            app.hover == HoverZone::NavBtn(i), false, accent,
-        );
-        draw_symbol(&mut sc, icon, x + 16, 21, 16, fg);
-    }
-
-    let (filter_x, filter_w) = filter_rect(win_w);
-    sc.fill_rounded_rect(filter_x, 8, filter_w, 26, 13, accent.input_bg, 255);
-    if app.filter_focused {
-        sc.stroke_rounded_rect(filter_x, 8, filter_w, 26, 13, accent.primary, 220);
-    }
-    draw_symbol(&mut sc, Symbol::Search, filter_x + 15, 21, 15, accent.text_secondary);
-    let (query, query_color) = if app.filter.is_empty() && !app.filter_focused {
-        ("Search files…".into(), accent.text_muted)
-    } else {
-        (format!("{}{}", app.filter, if app.filter_focused { "|" } else { "" }), accent.text_primary)
-    };
-    let query = sc.truncate_text(fonts, &query, 11.5, filter_w - 39);
-    sc.draw_text(fonts, &query, filter_x + 28, 25, 11.5, query_color);
-
-    let sort_lbl = format!("{}{}", app.sort_key.label(), if app.sort_asc { "↑" } else { "↓" });
-    let tool_defs = if app.in_trash {
-        [
-            ("Restore", !app.selected.is_empty()),
-            ("Delete", false),
-            ("Empty", !app.trash_entries.is_empty()),
-            (sort_lbl.as_str(), false),
-        ]
-    } else {
-        [
-            ("+ Folder", false),
-            ("+ File", false),
-            ("Hidden", app.show_hidden),
-            (sort_lbl.as_str(), false),
-        ]
-    };
-    for ((i, bounds), (lbl, act)) in toolbar_actions(win_w).zip(tool_defs) {
-        let Rect { x: tx, y, width: w, height: h } = bounds;
-        let hot = app.hover == HoverZone::ToolBtn(i);
-        if i < 2 {
-            draw_btn(&mut sc, fonts, tx, y, w, h, lbl, hot, act, accent);
-        } else {
-            let radii = if i == 2 { (13, 4) } else { (4, 13) };
-            let fg = draw_tonal_segment(&mut sc, bounds, radii, hot, act, accent);
-            if i == 2 {
-                let icon = if app.in_trash { Symbol::Delete } else if app.show_hidden { Symbol::Eye } else { Symbol::EyeOff };
-                draw_symbol(&mut sc, icon, tx + w / 2, 21, 16, fg);
-            } else {
-                draw_symbol(&mut sc, Symbol::Sort, tx + 13, 21, 14, fg);
-                sc.draw_text(fonts, lbl, tx + 23, 25, 10.5, fg);
+    let sel: Vec<FileItem> = app.selected_items().into_iter().cloned().collect();
+    match act {
+        1 => {
+            if let Some(first) = sel.first() {
+                if first.is_dir {
+                    app.navigate_to(first.path.clone());
+                    win.set_title(&format!("{} — RustX Files", app.cur_dir.display()));
+                } else {
+                    open_file_in_rustx(&first.path);
+                }
             }
         }
-    }
-
-    // Sidebar (M3 Navigation Drawer pills)
-    let body_y = TOOLBAR_H;
-    let body_h = (win_h - TOOLBAR_H - STATUS_H).max(40);
-    sc.fill_rect(0, body_y, SIDEBAR_W, body_h, accent.bg_sidebar, 255);
-
-    let vis_places = app.places.len().min(FilesApp::max_visible_places(win_h));
-    for (i, (lbl, path)) in app.places.iter().take(vis_places).enumerate() {
-        let py = body_y + PATHBAR_H + 10 + (i as i32) * 30;
-        let act = !app.in_trash && app.cur_dir == *path;
-        let hov = app.hover == HoverZone::Place(i);
-        if act {
-            sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, 13, accent.secondary_bg, 255);
-        } else if hov {
-            sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, 13, accent.surface_elevated, 255);
-        }
-        let disp = sc.truncate_text(fonts, lbl, 11.5, SIDEBAR_W - 36);
-        sc.draw_text_w(
-            fonts,
-            &disp,
-            20,
-            py + 17,
-            11.5,
-            if act { accent.secondary_fg } else { accent.text_primary },
-            act,
-        );
-    }
-
-    // Trash sidebar item right below visible Places
-    {
-        let ty = body_y + PATHBAR_H + 10 + (vis_places as i32) * 30;
-        let act = app.in_trash;
-        let hov = app.hover == HoverZone::TrashPlace;
-        if act {
-            sc.fill_rounded_rect(10, ty, SIDEBAR_W - 20, 26, 13, accent.secondary_bg, 255);
-        } else if hov {
-            sc.fill_rounded_rect(10, ty, SIDEBAR_W - 20, 26, 13, accent.surface_elevated, 255);
-        }
-        let t_lbl = if app.trash_items_count > 0 {
-            format!("Trash ({})", app.trash_items_count)
-        } else {
-            "Trash".to_string()
-        };
-        sc.draw_text_w(
-            fonts,
-            &t_lbl,
-            20,
-            ty + 17,
-            11.5,
-            if act { accent.secondary_fg } else { accent.text_primary },
-            act,
-        );
-    }
-
-    if let Some((avail, total)) = app.disk_free {
-        let dy = win_h - STATUS_H - 44;
-        sc.fill_rounded_rect(10, dy, SIDEBAR_W - 20, 36, 14, accent.surface, 255);
-        sc.stroke_rounded_rect(10, dy, SIDEBAR_W - 20, 36, 14, accent.border_hairline, 200);
-        let used = total.saturating_sub(avail);
-        let frac = if total > 0 { (used as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
-        sc.draw_text(fonts, &format!("{} free", fmt_bytes(avail)), 18, dy + 15, 10.5, accent.text_secondary);
-        sc.fill_rounded_rect(18, dy + 22, SIDEBAR_W - 36, 6, 3, accent.bg_deep, 255);
-        let fw = (((SIDEBAR_W - 36) as f32) * frac).round() as i32;
-        if fw > 0 {
-            sc.fill_rounded_rect(18, dy + 22, fw.max(4), 6, 3, accent.primary, 255);
-        }
-    }
-
-    // Pathbar
-    let pb_x = SIDEBAR_W + 1;
-    let pb_w = win_w - pb_x;
-    sc.fill_rect(pb_x, TOOLBAR_H, pb_w, PATHBAR_H, accent.surface, 255);
-    sc.fill_rect(pb_x, TOOLBAR_H + PATHBAR_H - 1, pb_w, 1, accent.border_hairline, 255);
-    if app.in_trash {
-        sc.fill_rounded_rect(SIDEBAR_W + 10, TOOLBAR_H + 5, 62, 24, 12, accent.tertiary_bg, 255);
-        sc.draw_text_bold(fonts, "Trash", SIDEBAR_W + 22, TOOLBAR_H + 21, 11.5, accent.tertiary_fg);
-        let cnt = format!("{} item{}", app.trash_entries.len(), if app.trash_entries.len() == 1 { "" } else { "s" });
-        sc.draw_text(fonts, &cnt, SIDEBAR_W + 84, TOOLBAR_H + 21, 11.5, accent.text_secondary);
-    } else if let Some(ref edit) = app.path_edit {
-        draw_input(&mut sc, fonts, SIDEBAR_W + 10, TOOLBAR_H + 4, pb_w - 20, 26, edit, "/path...", true, accent);
-    } else {
-        let mut px = SIDEBAR_W + 10;
-        let crumbs = app.breadcrumbs();
-        for (i, (lbl, _)) in crumbs.iter().enumerate() {
-            let bw = (lbl.len() as i32 * 7 + 16).clamp(24, 150);
-            if px + bw > win_w - 16 {
-                break;
+        2 => {
+            if let Some(first) = sel.first() {
+                launch_app_with_args("rustx-notepad", &[&first.path]);
             }
-            let act = i + 1 == crumbs.len();
-            let hov = app.hover == HoverZone::PathSeg(i);
-            sc.fill_rounded_rect(
-                px,
-                TOOLBAR_H + 5,
-                bw,
-                24,
-                12,
-                if act { accent.soft_bg } else if hov { accent.surface_active } else { accent.bg_sidebar },
-                255,
-            );
-            let txt = sc.truncate_text(fonts, lbl, 11.0, bw - 10);
-            sc.draw_text_w(
-                fonts,
-                &txt,
-                px + 8,
-                TOOLBAR_H + 21,
-                11.0,
-                if act { accent.soft_fg } else { accent.text_secondary },
-                act,
-            );
-            if i + 1 < crumbs.len() {
-                sc.draw_text(fonts, "/", px + bw + 3, TOOLBAR_H + 21, 11.0, accent.text_muted);
+        }
+        3 => {
+            if let Some(first) = sel.first() {
+                launch_app_with_args("rustx-archive", &[&first.path]);
             }
-            px += bw + 10;
         }
-    }
-
-    // Column Header
-    let hy = TOOLBAR_H + PATHBAR_H;
-    sc.fill_rect(pb_x, hy, pb_w, HEADER_H, accent.bg_header, 255);
-    sc.fill_rect(pb_x, hy + HEADER_H - 1, pb_w, 1, accent.border_hairline, 255);
-    let col_name_x = SIDEBAR_W + 44;
-    let col_kind_x = if app.in_trash {
-        win_w - 360.min((pb_w / 2).max(240))
-    } else {
-        win_w - 240
-    };
-    let col_size_x = if app.in_trash { win_w - 196 } else { win_w - 150 };
-    let col_mod_x = if app.in_trash { win_w - 132 } else { win_w - 78 };
-    sc.draw_text_bold(fonts, "Name", col_name_x, hy + 17, 10.5, accent.text_secondary);
-    sc.draw_text_bold(
-        fonts,
-        if app.in_trash { "Original Location" } else { "Kind" },
-        col_kind_x,
-        hy + 17,
-        10.5,
-        accent.text_secondary,
-    );
-    sc.draw_text_bold(fonts, "Size", col_size_x, hy + 17, 10.5, accent.text_secondary);
-    sc.draw_text_bold(
-        fonts,
-        if app.in_trash { "Deleted" } else { "Modified" },
-        col_mod_x,
-        hy + 17,
-        10.5,
-        accent.text_secondary,
-    );
-
-    // Rows
-    let list_y = hy + HEADER_H;
-    let vis = FilesApp::visible_rows(win_h);
-    let now_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-
-    if app.filtered_indices.is_empty() {
-        let empty_msg = if app.in_trash { "Trash is empty" } else { "Folder is empty" };
-        sc.draw_text(
-            fonts,
-            empty_msg,
-            SIDEBAR_W + (pb_w - 90) / 2,
-            list_y + 80,
-            13.0,
-            accent.text_muted,
-        );
-    }
-
-    for r in 0..vis {
-        let Some(&idx) = app.filtered_indices.get(app.scroll + r) else { break };
-        let item = &app.items[idx];
-        let row_idx = app.scroll + r;
-        let ry = list_y + (r as i32) * ROW_H;
-        let sel = app.selected.contains(&row_idx);
-        let hov = app.hover == HoverZone::Row(row_idx);
-        if sel {
-            sc.fill_rounded_rect(SIDEBAR_W + 6, ry + 1, pb_w - 20, ROW_H - 2, 14, accent.secondary_bg, 255);
-        } else if hov {
-            sc.fill_rounded_rect(SIDEBAR_W + 6, ry + 1, pb_w - 20, ROW_H - 2, 14, accent.surface_active, 255);
-        } else {
-            sc.fill_rounded_rect(SIDEBAR_W + 6, ry + 1, pb_w - 20, ROW_H - 2, m3e::SHAPE_EXTRA_SMALL, accent.surface_elevated, 255);
-        }
-
-        let (bcol, tag_fg, tag) = kind_badge_color(item.kind, accent);
-        sc.fill_rounded_rect(SIDEBAR_W + 14, ry + 6, 26, 18, 9, bcol, 255);
-        sc.draw_text_bold(fonts, tag, SIDEBAR_W + 17, ry + 18, 8.5, tag_fg);
-
-        let name_w = (col_kind_x - col_name_x - 10).max(60);
-        let disp_name = sc.truncate_text_w(fonts, &item.name, 12.0, name_w, item.is_dir);
-        sc.draw_text_w(
-            fonts,
-            &disp_name,
-            col_name_x,
-            ry + 19,
-            12.0,
-            if sel { accent.soft_fg } else if item.is_hidden { accent.text_secondary } else { accent.text_primary },
-            item.is_dir,
-        );
-        if app.in_trash {
-            if let Some(te) = app.trash_entries.get(idx) {
-                let orig = te
-                    .orig_path
-                    .parent()
-                    .unwrap_or(Path::new("/"))
-                    .to_string_lossy()
-                    .into_owned();
-                let orig_disp = sc.truncate_text(fonts, &orig, 10.5, (col_size_x - col_kind_x - 10).max(60));
-                sc.draw_text(fonts, &orig_disp, col_kind_x, ry + 19, 10.5, accent.text_secondary);
-                let sz = if item.is_dir { "—".to_string() } else { fmt_bytes(item.size) };
-                sc.draw_text(fonts, &sz, col_size_x, ry + 19, 10.5, accent.text_secondary);
-                let del_fmt = te.deleted_at.replace('T', " ");
-                let del_short = sc.truncate_text(fonts, if del_fmt.is_empty() { "—" } else { &del_fmt }, 10.0, 122);
-                sc.draw_text(fonts, &del_short, col_mod_x, ry + 19, 10.0, accent.text_muted);
+        4 => {
+            if let Some(first) = sel.first() {
+                app.status_msg = Some("Extracting archive...".into());
+                run_archive_action(app, "--extract-here", first.path.clone(), tx, pipe);
             }
-        } else {
-            sc.draw_text(fonts, item.kind.label(), col_kind_x, ry + 19, 10.5, accent.text_secondary);
-            let sz = if item.is_dir { "—".to_string() } else { fmt_bytes(item.size) };
-            sc.draw_text(fonts, &sz, col_size_x, ry + 19, 10.5, accent.text_secondary);
-            sc.draw_text(fonts, &format_rel_age(item.modified_secs, now_secs), col_mod_x, ry + 19, 10.5, accent.text_muted);
         }
-    }
-
-    draw_vscrollbar(
-        &mut sc,
-        win_w - 9,
-        list_y + 2,
-        (vis as i32) * ROW_H - 4,
-        app.filtered_indices.len() as i32,
-        vis as i32,
-        app.scroll as i32,
-        accent,
-    );
-
-    // Status bar
-    let sel_items = app.selected_items();
-    let sel_bytes: u64 = sel_items.iter().map(|i| i.size).sum();
-    let left = if let Some(ref msg) = app.status_msg {
-        msg.clone()
-    } else if !sel_items.is_empty() {
-        format!("{} items  ·  {} selected ({})", app.filtered_indices.len(), sel_items.len(), fmt_bytes(sel_bytes))
-    } else {
-        format!("{} items", app.filtered_indices.len())
-    };
-    let right = if app.in_trash {
-        "Trash".to_string()
-    } else {
-        app.cur_dir.to_string_lossy().into_owned()
-    };
-    draw_status_bar(&mut sc, fonts, win_w, win_h, STATUS_H, &left, &right, accent);
-
-    match app.hover {
-        HoverZone::NavBtn(i) => draw_toolbar_tooltip(&mut sc, fonts, nav_x(i), 38, win_w, NAV[i].1, accent),
-        HoverZone::ToolBtn(2) => {
-            let label = if app.in_trash { "Empty Trash" } else if app.show_hidden { "Hide hidden files" } else { "Show hidden files" };
-            draw_toolbar_tooltip(&mut sc, fonts, win_w - 121, 38, win_w, label, accent);
+        5 => {
+            if let Some(first) = sel.first() {
+                app.status_msg = Some("Extracting archive to subfolder...".into());
+                run_archive_action(app, "--extract-to-subfolder", first.path.clone(), tx, pipe);
+            }
+        }
+        6 => {
+            let paths: Vec<PathBuf> = sel.iter().map(|i| i.path.clone()).collect();
+            let refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
+            let mut args: Vec<&Path> = Vec::with_capacity(refs.len() + 1);
+            args.push(Path::new("--compress"));
+            args.extend(refs);
+            launch_app_with_args("rustx-archive", &args);
+        }
+        7 => {
+            let target_dir = sel
+                .first()
+                .filter(|i| i.is_dir)
+                .map(|i| i.path.clone())
+                .unwrap_or_else(|| app.cur_dir.clone());
+            let term = resolve_rustx_bin("rustx-terminal");
+            let _ = Command::new(&term)
+                .current_dir(&target_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+        8 | 9 => {
+            let paths: Vec<PathBuf> = sel.iter().map(|i| i.path.clone()).collect();
+            app.clip = Some(ClipOp {
+                cut: act == 9,
+                paths,
+            });
+            app.status_msg = Some(format!(
+                "{} {} item(s)",
+                if act == 9 { "Cut" } else { "Copied" },
+                sel.len()
+            ));
+        }
+        10 => {
+            app.paste(tx.clone(), pipe.clone());
+        }
+        11 => {
+            if let Some(first) = sel.first() {
+                app.prompt = Some((
+                    PromptKind::Rename,
+                    first.name.clone(),
+                    Some(first.path.clone()),
+                ));
+            }
+        }
+        12 => {
+            let paths = sel.iter().map(|i| i.path.clone()).collect();
+            app.start_transfer(paths, false, tx.clone(), pipe.clone());
+        }
+        13 => {
+            if !sel.is_empty() {
+                let paths: Vec<PathBuf> = sel.iter().map(|i| i.path.clone()).collect();
+                app.batch("Moving to Trash", paths, &tx, &pipe, |path| {
+                    trash_move(path).map(|_| ())
+                });
+            }
+        }
+        14 => {
+            if let Some(first) = sel.first() {
+                win.copy_to_clipboard(first.path.to_string_lossy().into_owned());
+                app.status_msg = Some("Path copied to clipboard".into());
+            }
+        }
+        15 => {
+            if let Some(first) = sel.first() {
+                app.props_item = Some(first.clone());
+            }
+        }
+        16 => {
+            if let Some(first) = sel.first() {
+                match write_custom_wallpaper_setting(&first.path) {
+                    Ok(()) => {
+                        app.status_msg = Some("Wallpaper applied to desktop".into());
+                        send_toast(
+                            "RustX Files",
+                            "rustx-files",
+                            "Wallpaper Set",
+                            "Applied to desktop",
+                            2600,
+                        );
+                    }
+                    Err(err) => {
+                        app.status_msg = Some(err);
+                    }
+                }
+            }
+        }
+        17 => {
+            if !sel.is_empty() {
+                app.confirm_modal = Some(ConfirmAction::DeletePaths(
+                    sel.iter().map(|i| i.path.clone()).collect(),
+                ));
+            }
+        }
+        18 => {
+            if let Some(first) = sel.first() {
+                launch_app_with_args("rustx-documents", &[&first.path]);
+            }
+        }
+        20 => {
+            let sel_t = app.selected_trash_entries();
+            app.batch("Restoring", sel_t, &tx, &pipe, |entry| {
+                trash_restore(entry).map(|_| ())
+            });
+        }
+        21 => {
+            let sel_t = app.selected_trash_entries();
+            if !sel_t.is_empty() {
+                app.confirm_modal = Some(ConfirmAction::DeleteTrash(sel_t));
+            }
+        }
+        22 => {
+            if !app.trash_entries.is_empty() {
+                app.confirm_modal = Some(ConfirmAction::EmptyTrash);
+            }
+        }
+        23 => {
+            if let Some(path) = app.menu_folder.take().or_else(|| {
+                sel.first()
+                    .filter(|item| item.is_dir)
+                    .map(|item| item.path.clone())
+            }) {
+                app.toggle_pin(path);
+            }
+        }
+        24 => {
+            if let Some(item) = sel.first().filter(|item| !item.is_symlink && !item.is_dir) {
+                match fsops::toggle_executable(&item.path) {
+                    Ok(()) => app.refresh_preserving_selection(),
+                    Err(error) => app.status_msg = Some(error.to_string()),
+                }
+            }
+        }
+        25 => app.prompt = Some((PromptKind::NewFolder, "New Folder".into(), None)),
+        26 => app.prompt = Some((PromptKind::NewFile, "notes.txt".into(), None)),
+        27 => {
+            app.show_hidden ^= true;
+            app.refresh_preserving_selection();
+        }
+        28..=31 => {
+            let key = [
+                SortKey::Name,
+                SortKey::Type,
+                SortKey::Size,
+                SortKey::Modified,
+            ][act - 28];
+            app.sort_asc = app.sort_key != key || !app.sort_asc;
+            app.sort_key = key;
+            app.refresh_preserving_selection();
         }
         _ => {}
     }
-
-    if let Some(ref menu) = app.ctx_menu {
-        menu.draw(&mut sc, fonts, accent);
-    }
-
-    // Prompt / Delete / Properties modals (M3 22px flat tonal surface)
-    if let Some((kind, ref txt, _)) = app.prompt {
-        let bounds = Rect::centered((win_w, win_h), ACTION_MODAL_SIZE);
-        draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
-        let Rect { x: bx, y: by, width: bw, height: bh } = bounds;
-        let title = match kind {
-            PromptKind::NewFolder => "Create New Folder",
-            PromptKind::NewFile => "Create New Text File",
-            PromptKind::Rename => "Rename Item",
-        };
-        sc.draw_text_bold(fonts, title, bx + 18, by + 30, 14.5, accent.text_primary);
-        draw_input(&mut sc, fonts, bx + 18, by + 54, bw - 36, 32, txt, "Enter name...", true, accent);
-        let y0 = by + bh - 46;
-        draw_btn(&mut sc, fonts, bx + bw - 184, y0, 78, 30, "Cancel", app.hover == HoverZone::ModalCancel, false, accent);
-        draw_primary_btn(&mut sc, fonts, bx + bw - 96, y0, 80, 30, "Confirm", app.hover == HoverZone::ModalOk, accent);
-    } else if let Some(ref action) = app.confirm_modal {
-        let bounds = Rect::centered((win_w, win_h), ACTION_MODAL_SIZE);
-        draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
-        let Rect { x: bx, y: by, width: bw, height: bh } = bounds;
-        let (title, msg, ok_lbl) = match action {
-            ConfirmAction::DeletePaths(targets) => (
-                "Confirm Permanent Delete",
-                if targets.len() == 1 {
-                    format!("Delete \"{}\" permanently? (Cannot be undone)", targets[0].file_name().and_then(|s| s.to_str()).unwrap_or("item"))
-                } else {
-                    format!("Delete {} selected items permanently?", targets.len())
-                },
-                "Delete",
-            ),
-            ConfirmAction::DeleteTrash(entries) => (
-                "Delete Permanently from Trash",
-                if entries.len() == 1 {
-                    format!("Permanently erase \"{}\" from Trash?", entries[0].trash_name)
-                } else {
-                    format!("Permanently erase {} items from Trash?", entries.len())
-                },
-                "Erase",
-            ),
-            ConfirmAction::EmptyTrash => (
-                "Empty Trash?",
-                format!("Permanently erase all {} item{} in Trash?", app.trash_entries.len(), if app.trash_entries.len() == 1 { "" } else { "s" }),
-                "Empty",
-            ),
-        };
-        sc.draw_text_bold(fonts, title, bx + 18, by + 32, 14.5, accent.text_primary);
-        let msg_disp = sc.truncate_text(fonts, &msg, 12.0, bw - 36);
-        sc.draw_text(fonts, &msg_disp, bx + 18, by + 68, 12.0, accent.text_secondary);
-        let y0 = by + bh - 46;
-        draw_btn(&mut sc, fonts, bx + bw - 184, y0, 78, 30, "Cancel", app.hover == HoverZone::ModalCancel, false, accent);
-        draw_danger_btn(&mut sc, fonts, bx + bw - 96, y0, 80, 30, ok_lbl, app.hover == HoverZone::ModalOk);
-    } else if let Some(ref item) = app.props_item {
-        let bounds = Rect::centered((win_w, win_h), PROPERTIES_MODAL_SIZE);
-        draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
-        let Rect { x: bx, y: by, width: bw, height: bh } = bounds;
-        sc.draw_text_bold(fonts, "Properties", bx + 18, by + 30, 14.5, accent.text_primary);
-        let rows = [
-            ("Name", item.name.clone()),
-            ("Kind", item.kind.label().to_string()),
-            ("Path", item.path.to_string_lossy().into_owned()),
-            ("Size", if item.is_dir { "Directory".into() } else { fmt_bytes(item.size) }),
-            ("Permissions", format!("{} ({:03o})", format_mode(item.mode, item.is_dir), item.mode)),
-            ("Modified", format_rel_age(item.modified_secs, now_secs)),
-        ];
-        for (i, (k, v)) in rows.iter().enumerate() {
-            let ry = by + 58 + (i as i32) * 26;
-            sc.draw_text(fonts, k, bx + 18, ry, 11.5, accent.text_secondary);
-            let tv = sc.truncate_text(fonts, v, 11.5, bw - 135);
-            sc.draw_text_bold(fonts, &tv, bx + 115, ry, 11.5, accent.text_primary);
-        }
-        let y0 = by + bh - 46;
-        draw_primary_btn(&mut sc, fonts, bx + bw - 96, y0, 80, 30, "Close", app.hover == HoverZone::ModalOk, accent);
-    }
-}
-
-fn run_archive_action(
-    flag: &'static str,
-    archive_path: PathBuf,
-    tx: mpsc::Sender<WorkerDone>,
-    pipe: SelfPipe,
-) {
-    std::thread::spawn(move || {
-        let bin = resolve_rustx_bin("rustx-archive");
-        let res = Command::new(&bin)
-            .arg(flag)
-            .arg(&archive_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output();
-        match res {
-            Ok(out) if out.status.success() => {
-                let _ = tx.send(WorkerDone::Reload("Archive extracted".to_string()));
-            }
-            Ok(out) => {
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                let _ = tx.send(WorkerDone::Error(if err.is_empty() {
-                    "Archive extraction failed".to_string()
-                } else {
-                    err
-                }));
-            }
-            Err(e) => {
-                let _ = tx.send(WorkerDone::Error(format!("Failed launching rustx-archive: {}", e)));
-            }
-        }
-        pipe.wake();
-    });
 }
 
 fn main() {
@@ -933,6 +1103,7 @@ fn main() {
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("/tmp"))
     });
+    let start_dir = std::path::absolute(&start_dir).unwrap_or(start_dir);
 
     let mut win = match AppWindow::new("RustX Files", "rustx-files", 960, 620) {
         Ok(w) => w,
@@ -944,10 +1115,16 @@ fn main() {
     let mut canvas = win.init_canvas();
     let mut fonts = FontCache::new();
     let pipe = SelfPipe::new().expect("SelfPipe init failed");
+    let mut thumbs = thumbs::Thumbnails::new(pipe.clone());
     let (tx, rx) = mpsc::channel::<WorkerDone>();
+    let (watch_tx, watch_rx) = watch::start(pipe.clone());
+    let (other_watch_tx, other_watch_rx) = watch::start(pipe.clone());
+    let mut watched: Option<PathBuf> = None;
+    let mut other_watched = None;
+    let mut shown_location = None;
 
     let mut app = FilesApp {
-        cur_dir: start_dir,
+        cur_dir: start_dir.clone(),
         in_trash: start_in_trash,
         trash_entries: Vec::new(),
         trash_items_count: trash_count(),
@@ -965,8 +1142,10 @@ fn main() {
         sort_key: SortKey::Name,
         sort_asc: true,
         scroll: 0,
+        view: ViewMode::Details,
         disk_free: None,
         clip: None,
+        progress: None,
         status_msg: None,
         hover: HoverZone::None,
         ctx_menu: None,
@@ -974,6 +1153,16 @@ fn main() {
         confirm_modal: None,
         props_item: None,
         last_click: None,
+        workspace: state::Workspace::new(PaneState {
+            cur_dir: start_dir,
+            ..PaneState::default()
+        }),
+        pins: state::load_pins(&state::pins_path()),
+        preview: false,
+        folder_sizes: extras::FolderSizes::new(pipe.clone()),
+        gesture: None,
+        menu_folder: None,
+        sidebar_scroll: 0,
     };
     app.reload();
     win.set_title(&if app.in_trash {
@@ -1008,6 +1197,26 @@ fn main() {
                 Event::MotionNotify(e) => {
                     let (lx, ly) = win.to_logical(e.event_x, e.event_y);
                     let (lw, lh) = win.logical_size(&canvas);
+                    if let Some(gesture) = &mut app.gesture {
+                        gesture.to = (lx, ly);
+                        if gesture.moved() && gesture.paths.is_empty() {
+                            let band = gesture.rect();
+                            let (left, right) = extras::active_bounds(&app, lw);
+                            app.selected = (0..app.visible_rows(lw, lh))
+                                .filter(|&offset| {
+                                    let cell = extras::cell_rect(app.view, left, right, offset);
+                                    cell.x < band.x + band.width
+                                        && cell.x + cell.width > band.x
+                                        && cell.y < band.y + band.height
+                                        && cell.y + cell.height > band.y
+                                })
+                                .map(|offset| app.scroll + offset)
+                                .filter(|&row| row < app.filtered_indices.len())
+                                .collect();
+                            app.anchor_row = app.selected.iter().min().copied();
+                        }
+                        frame.invalidate();
+                    }
                     if let Some(ref mut menu) = app.ctx_menu {
                         if menu.set_hover(lx, ly) {
                             frame.invalidate();
@@ -1030,19 +1239,231 @@ fn main() {
                     win.set_cursor(AppCursor::Default);
                     frame.invalidate();
                 }
+                Event::ButtonRelease(e) if e.detail == 1 => {
+                    if let Some(mut gesture) = app.gesture.take() {
+                        gesture.to = win.to_logical(e.event_x, e.event_y);
+                        let (lw, lh) = win.logical_size(&canvas);
+                        if gesture.moved() && !gesture.paths.is_empty() {
+                            app.last_click = None;
+                            if let Some((target, _)) =
+                                extras::drop_target(&app, gesture.to.0, gesture.to.1, lw, lh)
+                            {
+                                match target {
+                                    extras::DropTarget::Directory(dir) => app.transfer_to(
+                                        gesture.paths,
+                                        dir,
+                                        !e.state.contains(KeyButMask::CONTROL),
+                                        tx.clone(),
+                                        pipe.clone(),
+                                    ),
+                                    extras::DropTarget::Trash => app.batch(
+                                        "Moving to Trash",
+                                        gesture.paths,
+                                        &tx,
+                                        &pipe,
+                                        |path| trash_move(path).map(|_| ()),
+                                    ),
+                                }
+                            }
+                        } else if !gesture.moved() {
+                            if let Some(path) = gesture.activate {
+                                app.last_click = None;
+                                if path.is_dir() {
+                                    app.navigate_to(path);
+                                } else {
+                                    open_file_in_rustx(&path);
+                                }
+                            } else if let Some(row) = gesture.collapse {
+                                app.selected.clear();
+                                app.selected.insert(row);
+                                app.anchor_row = Some(row);
+                            }
+                        }
+                        frame.invalidate();
+                    }
+                }
                 Event::ButtonPress(e) => {
                     let (lx, ly) = win.to_logical(e.event_x, e.event_y);
                     let (lw, lh) = win.logical_size(&canvas);
                     let ctrl = e.state.contains(KeyButMask::CONTROL);
                     let shift = e.state.contains(KeyButMask::SHIFT);
 
+                    if !app.modal_open() && app.ctx_menu.is_none() {
+                        let canvas_end = lw - extras::preview_width(&app, lw);
+                        if e.detail == 1
+                            && app.progress.is_some()
+                            && extras::progress_rect(canvas_end, lh).contains(lx, ly)
+                        {
+                            if extras::cancel_rect(canvas_end, lh).contains(lx, ly) {
+                                if let Some(job) = &app.progress {
+                                    job.cancel();
+                                }
+                                frame.invalidate();
+                            }
+                            continue;
+                        }
+                        if ly < TAB_H && e.detail == 1 {
+                            if let Some(index) = extras::top_buttons(lw)
+                                .iter()
+                                .position(|r| r.contains(lx, ly))
+                            {
+                                match index {
+                                    0 => app.new_tab(app.cur_dir.clone()),
+                                    1 => {
+                                        app.save_pane();
+                                        let tab = &mut app.workspace.tabs[app.workspace.active];
+                                        if tab.secondary.is_some() {
+                                            if tab.right {
+                                                tab.primary = tab.secondary.take().unwrap();
+                                            }
+                                            tab.secondary = None;
+                                            tab.right = false;
+                                        } else {
+                                            tab.secondary = Some(tab.primary.clone());
+                                        }
+                                    }
+                                    _ => app.preview = !app.preview,
+                                }
+                            } else if let Some((index, rect)) =
+                                extras::tabs(&app, lw).find(|(_, rect)| rect.contains(lx, ly))
+                            {
+                                app.save_pane();
+                                if lx >= rect.x + rect.width - 24 {
+                                    if app.workspace.tabs.len() == 1 {
+                                        should_exit = true;
+                                        break;
+                                    }
+                                    app.workspace.close(index);
+                                } else {
+                                    app.workspace.active = index;
+                                }
+                                app.restore_pane();
+                            }
+                            frame.invalidate();
+                            continue;
+                        }
+                        if ly >= TOOLBAR_H + PATHBAR_H && ly < lh - STATUS_H {
+                            let drawer = extras::preview_width(&app, lw);
+                            if drawer > 0 && lx >= lw - drawer {
+                                if e.detail == 1 && !app.in_trash && !app.selected.is_empty() {
+                                    if let Some((id, _)) = extras::preview_actions(lw, lh, drawer)
+                                        .into_iter()
+                                        .find(|(_, rect)| rect.contains(lx, ly))
+                                    {
+                                        dispatch_action(&mut app, &mut win, id, &tx, &pipe);
+                                        frame.invalidate();
+                                    }
+                                }
+                                continue;
+                            }
+                            let (left, right) = extras::active_bounds(&app, lw);
+                            if lx >= SIDEBAR_W
+                                && !(left..right).contains(&lx)
+                                && matches!(e.detail, 1..=5)
+                            {
+                                app.save_pane();
+                                app.workspace.tabs[app.workspace.active].right ^= true;
+                                app.restore_pane();
+                                frame.invalidate();
+                            }
+                        }
+                        if e.detail == 1 {
+                            if let Some((id, _, _)) = extras::selection_actions(&app, lw)
+                                .into_iter()
+                                .find(|(_, _, rect)| rect.contains(lx, ly))
+                            {
+                                dispatch_action(&mut app, &mut win, id, &tx, &pipe);
+                                frame.invalidate();
+                                continue;
+                            }
+                        }
+                        let hit = app.hit_test(lx, ly, lw, lh);
+                        if e.detail == 2 && !app.in_trash {
+                            let path = match hit {
+                                HoverZone::Row(row) => app
+                                    .filtered_indices
+                                    .get(row)
+                                    .map(|&i| &app.items[i])
+                                    .filter(|item| item.is_dir)
+                                    .map(|item| item.path.clone()),
+                                HoverZone::Place(index) => Some(app.places[index].1.clone()),
+                                HoverZone::PathSeg(index) => {
+                                    app.breadcrumbs().get(index).map(|(_, p)| p.clone())
+                                }
+                                _ => None,
+                            };
+                            if let Some(path) = path {
+                                app.new_tab(path);
+                                frame.invalidate();
+                            }
+                            continue;
+                        }
+                        if e.detail == 3 {
+                            if let HoverZone::Place(index) = hit {
+                                let path = app.places[index].1.clone();
+                                let label = if app.pins.contains(&path) {
+                                    "Unpin from Sidebar"
+                                } else {
+                                    "Pin to Sidebar"
+                                };
+                                app.menu_folder = Some(path);
+                                app.ctx_menu = Some(extras::FileMenu::open(
+                                    vec![(label.into(), 23, true)],
+                                    None,
+                                    lx,
+                                    ly,
+                                    lw,
+                                    lh,
+                                ));
+                                frame.invalidate();
+                                continue;
+                            }
+                        }
+                    }
+
                     if e.detail == 4 || e.detail == 5 {
-                        let vis = FilesApp::visible_rows(lh);
-                        let max_s = app.filtered_indices.len().saturating_sub(vis);
-                        let next = if e.detail == 4 {
-                            app.scroll.saturating_sub(3)
+                        if ly < TAB_H && !app.modal_open() {
+                            let index = if e.detail == 4 {
+                                app.workspace.active.saturating_sub(1)
+                            } else {
+                                (app.workspace.active + 1).min(app.workspace.tabs.len() - 1)
+                            };
+                            if index != app.workspace.active {
+                                app.save_pane();
+                                app.workspace.active = index;
+                                app.restore_pane();
+                                frame.invalidate();
+                            }
+                            continue;
+                        }
+                        if lx < SIDEBAR_W && ly >= TOOLBAR_H + PATHBAR_H {
+                            let range = app.sidebar_range(lh);
+                            let max = app.places.len() - range.len();
+                            app.sidebar_scroll = if e.detail == 4 {
+                                range.start.saturating_sub(2)
+                            } else {
+                                (range.start + 2).min(max)
+                            };
+                            frame.invalidate();
+                            continue;
+                        }
+                        let vis = app.visible_rows(lw, lh);
+                        let cols = app.columns(lw);
+                        let max_s = app
+                            .filtered_indices
+                            .len()
+                            .saturating_sub(vis)
+                            .div_ceil(cols)
+                            * cols;
+                        let step = if app.view == ViewMode::Details {
+                            3
                         } else {
-                            (app.scroll + 3).min(max_s)
+                            cols
+                        };
+                        let next = if e.detail == 4 {
+                            app.scroll.saturating_sub(step)
+                        } else {
+                            (app.scroll + step).min(max_s)
                         };
                         if next != app.scroll {
                             app.scroll = next;
@@ -1052,172 +1473,35 @@ fn main() {
                     }
 
                     if let Some(menu) = app.ctx_menu.take() {
-                        if let Some(act) = menu.hit(lx, ly) {
-                            let sel: Vec<FileItem> = app.selected_items().into_iter().cloned().collect();
-                            match act {
-                                1 => {
-                                    if let Some(first) = sel.first() {
-                                        if first.is_dir {
-                                            app.navigate_to(first.path.clone(), true);
-                                            win.set_title(&format!("{} — RustX Files", app.cur_dir.display()));
-                                        } else {
-                                            open_file_in_rustx(&first.path);
-                                        }
-                                    }
-                                }
-                                2 => {
-                                    if let Some(first) = sel.first() {
-                                        launch_app_with_args("rustx-notepad", &[&first.path]);
-                                    }
-                                }
-                                3 => {
-                                    if let Some(first) = sel.first() {
-                                        launch_app_with_args("rustx-archive", &[&first.path]);
-                                    }
-                                }
-                                4 => {
-                                    if let Some(first) = sel.first() {
-                                        app.status_msg = Some("Extracting archive...".into());
-                                        run_archive_action("--extract-here", first.path.clone(), tx.clone(), pipe.clone());
-                                    }
-                                }
-                                5 => {
-                                    if let Some(first) = sel.first() {
-                                        app.status_msg = Some("Extracting archive to subfolder...".into());
-                                        run_archive_action("--extract-to-subfolder", first.path.clone(), tx.clone(), pipe.clone());
-                                    }
-                                }
-                                6 => {
-                                    let paths: Vec<PathBuf> = sel.iter().map(|i| i.path.clone()).collect();
-                                    let refs: Vec<&Path> = paths.iter().map(|p| p.as_path()).collect();
-                                    let mut args: Vec<&Path> = Vec::with_capacity(refs.len() + 1);
-                                    args.push(Path::new("--compress"));
-                                    args.extend(refs);
-                                    launch_app_with_args("rustx-archive", &args);
-                                }
-                                7 => {
-                                    let target_dir = sel
-                                        .first()
-                                        .filter(|i| i.is_dir)
-                                        .map(|i| i.path.clone())
-                                        .unwrap_or_else(|| app.cur_dir.clone());
-                                    let term = resolve_rustx_bin("rustx-terminal");
-                                    let _ = Command::new(&term)
-                                        .current_dir(&target_dir)
-                                        .stdin(Stdio::null())
-                                        .stdout(Stdio::null())
-                                        .stderr(Stdio::null())
-                                        .spawn();
-                                }
-                                8 | 9 => {
-                                    let paths: Vec<PathBuf> = sel.iter().map(|i| i.path.clone()).collect();
-                                    app.clip = Some(ClipOp { cut: act == 9, paths });
-                                    app.status_msg = Some(format!(
-                                        "{} {} item(s)",
-                                        if act == 9 { "Cut" } else { "Copied" },
-                                        sel.len()
-                                    ));
-                                }
-                                10 => {
-                                    if let Some(clip) = app.clip.take() {
-                                        for src in &clip.paths {
-                                            let name = src.file_name().and_then(|s| s.to_str()).unwrap_or("item");
-                                            let dst = unique_copy_name(&app.cur_dir, name);
-                                            let res = if clip.cut { move_item(src, &dst) } else { copy_recursive(src, &dst) };
-                                            if let Err(err) = res {
-                                                app.status_msg = Some(err);
-                                            }
-                                        }
-                                        app.reload();
-                                    }
-                                }
-                                11 => {
-                                    if let Some(first) = sel.first() {
-                                        app.prompt = Some((PromptKind::Rename, first.name.clone(), Some(first.path.clone())));
-                                    }
-                                }
-                                12 => {
-                                    for item in &sel {
-                                        let dst = unique_copy_name(&app.cur_dir, &item.name);
-                                        let _ = copy_recursive(&item.path, &dst);
-                                    }
-                                    app.reload();
-                                }
-                                13 => {
-                                    if !sel.is_empty() {
-                                        let paths: Vec<PathBuf> = sel.iter().map(|i| i.path.clone()).collect();
-                                        app.move_paths_to_trash(&paths);
-                                    }
-                                }
-                                14 => {
-                                    if let Some(first) = sel.first() {
-                                        win.copy_to_clipboard(first.path.to_string_lossy().into_owned());
-                                        app.status_msg = Some("Path copied to clipboard".into());
-                                    }
-                                }
-                                15 => {
-                                    if let Some(first) = sel.first() {
-                                        app.props_item = Some(first.clone());
-                                    }
-                                }
-                                16 => {
-                                    if let Some(first) = sel.first() {
-                                        match write_custom_wallpaper_setting(&first.path) {
-                                            Ok(()) => {
-                                                app.status_msg = Some("Wallpaper applied to desktop".into());
-                                                send_toast("RustX Files", "rustx-files", "Wallpaper Set", "Applied to desktop", 2600);
-                                            }
-                                            Err(err) => {
-                                                app.status_msg = Some(err);
-                                            }
-                                        }
-                                    }
-                                }
-                                17 => {
-                                    if !sel.is_empty() {
-                                        app.confirm_modal = Some(ConfirmAction::DeletePaths(
-                                            sel.iter().map(|i| i.path.clone()).collect(),
-                                        ));
-                                    }
-                                }
-                                18 => {
-                                    if let Some(first) = sel.first() {
-                                        launch_app_with_args("rustx-documents", &[&first.path]);
-                                    }
-                                }
-                                20 => {
-                                    let sel_t = app.selected_trash_entries();
-                                    app.restore_trash_entries(&sel_t);
-                                }
-                                21 => {
-                                    let sel_t = app.selected_trash_entries();
-                                    if !sel_t.is_empty() {
-                                        app.confirm_modal = Some(ConfirmAction::DeleteTrash(sel_t));
-                                    }
-                                }
-                                22 => {
-                                    if !app.trash_entries.is_empty() {
-                                        app.confirm_modal = Some(ConfirmAction::EmptyTrash);
-                                    }
-                                }
-                                _ => {}
-                            }
+                        if let Some(act) = menu.hit(lx, ly).filter(|_| e.detail == 1) {
+                            dispatch_action(&mut app, &mut win, act, &tx, &pipe);
+                            app.menu_folder = None;
                             frame.invalidate();
                             continue;
                         }
+                        app.menu_folder = None;
                         frame.invalidate();
                         if menu.contains(lx, ly) {
                             continue;
                         }
                     }
 
-                    if e.detail == 3 && ly >= TOOLBAR_H + PATHBAR_H + HEADER_H && lx >= SIDEBAR_W && ly < lh - STATUS_H {
+                    if !app.modal_open()
+                        && e.detail == 3
+                        && ly >= TOOLBAR_H + PATHBAR_H + HEADER_H
+                        && lx >= SIDEBAR_W
+                        && ly < lh - STATUS_H
+                    {
+                        app.menu_folder = None;
                         if let HoverZone::Row(row) = app.hit_test(lx, ly, lw, lh) {
                             if !app.selected.contains(&row) {
                                 app.selected.clear();
                                 app.selected.insert(row);
                                 app.anchor_row = Some(row);
                             }
+                        } else {
+                            app.selected.clear();
+                            app.anchor_row = None;
                         }
                         let sel = app.selected_items();
                         let has_sel = !sel.is_empty();
@@ -1226,7 +1510,11 @@ fn main() {
                         if app.in_trash {
                             items.push(("Restore".into(), 20, has_sel));
                             items.push(("Delete Permanently...".into(), 21, has_sel));
-                            items.push(("Empty Trash...".into(), 22, !app.trash_entries.is_empty()));
+                            items.push((
+                                "Empty Trash...".into(),
+                                22,
+                                !app.trash_entries.is_empty(),
+                            ));
                         } else {
                             let is_arc = one && sel[0].kind == FileKind::Archive;
                             let is_img = one && !sel[0].is_dir && sel[0].kind == FileKind::Image;
@@ -1252,7 +1540,6 @@ fn main() {
                                         )
                                     ));
                             let is_file = one && !sel[0].is_dir;
-                            let can_paste = app.clip.is_some();
 
                             items.push(("Open".into(), 1, one));
                             if is_doc_or_markup {
@@ -1269,25 +1556,36 @@ fn main() {
                                 items.push(("Extract Here".into(), 4, true));
                                 items.push(("Extract to Subfolder".into(), 5, true));
                             }
-                            if has_sel {
-                                items.push(("Compress to Archive...".into(), 6, true));
-                            }
                             items.push(("Open Terminal Here".into(), 7, true));
-                            items.push(("Copy".into(), 8, has_sel));
-                            items.push(("Cut".into(), 9, has_sel));
-                            items.push(("Paste".into(), 10, can_paste));
-                            if one {
-                                items.push(("Rename".into(), 11, true));
+                            if !has_sel {
+                                items.push(("New Folder".into(), 25, true));
+                                items.push(("New Text File".into(), 26, true));
                             }
-                            items.push(("Duplicate".into(), 12, has_sel));
-                            items.push(("Move to Trash".into(), 13, has_sel));
-                            items.push(("Delete Permanently...".into(), 17, has_sel));
+                            if one && sel[0].is_dir {
+                                let label = if app.pins.contains(&sel[0].path) {
+                                    "Unpin from Sidebar"
+                                } else {
+                                    "Pin to Sidebar"
+                                };
+                                items.push((label.into(), 23, true));
+                            }
+                            if has_sel {
+                                items.push(("Duplicate".into(), 12, true));
+                                items.push(("Delete Permanently...".into(), 17, true));
+                            }
                             if one {
                                 items.push(("Copy Path".into(), 14, true));
                                 items.push(("Properties".into(), 15, true));
                             }
                         }
-                        app.ctx_menu = Some(ContextMenu::open(items, lx, ly, lw, lh));
+                        let strip = (!app.in_trash).then_some([
+                            (9, has_sel),
+                            (8, has_sel),
+                            (10, app.clip.is_some()),
+                            (11, one),
+                            (13, has_sel),
+                        ]);
+                        app.ctx_menu = Some(extras::FileMenu::open(items, strip, lx, ly, lw, lh));
                         frame.invalidate();
                         continue;
                     }
@@ -1295,6 +1593,44 @@ fn main() {
                     if e.detail == 1 {
                         app.status_msg = None;
                         let hit = app.hit_test(lx, ly, lw, lh);
+                        let (left, right) = extras::active_bounds(&app, lw);
+                        if !app.modal_open()
+                            && (left..right).contains(&lx)
+                            && (TOOLBAR_H + PATHBAR_H + HEADER_H..lh - STATUS_H).contains(&ly)
+                        {
+                            match hit {
+                                HoverZone::Row(row) if !app.in_trash && !shift => {
+                                    let paths = if app.selected.contains(&row) {
+                                        app.selected_items()
+                                            .into_iter()
+                                            .map(|item| item.path.clone())
+                                            .collect()
+                                    } else {
+                                        vec![app.items[app.filtered_indices[row]].path.clone()]
+                                    };
+                                    app.gesture = Some(extras::Gesture {
+                                        from: (lx, ly),
+                                        to: (lx, ly),
+                                        paths,
+                                        collapse: (!ctrl
+                                            && app.selected.len() > 1
+                                            && app.selected.contains(&row))
+                                        .then_some(row),
+                                        activate: None,
+                                    });
+                                }
+                                HoverZone::None => {
+                                    app.gesture = Some(extras::Gesture {
+                                        from: (lx, ly),
+                                        to: (lx, ly),
+                                        paths: Vec::new(),
+                                        collapse: None,
+                                        activate: None,
+                                    });
+                                }
+                                _ => {}
+                            }
+                        }
                         app.filter_focused = hit == HoverZone::FilterInput;
                         if hit != HoverZone::PathBarInput {
                             app.path_edit = None;
@@ -1307,90 +1643,38 @@ fn main() {
                             }
                             HoverZone::ModalOk => {
                                 if let Some((kind, txt, orig)) = app.prompt.take() {
-                                    let name = txt.trim();
-                                    if !name.is_empty() && !name.contains('/') {
-                                        let target = app.cur_dir.join(name);
-                                        match kind {
-                                            PromptKind::NewFolder => {
-                                                let _ = fs::create_dir_all(&target);
-                                            }
-                                            PromptKind::NewFile => {
-                                                let _ = fs::write(&target, b"");
-                                                launch_app_with_args("rustx-notepad", &[&target]);
-                                            }
-                                            PromptKind::Rename => {
-                                                if let Some(src) = orig {
-                                                    let _ = fs::rename(src, target);
-                                                }
-                                            }
-                                        }
-                                        app.reload();
-                                    }
+                                    app.apply_prompt(kind, &txt, orig);
                                 } else if let Some(action) = app.confirm_modal.take() {
-                                    match action {
-                                        ConfirmAction::DeletePaths(targets) => {
-                                            for p in targets {
-                                                if let Err(err) = delete_recursive(&p) {
-                                                    app.status_msg = Some(err);
-                                                }
-                                            }
-                                        }
-                                        ConfirmAction::DeleteTrash(entries) => {
-                                            for e in &entries {
-                                                if let Err(err) = trash_delete_permanent(e) {
-                                                    app.status_msg = Some(err);
-                                                }
-                                            }
-                                        }
-                                        ConfirmAction::EmptyTrash => match trash_empty() {
-                                            Ok(n) => {
-                                                app.status_msg = Some(format!(
-                                                    "Emptied {} item{} from Trash",
-                                                    n,
-                                                    if n == 1 { "" } else { "s" }
-                                                ));
-                                            }
-                                            Err(err) => app.status_msg = Some(err),
-                                        },
-                                    }
-                                    app.reload();
+                                    app.confirm_job(action, &tx, &pipe);
                                 } else {
                                     app.props_item = None;
                                 }
                             }
                             HoverZone::Place(idx) => {
                                 if let Some((_, p)) = app.places.get(idx).cloned() {
-                                    app.navigate_to(p, true);
-                                    win.set_title(&format!("{} — RustX Files", app.cur_dir.display()));
+                                    app.navigate_to(p);
+                                    win.set_title(&format!(
+                                        "{} — RustX Files",
+                                        app.cur_dir.display()
+                                    ));
                                 }
                             }
                             HoverZone::TrashPlace => {
                                 app.navigate_to_trash();
                                 win.set_title("Trash — RustX Files");
                             }
-                            HoverZone::NavBtn(0) => {
-                                if let Some(prev) = app.history_back.pop() {
-                                    if !app.in_trash {
-                                        app.history_fwd.push(app.cur_dir.clone());
-                                    }
-                                    app.navigate_to(prev, false);
-                                    win.set_title(&format!("{} — RustX Files", app.cur_dir.display()));
-                                }
-                            }
-                            HoverZone::NavBtn(1) => {
-                                if let Some(next) = app.history_fwd.pop() {
-                                    if !app.in_trash {
-                                        app.history_back.push(app.cur_dir.clone());
-                                    }
-                                    app.navigate_to(next, false);
-                                    win.set_title(&format!("{} — RustX Files", app.cur_dir.display()));
-                                }
-                            }
+                            HoverZone::NavBtn(0) => app.history_step(false),
+                            HoverZone::NavBtn(1) => app.history_step(true),
                             HoverZone::NavBtn(2) => {
                                 if !app.in_trash {
-                                    if let Some(parent) = app.cur_dir.parent().map(|p| p.to_path_buf()) {
-                                        app.navigate_to(parent, true);
-                                        win.set_title(&format!("{} — RustX Files", app.cur_dir.display()));
+                                    if let Some(parent) =
+                                        app.cur_dir.parent().map(|p| p.to_path_buf())
+                                    {
+                                        app.navigate_to(parent);
+                                        win.set_title(&format!(
+                                            "{} — RustX Files",
+                                            app.cur_dir.display()
+                                        ));
                                     }
                                 }
                             }
@@ -1399,37 +1683,55 @@ fn main() {
                             }
                             HoverZone::ToolBtn(0) => {
                                 if app.in_trash {
-                                    let sel_t = app.selected_trash_entries();
-                                    if sel_t.is_empty() {
-                                        app.status_msg = Some("Select item(s) to restore".into());
-                                    } else {
-                                        app.restore_trash_entries(&sel_t);
-                                    }
+                                    dispatch_action(&mut app, &mut win, 20, &tx, &pipe);
                                 } else {
-                                    app.prompt = Some((PromptKind::NewFolder, "New Folder".into(), None));
+                                    dispatch_action(&mut app, &mut win, 25, &tx, &pipe);
                                 }
                             }
                             HoverZone::ToolBtn(1) => {
                                 if app.in_trash {
-                                    let sel_t = app.selected_trash_entries();
-                                    if sel_t.is_empty() {
-                                        app.status_msg = Some("Select item(s) to erase permanently".into());
-                                    } else {
-                                        app.confirm_modal = Some(ConfirmAction::DeleteTrash(sel_t));
-                                    }
+                                    dispatch_action(&mut app, &mut win, 21, &tx, &pipe);
                                 } else {
-                                    app.prompt = Some((PromptKind::NewFile, "notes.txt".into(), None));
+                                    let hidden = if app.show_hidden {
+                                        "Hide Hidden Files"
+                                    } else {
+                                        "Show Hidden Files"
+                                    };
+                                    let mut items = vec![
+                                        ("New Text File".into(), 26, true),
+                                        (hidden.into(), 27, true),
+                                    ];
+                                    items.extend(
+                                        [
+                                            SortKey::Name,
+                                            SortKey::Type,
+                                            SortKey::Size,
+                                            SortKey::Modified,
+                                        ]
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(|(i, key)| {
+                                            let direction = if app.sort_key != key {
+                                                ""
+                                            } else if app.sort_asc {
+                                                " ↑"
+                                            } else {
+                                                " ↓"
+                                            };
+                                            (
+                                                format!("Sort by {}{direction}", key.label()),
+                                                28 + i,
+                                                true,
+                                            )
+                                        }),
+                                    );
+                                    app.ctx_menu = Some(extras::FileMenu::open(
+                                        items, None, lx, TOOLBAR_H, lw, lh,
+                                    ));
                                 }
                             }
                             HoverZone::ToolBtn(2) => {
-                                if app.in_trash {
-                                    if !app.trash_entries.is_empty() {
-                                        app.confirm_modal = Some(ConfirmAction::EmptyTrash);
-                                    }
-                                } else {
-                                    app.show_hidden = !app.show_hidden;
-                                    app.reload();
-                                }
+                                dispatch_action(&mut app, &mut win, 22, &tx, &pipe)
                             }
                             HoverZone::ToolBtn(3) => {
                                 app.sort_key = app.sort_key.next();
@@ -1437,8 +1739,11 @@ fn main() {
                             }
                             HoverZone::PathSeg(idx) => {
                                 if let Some((_, p)) = app.breadcrumbs().get(idx) {
-                                    app.navigate_to(p.clone(), true);
-                                    win.set_title(&format!("{} — RustX Files", app.cur_dir.display()));
+                                    app.navigate_to(p.clone());
+                                    win.set_title(&format!(
+                                        "{} — RustX Files",
+                                        app.cur_dir.display()
+                                    ));
                                 }
                             }
                             HoverZone::PathBarInput => {
@@ -1459,11 +1764,18 @@ fn main() {
                                 }
                                 app.reload();
                             }
+                            HoverZone::View(i) => {
+                                app.view =
+                                    [ViewMode::Details, ViewMode::Medium, ViewMode::Large][i];
+                                app.scroll = 0;
+                            }
                             HoverZone::Row(row) => {
                                 let now = std::time::Instant::now();
                                 let dbl = app
                                     .last_click
-                                    .map(|(pr, t)| pr == row && now.duration_since(t).as_millis() < 400)
+                                    .map(|(pr, t)| {
+                                        pr == row && now.duration_since(t).as_millis() < 400
+                                    })
                                     .unwrap_or(false);
                                 app.last_click = Some((row, now));
 
@@ -1482,25 +1794,27 @@ fn main() {
                                         app.selected.insert(r);
                                     }
                                 } else {
-                                    app.selected.clear();
-                                    app.selected.insert(row);
+                                    if !app.selected.contains(&row) || dbl {
+                                        app.selected.clear();
+                                        app.selected.insert(row);
+                                    }
                                     app.anchor_row = Some(row);
                                     if dbl {
                                         if app.in_trash {
                                             app.status_msg = Some("Click Restore or right-click to recover trashed items".into());
-                                        } else if let Some(&idx) = app.filtered_indices.get(row) {
-                                            let item = app.items[idx].clone();
-                                            if item.is_dir {
-                                                app.navigate_to(item.path, true);
-                                                win.set_title(&format!("{} — RustX Files", app.cur_dir.display()));
-                                            } else {
-                                                open_file_in_rustx(&item.path);
-                                            }
+                                        } else if let Some(gesture) = &mut app.gesture {
+                                            gesture.activate = Some(
+                                                app.items[app.filtered_indices[row]].path.clone(),
+                                            );
                                         }
                                     }
                                 }
                             }
-                            HoverZone::FilterInput | HoverZone::None | HoverZone::NavBtn(_) | HoverZone::ToolBtn(_) => {
+                            HoverZone::FilterInput
+                            | HoverZone::None
+                            | HoverZone::NavBtn(_)
+                            | HoverZone::ToolBtn(_)
+                            | HoverZone::WindowTool(_) => {
                                 if hit == HoverZone::None {
                                     app.selected.clear();
                                 }
@@ -1511,7 +1825,15 @@ fn main() {
                 }
                 Event::KeyPress(e) => {
                     let shift = e.state.contains(KeyButMask::SHIFT);
+                    let ctrl = e.state.contains(KeyButMask::CONTROL);
                     let (sym, ch) = win.keymap.keycode_to_key(e.detail, shift);
+                    if sym == KEY_ESCAPE && (app.ctx_menu.is_some() || app.gesture.is_some()) {
+                        app.ctx_menu = None;
+                        app.gesture = None;
+                        app.menu_folder = None;
+                        frame.invalidate();
+                        continue;
+                    }
 
                     if let Some((kind, ref mut txt, ref mut orig)) = app.prompt {
                         if sym == KEY_ESCAPE {
@@ -1521,24 +1843,7 @@ fn main() {
                             let k = kind;
                             let o = orig.take();
                             app.prompt = None;
-                            if !name.is_empty() && !name.contains('/') {
-                                let target = app.cur_dir.join(&name);
-                                match k {
-                                    PromptKind::NewFolder => {
-                                        let _ = fs::create_dir_all(&target);
-                                    }
-                                    PromptKind::NewFile => {
-                                        let _ = fs::write(&target, b"");
-                                        launch_app_with_args("rustx-notepad", &[&target]);
-                                    }
-                                    PromptKind::Rename => {
-                                        if let Some(src) = o {
-                                            let _ = fs::rename(src, target);
-                                        }
-                                    }
-                                }
-                                app.reload();
-                            }
+                            app.apply_prompt(k, &name, o);
                         } else if sym == KEY_BACKSPACE {
                             txt.pop();
                         } else if let Some(c) = ch {
@@ -1555,22 +1860,7 @@ fn main() {
                             app.confirm_modal = None;
                         } else if sym == KEY_RETURN || sym == KEY_KP_ENTER {
                             if let Some(action) = app.confirm_modal.take() {
-                                match action {
-                                    ConfirmAction::DeletePaths(targets) => {
-                                        for p in targets {
-                                            let _ = delete_recursive(&p);
-                                        }
-                                    }
-                                    ConfirmAction::DeleteTrash(entries) => {
-                                        for e in &entries {
-                                            let _ = trash_delete_permanent(e);
-                                        }
-                                    }
-                                    ConfirmAction::EmptyTrash => {
-                                        let _ = trash_empty();
-                                    }
-                                }
-                                app.reload();
+                                app.confirm_job(action, &tx, &pipe);
                             }
                         }
                         frame.invalidate();
@@ -1589,7 +1879,7 @@ fn main() {
                         } else if sym == KEY_RETURN || sym == KEY_KP_ENTER {
                             let target = PathBuf::from(edit.trim());
                             app.path_edit = None;
-                            app.navigate_to(target, true);
+                            app.navigate_to(target);
                             win.set_title(&format!("{} — RustX Files", app.cur_dir.display()));
                         } else if sym == KEY_BACKSPACE {
                             edit.pop();
@@ -1620,20 +1910,110 @@ fn main() {
                         continue;
                     }
 
-                    if sym == KEY_DELETE && !app.selected.is_empty() {
+                    if ctrl && matches!(sym, 0x61 | 0x41) {
+                        app.selected = (0..app.filtered_indices.len()).collect();
+                        frame.invalidate();
+                    } else if ctrl && matches!(sym, 0x63 | 0x43 | 0x78 | 0x58) && !app.in_trash {
+                        let paths: Vec<_> = app
+                            .selected_items()
+                            .iter()
+                            .map(|i| i.path.clone())
+                            .collect();
+                        if !paths.is_empty() {
+                            app.clip = Some(ClipOp {
+                                cut: matches!(sym, 0x78 | 0x58),
+                                paths,
+                            });
+                            app.status_msg = Some("Selection ready to paste".into());
+                        }
+                        frame.invalidate();
+                    } else if ctrl && matches!(sym, 0x76 | 0x56) {
+                        app.paste(tx.clone(), pipe.clone());
+                        frame.invalidate();
+                    } else if sym == 0xffbf && !app.in_trash {
+                        if let Some(item) = app.selected_items().first() {
+                            app.prompt = Some((
+                                PromptKind::Rename,
+                                item.name.clone(),
+                                Some(item.path.clone()),
+                            ));
+                        }
+                        frame.invalidate();
+                    } else if sym == KEY_ESCAPE {
+                        if app.ctx_menu.take().is_none() {
+                            app.filter.clear();
+                            app.rebuild_filter();
+                        }
+                        frame.invalidate();
+                    } else if matches!(
+                        sym,
+                        KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_HOME | KEY_END
+                    ) && !app.filtered_indices.is_empty()
+                    {
+                        let (lw, lh) = win.logical_size(&canvas);
+                        let cols = app.columns(lw);
+                        let current = app
+                            .anchor_row
+                            .unwrap_or(0)
+                            .min(app.filtered_indices.len() - 1);
+                        let row = match sym {
+                            KEY_HOME => 0,
+                            KEY_END => app.filtered_indices.len() - 1,
+                            KEY_UP => current.saturating_sub(cols),
+                            KEY_DOWN => (current + cols).min(app.filtered_indices.len() - 1),
+                            KEY_LEFT => current.saturating_sub(1),
+                            _ => (current + 1).min(app.filtered_indices.len() - 1),
+                        };
+                        app.selected.clear();
+                        app.selected.insert(row);
+                        app.anchor_row = Some(row);
+                        let vis = app.visible_rows(lw, lh);
+                        if row < app.scroll {
+                            app.scroll = row / cols * cols;
+                        } else if row >= app.scroll + vis {
+                            app.scroll = (row / cols + 1).saturating_sub(vis / cols) * cols;
+                        }
+                        frame.invalidate();
+                    } else if (sym == KEY_RETURN || sym == KEY_KP_ENTER) && !app.in_trash {
+                        if let Some(item) = app.selected_items().first().cloned().cloned() {
+                            if item.is_dir {
+                                app.navigate_to(item.path);
+                                win.set_title(&format!("{} — RustX Files", app.cur_dir.display()));
+                            } else {
+                                open_file_in_rustx(&item.path);
+                            }
+                        }
+                        frame.invalidate();
+                    } else if sym == KEY_DELETE && !app.selected.is_empty() {
                         if app.in_trash {
                             let sel_t = app.selected_trash_entries();
                             if !sel_t.is_empty() {
                                 app.confirm_modal = Some(ConfirmAction::DeleteTrash(sel_t));
                             }
+                        } else if shift {
+                            app.confirm_modal = Some(ConfirmAction::DeletePaths(
+                                app.selected_items()
+                                    .into_iter()
+                                    .map(|i| i.path.clone())
+                                    .collect(),
+                            ));
                         } else {
-                            let paths: Vec<PathBuf> = app.selected_items().into_iter().map(|i| i.path.clone()).collect();
-                            app.move_paths_to_trash(&paths);
+                            let paths: Vec<PathBuf> = app
+                                .selected_items()
+                                .into_iter()
+                                .map(|i| i.path.clone())
+                                .collect();
+                            app.batch("Moving to Trash", paths, &tx, &pipe, |path| {
+                                trash_move(path).map(|_| ())
+                            });
                         }
                         frame.invalidate();
-                    } else if sym == KEY_BACKSPACE && !app.in_trash {
-                        if let Some(parent) = app.cur_dir.parent().map(|p| p.to_path_buf()) {
-                            app.navigate_to(parent, true);
+                    } else if sym == KEY_BACKSPACE {
+                        if app.in_trash {
+                            app.navigate_to(app.cur_dir.clone());
+                            frame.invalidate();
+                        } else if let Some(parent) = app.cur_dir.parent().map(|p| p.to_path_buf()) {
+                            app.navigate_to(parent);
                             win.set_title(&format!("{} — RustX Files", app.cur_dir.display()));
                             frame.invalidate();
                         }
@@ -1643,29 +2023,152 @@ fn main() {
             }
         }
 
+        let mut job_finished = false;
         while let Ok(msg) = rx.try_recv() {
             match msg {
-                WorkerDone::Reload(msg) => {
-                    app.reload();
-                    app.status_msg = Some(msg);
-                    send_toast("RustX Files", "rustx-files", "Archive Extracted", &app.cur_dir.to_string_lossy(), 2600);
+                WorkerDone::Batch { completed, errors } => {
+                    let job = app.progress.take();
+                    let cancelled = job.as_ref().is_some_and(|job| job.cancelled());
+                    if !cancelled
+                        && completed == 1
+                        && errors.is_empty()
+                        && job.is_some_and(|job| job.label == "Extracting")
+                    {
+                        send_toast(
+                            "RustX Files",
+                            "rustx-files",
+                            "Archive Extracted",
+                            "Extraction complete",
+                            2600,
+                        );
+                    }
+                    app.refresh_preserving_selection();
+                    app.status_msg = Some(extras::job_result(completed, errors, cancelled));
                 }
-                WorkerDone::Error(err) => {
-                    app.status_msg = Some(err);
+                WorkerDone::FileJob {
+                    original,
+                    completed,
+                    errors,
+                    cut,
+                } => {
+                    let cancelled = app.progress.take().is_some_and(|job| job.cancelled());
+                    if cut {
+                        if let Some(clip) = &mut app.clip {
+                            if clip.cut && clip.paths == original {
+                                clip.paths.retain(|p| !completed.contains(p));
+                                if clip.paths.is_empty() {
+                                    app.clip = None;
+                                }
+                            }
+                        }
+                    }
+                    app.refresh_preserving_selection();
+                    app.status_msg = Some(extras::job_result(completed.len(), errors, cancelled));
                 }
             }
+            job_finished = true;
             frame.invalidate();
+        }
+        let desired = Some(if app.in_trash {
+            rustx_common::trash::trash_info_dir()
+        } else {
+            app.cur_dir.clone()
+        });
+        let tab = &app.workspace.tabs[app.workspace.active];
+        let other_desired = tab.secondary.as_ref().map(|right| {
+            if tab.right {
+                tab.primary.watched_path()
+            } else {
+                right.watched_path()
+            }
+        });
+        let mut refresh_other = job_finished;
+        while let Ok(path) = other_watch_rx.try_recv() {
+            refresh_other |= other_desired.as_ref() == Some(&path);
+        }
+        if refresh_other {
+            app.refresh_other_pane();
+            frame.invalidate();
+        }
+        let mut refresh = false;
+        while let Ok(path) = watch_rx.try_recv() {
+            refresh |= desired.as_ref() == Some(&path);
+        }
+        if refresh {
+            app.refresh_preserving_selection();
+            frame.invalidate();
+        }
+        let (lw, lh) = win.logical_size(&canvas);
+        let cols = app.columns(lw);
+        let max_scroll = app
+            .filtered_indices
+            .len()
+            .saturating_sub(app.visible_rows(lw, lh))
+            .div_ceil(cols)
+            * cols;
+        app.scroll = (app.scroll / cols * cols).min(max_scroll);
+        if watched != desired {
+            let _ = watch_tx.send(desired.clone());
+            watched = desired;
+        }
+        if other_watched != other_desired {
+            let _ = other_watch_tx.send(other_desired.clone());
+            other_watched = other_desired;
+        }
+        let location = (app.cur_dir.clone(), app.in_trash);
+        if shown_location.as_ref() != Some(&location) {
+            win.set_title(&if app.in_trash {
+                "Trash — RustX Files".into()
+            } else {
+                format!("{} — RustX Files", app.cur_dir.display())
+            });
+            shown_location = Some(location);
         }
 
         if x11_broken || should_exit {
+            if let Some(job) = &app.progress {
+                job.cancel();
+            }
             break;
+        }
+        if thumbs.collect() {
+            frame.invalidate();
+        }
+        let inspected_folder = if app.preview {
+            app.selected_items()
+                .first()
+                .filter(|item| item.is_dir && !item.is_symlink)
+                .map(|item| (item.path.clone(), item.modified_at))
+        } else {
+            None
+        };
+        app.folder_sizes.request(inspected_folder);
+        if app.folder_sizes.collect() || app.progress.is_some() {
+            frame.invalidate();
         }
         frame.present(&win, &mut canvas, |canvas| {
             let (lw, lh) = win.logical_size(canvas);
-            draw_app(canvas, &mut fonts, &app, lw, lh, win.win_scale, win.accent);
+            ui::draw_app(
+                canvas,
+                &mut fonts,
+                &mut thumbs,
+                &app,
+                lw,
+                lh,
+                win.win_scale,
+                win.accent,
+            );
         });
         if win.wait_for_work(Some(&pipe), -1).is_none() {
             break;
         }
+    }
+    if let Some(job) = &app.progress {
+        // Close the window immediately, but let a worker discard a staged
+        // copy or finish its current Trash transaction before process exit.
+        job.cancel();
+        drop(win);
+        drop(tx);
+        let _ = rx.recv();
     }
 }
