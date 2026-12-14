@@ -408,7 +408,8 @@ pub fn rename_no_replace(src: &Path, dst: &Path) -> io::Result<()> {
     let dst = CString::new(dst.as_os_str().as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid destination"))?;
     let result = unsafe {
-        libc::renameat2(
+        libc::syscall(
+            libc::SYS_renameat2,
             libc::AT_FDCWD,
             src.as_ptr(),
             libc::AT_FDCWD,
