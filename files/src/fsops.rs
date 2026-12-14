@@ -499,7 +499,9 @@ pub fn format_timestamp(seconds: u64) -> String {
     if seconds == 0 {
         return "Modified: —".into();
     }
-    let timestamp = seconds as libc::time_t;
+    let Ok(timestamp) = seconds.try_into() else {
+        return "Modified: —".into();
+    };
     let mut date = std::mem::MaybeUninit::<libc::tm>::uninit();
     let mut text = [0u8; 64];
     let count = unsafe {
