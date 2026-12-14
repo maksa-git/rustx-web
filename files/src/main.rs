@@ -237,8 +237,7 @@ impl FilesApp {
     fn reload(&mut self) {
         self.places = Self::build_places();
         for path in &self.pins {
-            self.places
-                .push((format!("★ {}", extras::title(path)), path.clone()));
+            self.places.push((extras::title(path), path.clone()));
         }
         for (label, mount) in discover_mounts() {
             if !self.places.iter().any(|(_, path)| *path == mount) {
@@ -552,25 +551,32 @@ impl FilesApp {
         out
     }
 
-    fn crumb_rects(&self, width: i32) -> Vec<(usize, String, PathBuf, Rect)> {
-        let end = extras::selection_actions(self, width)
+    fn pathbar_end(&self, width: i32) -> i32 {
+        extras::selection_actions(self, width)
             .first()
-            .map_or(width - 120, |a| a.2.x - 5);
-        let mut cursor = end;
+            .map_or(width - 120, |a| a.2.x - 5)
+    }
+
+    fn crumb_rects(&self, width: i32) -> Vec<(usize, String, PathBuf, Rect)> {
+        let start = SIDEBAR_W + 10;
+        let mut remaining = self.pathbar_end(width) - start;
         let mut visible = Vec::new();
         for (i, (name, path)) in self.breadcrumbs().into_iter().enumerate().rev() {
-            let available = cursor - SIDEBAR_W - 26;
-            if available < 28 {
+            if remaining < 24 {
                 break;
             }
             let w = (name.chars().count() as i32 * 7 + 16)
                 .clamp(24, 150)
-                .min(available);
-            cursor -= w;
-            visible.push((i, name, path, Rect::new(cursor, TOOLBAR_H + 5, w, 24)));
-            cursor -= 5;
+                .min(remaining);
+            visible.push((i, name, path, Rect::new(0, TOOLBAR_H + 5, w, 24)));
+            remaining -= w + 5;
         }
         visible.reverse();
+        let mut x = start;
+        for (_, _, _, rect) in &mut visible {
+            rect.x = x;
+            x += rect.width + 5;
+        }
         visible
     }
 
@@ -765,7 +771,7 @@ impl FilesApp {
                         }
                     }
                 }
-                if lx >= SIDEBAR_W + 6 && lx < win_w - 120 {
+                if lx >= SIDEBAR_W + 6 && lx < self.pathbar_end(win_w) {
                     return HoverZone::PathBarInput;
                 }
             }
@@ -793,20 +799,9 @@ impl FilesApp {
         }
         let hy = TOOLBAR_H + PATHBAR_H;
         if self.view == ViewMode::Details && ly >= hy && ly < hy + HEADER_H {
-            let col_w = right - left;
-            let rel_x = lx - left;
-            if col_w < 436 {
-                return HoverZone::ColHead(if lx < right - 104 { 0 } else { 1 });
-            }
-            if rel_x < col_w - 240 {
-                return HoverZone::ColHead(0);
-            } else if rel_x < col_w - 150 {
-                return HoverZone::ColHead(1);
-            } else if rel_x < col_w - 78 {
-                return HoverZone::ColHead(2);
-            } else {
-                return HoverZone::ColHead(3);
-            }
+            return HoverZone::ColHead(
+                view::DetailsColumns::new(left, right, self.in_trash).sort_column(lx),
+            );
         }
 
         let list_y = hy + HEADER_H;
@@ -1714,9 +1709,9 @@ fn main() {
                                             let direction = if app.sort_key != key {
                                                 ""
                                             } else if app.sort_asc {
-                                                " ↑"
+                                                " (ascending)"
                                             } else {
-                                                " ↓"
+                                                " (descending)"
                                             };
                                             (
                                                 format!("Sort by {}{direction}", key.label()),

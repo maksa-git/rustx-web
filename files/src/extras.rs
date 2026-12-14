@@ -474,7 +474,7 @@ pub fn draw_preview(
     };
     let link = fs::read_link(&item.path).ok().map(|target| {
         format!(
-            "{} → {}",
+            "{} to {}",
             if item.path.exists() {
                 "Link"
             } else {
@@ -516,9 +516,9 @@ pub fn draw_preview(
             "Rename",
             "Copy path",
             if item.mode & 0o100 == 0 {
-                "+ Exec"
+                "Allow execute"
             } else {
-                "− Exec"
+                "Remove execute"
             },
         ]) {
             if id == 24 && (item.is_symlink || item.is_dir) {
@@ -631,12 +631,11 @@ pub fn draw_tabs(
             11.5,
             accent.text_primary,
         );
-        sc.draw_text(
-            fonts,
-            "×",
-            rect.x + rect.width - 19,
-            rect.y + 18,
-            14.0,
+        icons::draw_control(
+            sc,
+            icons::Control::Close,
+            rect.x + rect.width - 14,
+            rect.y + 13,
             accent.text_secondary,
         );
     }
@@ -678,26 +677,42 @@ pub fn draw_other_pane(
         accent.bg_sidebar,
         255,
     );
-    let name = if other.in_trash {
-        "Trash".into()
+    let details = view::DetailsColumns::new(left, end, false);
+    if app.view == ViewMode::Details {
+        sc.fill_rect(
+            left + 3,
+            top,
+            end - left - 6,
+            HEADER_H,
+            accent.bg_header,
+            255,
+        );
+        ui::draw_details_headers(sc, fonts, &details, top + 17, accent.text_secondary);
     } else {
-        other.cur_dir.display().to_string()
-    };
-    let name = sc.truncate_text(fonts, &name, 11.5, end - left - 22);
-    sc.draw_text(
-        fonts,
-        &name,
-        left + 10,
-        top + 17,
-        11.5,
-        accent.text_secondary,
-    );
+        let name = if other.in_trash {
+            "Trash".into()
+        } else {
+            other.cur_dir.display().to_string()
+        };
+        let name = sc.truncate_text(fonts, &name, 11.5, end - left - 22);
+        sc.draw_text(
+            fonts,
+            &name,
+            left + 16,
+            top + 17,
+            11.5,
+            accent.text_secondary,
+        );
+    }
     let (left_active, _) = active_bounds(app, width);
     sc.fill_rounded_rect(left_active + 8, top, 25, 3, 2, accent.primary, 255);
     let cols = app.view.columns(end - left - 20);
     let visible = app
         .view
         .visible(end - left - 20, height - top - HEADER_H - STATUS_H);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     for offset in 0..visible {
         let row = other.scroll + offset;
         let Some(&index) = other.filtered_indices.get(row) else {
@@ -733,9 +748,28 @@ pub fn draw_other_pane(
                     255,
                 );
             }
-            icons::draw_file_icon(sc, item, left + 12, y + 4, accent);
-            let name = sc.truncate_text(fonts, &item.name, 11.5, end - left - 48);
-            sc.draw_text(fonts, &name, left + 40, y + 19, 11.5, accent.text_secondary);
+            let name = sc.truncate_text_w(
+                fonts,
+                &item.name,
+                12.0,
+                (details.kind - details.name - 10).max(0),
+                item.is_dir,
+            );
+            let foreground = if selected {
+                accent.secondary_fg
+            } else {
+                accent.text_primary
+            };
+            sc.draw_text_w(
+                fonts,
+                &name,
+                details.name,
+                y + 19,
+                12.0,
+                foreground,
+                item.is_dir,
+            );
+            ui::draw_details_metadata(sc, fonts, &details, item, now, y + 19, accent);
         }
     }
 }
