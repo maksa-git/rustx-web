@@ -1,7 +1,7 @@
 use crate::apps::{glyph_for_name, ids_match, AppEntry, IconCache, PinnedApp};
 use crate::glass::{desktop_tint_alpha, BackdropBlur, GLASS_RIM, GLASS_RIM_ALPHA};
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
-use rustx_common::icons::{draw_symbol, Symbol};
+use rustx_common::icons::{draw_symbol, draw_symbol_state, Symbol};
 use rustx_common::theme::{m3e, AccentPalette, BADGE_INK, BADGE_PASTELS};
 
 pub const LAUNCHER_W: u32 = 600;
@@ -120,7 +120,7 @@ pub fn draw_launcher(
             let badge = app_id.bytes().map(usize::from).sum::<usize>() % BADGE_PASTELS.len();
             sc.fill_circle(46, ry + 27, 16.0, BADGE_PASTELS[badge], 255);
             if let Some(symbol) = symbol {
-                draw_symbol(&mut sc, symbol, 46, ry + 27, 20, BADGE_INK);
+                draw_symbol_state(&mut sc, symbol, is_selected, 46, ry + 27, 20, BADGE_INK);
             } else if let Some(ico) = icons.get_first(&[&app.icon_name, &app_id], ico_px) {
                 sc.blit_rgba_scaled(36, ry + 17, ico.width, ico.height, &ico.data);
             } else {

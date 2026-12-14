@@ -1,14 +1,12 @@
 mod charts;
-mod icons;
 mod sysstat;
 mod ui_other;
 mod ui_perf;
 mod ui_procs;
 
-use icons::{Glyph, Icon};
 use rustx_common::app::{AppCursor, AppFrame, AppWindow, WindowEvent};
 use rustx_common::gfx::{FontCache, ScaledCanvas};
-use rustx_common::icons::Symbol;
+use rustx_common::icons::{draw_icon_btn, draw_symbol_state, Symbol};
 use rustx_common::ui::{draw_status_bar, Rect};
 use std::time::{Duration, Instant};
 use sysstat::SysMonitorState;
@@ -209,12 +207,12 @@ fn main() {
             sc.fill_rect(0, 0, nav, h - STATUS, a.bg_sidebar, 255);
             sc.fill_rect(nav - 1, 0, 1, h - STATUS, a.border_hairline, 255);
             sc.fill_rect(nav, 0, w - nav, HEADER, a.bg_header, 255);
-            icons::draw(
+            draw_symbol_state(
                 &mut sc,
                 if nav == 52 {
-                    Icon::PanelOpen
+                    Symbol::PanelOpen
                 } else {
-                    Icon::PanelClose
+                    Symbol::PanelClose
                 },
                 false,
                 26,
@@ -240,9 +238,9 @@ fn main() {
                         255,
                     );
                 }
-                icons::draw(
+                draw_symbol_state(
                     &mut sc,
-                    [Icon::Activity, Icon::Processes, Icon::Disk, Icon::System][i],
+                    [Symbol::Activity, Symbol::Processes, Symbol::Disk, Symbol::System][i],
                     selected,
                     26,
                     r.y + 19,
@@ -272,25 +270,26 @@ fn main() {
             );
             sc.draw_text_bold(&mut fonts, &title, nav + 12, 28, 15.0, a.text_primary);
             for (r, (label, active, icon)) in header_controls(w).into_iter().zip([
-                (INTERVALS[interval].1, false, Glyph::Shared(Symbol::Timer)),
+                (INTERVALS[interval].1, false, Symbol::Timer),
                 (
                     if shell.paused { "Resume" } else { "Pause" },
                     shell.paused,
                     if shell.paused {
-                        Glyph::Shared(Symbol::Play)
+                        Symbol::Play
                     } else {
-                        Glyph::Custom(Icon::Pause)
+                        Symbol::Pause
                     },
                 ),
-                ("Refresh", false, Glyph::Shared(Symbol::Refresh)),
+                ("Refresh", false, Symbol::Refresh),
             ]) {
-                icons::button(
+                draw_icon_btn(
                     &mut sc,
                     &mut fonts,
                     r,
                     label,
                     icon,
-                    (r.contains(shell.pointer.0, shell.pointer.1), active),
+                    r.contains(shell.pointer.0, shell.pointer.1),
+                    active,
                     a,
                 );
             }

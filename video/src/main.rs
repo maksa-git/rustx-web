@@ -3,6 +3,7 @@ use rustx_common::app::{
     KEY_SPACE,
 };
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
+use rustx_common::icons::{draw_icon_badge, draw_icon_btn, draw_icon_label, Symbol};
 use rustx_common::theme::AccentPalette;
 use rustx_common::ui::{
     draw_btn, draw_pill, draw_primary_btn, draw_slider, draw_status_bar, draw_toolbar_background,
@@ -243,7 +244,19 @@ fn draw_app(
             HoverZone::InfoBtn => app.show_info,
             _ => false,
         };
-        button.draw(&mut sc, fonts, app.hover == button.action, ButtonStyle::Tonal { selected }, accent);
+        let symbol = match button.action {
+            HoverZone::OpenBtn => Some(Symbol::Folder),
+            HoverZone::PrevBtn => Some(Symbol::PrevTrack),
+            HoverZone::NextBtn => Some(Symbol::NextTrack),
+            HoverZone::LoopBtn => Some(Symbol::Repeat),
+            HoverZone::InfoBtn => Some(Symbol::Info),
+            _ => None,
+        };
+        if let Some(symbol) = symbol {
+            draw_icon_btn(&mut sc, fonts, button.bounds, if button.bounds.width < 60 { "" } else { button.label }, symbol, app.hover == button.action, selected, accent);
+        } else {
+            button.draw(&mut sc, fonts, app.hover == button.action, ButtonStyle::Tonal { selected }, accent);
+        }
     }
 
     // Missing FFmpeg or Empty Welcome Card (M3 22px flat tonal surface)
@@ -268,6 +281,7 @@ fn draw_app(
         let cy = view_y + view_h / 2 - 54;
         sc.fill_rounded_rect(cx, cy, 350, 108, 22, accent.surface_elevated, 255);
         sc.stroke_rounded_rect(cx, cy, 350, 108, 22, accent.border_hairline, 210);
+        draw_icon_badge(&mut sc, Rect::new(cx + 30, cy + 14, 48, 48), Symbol::Play, true, accent.soft_bg, accent.primary, 24);
         sc.draw_text_bold(fonts, "RustX Video Player", cx + 98, cy + 40, 16.0, accent.text_primary);
         sc.draw_text(
             fonts,
@@ -333,16 +347,15 @@ fn draw_app(
     let play_rad = if st == VideoState::Playing { 10 } else { 14 };
     let play_bg = if app.hover == HoverZone::PlayBtn { accent.hover } else { accent.primary };
     sc.fill_rounded_rect(66, by, 72, 28, play_rad, play_bg, 255);
-    let ptw = sc.measure_text_bold(fonts, play_lbl, 11.5);
-    sc.draw_text_bold(fonts, play_lbl, 66 + (72 - ptw) / 2, by + 18, 11.5, accent.on_primary);
+    draw_icon_label(&mut sc, fonts, Rect::new(66, by, 72, 28), play_lbl, if st == VideoState::Playing { Symbol::Pause } else { Symbol::Play }, st == VideoState::Playing, accent.on_primary);
     draw_btn(&mut sc, fonts, 144, by, 48, 28, "Step", app.hover == HoverZone::StepBtn, false, accent);
     draw_btn(&mut sc, fonts, 198, by, 46, 28, "+10s", app.hover == HoverZone::Fwd10Btn, false, accent);
-    draw_btn(&mut sc, fonts, 250, by, 48, 28, "Stop", app.hover == HoverZone::StopBtn, false, accent);
+    draw_icon_btn(&mut sc, fonts, Rect::new(250, by, 48, 28), "", Symbol::Stop, app.hover == HoverZone::StopBtn, false, accent);
 
     let vol_w = 110;
     let vol_x = win_w - 16 - vol_w;
     let mute_x = vol_x - 56;
-    draw_btn(&mut sc, fonts, mute_x, by + 2, 50, 24, if app.muted { "Muted" } else { "Audio" }, app.hover == HoverZone::MuteBtn, app.muted, accent);
+    draw_icon_btn(&mut sc, fonts, Rect::new(mute_x, by + 2, 50, 24), "", if app.muted { Symbol::VolumeMute } else { Symbol::Volume }, app.hover == HoverZone::MuteBtn, app.muted, accent);
     draw_slider(&mut sc, vol_x, by + 14, vol_w, app.volume as f32 / 100.0, app.hover == HoverZone::VolSlider, accent);
 
     let err = app.player.error();

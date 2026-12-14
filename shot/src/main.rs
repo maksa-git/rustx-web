@@ -14,7 +14,7 @@ use rustx_common::app::{
     KEY_KP_ENTER, KEY_RETURN,
 };
 use rustx_common::gfx::{FontCache, ScaledCanvas};
-use rustx_common::icons::{draw_symbol, Symbol};
+use rustx_common::icons::{draw_symbol, draw_symbol_state, Symbol};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
 use rustx_common::theme::AccentPalette;
 use rustx_common::ui::{
@@ -737,7 +737,7 @@ fn draw_studio(
             (if hot { accent.surface_active } else { accent.secondary_bg }, accent.secondary_fg)
         };
         sc.fill_rounded_rect(bx, TOP_H + 6, 26, 26, if active { 9 } else { 13 }, bg, 255);
-        draw_symbol(sc, symbol, bx + 13, TOP_H + 19, 16, fg);
+        draw_symbol_state(sc, symbol, active, bx + 13, TOP_H + 19, 16, fg);
         if hot {
             tooltip = Some((bx, TOP_H + STYLE_H + 4, label.into()));
         }
@@ -761,7 +761,7 @@ fn draw_studio(
             (if hot { accent.surface_active } else { accent.secondary_bg }, accent.secondary_fg)
         };
         sc.fill_rounded_rect(x, y, TOOL_SIZE, TOOL_SIZE, if active { 12 } else { TOOL_SIZE / 2 }, bg, 255);
-        draw_symbol(sc, symbol, x + TOOL_SIZE / 2, y + TOOL_SIZE / 2, 18, fg);
+        draw_symbol_state(sc, symbol, active, x + TOOL_SIZE / 2, y + TOOL_SIZE / 2, 18, fg);
         if hot {
             tooltip = Some((RAIL_W + 5, y + 4, label.into()));
         }

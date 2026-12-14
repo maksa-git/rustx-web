@@ -1,10 +1,10 @@
 use crate::{
-    icons::{self, Icon},
     sysstat::{MountInfo, SysMonitorState},
 };
 use rustx_common::{
     app::{fmt_bytes, fmt_duration},
     gfx::{FontCache, ScaledCanvas},
+    icons::{draw_icon_badge, draw_symbol_state, Symbol},
     theme::AccentPalette,
     ui::{draw_vscrollbar, Rect},
 };
@@ -49,10 +49,10 @@ pub fn mount_card(
     sc.fill_rounded_rect(r.x, r.y, r.width, r.height, 16, a.surface, 255);
     let used = mount.total_bytes.saturating_sub(mount.avail_bytes);
     let fraction = used as f32 / mount.total_bytes as f32;
-    icons::badge(
+    draw_icon_badge(
         sc,
         Rect::new(r.x + 10, r.y + 8, 32, 32),
-        Icon::Disk,
+        Symbol::Disk,
         true,
         if fraction > 0.9 {
             a.danger_bg
@@ -183,17 +183,17 @@ pub fn system(
             sc.fill_rect(x + 12, ty, width - 24, 1, a.border_hairline, 170);
         }
         let icon = match *name {
-            "Hostname" => icons::Glyph::Shared(rustx_common::icons::Symbol::Display),
-            "Operating System" => icons::Glyph::Shared(rustx_common::icons::Symbol::Grid),
-            "Kernel" => icons::Glyph::Custom(Icon::Cog),
-            "Architecture" | "Processor" => icons::Glyph::Custom(Icon::Cpu),
-            "Memory" => icons::Glyph::Custom(Icon::Memory),
-            "Load Average" => icons::Glyph::Custom(Icon::Activity),
-            "Uptime" => icons::Glyph::Shared(rustx_common::icons::Symbol::Timer),
-            "Environment" => icons::Glyph::Custom(Icon::Box),
-            _ => icons::Glyph::Custom(Icon::Network),
+            "Hostname" => Symbol::Display,
+            "Operating System" => Symbol::Grid,
+            "Kernel" => Symbol::Cog,
+            "Architecture" | "Processor" => Symbol::Cpu,
+            "Memory" => Symbol::Memory,
+            "Load Average" => Symbol::Activity,
+            "Uptime" => Symbol::Timer,
+            "Environment" => Symbol::Box,
+            _ => Symbol::Network,
         };
-        icons::glyph(sc, icon, false, x + 19, ty + 19, 15, a.text_secondary);
+        draw_symbol_state(sc, icon, false, x + 19, ty + 19, 15, a.text_secondary);
         sc.draw_text(fonts, name, x + 34, ty + 24, 12., a.text_secondary);
         let text = sc.truncate_text_bold(fonts, value, 12., (width - 164).max(0));
         let tw = sc.measure_text_bold(fonts, &text, 12.);

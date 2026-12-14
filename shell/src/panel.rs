@@ -5,6 +5,7 @@ use crate::apps::{
 use crate::glass::BackdropBlur;
 use crate::wm::WindowManager;
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
+use rustx_common::icons::{draw_symbol, draw_symbol_state, Symbol};
 use rustx_common::theme::{self as th, AccentPalette};
 use x11rb::protocol::xproto::Window;
 
@@ -623,8 +624,7 @@ pub fn draw_top_bar(
     }
     let (pcx, pcy) = (rx + TOP_POW_W / 2, cy);
     let p_fg = if power_open { accent.on_primary } else { accent.text_primary };
-    sc.stroke_ring_arc(pcx, pcy, 3.2, 5.2, true, false, p_fg, 255);
-    sc.fill_rect(pcx - 1, pcy - 6, 2, 5, p_fg, 255);
+    draw_symbol_state(&mut sc, Symbol::Power, power_open, pcx, pcy, 16, p_fg);
 
     // App Launcher Grid Icon
     rx -= 6 + TOP_APPS_W;
@@ -637,11 +637,7 @@ pub fn draw_top_bar(
     }
     let a_fg = if launcher_open { accent.on_primary } else { accent.text_primary };
     let acx = rx + TOP_APPS_W / 2;
-    for gy in -1i32..=1 {
-        for gx in -1i32..=1 {
-            sc.fill_circle(acx + gx * 4, cy + gy * 4, 1.35, a_fg, 255);
-        }
-    }
+    draw_symbol_state(&mut sc, Symbol::Grid, launcher_open, acx, cy, 16, a_fg);
 
     // Keyboard Layout Pill (`[US ▾]`)
     rx -= 6 + TOP_KBD_W;
@@ -658,11 +654,7 @@ pub fn draw_top_bar(
     let tx_k = rx + ((TOP_KBD_W - 10) - kw) / 2 + 1;
     sc.draw_text_bold(fonts, &short_kbd, tx_k, by, 11.5, k_fg);
     let cx_k = rx + TOP_KBD_W - 10;
-    let cy_k = cy - 1;
-    for d in 0i32..=3 {
-        sc.draw_stroke_dot(cx_k - 3 + d, cy_k + d, k_fg, 225);
-        sc.draw_stroke_dot(cx_k + 3 - d, cy_k + d, k_fg, 225);
-    }
+    draw_symbol_state(&mut sc, Symbol::ChevronDown, kbd_open, cx_k, cy, 10, k_fg);
 
     // Terminal Icon (`>_` vector emblem)
     rx -= 6 + TOP_TERM_W;
@@ -671,12 +663,7 @@ pub fn draw_top_bar(
     } else {
         sc.fill_rounded_rect(rx, py, TOP_TERM_W, ph, prad, accent.surface_elevated, 165);
     }
-    let tcx = rx + 11;
-    for d in 0i32..=3 {
-        sc.draw_stroke_dot(tcx + d, cy - 3 + d, accent.text_primary, 255);
-        sc.draw_stroke_dot(tcx + d, cy + 3 - d, accent.text_primary, 255);
-    }
-    sc.fill_rect(tcx + 6, cy + 2, 6, 2, accent.primary, 255);
+    draw_symbol(&mut sc, Symbol::Terminal, rx + TOP_TERM_W / 2, cy, 17, accent.text_primary);
 
     let (screenshot_x, clipboard_x) = capture_buttons_x(w);
     for (x, hit, active) in [
@@ -692,16 +679,7 @@ pub fn draw_top_bar(
         };
         sc.fill_rounded_rect(x, py, TOP_CAPTURE_W, ph, prad, bg, alpha);
         let cx = x + TOP_CAPTURE_W / 2;
-        if hit == BarHit::Screenshot {
-            sc.stroke_rounded_rect(cx - 8, cy - 5, 16, 12, 3, fg, 255);
-            sc.fill_rect(cx - 3, cy - 7, 6, 2, fg, 255);
-            sc.stroke_ring_arc(cx, cy + 1, 2.3, 3.4, true, true, fg, 255);
-        } else {
-            sc.stroke_rounded_rect(cx - 6, cy - 6, 12, 14, 2, fg, 255);
-            sc.fill_rounded_rect(cx - 4, cy - 8, 8, 5, 2, fg, 255);
-            sc.fill_rect(cx - 3, cy, 6, 1, fg, 255);
-            sc.fill_rect(cx - 3, cy + 3, 6, 1, fg, 255);
-        }
+        draw_symbol_state(&mut sc, if hit == BarHit::Screenshot { Symbol::Camera } else { Symbol::Copy }, active, cx, cy, 16, fg);
     }
     rx = screenshot_x;
 

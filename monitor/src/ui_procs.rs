@@ -1,9 +1,8 @@
 use crate::{
-    icons::{self, Glyph, Icon},
     scroll_index,
     sysstat::{send_signal, ProcEntry, ProcSort, SysMonitorState},
 };
-use rustx_common::icons::Symbol;
+use rustx_common::icons::{draw_icon_badge, draw_icon_btn, draw_icon_label, draw_symbol_state, Symbol};
 use rustx_common::{
     app::*,
     gfx::{FontCache, ScaledCanvas},
@@ -571,9 +570,9 @@ impl Processes {
             },
             255,
         );
-        icons::glyph(
+        draw_symbol_state(
             sc,
-            Glyph::Shared(Symbol::Search),
+            Symbol::Search,
             false,
             search.x + 16,
             search.y + search.height / 2,
@@ -616,12 +615,12 @@ impl Processes {
                 self.tree == (i == 1),
                 a,
             );
-            icons::label(
+            draw_icon_label(
                 sc,
                 fonts,
                 r,
                 label,
-                Glyph::Custom(if i == 0 { Icon::Flat } else { Icon::Tree }),
+                if i == 0 { Symbol::Flat } else { Symbol::Tree },
                 self.tree == (i == 1),
                 fg,
             );
@@ -635,34 +634,35 @@ impl Processes {
         {
             if !enabled {
                 sc.fill_rounded_rect(r.x, r.y, r.width, r.height, 14, a.surface, 155);
-                icons::label(
+                draw_icon_label(
                     sc,
                     fonts,
                     r,
                     label,
-                    Glyph::Custom(if i == 0 { Icon::Stop } else { Icon::Kill }),
+                    if i == 0 { Symbol::Stop } else { Symbol::Kill },
                     false,
                     a.text_muted,
                 );
             } else if i == 1 {
                 draw_danger_btn(sc, fonts, r.x, r.y, r.width, r.height, "", hovered(r));
-                icons::label(
+                draw_icon_label(
                     sc,
                     fonts,
                     r,
                     label,
-                    Glyph::Custom(Icon::Kill),
+                    Symbol::Kill,
                     false,
                     rustx_common::theme::DANGER_TEXT,
                 );
             } else {
-                icons::button(
+                draw_icon_btn(
                     sc,
                     fonts,
                     r,
                     label,
-                    Glyph::Custom(Icon::Stop),
-                    (hovered(r), false),
+                    Symbol::Stop,
+                    hovered(r),
+                    false,
                     a,
                 );
             }
@@ -700,9 +700,9 @@ impl Processes {
             let text = sc.truncate_text_bold(fonts, label, 10.5, (r.width - reserve - 8).max(0));
             sc.draw_text_bold(fonts, &text, r.x + 4, r.y + 18, 10.5, a.text_secondary);
             if active {
-                icons::draw(
+                draw_symbol_state(
                     sc,
-                    if self.ascending { Icon::Up } else { Icon::Down },
+                    if self.ascending { Symbol::ChevronUp } else { Symbol::ChevronDown },
                     false,
                     r.x + r.width - 7,
                     r.y + r.height / 2,
@@ -785,12 +785,12 @@ impl Processes {
                         sc.draw_line(bx - 3, y + 14, bx + 2, y + 14, a.border_strong, 160);
                     }
                     if row.branch {
-                        icons::draw(
+                        draw_symbol_state(
                             sc,
                             if self.collapsed.contains(&id) {
-                                Icon::Right
+                                Symbol::ChevronRight
                             } else {
-                                Icon::Down
+                                Symbol::ChevronDown
                             },
                             false,
                             bx + 6,
@@ -844,10 +844,10 @@ impl Processes {
             } else {
                 ("End Process", "SIGTERM")
             };
-            icons::badge(
+            draw_icon_badge(
                 sc,
                 Rect::new(r.x + 16, r.y + 8, 32, 32),
-                Icon::Alert,
+                Symbol::Alert,
                 true,
                 a.danger_bg,
                 a.danger,
@@ -884,9 +884,9 @@ impl Processes {
             let r = modal(size, true);
             draw_modal_surface(sc, size, r, a);
             sc.fill_rounded_rect(r.x + 16, r.y + 7, 32, 32, 10, a.soft_bg, 255);
-            icons::glyph(
+            draw_symbol_state(
                 sc,
-                Glyph::Shared(Symbol::Info),
+                Symbol::Info,
                 true,
                 r.x + 32,
                 r.y + 23,

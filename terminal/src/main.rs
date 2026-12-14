@@ -5,6 +5,8 @@ use fontdue::{Font, FontSettings};
 use grid::{TermGrid, DEFAULT_BG, DEFAULT_FG, FLAG_BOLD, FLAG_DIM, FLAG_INVERSE, FLAG_UNDERLINE};
 use pty::Pty;
 use rustx_common::app::{read_ui_scale, KeymapCache};
+use rustx_common::gfx::{Canvas, ScaledCanvas};
+use rustx_common::icons::{draw_symbol, Symbol};
 use rustx_common::theme::{
     accent_by_idx, load_saved_accent, load_saved_theme_seed, parse_seed_hex, AccentPalette,
 };
@@ -207,7 +209,19 @@ impl TermMenu {
                 accent.text_primary
             };
             let baseline = ry0 as f32 + (self.row_h as f32 - (asc - desc)) * 0.5 + asc;
-            let mut pen_x = pad_x as f32;
+            let symbol = match act {
+                TermMenuAction::Copy => Symbol::Copy,
+                TermMenuAction::Paste => Symbol::FileText,
+                TermMenuAction::ZoomIn => Symbol::ZoomIn,
+                TermMenuAction::ZoomOut => Symbol::ZoomOut,
+                TermMenuAction::ResetZoom => Symbol::ActualSize,
+                TermMenuAction::Clear => Symbol::Delete,
+            };
+            let mut canvas = Canvas { width: w as u32, height: h as u32, data: std::mem::take(&mut self.buf) };
+            let mut sc = ScaledCanvas::new(&mut canvas, 1.0);
+            draw_symbol(&mut sc, symbol, pad_x + (7.0 * scale) as i32, ry0 + self.row_h / 2, (14.0 * scale).round().max(1.0) as u32, fg);
+            self.buf = canvas.data;
+            let mut pen_x = (pad_x + (21.0 * scale).round() as i32) as f32;
             for ch in label.chars() {
                 let (m, bmp) = atlas.reg.rasterize(ch, font_px);
                 let gx = pen_x.round() as i32 + m.xmin;

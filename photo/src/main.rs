@@ -5,6 +5,7 @@ use rustx_common::app::{
 use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
 use rustx_common::theme::AccentPalette;
+use rustx_common::icons::{draw_icon_badge, draw_icon_btn, Symbol};
 use rustx_common::trash::trash_move;
 use rustx_common::ui::{
     draw_btn, draw_danger_btn, draw_modal_surface, draw_status_bar, draw_toolbar_background,
@@ -225,6 +226,7 @@ fn draw_app(
     } else {
         sc.fill_rounded_rect(win_w / 2 - 190, view_y + view_h / 2 - 58, 380, 116, 22, accent.surface_elevated, 255);
         sc.stroke_rounded_rect(win_w / 2 - 190, view_y + view_h / 2 - 58, 380, 116, 22, accent.border_hairline, 220);
+        draw_icon_badge(&mut sc, Rect::new(win_w / 2 - 155, view_y + view_h / 2 - 47, 48, 48), Symbol::Photo, true, accent.soft_bg, accent.primary, 24);
         sc.draw_text_bold(fonts, "RustX Photo Viewer", win_w / 2 - 74, view_y + view_h / 2 - 12, 15.5, accent.text_primary);
         sc.draw_text(
             fonts,
@@ -245,8 +247,19 @@ fn draw_app(
             "Info" => app.show_info,
             _ => false,
         };
-        let style = if button.label == "Delete" { ButtonStyle::Danger } else { ButtonStyle::Tonal { selected } };
-        button.draw(&mut sc, fonts, app.hover == HoverZone::ToolBtn(button.action), style, accent);
+        let symbol = match button.label {
+            "Open" => Some(Symbol::Folder), "Prev" => Some(Symbol::Back), "Next" => Some(Symbol::Forward),
+            "Fit" => Some(Symbol::Fit), "100%" => Some(Symbol::ActualSize),
+            "Rot L" => Some(Symbol::RotateLeft), "Rot R" => Some(Symbol::RotateRight),
+            "Save" => Some(Symbol::Save), "Slide" => Some(Symbol::Play), "Info" => Some(Symbol::Info),
+            _ => None,
+        };
+        if let Some(symbol) = symbol {
+            draw_icon_btn(&mut sc, fonts, button.bounds, "", symbol, app.hover == HoverZone::ToolBtn(button.action), selected, accent);
+        } else {
+            let style = if button.label == "Delete" { ButtonStyle::Danger } else { ButtonStyle::Tonal { selected } };
+            button.draw(&mut sc, fonts, app.hover == HoverZone::ToolBtn(button.action), style, accent);
+        }
     }
 
     if app.show_info {
