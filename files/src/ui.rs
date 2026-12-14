@@ -1,4 +1,62 @@
 use crate::*;
+use view::DetailsColumns;
+
+pub(super) fn draw_details_headers(
+    sc: &mut ScaledCanvas,
+    fonts: &mut FontCache,
+    cols: &DetailsColumns,
+    y: i32,
+    color: u32,
+) {
+    let trash = cols.trash && !cols.compact;
+    let fields = [
+        ("Name", cols.name, cols.kind),
+        (
+            if trash { "Original Location" } else { "Type" },
+            cols.kind,
+            cols.size,
+        ),
+        ("Size", cols.size, cols.modified),
+        (
+            if trash { "Deleted" } else { "Modified" },
+            cols.modified,
+            cols.end,
+        ),
+    ];
+    for &(label, x, end) in &fields[..if cols.compact { 2 } else { 4 }] {
+        let label = sc.truncate_text_bold(fonts, label, 10.5, (end - x - 6).max(0));
+        sc.draw_text_bold(fonts, &label, x, y, 10.5, color);
+    }
+}
+
+pub(super) fn draw_details_metadata(
+    sc: &mut ScaledCanvas,
+    fonts: &mut FontCache,
+    cols: &DetailsColumns,
+    item: &FileItem,
+    now: u64,
+    y: i32,
+    accent: AccentPalette,
+) {
+    let label = sc.truncate_text(
+        fonts,
+        item.type_label(),
+        10.5,
+        (cols.size.min(cols.end) - cols.kind - 8).max(0),
+    );
+    sc.draw_text(fonts, &label, cols.kind, y, 10.5, accent.text_secondary);
+    if !cols.compact {
+        let size = if item.is_dir {
+            "—".into()
+        } else {
+            fmt_bytes(item.size)
+        };
+        sc.draw_text(fonts, &size, cols.size, y, 10.5, accent.text_secondary);
+        let age = format_rel_age(item.modified_secs, now);
+        let age = sc.truncate_text(fonts, &age, 10.5, (cols.end - cols.modified).max(0));
+        sc.draw_text(fonts, &age, cols.modified, y, 10.5, accent.text_muted);
+    }
+}
 
 pub(crate) fn draw_app(
     canvas: &mut Canvas,
@@ -59,20 +117,15 @@ pub(crate) fn draw_app(
     let query = sc.truncate_text(fonts, &query, 11.5, filter_w - 39);
     sc.draw_text(fonts, &query, filter_x + 28, TAB_H + 25, 11.5, query_color);
 
-    let sort_lbl = format!(
-        "{}{}",
-        app.sort_key.label(),
-        if app.sort_asc { "↑" } else { "↓" }
-    );
     let tool_defs = if app.in_trash {
         [
             ("Restore", !app.selected.is_empty()),
             ("Delete", false),
             ("Empty", !app.trash_entries.is_empty()),
-            (sort_lbl.as_str(), false),
+            (app.sort_key.label(), false),
         ]
     } else {
-        [("+ Folder", false), ("⋮", false), ("", false), ("", false)]
+        [("+ Folder", false), ("", false), ("", false), ("", false)]
     };
     for ((i, bounds), (lbl, act)) in toolbar_actions(win_w, app.in_trash).zip(tool_defs) {
         let Rect {
@@ -82,7 +135,10 @@ pub(crate) fn draw_app(
             height: h,
         } = bounds;
         let hot = app.hover == HoverZone::ToolBtn(i);
-        if i < 2 {
+        if !app.in_trash && i == 1 {
+            let fg = draw_tonal_segment(&mut sc, bounds, (13, 13), hot, false, accent);
+            icons::draw_control(&mut sc, icons::Control::Overflow, tx + w / 2, y + h / 2, fg);
+        } else if i < 2 {
             draw_btn(&mut sc, fonts, tx, y, w, h, lbl, hot, act, accent);
         } else {
             let radii = if i == 2 { (13, 4) } else { (4, 13) };
@@ -90,7 +146,11 @@ pub(crate) fn draw_app(
             if i == 2 {
                 draw_symbol(&mut sc, Symbol::Delete, tx + w / 2, TAB_H + 21, 16, fg);
             } else {
-                draw_symbol(&mut sc, Symbol::Sort, tx + 13, TAB_H + 21, 14, fg);
+                if app.sort_asc {
+                    draw_symbol(&mut sc, Symbol::Up, tx + 13, TAB_H + 21, 14, fg);
+                } else {
+                    icons::draw_control(&mut sc, icons::Control::Down, tx + 13, TAB_H + 21, fg);
+                }
                 sc.draw_text(fonts, lbl, tx + 23, TAB_H + 25, 10.5, fg);
             }
         }
@@ -113,20 +173,20 @@ pub(crate) fn draw_app(
         } else if hov {
             sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, 13, accent.surface_elevated, 255);
         }
-        let disp = sc.truncate_text(fonts, lbl, 11.5, SIDEBAR_W - 36);
-        sc.draw_text_w(
-            fonts,
-            &disp,
-            20,
-            py + 17,
-            11.5,
-            if act {
-                accent.secondary_fg
-            } else {
-                accent.text_primary
-            },
-            act,
-        );
+        let fg = if act {
+            accent.secondary_fg
+        } else {
+            accent.text_primary
+        };
+        if i == 0 && lbl == "Home" {
+            icons::draw_control(&mut sc, icons::Control::Home, 28, py + 13, fg);
+        } else if app.pins.contains(path) {
+            icons::draw_control(&mut sc, icons::Control::Pin, 28, py + 13, fg);
+        } else {
+            draw_symbol(&mut sc, Symbol::Folder, 28, py + 13, 18, fg);
+        }
+        let disp = sc.truncate_text(fonts, lbl, 11.5, SIDEBAR_W - 62);
+        sc.draw_text_w(fonts, &disp, 44, py + 17, 11.5, fg, act);
     }
 
     // Trash sidebar item right below visible Places
@@ -144,19 +204,13 @@ pub(crate) fn draw_app(
         } else {
             "Trash".to_string()
         };
-        sc.draw_text_w(
-            fonts,
-            &t_lbl,
-            20,
-            ty + 17,
-            11.5,
-            if act {
-                accent.secondary_fg
-            } else {
-                accent.text_primary
-            },
-            act,
-        );
+        let fg = if act {
+            accent.secondary_fg
+        } else {
+            accent.text_primary
+        };
+        draw_symbol(&mut sc, Symbol::Delete, 28, ty + 13, 18, fg);
+        sc.draw_text_w(fonts, &t_lbl, 44, ty + 17, 11.5, fg, act);
     }
 
     if let Some((avail, total)) = app.disk_free {
@@ -237,7 +291,7 @@ pub(crate) fn draw_app(
             fonts,
             SIDEBAR_W + 10,
             TOOLBAR_H + 4,
-            pb_w - 20,
+            (app.pathbar_end(win_w) - SIDEBAR_W - 10).max(1),
             26,
             edit,
             "/path...",
@@ -295,10 +349,10 @@ pub(crate) fn draw_app(
         );
     }
 
-    for (i, (label, mode)) in [
-        ("☰", ViewMode::Details),
-        ("▦", ViewMode::Medium),
-        ("▣", ViewMode::Large),
+    for (i, (icon, mode)) in [
+        (icons::Control::Details, ViewMode::Details),
+        (icons::Control::Medium, ViewMode::Medium),
+        (icons::Control::Large, ViewMode::Large),
     ]
     .into_iter()
     .enumerate()
@@ -312,7 +366,7 @@ pub(crate) fn draw_app(
             app.view == mode,
             accent,
         );
-        sc.draw_text(fonts, label, x + 9, TOOLBAR_H + 22, 14.0, fg);
+        icons::draw_control(&mut sc, icon, x + 17, TOOLBAR_H + 17, fg);
     }
 
     // Column Header
@@ -328,65 +382,12 @@ pub(crate) fn draw_app(
         accent.surface,
         255,
     );
-    let col_name_x = pane_left + 44;
-    let compact = pb_w < 430;
-    let col_kind_x = if compact {
-        pane_right - 104
-    } else if app.in_trash {
-        pane_right - 360.min((pb_w / 2).max(240))
-    } else {
-        pane_right - 240
-    };
-    let col_size_x = if app.in_trash {
-        pane_right - 196
-    } else {
-        pane_right - 150
-    };
-    let col_mod_x = if app.in_trash {
-        pane_right - 132
-    } else {
-        pane_right - 78
-    };
+    let cols = DetailsColumns::new(pane_left, pane_right, app.in_trash);
+    let (col_name_x, col_kind_x, col_size_x, col_mod_x) =
+        (cols.name, cols.kind, cols.size, cols.modified);
     if app.view == ViewMode::Details {
         sc.fill_rect(pb_x, hy, pb_w, HEADER_H, accent.bg_header, 255);
-        sc.draw_text_bold(
-            fonts,
-            "Name",
-            col_name_x,
-            hy + 17,
-            10.5,
-            accent.text_secondary,
-        );
-        sc.draw_text_bold(
-            fonts,
-            if app.in_trash {
-                "Original Location"
-            } else {
-                "Type"
-            },
-            col_kind_x,
-            hy + 17,
-            10.5,
-            accent.text_secondary,
-        );
-        if !compact {
-            sc.draw_text_bold(
-                fonts,
-                "Size",
-                col_size_x,
-                hy + 17,
-                10.5,
-                accent.text_secondary,
-            );
-            sc.draw_text_bold(
-                fonts,
-                if app.in_trash { "Deleted" } else { "Modified" },
-                col_mod_x,
-                hy + 17,
-                10.5,
-                accent.text_secondary,
-            );
-        }
+        draw_details_headers(&mut sc, fonts, &cols, hy + 17, accent.text_secondary);
     }
 
     // Rows
@@ -494,8 +495,6 @@ pub(crate) fn draw_app(
             );
         }
 
-        icons::draw_file_icon(&mut sc, item, pane_left + 15, ry + 4, accent);
-
         let name_w = (col_kind_x - col_name_x - 10).max(0);
         let disp_name = sc.truncate_text_w(fonts, &item.name, 12.0, name_w, item.is_dir);
         sc.draw_text_w(
@@ -518,17 +517,7 @@ pub(crate) fn draw_app(
             },
             item.is_dir,
         );
-        if compact {
-            let label = sc.truncate_text(fonts, item.type_label(), 10.5, 94);
-            sc.draw_text(
-                fonts,
-                &label,
-                col_kind_x,
-                ry + 19,
-                10.5,
-                accent.text_secondary,
-            );
-        } else if app.in_trash {
+        if app.in_trash && !cols.compact {
             if let Some(te) = app.trash_entries.get(idx) {
                 let orig = te
                     .orig_path
@@ -537,7 +526,7 @@ pub(crate) fn draw_app(
                     .to_string_lossy()
                     .into_owned();
                 let orig_disp =
-                    sc.truncate_text(fonts, &orig, 10.5, (col_size_x - col_kind_x - 10).max(60));
+                    sc.truncate_text(fonts, &orig, 10.5, (col_size_x - col_kind_x - 10).max(0));
                 sc.draw_text(
                     fonts,
                     &orig_disp,
@@ -557,7 +546,7 @@ pub(crate) fn draw_app(
                     fonts,
                     if del_fmt.is_empty() { "—" } else { &del_fmt },
                     10.0,
-                    122,
+                    (cols.end - col_mod_x).max(0),
                 );
                 sc.draw_text(
                     fonts,
@@ -569,34 +558,7 @@ pub(crate) fn draw_app(
                 );
             }
         } else {
-            let label = sc.truncate_text(
-                fonts,
-                item.type_label(),
-                10.5,
-                (col_size_x - col_kind_x - 8).max(0),
-            );
-            sc.draw_text(
-                fonts,
-                &label,
-                col_kind_x,
-                ry + 19,
-                10.5,
-                accent.text_secondary,
-            );
-            let sz = if item.is_dir {
-                "—".to_string()
-            } else {
-                fmt_bytes(item.size)
-            };
-            sc.draw_text(fonts, &sz, col_size_x, ry + 19, 10.5, accent.text_secondary);
-            sc.draw_text(
-                fonts,
-                &format_rel_age(item.modified_secs, now_secs),
-                col_mod_x,
-                ry + 19,
-                10.5,
-                accent.text_muted,
-            );
+            draw_details_metadata(&mut sc, fonts, &cols, item, now_secs, ry + 19, accent);
         }
     }
 
