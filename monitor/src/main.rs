@@ -1,12 +1,15 @@
 mod charts;
+mod icons;
 mod sysstat;
 mod ui_other;
 mod ui_perf;
 mod ui_procs;
 
+use icons::{Glyph, Icon};
 use rustx_common::app::{AppCursor, AppFrame, AppWindow, WindowEvent};
 use rustx_common::gfx::{FontCache, ScaledCanvas};
-use rustx_common::ui::{draw_btn, draw_status_bar, Rect};
+use rustx_common::icons::Symbol;
+use rustx_common::ui::{draw_status_bar, Rect};
 use std::time::{Duration, Instant};
 use sysstat::SysMonitorState;
 use x11rb::protocol::Event;
@@ -73,54 +76,10 @@ impl Shell {
 
 fn header_controls(width: i32) -> [Rect; 3] {
     [
-        Rect::new(width - 230, 8, 62, 28),
-        Rect::new(width - 162, 8, 72, 28),
+        Rect::new(width - 242, 8, 68, 28),
+        Rect::new(width - 168, 8, 78, 28),
         Rect::new(width - 84, 8, 76, 28),
     ]
-}
-
-fn icon(sc: &mut ScaledCanvas, x: i32, y: i32, index: usize, color: u32) {
-    let mut line = |a, b, c, d| sc.draw_line(x + a, y + b, x + c, y + d, color, 255);
-    match index {
-        0 => {
-            for ((a, b), (c, d)) in [
-                ((0, 10), (4, 10)),
-                ((4, 10), (8, 2)),
-                ((8, 2), (12, 16)),
-                ((12, 16), (16, 8)),
-                ((16, 8), (20, 8)),
-            ] {
-                line(a, b, c, d);
-            }
-        }
-        1 => {
-            for dy in [3, 9, 15] {
-                line(0, dy, 2, dy);
-                line(6, dy, 20, dy);
-            }
-        }
-        2 => {
-            for (a, b, c, d) in [
-                (0, 3, 20, 3),
-                (0, 15, 20, 15),
-                (0, 3, 0, 15),
-                (20, 3, 20, 15),
-                (14, 11, 17, 11),
-            ] {
-                line(a, b, c, d);
-            }
-        }
-        3 => {
-            line(10, 3, 10, 4);
-            line(10, 8, 10, 15);
-            sc.stroke_rounded_rect(x, y - 1, 21, 21, 10, color, 255);
-        }
-        _ => {
-            for dy in [3, 9, 15] {
-                line(0, dy, 20, dy);
-            }
-        }
-    }
 }
 
 fn scroll_index(scroll: usize, delta: i32, count: usize, visible: usize) -> usize {
@@ -250,7 +209,19 @@ fn main() {
             sc.fill_rect(0, 0, nav, h - STATUS, a.bg_sidebar, 255);
             sc.fill_rect(nav - 1, 0, 1, h - STATUS, a.border_hairline, 255);
             sc.fill_rect(nav, 0, w - nav, HEADER, a.bg_header, 255);
-            icon(&mut sc, 16, 12, 4, a.text_primary);
+            icons::draw(
+                &mut sc,
+                if nav == 52 {
+                    Icon::PanelOpen
+                } else {
+                    Icon::PanelClose
+                },
+                false,
+                26,
+                22,
+                20,
+                a.text_primary,
+            );
             for (i, label) in SECTIONS.iter().enumerate() {
                 let r = nav_row(nav, i);
                 let selected = shell.section == i;
@@ -269,11 +240,13 @@ fn main() {
                         255,
                     );
                 }
-                icon(
+                icons::draw(
                     &mut sc,
-                    16,
-                    r.y + 10,
-                    i,
+                    [Icon::Activity, Icon::Processes, Icon::Disk, Icon::System][i],
+                    selected,
+                    26,
+                    r.y + 19,
+                    20,
                     if selected {
                         a.primary
                     } else {
@@ -291,29 +264,33 @@ fn main() {
                     );
                 }
             }
-            sc.draw_text_bold(
+            let title = sc.truncate_text_bold(
                 &mut fonts,
                 SECTIONS[shell.section],
-                nav + 12,
-                28,
                 15.0,
-                a.text_primary,
+                (header_controls(w)[0].x - nav - 20).max(0),
             );
-            for (r, (label, active)) in header_controls(w).into_iter().zip([
-                (INTERVALS[interval].1, false),
-                (if shell.paused { "Resume" } else { "Pause" }, shell.paused),
-                ("Refresh", false),
+            sc.draw_text_bold(&mut fonts, &title, nav + 12, 28, 15.0, a.text_primary);
+            for (r, (label, active, icon)) in header_controls(w).into_iter().zip([
+                (INTERVALS[interval].1, false, Glyph::Shared(Symbol::Timer)),
+                (
+                    if shell.paused { "Resume" } else { "Pause" },
+                    shell.paused,
+                    if shell.paused {
+                        Glyph::Shared(Symbol::Play)
+                    } else {
+                        Glyph::Custom(Icon::Pause)
+                    },
+                ),
+                ("Refresh", false, Glyph::Shared(Symbol::Refresh)),
             ]) {
-                draw_btn(
+                icons::button(
                     &mut sc,
                     &mut fonts,
-                    r.x,
-                    r.y,
-                    r.width,
-                    r.height,
+                    r,
                     label,
-                    r.contains(shell.pointer.0, shell.pointer.1),
-                    active,
+                    icon,
+                    (r.contains(shell.pointer.0, shell.pointer.1), active),
                     a,
                 );
             }

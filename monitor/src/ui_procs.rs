@@ -1,14 +1,16 @@
 use crate::{
+    icons::{self, Glyph, Icon},
     scroll_index,
     sysstat::{send_signal, ProcEntry, ProcSort, SysMonitorState},
 };
+use rustx_common::icons::Symbol;
 use rustx_common::{
     app::*,
     gfx::{FontCache, ScaledCanvas},
     theme::AccentPalette,
     ui::{
-        draw_btn, draw_danger_btn, draw_input, draw_modal_surface, draw_primary_btn,
-        draw_tonal_segment, draw_vscrollbar, ContextMenu, Rect,
+        draw_btn, draw_danger_btn, draw_modal_surface, draw_primary_btn, draw_tonal_segment,
+        draw_vscrollbar, ContextMenu, Rect,
     },
 };
 use std::{
@@ -97,9 +99,9 @@ impl Layout {
         let right = body.x + body.width - 8;
         let compact = body.width < 625;
         let y = body.y + 8;
-        let search_right = if compact { right } else { right - 336 };
+        let search_right = if compact { right } else { right - 360 };
         let action_y = y + if compact { 33 } else { 0 };
-        let view_x = if compact { body.x + 8 } else { right - 328 };
+        let view_x = if compact { body.x + 8 } else { right - 352 };
         let header_y = action_y + 34;
         let x = body.x + 8;
         let table_width = (right - 6 - x).max(0);
@@ -109,8 +111,8 @@ impl Layout {
         Self {
             search: Rect::new(x, y, (search_right - x).max(0), 28),
             view: [
-                Rect::new(view_x, action_y, 49, 28),
-                Rect::new(view_x + 51, action_y, 49, 28),
+                Rect::new(view_x, action_y, 62, 28),
+                Rect::new(view_x + 64, action_y, 62, 28),
             ],
             actions: [
                 Rect::new(right - 216, action_y, 106, 28),
@@ -547,17 +549,62 @@ impl Processes {
     ) {
         let layout = Layout::new(body);
         let search = layout.search;
-        draw_input(
-            sc,
-            fonts,
+        sc.fill_rounded_rect(
             search.x,
             search.y,
             search.width,
             search.height,
-            &self.filter,
-            "Search name, command, PID, user",
-            self.focused,
-            a,
+            search.height / 2,
+            a.input_bg,
+            255,
+        );
+        sc.stroke_rounded_rect(
+            search.x,
+            search.y,
+            search.width,
+            search.height,
+            search.height / 2,
+            if self.focused {
+                a.primary
+            } else {
+                a.border_subtle
+            },
+            255,
+        );
+        icons::glyph(
+            sc,
+            Glyph::Shared(Symbol::Search),
+            false,
+            search.x + 16,
+            search.y + search.height / 2,
+            14,
+            a.text_muted,
+        );
+        let placeholder = "Search name, command, PID, user";
+        let mut shown = sc.truncate_text(
+            fonts,
+            if self.filter.is_empty() {
+                placeholder
+            } else {
+                &self.filter
+            },
+            11.5,
+            (search.width - 49).max(0),
+        );
+        if !self.filter.is_empty() && self.focused && self.filter.chars().count() < 120 {
+            shown.push('|');
+        }
+        sc.draw_text(
+            fonts,
+            &shown,
+            search.x + 29,
+            search.y + (search.height + 9) / 2,
+            11.5,
+            if self.filter.is_empty() {
+                a.text_muted
+            } else {
+                a.text_primary
+            },
         );
         let hovered = |r: Rect| r.contains(self.pointer.0, self.pointer.1);
         for (i, (r, label)) in layout.view.into_iter().zip(["Flat", "Tree"]).enumerate() {
@@ -569,7 +616,15 @@ impl Processes {
                 self.tree == (i == 1),
                 a,
             );
-            sc.draw_text(fonts, label, r.x + 13, r.y + 18, 11., fg);
+            icons::label(
+                sc,
+                fonts,
+                r,
+                label,
+                Glyph::Custom(if i == 0 { Icon::Flat } else { Icon::Tree }),
+                self.tree == (i == 1),
+                fg,
+            );
         }
         let enabled = self.selected().is_some_and(|p| p.pid > 1);
         for (i, (r, label)) in layout
@@ -580,28 +635,34 @@ impl Processes {
         {
             if !enabled {
                 sc.fill_rounded_rect(r.x, r.y, r.width, r.height, 14, a.surface, 155);
-                let tw = sc.measure_text(fonts, label, 11.);
-                sc.draw_text(
+                icons::label(
+                    sc,
                     fonts,
+                    r,
                     label,
-                    r.x + (r.width - tw) / 2,
-                    r.y + 18,
-                    11.,
+                    Glyph::Custom(if i == 0 { Icon::Stop } else { Icon::Kill }),
+                    false,
                     a.text_muted,
                 );
             } else if i == 1 {
-                draw_danger_btn(sc, fonts, r.x, r.y, r.width, r.height, label, hovered(r));
-            } else {
-                draw_btn(
+                draw_danger_btn(sc, fonts, r.x, r.y, r.width, r.height, "", hovered(r));
+                icons::label(
                     sc,
                     fonts,
-                    r.x,
-                    r.y,
-                    r.width,
-                    r.height,
+                    r,
                     label,
-                    hovered(r),
+                    Glyph::Custom(Icon::Kill),
                     false,
+                    rustx_common::theme::DANGER_TEXT,
+                );
+            } else {
+                icons::button(
+                    sc,
+                    fonts,
+                    r,
+                    label,
+                    Glyph::Custom(Icon::Stop),
+                    (hovered(r), false),
                     a,
                 );
             }
@@ -635,21 +696,17 @@ impl Processes {
                 },
                 255,
             );
-            let indicator = if self.ascending { "▲" } else { "▼" };
-            let reserve = if active {
-                sc.measure_text(fonts, indicator, 9.) + 4
-            } else {
-                0
-            };
+            let reserve = if active { 14 } else { 0 };
             let text = sc.truncate_text_bold(fonts, label, 10.5, (r.width - reserve - 8).max(0));
             sc.draw_text_bold(fonts, &text, r.x + 4, r.y + 18, 10.5, a.text_secondary);
             if active {
-                sc.draw_text(
-                    fonts,
-                    indicator,
-                    r.x + r.width - reserve,
-                    r.y + 18,
-                    9.,
+                icons::draw(
+                    sc,
+                    if self.ascending { Icon::Up } else { Icon::Down },
+                    false,
+                    r.x + r.width - 7,
+                    r.y + r.height / 2,
+                    12,
                     a.primary,
                 );
             }
@@ -728,12 +785,19 @@ impl Processes {
                         sc.draw_line(bx - 3, y + 14, bx + 2, y + 14, a.border_strong, 160);
                     }
                     if row.branch {
-                        let glyph = if self.collapsed.contains(&id) {
-                            "▸"
-                        } else {
-                            "▾"
-                        };
-                        sc.draw_text(fonts, glyph, bx, y + 18, 11., a.primary);
+                        icons::draw(
+                            sc,
+                            if self.collapsed.contains(&id) {
+                                Icon::Right
+                            } else {
+                                Icon::Down
+                            },
+                            false,
+                            bx + 6,
+                            y + 14,
+                            12,
+                            a.primary,
+                        );
                     }
                     x = bx + 13;
                 }
@@ -780,7 +844,16 @@ impl Processes {
             } else {
                 ("End Process", "SIGTERM")
             };
-            sc.draw_text_bold(fonts, title, r.x + 16, r.y + 30, 15., a.text_primary);
+            icons::badge(
+                sc,
+                Rect::new(r.x + 16, r.y + 8, 32, 32),
+                Icon::Alert,
+                true,
+                a.danger_bg,
+                a.danger,
+                18,
+            );
+            sc.draw_text_bold(fonts, title, r.x + 56, r.y + 30, 15., a.text_primary);
             let message = format!("Send {signal} to {} (PID {})?", p.name, p.pid);
             let text = sc.truncate_text(fonts, &message, 12., r.width - 32);
             sc.draw_text(fonts, &text, r.x + 16, r.y + 65, 12., a.text_secondary);
@@ -810,10 +883,20 @@ impl Processes {
         } else if let Some(details) = &self.details {
             let r = modal(size, true);
             draw_modal_surface(sc, size, r, a);
+            sc.fill_rounded_rect(r.x + 16, r.y + 7, 32, 32, 10, a.soft_bg, 255);
+            icons::glyph(
+                sc,
+                Glyph::Shared(Symbol::Info),
+                true,
+                r.x + 32,
+                r.y + 23,
+                18,
+                a.primary,
+            );
             sc.draw_text_bold(
                 fonts,
                 "Process Details",
-                r.x + 16,
+                r.x + 56,
                 r.y + 28,
                 15.,
                 a.text_primary,

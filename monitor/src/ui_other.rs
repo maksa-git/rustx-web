@@ -1,4 +1,7 @@
-use crate::sysstat::{MountInfo, SysMonitorState};
+use crate::{
+    icons::{self, Icon},
+    sysstat::{MountInfo, SysMonitorState},
+};
 use rustx_common::{
     app::{fmt_bytes, fmt_duration},
     gfx::{FontCache, ScaledCanvas},
@@ -46,6 +49,19 @@ pub fn mount_card(
     sc.fill_rounded_rect(r.x, r.y, r.width, r.height, 16, a.surface, 255);
     let used = mount.total_bytes.saturating_sub(mount.avail_bytes);
     let fraction = used as f32 / mount.total_bytes as f32;
+    icons::badge(
+        sc,
+        Rect::new(r.x + 10, r.y + 8, 32, 32),
+        Icon::Disk,
+        true,
+        if fraction > 0.9 {
+            a.danger_bg
+        } else {
+            a.soft_bg
+        },
+        if fraction > 0.9 { a.danger } else { a.primary },
+        18,
+    );
     let right = format!(
         "{} / {} · {:.0}%",
         fmt_bytes(used),
@@ -62,15 +78,15 @@ pub fn mount_card(
         10.5,
         a.text_secondary,
     );
-    let mountpoint = sc.truncate_text_bold(fonts, &mount.mount, 12., (r.width - rw - 36).max(0));
-    sc.draw_text_bold(fonts, &mountpoint, r.x + 12, r.y + 20, 12., a.text_primary);
+    let mountpoint = sc.truncate_text_bold(fonts, &mount.mount, 12., (r.width - rw - 72).max(0));
+    sc.draw_text_bold(fonts, &mountpoint, r.x + 50, r.y + 20, 12., a.text_primary);
     let meta = sc.truncate_text(
         fonts,
         &format!("{} · {}", mount.device, mount.fstype),
         10.,
-        (r.width - 24).max(0),
+        (r.width - 62).max(0),
     );
-    sc.draw_text(fonts, &meta, r.x + 12, r.y + 37, 10., a.text_secondary);
+    sc.draw_text(fonts, &meta, r.x + 50, r.y + 37, 10., a.text_secondary);
     capacity(
         sc,
         Rect::new(r.x + 12, r.y + 45, r.width - 24, 7),
@@ -166,8 +182,20 @@ pub fn system(
         if i != 0 {
             sc.fill_rect(x + 12, ty, width - 24, 1, a.border_hairline, 170);
         }
-        sc.draw_text(fonts, name, x + 12, ty + 24, 12., a.text_secondary);
-        let text = sc.truncate_text_bold(fonts, value, 12., (width - 142).max(0));
+        let icon = match *name {
+            "Hostname" => icons::Glyph::Shared(rustx_common::icons::Symbol::Display),
+            "Operating System" => icons::Glyph::Shared(rustx_common::icons::Symbol::Grid),
+            "Kernel" => icons::Glyph::Custom(Icon::Cog),
+            "Architecture" | "Processor" => icons::Glyph::Custom(Icon::Cpu),
+            "Memory" => icons::Glyph::Custom(Icon::Memory),
+            "Load Average" => icons::Glyph::Custom(Icon::Activity),
+            "Uptime" => icons::Glyph::Shared(rustx_common::icons::Symbol::Timer),
+            "Environment" => icons::Glyph::Custom(Icon::Box),
+            _ => icons::Glyph::Custom(Icon::Network),
+        };
+        icons::glyph(sc, icon, false, x + 19, ty + 19, 15, a.text_secondary);
+        sc.draw_text(fonts, name, x + 34, ty + 24, 12., a.text_secondary);
+        let text = sc.truncate_text_bold(fonts, value, 12., (width - 164).max(0));
         let tw = sc.measure_text_bold(fonts, &text, 12.);
         sc.draw_text_bold(
             fonts,

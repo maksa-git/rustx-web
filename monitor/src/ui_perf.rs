@@ -1,9 +1,11 @@
 use crate::{
     charts::{self, History},
+    icons::{self, Glyph, Icon},
     scroll_index,
     sysstat::{Device, Kind, SysMonitorState},
     ui_other::{capacity, mount_card},
 };
+use rustx_common::icons::Symbol;
 use rustx_common::{
     app::{fmt_bytes, fmt_duration},
     gfx::{FontCache, ScaledCanvas},
@@ -17,6 +19,18 @@ enum Resource {
     Cpu,
     Memory,
     Device(Kind, String),
+}
+
+impl Resource {
+    fn icon(&self) -> Icon {
+        match self {
+            Self::Cpu => Icon::Cpu,
+            Self::Memory => Icon::Memory,
+            Self::Device(Kind::Disk, _) => Icon::Disk,
+            Self::Device(Kind::Network, _) => Icon::Network,
+            Self::Device(Kind::Gpu, _) => Icon::Gpu,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -140,8 +154,13 @@ fn rail_card(rail: Rect, index: usize) -> Rect {
 
 fn toggles(detail: Rect) -> [Rect; 2] {
     [
-        Rect::new(detail.x, detail.y + 37, 72, 26),
-        Rect::new(detail.x + 74, detail.y + 37, 128, 26),
+        Rect::new(detail.x, detail.y + 39, 84, 26),
+        Rect::new(
+            detail.x + 86,
+            detail.y + 39,
+            (detail.width - 86).clamp(0, 140),
+            26,
+        ),
     ]
 }
 
@@ -469,10 +488,23 @@ impl Performance {
             if active {
                 sc.fill_rounded_rect(r.x + 3, r.y + 13, 3, r.height - 26, 1, a.primary, 255);
             }
+            icons::badge(
+                sc,
+                Rect::new(r.x + 9, r.y + 6, 24, 24),
+                card.key.icon(),
+                active,
+                if active {
+                    a.surface_elevated
+                } else {
+                    a.bg_sidebar
+                },
+                if active { a.primary } else { a.text_secondary },
+                14,
+            );
             let spark = (r.width / 3).clamp(22, 58);
             let title =
-                sc.truncate_text_bold(fonts, &card.title, 11.5, (r.width - spark - 24).max(0));
-            sc.draw_text_bold(fonts, &title, r.x + 11, r.y + 22, 11.5, a.text_primary);
+                sc.truncate_text_bold(fonts, &card.title, 11.5, (r.width - spark - 47).max(0));
+            sc.draw_text_bold(fonts, &title, r.x + 38, r.y + 23, 11.5, a.text_primary);
             let readout = sc.truncate_text(fonts, &card.readout, 10., (r.width - 21).max(0));
             sc.draw_text(fonts, &readout, r.x + 11, r.y + 53, 10., a.text_secondary);
             if !card.history.is_empty() {
@@ -497,15 +529,35 @@ impl Performance {
             first as i32,
             a,
         );
-        let title =
-            sc.truncate_text_bold(fonts, &selected.title, 23., (detail.width * 2 / 3).max(0));
-        sc.draw_text_bold(fonts, &title, detail.x, detail.y + 25, 23., a.text_primary);
+        icons::badge(
+            sc,
+            Rect::new(detail.x, detail.y, 36, 36),
+            selected.key.icon(),
+            true,
+            a.soft_bg,
+            a.primary,
+            20,
+        );
+        let title = sc.truncate_text_bold(
+            fonts,
+            &selected.title,
+            23.,
+            (detail.width * 2 / 3 - 44).max(0),
+        );
+        sc.draw_text_bold(
+            fonts,
+            &title,
+            detail.x + 44,
+            detail.y + 25,
+            23.,
+            a.text_primary,
+        );
         let title_width = sc.measure_text_bold(fonts, &title, 23.);
         let subtitle = sc.truncate_text(
             fonts,
             &selected.subtitle,
             11.,
-            (detail.width - title_width - 12).max(0),
+            (detail.width - title_width - 56).max(0),
         );
         let sw = sc.measure_text(fonts, &subtitle, 11.);
         sc.draw_text(
@@ -531,7 +583,19 @@ impl Performance {
                     self.logical == (i == 1),
                     a,
                 );
-                sc.draw_text(fonts, label, r.x + 10, r.y + 17, 11., fg);
+                icons::label(
+                    sc,
+                    fonts,
+                    r,
+                    label,
+                    if i == 0 {
+                        Glyph::Custom(Icon::Activity)
+                    } else {
+                        Glyph::Shared(Symbol::Grid)
+                    },
+                    self.logical == (i == 1),
+                    fg,
+                );
             }
         }
         if cpu && self.logical {
