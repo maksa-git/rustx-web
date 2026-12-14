@@ -4,6 +4,7 @@ use crate::model::{
 };
 use rustx_common::app::fmt_bytes;
 use rustx_common::gfx::{FontCache, ScaledCanvas};
+use rustx_common::icons::{draw_icon_badge, draw_icon_btn, draw_icon_input, Symbol};
 use rustx_common::theme::AccentPalette;
 use rustx_common::ui::{
     draw_btn, draw_input, draw_modal_surface, draw_pill, draw_primary_btn, draw_status_bar,
@@ -1000,7 +1001,21 @@ fn draw_toolbar(
             15 => state.show_info,
             _ => false,
         };
-        button.draw(sc, fonts, hov, ButtonStyle::Tonal { selected: active }, accent);
+        let symbol = match id {
+            0 => Some(Symbol::Folder),
+            1 => Some(if state.sidebar_open { Symbol::PanelClose } else { Symbol::PanelOpen }),
+            2 => Some(Symbol::ChevronLeft), 3 => Some(Symbol::ChevronRight),
+            4 => Some(Symbol::ZoomOut), 5 | 6 => Some(Symbol::Fit),
+            7 => Some(Symbol::ActualSize), 8 => Some(Symbol::ZoomIn),
+            9 => Some(Symbol::RotateRight), 11 => Some(Symbol::Search),
+            12 => Some(Symbol::Copy), 14 => Some(Symbol::Bookmark), 15 => Some(Symbol::Info),
+            _ => None,
+        };
+        if let Some(symbol) = symbol {
+            draw_icon_btn(sc, fonts, button.bounds, "", symbol, hov, active, accent);
+        } else {
+            button.draw(sc, fonts, hov, ButtonStyle::Tonal { selected: active }, accent);
+        }
         if id == 2 {
             let Rect { x, y: by, width, height: bh } = button.bounds;
             let px = x + width + 5;
@@ -1023,20 +1038,9 @@ fn draw_findbar(
     sc.fill_rect(0, TOOLBAR_H, win_w, FINDBAR_H, accent.bg_sidebar, 255);
     sc.fill_rect(0, TOOLBAR_H + FINDBAR_H - 1, win_w, 1, accent.border_hairline, 255);
     let fy = TOOLBAR_H + 4;
-    draw_input(
-        sc,
-        fonts,
-        12,
-        fy,
-        256,
-        26,
-        &state.find_query,
-        "Search document text...",
-        state.find_focused,
-        accent,
-    );
-    draw_btn(sc, fonts, 276, fy, 30, 26, "<", state.hover == HoverZone::FindPrev, false, accent);
-    draw_btn(sc, fonts, 312, fy, 30, 26, ">", state.hover == HoverZone::FindNext, false, accent);
+    draw_icon_input(sc, fonts, Rect::new(12, fy, 256, 26), &state.find_query, "Search document text...", Symbol::Search, state.find_focused, accent);
+    draw_icon_btn(sc, fonts, Rect::new(276, fy, 30, 26), "", Symbol::ChevronLeft, state.hover == HoverZone::FindPrev, false, accent);
+    draw_icon_btn(sc, fonts, Rect::new(312, fy, 30, 26), "", Symbol::ChevronRight, state.hover == HoverZone::FindNext, false, accent);
     let summary = if state.find_query.is_empty() {
         "Type to search".to_string()
     } else if state.find_hits.is_empty() {
@@ -1062,7 +1066,8 @@ fn draw_welcome(
     sc.fill_rounded_rect(cx, cy, cw, ch, 24, accent.surface_elevated, 255);
     sc.stroke_rounded_rect(cx, cy, cw, ch, 24, accent.border_hairline, 210);
 
-    sc.draw_text_bold(fonts, "RustX Documents", cx + 28, cy + 40, 20.0, accent.text_primary);
+    draw_icon_badge(sc, Rect::new(cx + 28, cy + 12, 40, 40), Symbol::FileText, true, accent.soft_bg, accent.primary, 22);
+    sc.draw_text_bold(fonts, "RustX Documents", cx + 78, cy + 40, 20.0, accent.text_primary);
     sc.draw_text(
         fonts,
         "Pure-Rust universal document, office, spreadsheet, presentation & e-book reader",

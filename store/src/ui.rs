@@ -1,5 +1,5 @@
 use rustx_common::gfx::{scale_u32, Canvas, FontCache, ScaledCanvas};
-use rustx_common::icons::{draw_symbol, Symbol};
+use rustx_common::icons::{draw_icon_btn, draw_icon_input, draw_symbol_state, Symbol};
 use rustx_common::theme::{self as th, AccentPalette};
 use rustx_common::ui::draw_wavy_progress;
 use crate::catalog::{parse_hex_color, Catalog, Category, InstalledPkgMeta, StoreApp};
@@ -777,36 +777,18 @@ pub fn draw_ui(
     // Search pill
     let (sx, sy, sw, sh) = search_box_rect(w);
     if sw > 0 {
-        sc.fill_rounded_rect(sx, sy, sw, sh, 18, accent.input_bg, 255);
-        if state.search_focused {
-            sc.stroke_rounded_rect(sx, sy, sw, sh, 18, accent.primary, 220);
-        }
-        if sw >= 32 {
-            draw_symbol(&mut sc, Symbol::Search, sx + 18, sy + 18, 17, accent.text_secondary);
-        }
-        if sw > 48 {
-            let (text, color) = if !state.query.is_empty() {
-                (format!("{}|", state.query), accent.text_primary)
-            } else if state.category == Category::AptSearch {
-                ("Search full Debian APT repository & press Enter...".to_string(), accent.text_muted)
-            } else {
-                (format!("Search {} apps by name, keyword, or tool...", state.catalog.apps.len()), accent.text_muted)
-            };
-            let text = sc.truncate_text(fonts, &text, 12.5, sw - 48);
-            sc.draw_text(fonts, &text, sx + 34, sy + 23, 12.5, color);
-        }
+        let placeholder = if state.category == Category::AptSearch {
+            "Search full Debian APT repository & press Enter...".to_string()
+        } else {
+            format!("Search {} apps by name, keyword, or tool...", state.catalog.apps.len())
+        };
+        draw_icon_input(&mut sc, fonts, rustx_common::ui::Rect::new(sx, sy, sw, sh), &state.query, &placeholder, Symbol::Search, state.search_focused, accent);
     }
 
     // Refresh pill button
     let (rx, ry, rw, rh) = refresh_btn_rect(w);
     let r_hov = state.hover == HitZone::RefreshBtn;
-    sc.fill_rounded_rect(rx, ry, rw, rh, 18, if r_hov { accent.surface_active } else { accent.secondary_bg }, 255);
-    if rw >= 32 {
-        draw_symbol(&mut sc, Symbol::Refresh, rx + 18, ry + rh / 2, 16, accent.secondary_fg);
-    }
-    if rw >= 88 {
-        sc.draw_text(fonts, "Refresh", rx + 31, ry + 22, 12.0, accent.secondary_fg);
-    }
+    draw_icon_btn(&mut sc, fonts, rustx_common::ui::Rect::new(rx, ry, rw, rh), "Refresh", Symbol::Refresh, r_hov, false, accent);
 
     // Sub-bar label & action
     let sub_title = match state.category {
@@ -893,7 +875,7 @@ pub fn draw_ui(
             Category::Updates => (Symbol::Refresh, 3),
         };
         sc.fill_circle(bx + 15, by + 11, 9.0, th::BADGE_PASTELS[badge], 255);
-        draw_symbol(&mut sc, symbol, bx + 15, by + 11, 13, th::BADGE_INK);
+        draw_symbol_state(&mut sc, symbol, active, bx + 15, by + 11, 13, th::BADGE_INK);
         let col = if active { accent.on_primary } else { accent.text_secondary };
         sc.draw_text_w(fonts, cat.label(), bx + 32, by + 16, 12.0, col, active);
         let cnt = state.category_count(cat);

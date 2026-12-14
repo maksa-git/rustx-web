@@ -7,7 +7,7 @@ use rustx_common::app::{
     KEY_RIGHT, KEY_TAB, KEY_UP,
 };
 use rustx_common::gfx::{scale_i32, Canvas, FontCache, MonoFontCache, ScaledCanvas};
-use rustx_common::icons::{draw_symbol, Symbol};
+use rustx_common::icons::{draw_icon_input, draw_symbol, draw_symbol_state, Symbol};
 use rustx_common::notify::send_toast;
 use rustx_common::theme::AccentPalette;
 use rustx_common::ui::{
@@ -295,7 +295,7 @@ fn draw_app(
         let tw = sc.measure_text_bold(fonts, lbl, 11.5);
         let tx = if let Some(symbol) = TOOL_SYMBOLS[i] {
             let start = bx + (bw - tw - 17) / 2;
-            draw_symbol(&mut sc, symbol, start + 6, by + bh / 2, 14, text);
+            draw_symbol_state(&mut sc, symbol, active, start + 6, by + bh / 2, 14, text);
             start + 17
         } else {
             bx + (bw - tw) / 2
@@ -339,17 +339,11 @@ fn draw_app(
             act,
         );
         let close_hov = app.hover == HoverZone::TabClose(i);
-        sc.draw_text(
-            fonts,
-            "×",
-            tx + tw - 17,
-            ty + 17,
-            12.0,
-            if close_hov { accent.danger } else { accent.text_muted },
-        );
+        draw_symbol(&mut sc, Symbol::Close, tx + tw - 12, ty + th_h / 2, 12, if close_hov { accent.danger } else { accent.text_muted });
     }
     let (nx, ny, nw, nh) = new_tab_rect(app.tabs.len(), win_w);
-    draw_btn(&mut sc, fonts, nx, ny, nw, nh, "+", app.hover == HoverZone::NewTab, false, accent);
+    draw_btn(&mut sc, fonts, nx, ny, nw, nh, "", app.hover == HoverZone::NewTab, false, accent);
+    draw_symbol(&mut sc, Symbol::Plus, nx + nw / 2, ny + nh / 2, 14, accent.secondary_fg);
 
     // Find Bar
     if app.find_open {
@@ -357,7 +351,7 @@ fn draw_app(
         sc.fill_rect(0, fy, win_w, FINDBAR_H, accent.bg_header, 255);
         sc.fill_rect(0, fy + FINDBAR_H - 1, win_w, 1, accent.border_hairline, 255);
         let fw = ((win_w - 320) / 2).clamp(110, 220);
-        draw_input(&mut sc, fonts, 10, fy + 4, fw, 26, &app.find_query, "Find text...", app.find_focus == 1, accent);
+        draw_icon_input(&mut sc, fonts, Rect::new(10, fy + 4, fw, 26), &app.find_query, "Find text...", Symbol::Search, app.find_focus == 1, accent);
         let rx = 18 + fw;
         draw_input(&mut sc, fonts, rx, fy + 4, fw, 26, &app.replace_query, "Replace with...", app.find_focus == 2, accent);
         let mut ax = rx + fw + 8;

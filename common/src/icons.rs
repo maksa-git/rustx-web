@@ -3,7 +3,7 @@ use std::io::Cursor;
 #[cfg(feature = "gfx")]
 mod ui;
 #[cfg(feature = "gfx")]
-pub use ui::{draw_symbol, Symbol};
+pub use ui::{draw_icon_badge, draw_icon_btn, draw_icon_input, draw_icon_label, draw_symbol, draw_symbol_state, Symbol};
 
 #[derive(Clone)]
 pub struct RgbaIcon {

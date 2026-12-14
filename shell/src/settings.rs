@@ -1,6 +1,6 @@
 use crate::apps::IconCache;
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
-use rustx_common::icons::{draw_symbol, Symbol};
+use rustx_common::icons::{draw_icon_badge, draw_symbol, Symbol};
 use rustx_common::theme::{self as th, AccentPalette, ACCENT_COUNT, ACCENT_PRESETS};
 use rustx_common::ui::{
     draw_btn, draw_outlined_btn, draw_primary_btn, draw_vscrollbar, draw_wavy_progress,
@@ -1010,15 +1010,7 @@ pub fn draw_settings(
                         if is_rm_hov {
                             sc.fill_rounded_rect(rx, ry, 18, 20, 9, accent.danger_solid, 230);
                         }
-                        let xw = sc.measure_text_bold(fonts, "×", 12.0);
-                        sc.draw_text_bold(
-                            fonts,
-                            "×",
-                            rx + (18 - xw) / 2,
-                            ry + 14,
-                            12.0,
-                            if is_rm_hov { 0xFFFFFF } else { accent.text_muted },
-                        );
+                        draw_symbol(&mut sc, Symbol::Close, rx + 9, ry + 10, 12, if is_rm_hov { 0xFFFFFF } else { accent.text_muted });
                     }
                 }
             }
@@ -1190,15 +1182,7 @@ pub fn draw_settings(
                         if is_rm_hov { accent.danger_solid } else { accent.surface_elevated },
                         235,
                     );
-                    let xw = sc.measure_text_bold(fonts, "×", 13.0);
-                    sc.draw_text_bold(
-                        fonts,
-                        "×",
-                        rx + (24 - xw) / 2,
-                        ry_b + 16,
-                        13.0,
-                        if is_rm_hov { 0xFFFFFF } else { accent.text_secondary },
-                    );
+                    draw_symbol(&mut sc, Symbol::Close, rx + 12, ry_b + 12, 13, if is_rm_hov { 0xFFFFFF } else { accent.text_secondary });
                 }
             }
 
@@ -1344,8 +1328,7 @@ fn draw_sidebar_tab(
     } else if hovered {
         sc.fill_rounded_rect(12, y, SIDEBAR_W - 24, 38, 19, accent.surface_elevated, 255);
     }
-    sc.fill_circle(31, y + 19, 12.0, badge, 255);
-    draw_symbol(sc, symbol, 31, y + 19, 16, th::BADGE_INK);
+    draw_icon_badge(sc, rustx_common::ui::Rect::new(19, y + 7, 24, 24), symbol, active, badge, th::BADGE_INK, 16);
     sc.draw_text_w(
         fonts,
         label,

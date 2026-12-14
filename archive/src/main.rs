@@ -9,6 +9,7 @@ use rustx_common::app::{
     KEY_KP_ENTER, KEY_RETURN,
 };
 use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
+use rustx_common::icons::{draw_icon_badge, draw_icon_btn, draw_symbol_state, Symbol};
 use rustx_common::notify::send_toast;
 use rustx_common::theme::AccentPalette;
 use rustx_common::ui::{
@@ -339,12 +340,12 @@ fn draw_app(
 
     draw_toolbar_background(&mut sc, win_w, TOOLBAR_H, accent);
     for button in app.toolbar_buttons(win_w) {
-        let style = if button.action == HoverZone::InstallTools {
-            ButtonStyle::Primary
+        if let HoverZone::ToolBtn(id) = button.action {
+            let symbol = [Symbol::Folder, Symbol::Archive, Symbol::Extract, Symbol::Extract, Symbol::Plus, Symbol::Check][id];
+            draw_icon_btn(&mut sc, fonts, button.bounds, button.label, symbol, app.hover == button.action, false, accent);
         } else {
-            ButtonStyle::Tonal { selected: false }
-        };
-        button.draw(&mut sc, fonts, app.hover == button.action, style, accent);
+            button.draw(&mut sc, fonts, app.hover == button.action, ButtonStyle::Primary, accent);
+        }
     }
 
     // Banner
@@ -376,10 +377,11 @@ fn draw_app(
         let iw = sc.measure_text(fonts, &info, 11.0);
         sc.draw_text(fonts, &info, (win_w - iw - 14).max(200), by + 24, 11.0, accent.text_secondary);
     } else {
+        draw_icon_badge(&mut sc, Rect::new(10, by + 6, 28, 28), Symbol::Archive, true, accent.soft_bg, accent.primary, 17);
         sc.draw_text(
             fonts,
             "Open any .zip, .7z, .rar, .tar.gz, .tar.xz archive or create a new one",
-            14,
+            46,
             by + 24,
             12.0,
             accent.text_secondary,
@@ -428,7 +430,7 @@ fn draw_app(
             (accent.tertiary_bg, accent.tertiary_fg)
         };
         sc.fill_rounded_rect(14, ry + 6, 26, 16, 8, bcol, 235);
-        sc.draw_text_bold(fonts, if row.is_up { "UP" } else if row.is_dir { "DIR" } else { "FIL" }, 17, ry + 17, 8.0, bfg);
+        draw_symbol_state(&mut sc, if row.is_up { Symbol::Up } else if row.is_dir { Symbol::Folder } else { Symbol::File }, sel, 27, ry + 14, 13, bfg);
 
         let label = if row.encrypted {
             format!("{} [Encrypted]", row.display_name)

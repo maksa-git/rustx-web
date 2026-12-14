@@ -2,6 +2,8 @@ use crate::engine::{close_open_parens, eval_expr, eval_forgiving, format_number,
 use rustx_common::gfx::{FontCache, ScaledCanvas};
 use rustx_common::theme::AccentPalette;
 use rustx_common::ui::draw_btn;
+use rustx_common::icons::{draw_icon_badge, draw_icon_btn, draw_symbol, Symbol};
+use rustx_common::ui::Rect;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -986,30 +988,8 @@ pub fn draw_calc(
     }
 
     let (hist_r, copy_r) = header_action_rects(lw);
-    draw_btn(
-        sc,
-        fonts,
-        hist_r.0,
-        hist_r.1,
-        hist_r.2,
-        hist_r.3,
-        "Hist",
-        app.hover == HoverZone::HistoryBtn,
-        app.show_history,
-        accent,
-    );
-    draw_btn(
-        sc,
-        fonts,
-        copy_r.0,
-        copy_r.1,
-        copy_r.2,
-        copy_r.3,
-        "Copy",
-        app.hover == HoverZone::CopyBtn,
-        false,
-        accent,
-    );
+    draw_icon_btn(sc, fonts, Rect::new(hist_r.0, hist_r.1, hist_r.2, hist_r.3), "", Symbol::Timer, app.hover == HoverZone::HistoryBtn, app.show_history, accent);
+    draw_icon_btn(sc, fonts, Rect::new(copy_r.0, copy_r.1, copy_r.2, copy_r.3), "", Symbol::Copy, app.hover == HoverZone::CopyBtn, false, accent);
 
     // Display Card (M3 22px container)
     let (disp_r, keypad_r, strip_y) = body_rects(app.mode, lw, lh);
@@ -1243,30 +1223,11 @@ pub fn draw_calc(
         if close_hov {
             sc.fill_circle(close_r.0 + 12, close_r.1 + 12, 12.0, accent.surface_active, 255);
         }
-        let xw = sc.measure_text_bold(fonts, "×", 14.0);
-        sc.draw_text_bold(
-            fonts,
-            "×",
-            close_r.0 + (close_r.2 - xw) / 2,
-            close_r.1 + 17,
-            14.0,
-            if close_hov { accent.text_primary } else { accent.text_secondary },
-        );
+        draw_symbol(sc, Symbol::Close, close_r.0 + close_r.2 / 2, close_r.1 + close_r.3 / 2, 14, if close_hov { accent.text_primary } else { accent.text_secondary });
 
         if !app.history.is_empty() {
             let clear_r = (close_r.0 - 54, ov.1 + 6, 48, 24);
-            draw_btn(
-                sc,
-                fonts,
-                clear_r.0,
-                clear_r.1,
-                clear_r.2,
-                clear_r.3,
-                "Clear",
-                app.hover == HoverZone::HistClear,
-                false,
-                accent,
-            );
+            draw_icon_btn(sc, fonts, Rect::new(clear_r.0, clear_r.1, clear_r.2, clear_r.3), "", Symbol::Delete, app.hover == HoverZone::HistClear, false, accent);
         }
 
         sc.fill_rect(ov.0 + 12, ov.1 + 35, ov.2 - 24, 1, accent.border_hairline, 200);
@@ -1274,6 +1235,7 @@ pub fn draw_calc(
         let list_y = ov.1 + 40;
         let row_h = 46;
         if app.history.is_empty() {
+            draw_icon_badge(sc, Rect::new(ov.0 + ov.2 / 2 - 18, ov.1 + ov.3 / 2 - 48, 36, 36), Symbol::Calc, true, accent.soft_bg, accent.primary, 20);
             let msg = "No history yet";
             let mw = sc.measure_text(fonts, msg, 12.0);
             sc.draw_text(

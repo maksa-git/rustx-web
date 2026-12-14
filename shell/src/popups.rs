@@ -1,6 +1,6 @@
 use crate::apps::IconCache;
 use crate::glass::BackdropBlur;
-use rustx_common::icons::{draw_symbol, Symbol};
+use rustx_common::icons::{draw_symbol, draw_symbol_state, Symbol};
 use crate::wm::{SnapZone, SwitcherEntry};
 use chrono::{Datelike, Local, NaiveDate};
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
@@ -323,11 +323,7 @@ pub fn draw_popup(
                         if c_hov { accent.danger_solid } else { accent.surface_elevated },
                         235,
                     );
-                    for d in -3i32..=3 {
-                        let col = if c_hov { 0xFFFFFF } else { accent.text_secondary };
-                        sc.draw_stroke_dot(lw - 29 + d, ry + 21 + d, col, 255);
-                        sc.draw_stroke_dot(lw - 29 + d, ry + 21 - d, col, 255);
-                    }
+                    draw_symbol(&mut sc, Symbol::Close, lw - 29, ry + 21, 13, if c_hov { 0xFFFFFF } else { accent.text_secondary });
                 }
             }
 
@@ -412,33 +408,8 @@ pub fn draw_popup(
                     accent.text_secondary
                 };
                 let (ix, iy) = (21, ry + 17);
-                match i {
-                    0 => {
-                        sc.fill_rect(ix - 5, iy - 3, 10, 2, ic, 220);
-                        sc.fill_circle(ix - 1, iy - 2, 2.2, accent.primary, 255);
-                        sc.fill_rect(ix - 5, iy + 2, 10, 2, ic, 220);
-                        sc.fill_circle(ix + 2, iy + 3, 2.2, accent.primary, 255);
-                    }
-                    1 => {
-                        sc.fill_rounded_rect(ix - 5, iy - 2, 10, 7, 2, ic, 235);
-                        sc.stroke_rounded_rect(ix - 3, iy - 5, 6, 4, 2, ic, 235);
-                        sc.fill_rect(ix - 3, iy + 1, 6, 1, accent.primary, 220);
-                    }
-                    2 => {
-                        sc.stroke_ring_arc(ix, iy, 3.0, 5.0, false, true, ic, 240);
-                        sc.fill_rect(ix + 2, iy - 5, 3, 2, accent.primary, 255);
-                    }
-                    3 => {
-                        for d in 0i32..=3 {
-                            sc.draw_stroke_dot(ix - 2 + d, iy - 3 + d, ic, 255);
-                            sc.draw_stroke_dot(ix - 2 + d, iy + 3 - d, ic, 255);
-                        }
-                    }
-                    _ => {
-                        sc.stroke_ring_arc(ix, iy, 3.0, 5.0, true, false, ic, 255);
-                        sc.fill_rect(ix - 1, iy - 6, 2, 5, ic, 255);
-                    }
-                }
+                let symbol = [Symbol::Cog, Symbol::Bag, Symbol::Refresh, Symbol::Forward, Symbol::Power][i];
+                draw_symbol_state(&mut sc, symbol, is_hov, ix, iy, 15, ic);
                 let col = if danger {
                     if is_hov { 0xFFFFFF } else { accent.danger_fg }
                 } else if is_hov {
