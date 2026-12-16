@@ -655,16 +655,30 @@ fn spawn_update_cmd(apply: bool, tx: mpsc::Sender<UpdateWorkerMsg>) {
 fn main() {
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() == Some("--kiosk") {
-        let command = match (args.next().as_deref(), args.next(), args.next()) {
-            (Some("--exec"), Some(command), None) if !command.trim().is_empty() => command,
+        let first = args.next();
+        let leading_flag = first.as_deref() == Some("--keep-alive");
+        let exec = if leading_flag { args.next() } else { first };
+        let (command, keep_alive) = match (exec.as_deref(), args.next(), args.next()) {
+            (Some("--exec"), Some(command), flag)
+                if !command.trim().is_empty()
+                    && matches!(flag.as_deref(), None | Some("--keep-alive"))
+                    && !(leading_flag && flag.is_some())
+                    && args.next().is_none() =>
+            {
+                (command, leading_flag || flag.is_some())
+            }
             _ => {
-                eprintln!("Usage: rustx-shell --kiosk --exec <command>");
+                eprintln!("Usage: rustx-shell --kiosk --exec <command> [--keep-alive]");
                 std::process::exit(2);
             }
         };
-        if let Err(error) = kiosk::run(&command) {
-            eprintln!("rustx-shell kiosk: {error}");
-            std::process::exit(1);
+        match kiosk::run(&command, keep_alive) {
+            Ok(true) => {}
+            Ok(false) => std::process::exit(75),
+            Err(error) => {
+                eprintln!("rustx-shell kiosk: {error}");
+                std::process::exit(1);
+            }
         }
         return;
     }

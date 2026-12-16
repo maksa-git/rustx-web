@@ -1,6 +1,6 @@
-use crate::catalog::{installed_dpkg_set, Catalog, StoreApp};
+use crate::catalog::{installed_dpkg_meta, installed_dpkg_set, Catalog, InstalledPkgMeta, StoreApp};
 use rustx_common::app::SelfPipe;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -36,9 +36,37 @@ impl PkgMgr {
             PkgMgr::Apk => "APK (Alpine)",
         }
     }
+
+    pub fn installed_meta(self) -> HashMap<String, InstalledPkgMeta> {
+        let (program, args): (_, &[&str]) = match self {
+            Self::Apt => return installed_dpkg_meta(),
+            Self::Pacman => ("pacman", &["-Q"]),
+            Self::Dnf => ("rpm", &["-qa", "--qf", "%{NAME} %{VERSION}-%{RELEASE} %{SIZE}\n"]),
+            Self::Apk => ("apk", &["info", "-v"]),
+        };
+        let Ok(output) = Command::new(program).args(args).output() else {
+            return HashMap::new();
+        };
+        if !output.status.success() {
+            return HashMap::new();
+        }
+        String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let (name, version) = if self == Self::Apk {
+                let (name_version, _) = line.rsplit_once("-r")?;
+                let (name, _) = name_version.rsplit_once('-')?;
+                (name, line.strip_prefix(name)?.strip_prefix('-')?)
+            } else {
+                (fields.next()?, fields.next()?)
+            };
+            let size_kb = fields.next().and_then(|bytes| bytes.parse::<u64>().ok())
+                .map_or(0, |bytes| bytes / 1024);
+            Some((name.to_owned(), InstalledPkgMeta { version: version.to_owned(), size_kb }))
+        }).collect()
+    }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct AptSearchHit {
     pub pkg: String,
     pub desc: String,
@@ -64,14 +92,34 @@ fn send_desktop_toast(summary: &str, body: &str) {
     rustx_common::notify::send_toast("RustX Store", "rustx-store", summary, body, 5000);
 }
 
-fn send_msg(tx: &Sender<WorkerMsg>, pipe: &SelfPipe, msg: WorkerMsg) {
+fn send_msg<'a>(tx: &Sender<WorkerMsg>, pipe: impl Into<Option<&'a SelfPipe>>, msg: WorkerMsg) {
     let _ = tx.send(msg);
-    pipe.wake();
+    if let Some(pipe) = pipe.into() {
+        pipe.wake();
+    }
 }
 
-fn run_streaming_shell(script: &str, tx: &Sender<WorkerMsg>, pipe: &SelfPipe) -> Result<(), String> {
-    let mut cmd = Command::new("sudo");
-    cmd.args(["bash", "-eo", "pipefail", "-c", script])
+fn privileged() -> Command {
+    if Command::new("id")
+        .arg("-u")
+        .output()
+        .is_ok_and(|out| out.status.success() && out.stdout == b"0\n")
+    {
+        Command::new("bash")
+    } else {
+        let mut cmd = Command::new("sudo");
+        cmd.args(["-n", "bash"]);
+        cmd
+    }
+}
+
+fn run_streaming_shell(
+    script: &str,
+    tx: &Sender<WorkerMsg>,
+    pipe: Option<&SelfPipe>,
+) -> Result<(), String> {
+    let mut cmd = privileged();
+    cmd.args(["-eo", "pipefail", "-c", script])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -81,14 +129,14 @@ fn run_streaming_shell(script: &str, tx: &Sender<WorkerMsg>, pipe: &SelfPipe) ->
     let stderr = child.stderr.take();
 
     let tx_err = tx.clone();
-    let pipe_err = pipe.clone();
+    let pipe_err = pipe.cloned();
     let err_handle = thread::spawn(move || {
         if let Some(se) = stderr {
             let reader = BufReader::new(se);
             for line in reader.lines().map_while(Result::ok) {
                 let clean = line.trim().to_string();
                 if !clean.is_empty() {
-                    send_msg(&tx_err, &pipe_err, WorkerMsg::Log(clean));
+                    send_msg(&tx_err, pipe_err.as_ref(), WorkerMsg::Log(clean));
                 }
             }
         }
@@ -113,7 +161,7 @@ fn run_streaming_shell(script: &str, tx: &Sender<WorkerMsg>, pipe: &SelfPipe) ->
     }
 }
 
-fn packages_for_distro(app: &StoreApp, mgr: PkgMgr) -> &[String] {
+pub fn packages_for_distro(app: &StoreApp, mgr: PkgMgr) -> &[String] {
     match mgr {
         PkgMgr::Apt => &app.apt,
         PkgMgr::Pacman => &app.pacman,
@@ -143,8 +191,8 @@ fn patch_desktop_exec_no_sandbox(desktop_stems: &[String]) {
          touch /usr/share/applications 2>/dev/null || true",
         stems_joined
     );
-    let _ = Command::new("sudo")
-        .args(["bash", "-c", &script])
+    let _ = privileged()
+        .args(["-c", &script])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -156,13 +204,16 @@ pub fn spawn_batch_install(
     raw_apt_pkgs: Vec<String>,
     mgr: PkgMgr,
     tx: Sender<WorkerMsg>,
-    pipe: SelfPipe,
+    pipe: impl Into<Option<SelfPipe>>,
 ) {
+    let pipe = pipe.into();
     thread::spawn(move || {
+        let pipe = pipe.as_ref();
         let mut native_pkgs: Vec<String> = Vec::new();
         let mut seen = HashSet::new();
         let mut upstream_apps: Vec<StoreApp> = Vec::new();
         let mut fix_stems: Vec<String> = Vec::new();
+        let mut failures: Vec<String> = Vec::new();
 
         for app in &curated {
             for stem in &app.desktop_fix {
@@ -184,6 +235,10 @@ pub fn spawn_batch_install(
             }
             if !app.upstream_cmd.is_empty() {
                 upstream_apps.push(app.clone());
+            } else {
+                let error = format!("{} has no install recipe for {}", app.name, mgr.name());
+                send_msg(&tx, pipe, WorkerMsg::Log(error.clone()));
+                failures.push(error);
             }
         }
 
@@ -197,7 +252,7 @@ pub fn spawn_batch_install(
         if total_steps == 0 {
             send_msg(
                 &tx,
-                &pipe,
+                pipe,
                 WorkerMsg::Done {
                     ok: false,
                     summary: "Nothing selected for this distro".to_string(),
@@ -207,13 +262,12 @@ pub fn spawn_batch_install(
         }
 
         let mut done = 0usize;
-        let mut failures: Vec<String> = Vec::new();
 
         if !native_pkgs.is_empty() {
             let pkg_list = native_pkgs.join(" ");
             send_msg(
                 &tx,
-                &pipe,
+                pipe,
                 WorkerMsg::Progress {
                     done,
                     total: total_steps,
@@ -222,7 +276,7 @@ pub fn spawn_batch_install(
             );
             send_msg(
                 &tx,
-                &pipe,
+                pipe,
                 WorkerMsg::Log(format!("==> Batch install: {}", pkg_list)),
             );
 
@@ -235,7 +289,7 @@ pub fn spawn_batch_install(
                 PkgMgr::Dnf => format!("dnf install -y {}", pkg_list),
                 PkgMgr::Apk => format!("apk add --no-cache {}", pkg_list),
             };
-            if let Err(e) = run_streaming_shell(&cmd, &tx, &pipe) {
+            if let Err(e) = run_streaming_shell(&cmd, &tx, pipe) {
                 failures.push(format!("Repo batch: {}", e));
             }
             done += 1;
@@ -244,7 +298,7 @@ pub fn spawn_batch_install(
         for app in &upstream_apps {
             send_msg(
                 &tx,
-                &pipe,
+                pipe,
                 WorkerMsg::Progress {
                     done,
                     total: total_steps,
@@ -253,18 +307,18 @@ pub fn spawn_batch_install(
             );
             send_msg(
                 &tx,
-                &pipe,
+                pipe,
                 WorkerMsg::Log(format!("==> Upstream recipe: {}", app.name)),
             );
-            if let Err(e) = run_streaming_shell(&app.upstream_cmd, &tx, &pipe) {
+            if let Err(e) = run_streaming_shell(&app.upstream_cmd, &tx, pipe) {
                 failures.push(format!("{}: {}", app.name, e));
             }
             done += 1;
         }
 
         patch_desktop_exec_no_sandbox(&fix_stems);
-        let _ = Command::new("sudo")
-            .args(["touch", "/usr/share/applications"])
+        let _ = privileged()
+            .args(["-c", "touch /usr/share/applications"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -272,7 +326,7 @@ pub fn spawn_batch_install(
 
         send_msg(
             &tx,
-            &pipe,
+            pipe,
             WorkerMsg::Progress {
                 done: total_steps,
                 total: total_steps,
@@ -283,10 +337,12 @@ pub fn spawn_batch_install(
         let total_selected = curated.len() + raw_apt_pkgs.len();
         if failures.is_empty() {
             let summary = format!("Installed {} item(s) cleanly", total_selected);
-            send_desktop_toast("RustX Store", &summary);
+            if pipe.is_some() {
+                send_desktop_toast("RustX Store", &summary);
+            }
             send_msg(
                 &tx,
-                &pipe,
+                pipe,
                 WorkerMsg::Done {
                     ok: true,
                     summary,
@@ -294,10 +350,12 @@ pub fn spawn_batch_install(
             );
         } else {
             let summary = format!("Completed with errors: {}", failures[0]);
-            send_desktop_toast("Install Error", &summary);
+            if pipe.is_some() {
+                send_desktop_toast("Install Error", &summary);
+            }
             send_msg(
                 &tx,
-                &pipe,
+                pipe,
                 WorkerMsg::Done {
                     ok: false,
                     summary,
@@ -307,11 +365,13 @@ pub fn spawn_batch_install(
     });
 }
 
-pub fn spawn_remove_app(app: StoreApp, mgr: PkgMgr, tx: Sender<WorkerMsg>, pipe: SelfPipe) {
+pub fn spawn_remove_app(app: StoreApp, mgr: PkgMgr, tx: Sender<WorkerMsg>, pipe: impl Into<Option<SelfPipe>>) {
+    let pipe = pipe.into();
     thread::spawn(move || {
+        let pipe = pipe.as_ref();
         send_msg(
             &tx,
-            &pipe,
+            pipe,
             WorkerMsg::Progress {
                 done: 0,
                 total: 1,
@@ -329,7 +389,7 @@ pub fn spawn_remove_app(app: StoreApp, mgr: PkgMgr, tx: Sender<WorkerMsg>, pipe:
             if pkgs.is_empty() {
                 send_msg(
                     &tx,
-                    &pipe,
+                    pipe,
                     WorkerMsg::Done {
                         ok: false,
                         summary: format!("No remove recipe for {}", app.name),
@@ -349,10 +409,10 @@ pub fn spawn_remove_app(app: StoreApp, mgr: PkgMgr, tx: Sender<WorkerMsg>, pipe:
             }
         };
 
-        send_msg(&tx, &pipe, WorkerMsg::Log(format!("==> Remove {}", app.name)));
-        let res = run_streaming_shell(&cmd, &tx, &pipe);
-        let _ = Command::new("sudo")
-            .args(["touch", "/usr/share/applications"])
+        send_msg(&tx, pipe, WorkerMsg::Log(format!("==> Remove {}", app.name)));
+        let res = run_streaming_shell(&cmd, &tx, pipe);
+        let _ = privileged()
+            .args(["-c", "touch /usr/share/applications"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -361,10 +421,12 @@ pub fn spawn_remove_app(app: StoreApp, mgr: PkgMgr, tx: Sender<WorkerMsg>, pipe:
         match res {
             Ok(()) => {
                 let summary = format!("Removed {}", app.name);
-                send_desktop_toast("App Removed", &summary);
+                if pipe.is_some() {
+                    send_desktop_toast("App Removed", &summary);
+                }
                 send_msg(
                     &tx,
-                    &pipe,
+                    pipe,
                     WorkerMsg::Done {
                         ok: true,
                         summary,
@@ -373,7 +435,7 @@ pub fn spawn_remove_app(app: StoreApp, mgr: PkgMgr, tx: Sender<WorkerMsg>, pipe:
             }
             Err(e) => send_msg(
                 &tx,
-                &pipe,
+                pipe,
                 WorkerMsg::Done {
                     ok: false,
                     summary: format!("Remove failed: {}", e),
@@ -385,35 +447,38 @@ pub fn spawn_remove_app(app: StoreApp, mgr: PkgMgr, tx: Sender<WorkerMsg>, pipe:
 
 pub fn spawn_apt_search(query: String, tx: Sender<WorkerMsg>, pipe: SelfPipe) {
     thread::spawn(move || {
-        let q = query.trim().to_string();
-        if q.is_empty() {
-            send_msg(&tx, &pipe, WorkerMsg::AptResults(Vec::new()));
-            return;
-        }
-        let installed = installed_dpkg_set();
-        let Ok(out) = Command::new("apt-cache")
-            .args(["search", "--", &q])
-            .output()
-        else {
-            send_msg(&tx, &pipe, WorkerMsg::AptResults(Vec::new()));
-            return;
-        };
-        let mut hits = Vec::new();
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            if let Some((pkg, desc)) = line.split_once(" - ") {
-                let p = pkg.trim().to_string();
-                let mut d = desc.trim().to_string();
-                if installed.contains(&p) {
-                    d = format!("[Installed] {}", d);
-                }
-                hits.push(AptSearchHit { pkg: p, desc: d });
-                if hits.len() >= 80 {
-                    break;
-                }
-            }
-        }
+        let hits = search_apt(&query).unwrap_or_default();
         send_msg(&tx, &pipe, WorkerMsg::AptResults(hits));
     });
+}
+
+pub fn search_apt(query: &str) -> Result<Vec<AptSearchHit>, String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let out = Command::new("apt-cache")
+        .args(["search", "--", query])
+        .output()
+        .map_err(|error| format!("Cannot run apt-cache: {error}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+    }
+    let installed = installed_dpkg_set();
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (pkg, desc) = line.split_once(" - ")?;
+            let pkg = pkg.trim().to_owned();
+            let desc = if installed.contains(&pkg) {
+                format!("[Installed] {}", desc.trim())
+            } else {
+                desc.trim().to_owned()
+            };
+            Some(AptSearchHit { pkg, desc })
+        })
+        .take(80)
+        .collect())
 }
 
 pub fn spawn_catalog_refresh(tx: Sender<WorkerMsg>, pipe: SelfPipe) {
@@ -554,7 +619,7 @@ pub fn spawn_upgrade_packages(pkgs: Vec<String>, mgr: PkgMgr, tx: Sender<WorkerM
             }
         };
         send_msg(&tx, &pipe, WorkerMsg::Log(format!("==> Upgrade: {}", if list.is_empty() { "all" } else { &list })));
-        let res = run_streaming_shell(&cmd, &tx, &pipe);
+        let res = run_streaming_shell(&cmd, &tx, Some(&pipe));
         match res {
             Ok(()) => {
                 let summary = "System packages upgraded cleanly".to_string();
@@ -584,14 +649,16 @@ pub fn spawn_upgrade_packages(pkgs: Vec<String>, mgr: PkgMgr, tx: Sender<WorkerM
     });
 }
 
-pub fn launch_app(app: &StoreApp) {
-    let needs_sandbox_flag = !app.desktop_fix.is_empty();
-    let launch_cmd = if needs_sandbox_flag {
+pub fn launch_command(app: &StoreApp) -> String {
+    if !app.launch.is_empty() && !app.desktop_fix.is_empty() {
         format!("{} --no-sandbox --disable-dev-shm-usage", app.launch)
     } else {
         app.launch.clone()
-    };
+    }
+}
 
+pub fn launch_app(app: &StoreApp) {
+    let launch_cmd = launch_command(app);
     let full_cmd = if app.terminal {
         let term = if Path::new("/usr/local/bin/rustx-terminal").is_file() {
             "/usr/local/bin/rustx-terminal"

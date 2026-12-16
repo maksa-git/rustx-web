@@ -1,8 +1,10 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const EMBEDDED_CATALOG: &str = include_str!("../../catalog.json");
 const REMOTE_CATALOG_URL: &str =
@@ -115,7 +117,7 @@ impl Category {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize)]
 pub struct InstalledPkgMeta {
     pub version: String,
     pub size_kb: u64,
@@ -154,13 +156,21 @@ pub fn fetch_remote_catalog() -> Result<Catalog, String> {
     let embedded: Catalog =
         serde_json::from_str(EMBEDDED_CATALOG).expect("Embedded catalog.json invalid");
     if parsed.apps.is_empty() || parsed.version < embedded.version {
-        return Ok(embedded);
+        return Ok(load_initial_catalog());
     }
+    static REFRESH_ID: AtomicUsize = AtomicUsize::new(0);
     let path = cache_catalog_path();
     if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+        fs::create_dir_all(parent).map_err(|e| format!("Could not create catalog cache: {e}"))?;
     }
-    let _ = fs::write(path, raw);
+    let suffix = REFRESH_ID.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_extension(format!("{}.{}.tmp", std::process::id(), suffix));
+    let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&temp)
+        .map_err(|e| format!("Could not open catalog cache: {e}"))?;
+    if let Err(error) = file.write_all(raw.as_bytes()).and_then(|()| fs::rename(&temp, &path)) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("Could not cache catalog: {error}"));
+    }
     Ok(parsed)
 }
 
@@ -234,9 +244,16 @@ pub fn command_exists(cmd: &str) -> bool {
 
 pub fn detect_installed(apps: &[StoreApp]) -> HashSet<String> {
     let pkgs = installed_dpkg_set();
+    installed_apps(apps, |app| pkgs.contains(&app.check_pkg))
+}
+
+pub fn installed_apps(
+    apps: &[StoreApp],
+    has_package: impl Fn(&StoreApp) -> bool,
+) -> HashSet<String> {
     let mut installed = HashSet::new();
     for app in apps {
-        let by_pkg = !app.check_pkg.is_empty() && pkgs.contains(&app.check_pkg);
+        let by_pkg = has_package(app);
         let by_bin = !app.check_bin.is_empty()
             && app.check_bin.iter().any(|b| command_exists(b));
         if by_pkg || by_bin {

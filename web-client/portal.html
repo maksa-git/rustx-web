@@ -64,12 +64,50 @@
                     <a id="open-primary" class="button primary" href="/" hidden>Open primary desktop</a>
                     <button id="edit-password" type="button">Login settings</button>
                 </div>
+                <div class="update-controls">
+                    <p id="update-status" class="muted" role="status">Reading installed version…</p>
+                    <div class="actions">
+                        <button id="check-update" type="button">Check Updates</button>
+                        <button id="apply-update" class="primary" type="button" hidden>Update RustX</button>
+                    </div>
+                </div>
             </div>
-            <div class="section-head">
-                <div><h2>Pinned apps</h2><p id="app-info" class="muted">Open each app on its dedicated port.</p></div>
-                <button id="add" class="primary" type="button">Add app</button>
-            </div>
-            <div id="apps" class="cards"></div>
+            <p id="update-banner" class="banner" role="status" hidden></p>
+            <nav id="panel-nav" class="actions view-switch" aria-label="Control Panel sections" hidden>
+                <button id="show-apps" type="button" aria-controls="apps-view" aria-pressed="true">Apps</button>
+                <button id="show-store" type="button" aria-controls="store-view" aria-pressed="false">Store</button>
+            </nav>
+            <section id="apps-view">
+                <div class="section-head">
+                    <div><h2>Pinned apps</h2><p id="app-info" class="muted">Open each app on its dedicated port.</p></div>
+                    <button id="add" class="primary" type="button">Add app</button>
+                </div>
+                <div id="apps" class="cards"></div>
+            </section>
+            <section id="store-view" hidden>
+                <div class="section-head">
+                    <div><h2>App Store</h2><p id="pkg-manager" class="muted"></p></div>
+                    <button id="refresh-store" type="button">Refresh catalog</button>
+                </div>
+                <div class="form store-search">
+                    <label>Search catalog <input id="store-search" type="search" placeholder="Find apps and bundles"></label>
+                </div>
+                <div id="categories" class="actions chips" role="group" aria-label="App categories"></div>
+                <p id="store-status" class="muted" role="status" hidden></p>
+                <p id="store-error" class="error" role="alert" hidden></p>
+                <details id="store-job" class="log-panel" hidden>
+                    <summary id="store-job-title">Store activity</summary>
+                    <pre id="store-log" tabindex="0" aria-label="Installer output"></pre>
+                </details>
+                <section id="bundle-section" class="store-section" hidden>
+                    <h3>Bundles</h3>
+                    <div id="bundles" class="cards"></div>
+                </section>
+                <section class="store-section">
+                    <h3>Apps</h3>
+                    <div id="store-apps" class="cards"></div>
+                </section>
+            </section>
         </section>
     </main>
     <dialog id="app-dialog" aria-labelledby="app-title">
@@ -85,7 +123,7 @@
                 <label>Run mode <select name="run_mode"><option value="on_demand">On-demand</option><option value="always_on">Always-on</option></select></label>
             </div>
             <label>Idle timeout (seconds) <input name="idle_timeout_secs" type="number" min="1" max="86400" required></label>
-            <label class="check"><input name="auto_restart" type="checkbox"> Automatically restart after exit</label>
+            <label class="check"><input name="auto_restart" type="checkbox" checked> <span id="reopen-label">Reopen automatically if closed</span></label>
             <label class="check"><input name="enabled" type="checkbox"> Enabled</label>
             <p id="app-error" class="error" role="alert" hidden></p>
             <div class="actions"><button class="primary" type="submit">Save app</button><button type="button" data-close="app-dialog">Cancel</button></div>
