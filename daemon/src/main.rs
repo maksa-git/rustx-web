@@ -1082,7 +1082,7 @@ async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
                     if state_clone.need_keyframe.load(Ordering::Acquire) {
                         continue;
                     }
-                    let timeout_ms = if let Some(_) = refine_dirty {
+                    let timeout_ms = if refine_dirty.is_some() {
                         (refine_hold
                             .saturating_sub(now.duration_since(last_damage_at))
                             .as_millis() as i32)

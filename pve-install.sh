@@ -21,7 +21,7 @@ NC='\033[0m'
 REPO="${RUSTX_REPO:-maksa-git/rustx-web}"
 BRANCH="${RUSTX_BRANCH:-master}"
 
-# High-contrast Proxmox / Obsidian-Cobalt palette for whiptail (xterm.js + SSH safe)
+# High-contrast whiptail palette (xterm.js + SSH safe)
 export NEWT_COLORS='
   root=lightgray,black
   window=lightgray,black
@@ -75,11 +75,11 @@ CT_PASSWORD_IS_DEFAULT=1
 ENABLE_ZRAM="${ENABLE_ZRAM:-1}"
 
 wt() {
-    whiptail --backtitle "rustx-web · Pure-Rust Browser Desktop · Proxmox VE Installer" "$@" 3>&1 1>&2 2>&3 < /dev/tty
+    whiptail --backtitle "rustx-web · Browser Desktop & App Portal · Proxmox VE Installer" "$@" 3>&1 1>&2 2>&3 < /dev/tty
 }
 
 wt_box() {
-    whiptail --backtitle "rustx-web · Pure-Rust Browser Desktop · Proxmox VE Installer" "$@" < /dev/tty > /dev/tty 2>&1
+    whiptail --backtitle "rustx-web · Browser Desktop & App Portal · Proxmox VE Installer" "$@" < /dev/tty > /dev/tty 2>&1
 }
 
 print_banner() {
@@ -87,8 +87,8 @@ print_banner() {
     host_name=$(hostname -s 2>/dev/null || echo "proxmox")
     clear 2>/dev/null || true
     echo -e "${BLUE}┌────────────────────────────────────────────────────────────┐${NC}"
-    echo -e "${BLUE}│${NC}  ${BOLD}${CYAN}rustx-web${NC} ${DIM}— Pure-Rust Browser Desktop + rustx-wm${NC}          ${BLUE}│${NC}"
-    echo -e "${BLUE}│${NC}  ${DIM}Host:${NC} ${BOLD}${host_name}${NC}  ${DIM}· Unprivileged Debian LXC + nesting=1${NC}     ${BLUE}│${NC}"
+    echo -e "${BLUE}│${NC}  ${BOLD}${CYAN}rustx-web${NC} ${DIM}— Browser Desktop & App Portal${NC}                 ${BLUE}│${NC}"
+    echo -e "${BLUE}│${NC}  ${DIM}Host:${NC} ${BOLD}${host_name}${NC}  ${DIM}· Debian LXC Provisioner (nesting=1)${NC}       ${BLUE}│${NC}"
     echo -e "${BLUE}└────────────────────────────────────────────────────────────┘${NC}"
     echo ""
 }
@@ -223,7 +223,7 @@ choose_resolution_menu() {
     local title="$1"
     local choice=""
     if ! choice=$(wt --title "$title" --menu \
-        "Select Xvfb virtual desktop resolution for rustx-shell:" 15 66 5 \
+        "Select default virtual display resolution:" 15 66 5 \
         "1920x1080" "Full HD — Crisp 60 FPS desktop (Recommended)" \
         "1280x720"  "HD      — Lowest CPU & slow Wi-Fi bandwidth" \
         "1366x768"  "Laptop  — Compact 16:9 widescreen" \
@@ -712,12 +712,11 @@ create_and_provision_ct() {
 
     local notes
     notes=$(cat << EOF
-### rustx-web (Pure-Rust Browser Desktop)
+### rustx-web (Browser Desktop & App Portal)
 - **Control Panel:** http://${ct_ip}:${HTTP_PORT}/control
 - **Initial Mode:** ${RUSTX_MODE}
-- **Bundle:** 14-binary pure-Rust suite (shell + 11 desktop apps + store + daemon)
-- **Features:** Audio Stream, Drag-and-Drop Files, Two-Way Clipboard, Live XRandR Resize
-- **Updater:** \`rustx-update\`
+- **Bundle:** 14 static binaries (daemon, shell, and 12 built-in apps)
+- **Updater:** \`rustx-update\` (or Control Panel → Check Updates)
 - **Resolution:** ${RESOLUTION} @ ${FPS_TARGET} FPS
 - **Desktop User:** \`desk\` (passwordless sudo)
 EOF
@@ -757,7 +756,7 @@ main() {
 
     if [ -r /dev/tty ]; then
         wt_box --title "rustx-web CT ${CTID} Ready" --msgbox \
-            "CT ${CTID} (${HOSTNAME}) is provisioned and running!\n\n  Portal URL:  http://${ct_ip}:${HTTP_PORT}\n  Service:     rustx-web (${SVC_STATUS})\n  Bundle:      14-binary pure-Rust suite (shell + 11 desktop apps + store + daemon)\n  Resolution:  ${RESOLUTION} @ ${FPS_TARGET} FPS\n  Login:       ${cred_msg}\n\nOpen http://${ct_ip}:${HTTP_PORT} in any web browser." \
+            "CT ${CTID} (${HOSTNAME}) is provisioned and running!\n\n  Portal URL:  http://${ct_ip}:${HTTP_PORT}\n  Control:     http://${ct_ip}:${HTTP_PORT}/control (${RUSTX_MODE})\n  Service:     rustx-web (${SVC_STATUS})\n  Resolution:  ${RESOLUTION} @ ${FPS_TARGET} FPS\n  Login:       ${cred_msg}\n\nOpen http://${ct_ip}:${HTTP_PORT} in any web browser." \
             15 68 || true
     fi
 

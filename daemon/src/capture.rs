@@ -93,8 +93,8 @@ pub fn merge_dirty_rects(raw: &[(u16, u16, u16, u16)], sw: u16, sh: u16) -> Vec<
         }
         let ax0 = x0 & !15;
         let ay0 = y0 & !15;
-        let ax1 = x1.saturating_add(15).min(u16::MAX) & !15;
-        let ay1 = y1.saturating_add(15).min(u16::MAX) & !15;
+        let ax1 = x1.saturating_add(15) & !15;
+        let ay1 = y1.saturating_add(15) & !15;
         let ax1 = ax1.min(sw);
         let ay1 = ay1.min(sh);
         let w = ax1.saturating_sub(ax0);

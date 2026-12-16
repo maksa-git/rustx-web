@@ -133,156 +133,28 @@ if [ -s "${TMP_DIR}/rustx" ]; then
 fi
 tar -xzf "${TMP_DIR}/icons.tar.gz" -C /usr/local/share/rustx-icons
 
-cat << 'EOF' > /usr/share/applications/rustx-terminal.desktop
-[Desktop Entry]
-Type=Application
-Name=RustX Terminal
-Comment=Pure-Rust lightweight X11 terminal
-Exec=/usr/local/bin/rustx-terminal
-Icon=__rustx_terminal__
-Terminal=false
-StartupWMClass=rustx-terminal
-Categories=System;TerminalEmulator;
-EOF
+write_desktop_entry() {
+    local id="$1" name="$2" comment="$3" exec_cmd="$4" icon="$5" categories="$6" mime="${7:-}"
+    {
+        printf '[Desktop Entry]\nType=Application\nName=%s\nComment=%s\nExec=%s\nIcon=%s\nTerminal=false\nStartupWMClass=%s\n' \
+            "$name" "$comment" "$exec_cmd" "$icon" "$id"
+        [ -n "$mime" ] && printf 'MimeType=%s\n' "$mime"
+        printf 'Categories=%s\n' "$categories"
+    } > "/usr/share/applications/${id}.desktop"
+}
 
-cat << 'EOF' > /usr/share/applications/rustx-store.desktop
-[Desktop Entry]
-Type=Application
-Name=RustX Store
-Comment=Curated bulk App Store (102 apps, 1-click bundles & updates)
-Exec=/usr/local/bin/rustx-store
-Icon=__rustx_store__
-Terminal=false
-StartupWMClass=rustx-store
-Categories=System;PackageManager;
-EOF
-
-cat << 'EOF' > /usr/share/applications/rustx-notepad.desktop
-[Desktop Entry]
-Type=Application
-Name=RustX Notepad
-Comment=Lightweight multi-tab text & code editor
-Exec=/usr/local/bin/rustx-notepad %F
-Icon=__rustx_notepad__
-Terminal=false
-StartupWMClass=rustx-notepad
-MimeType=text/plain;text/markdown;
-Categories=Utility;TextEditor;
-EOF
-
-cat << 'EOF' > /usr/share/applications/rustx-files.desktop
-[Desktop Entry]
-Type=Application
-Name=RustX Files
-Comment=Pure-Rust file manager with integrated archive actions
-Exec=/usr/local/bin/rustx-files %F
-Icon=__rustx_files__
-Terminal=false
-StartupWMClass=rustx-files
-MimeType=inode/directory;
-Categories=System;FileManager;
-EOF
-
-cat << 'EOF' > /usr/share/applications/rustx-archive.desktop
-[Desktop Entry]
-Type=Application
-Name=RustX Archive
-Comment=Archive manager for ZIP, TAR, GZ, 7Z & RAR
-Exec=/usr/local/bin/rustx-archive %F
-Icon=__rustx_archive__
-Terminal=false
-StartupWMClass=rustx-archive
-MimeType=application/zip;application/x-tar;application/gzip;application/x-7z-compressed;application/x-rar;
-Categories=Utility;Archiving;
-EOF
-
-cat << 'EOF' > /usr/share/applications/rustx-monitor.desktop
-[Desktop Entry]
-Type=Application
-Name=RustX Monitor
-Comment=Live system telemetry, process & storage monitor
-Exec=/usr/local/bin/rustx-monitor
-Icon=__rustx_monitor__
-Terminal=false
-StartupWMClass=rustx-monitor
-Categories=System;Monitor;
-EOF
-
-cat << 'EOF' > /usr/share/applications/rustx-video.desktop
-[Desktop Entry]
-Type=Application
-Name=RustX Video
-Comment=Hardware-friendly video player powered by FFmpeg
-Exec=/usr/local/bin/rustx-video %F
-Icon=__rustx_video__
-Terminal=false
-StartupWMClass=rustx-video
-MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;
-Categories=AudioVideo;Video;Player;
-EOF
-
-cat << 'EOF' > /usr/share/applications/rustx-photo.desktop
-[Desktop Entry]
-Type=Application
-Name=RustX Photo
-Comment=Fast image viewer with zoom, pan, rotate & slideshow
-Exec=/usr/local/bin/rustx-photo %F
-Icon=__rustx_photo__
-Terminal=false
-StartupWMClass=rustx-photo
-MimeType=image/png;image/jpeg;image/webp;image/gif;image/svg+xml;
-Categories=Graphics;Viewer;
-EOF
-
-cat << 'EOF' > /usr/share/applications/rustx-audio.desktop
-[Desktop Entry]
-Type=Application
-Name=RustX Audio
-Comment=Audio player with 24-band spectrum & playlist queue
-Exec=/usr/local/bin/rustx-audio %F
-Icon=__rustx_audio__
-Terminal=false
-StartupWMClass=rustx-audio
-MimeType=audio/mpeg;audio/flac;audio/ogg;audio/wav;audio/aac;
-Categories=AudioVideo;Audio;Player;
-EOF
-
-cat << 'EOF' > /usr/share/applications/rustx-documents.desktop
-[Desktop Entry]
-Type=Application
-Name=RustX Documents
-Comment=Universal PDF, Office, Spreadsheet, Slides & E-Book reader
-Exec=/usr/local/bin/rustx-documents %F
-Icon=__rustx_documents__
-Terminal=false
-StartupWMClass=rustx-documents
-MimeType=application/pdf;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.oasis.opendocument.text;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.openxmlformats-officedocument.presentationml.presentation;application/epub+zip;application/x-cbz;text/markdown;
-Categories=Office;Viewer;
-EOF
-
-cat << 'EOF' > /usr/share/applications/rustx-shot.desktop
-[Desktop Entry]
-Type=Application
-Name=RustX Shot
-Comment=Screenshot capture & non-destructive annotation studio
-Exec=/usr/local/bin/rustx-shot
-Icon=__rustx_shot__
-Terminal=false
-StartupWMClass=rustx-shot
-Categories=Graphics;Utility;
-EOF
-
-cat << 'EOF' > /usr/share/applications/rustx-calc.desktop
-[Desktop Entry]
-Type=Application
-Name=RustX Calc
-Comment=6-mode Scientific, Programmer, Graphing & Unit calculator
-Exec=/usr/local/bin/rustx-calc
-Icon=__rustx_calc__
-Terminal=false
-StartupWMClass=rustx-calc
-Categories=Utility;Calculator;
-EOF
+write_desktop_entry rustx-terminal  "RustX Terminal"  "Lightweight X11 PTY terminal"                                    "/usr/local/bin/rustx-terminal"     __rustx_terminal__  "System;TerminalEmulator;"
+write_desktop_entry rustx-store     "RustX Store"     "Curated app catalog, bundles, package search & updates"          "/usr/local/bin/rustx-store"        __rustx_store__     "System;PackageManager;"
+write_desktop_entry rustx-notepad   "RustX Notepad"   "Multi-tab text & code editor with syntax highlighting"           "/usr/local/bin/rustx-notepad %F"   __rustx_notepad__   "Utility;TextEditor;"       "text/plain;text/markdown;"
+write_desktop_entry rustx-files     "RustX Files"     "File manager with XDG Trash & integrated archive actions"        "/usr/local/bin/rustx-files %F"     __rustx_files__     "System;FileManager;"       "inode/directory;"
+write_desktop_entry rustx-archive   "RustX Archive"   "Archive manager for ZIP, TAR, GZ, 7Z & RAR"                      "/usr/local/bin/rustx-archive %F"   __rustx_archive__   "Utility;Archiving;"        "application/zip;application/x-tar;application/gzip;application/x-7z-compressed;application/x-rar;"
+write_desktop_entry rustx-monitor   "RustX Monitor"   "Live system telemetry, process & storage monitor"                "/usr/local/bin/rustx-monitor"      __rustx_monitor__   "System;Monitor;"
+write_desktop_entry rustx-video     "RustX Video"     "Video player powered by FFmpeg"                                  "/usr/local/bin/rustx-video %F"     __rustx_video__     "AudioVideo;Video;Player;"  "video/mp4;video/x-matroska;video/webm;video/quicktime;"
+write_desktop_entry rustx-photo     "RustX Photo"     "Fast image viewer with zoom, pan, rotate & slideshow"            "/usr/local/bin/rustx-photo %F"     __rustx_photo__     "Graphics;Viewer;"          "image/png;image/jpeg;image/webp;image/gif;image/svg+xml;"
+write_desktop_entry rustx-audio     "RustX Audio"     "Audio player with 24-band spectrum & playlist queue"             "/usr/local/bin/rustx-audio %F"     __rustx_audio__     "AudioVideo;Audio;Player;"  "audio/mpeg;audio/flac;audio/ogg;audio/wav;audio/aac;"
+write_desktop_entry rustx-documents "RustX Documents" "PDF, Office, spreadsheet, slides & e-book reader"                "/usr/local/bin/rustx-documents %F" __rustx_documents__ "Office;Viewer;"            "application/pdf;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.oasis.opendocument.text;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.openxmlformats-officedocument.presentationml.presentation;application/epub+zip;application/x-cbz;text/markdown;"
+write_desktop_entry rustx-shot      "RustX Shot"      "Screenshot capture & non-destructive annotation studio"          "/usr/local/bin/rustx-shot"         __rustx_shot__      "Graphics;Utility;"
+write_desktop_entry rustx-calc      "RustX Calc"      "Basic & scientific desktop calculator with history"              "/usr/local/bin/rustx-calc"         __rustx_calc__      "Utility;Calculator;"
 
 echo "${REMOTE_SHA:0:12}" > "$VER_FILE"
 
