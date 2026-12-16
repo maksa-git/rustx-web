@@ -28,19 +28,32 @@ REPO="${RUSTX_REPO:-maksa-git/rustx-web}"
 BRANCH="${RUSTX_BRANCH:-master}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 
+config_value() {
+    if [ -f /etc/rustx-web/config.conf ]; then
+        sed -n "s/^$1=//p" /etc/rustx-web/config.conf | tail -n 1 | sed 's/^"//; s/"$//'
+    fi
+}
+
 DESKTOP="rustx-shell"
-RESOLUTION=""
+RESOLUTION="$(config_value RESOLUTION)"
+HTTP_PORT="${HTTP_PORT:-$(config_value HTTP_PORT)}"
 HTTP_PORT="${HTTP_PORT:-8080}"
+FPS_TARGET="${FPS_TARGET:-$(config_value FPS_TARGET)}"
 FPS_TARGET="${FPS_TARGET:-60}"
+JPEG_QUALITY="${JPEG_QUALITY:-$(config_value JPEG_QUALITY)}"
 JPEG_QUALITY="${JPEG_QUALITY:-78}"
 DESK_USER="${DESK_USER:-desk}"
 AUTH_PASSWORD="${AUTH_PASSWORD:-}"
+MODE=""
 ENABLE_TLS=0
 NON_INTERACTIVE=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --res|--resolution) RESOLUTION="$2"; shift 2 ;;
+        --mode)
+            if [ "$#" -lt 2 ]; then echo "--mode requires setup, portal, or desktop" >&2; exit 1; fi
+            MODE="$2"; shift 2 ;;
         --port) HTTP_PORT="$2"; shift 2 ;;
         --fps) FPS_TARGET="$2"; shift 2 ;;
         --quality) JPEG_QUALITY="$2"; shift 2 ;;
@@ -49,7 +62,7 @@ while [ $# -gt 0 ]; do
         --tls) ENABLE_TLS=1; shift ;;
         -y|--yes) NON_INTERACTIVE=1; shift ;;
         -h|--help)
-            echo "Usage: $0 [--res WIDTHxHEIGHT] [--port 8080] [--fps 60] [--quality 78] [--user desk] [--password PASS] [--tls] [-y]"
+            echo "Usage: $0 [--mode setup|portal|desktop] [--res WIDTHxHEIGHT] [--port 8080] [--fps 60] [--quality 78] [--user desk] [--password PASS] [--tls] [-y]"
             exit 0
             ;;
         *) echo -e "${RED}[ERROR] Unknown option: $1${NC}"; exit 1 ;;
@@ -65,6 +78,24 @@ prompt_read() {
         read -r -p "$prompt_text" "$var_name" || true
     fi
 }
+
+if [ -f /etc/rustx-web/config.conf ]; then
+    [ -n "$MODE" ] || MODE="$(config_value MODE)"
+    MODE="${MODE:-desktop}"
+    [ -n "$AUTH_PASSWORD" ] || AUTH_PASSWORD="$(config_value AUTH_PASSWORD)"
+    EXISTING_TLS_CERT="$(config_value TLS_CERT)"
+    EXISTING_TLS_KEY="$(config_value TLS_KEY)"
+    PORTAL_HOSTS="$(config_value PORTAL_HOSTS)"
+    PORTAL_CONFIG="$(config_value PORTAL_CONFIG)"
+    FILES_ROOT="$(config_value FILES_ROOT)"
+elif [ -z "$MODE" ] && [ "$NON_INTERACTIVE" -eq 0 ] && [ -r /dev/tty ]; then
+    prompt_read "Initial mode [setup/portal/desktop] (default setup): " MODE
+fi
+MODE="${MODE:-setup}"
+case "$MODE" in
+    setup|portal|desktop) ;;
+    *) echo "Invalid mode '$MODE'; choose setup, portal, or desktop." >&2; exit 1 ;;
+esac
 
 echo ""
 echo -e "${BLUE}==============================================================${NC}"
@@ -135,7 +166,7 @@ elif command -v rc-service >/dev/null 2>&1; then
 fi
 
 ARCH="$(uname -m)"
-echo -e "${CYAN}[*] Plan:${NC} ${BOLD}rustx-shell + rustx-wm${NC} @ ${BOLD}${RESOLUTION}${NC} on ${BOLD}${DISTRO_ID}/${ARCH}${NC} (${PKG_MGR} / ${INIT_SYS}), port ${BOLD}${HTTP_PORT}${NC}"
+echo -e "${CYAN}[*] Plan:${NC} ${BOLD}${MODE}${NC} @ ${BOLD}${RESOLUTION}${NC} on ${BOLD}${DISTRO_ID}/${ARCH}${NC} (${PKG_MGR} / ${INIT_SYS}), port ${BOLD}${HTTP_PORT}${NC}"
 
 # Stop previous session
 echo "[*] Step 1/5: Stopping existing session..."
@@ -144,10 +175,6 @@ if [ "$INIT_SYS" = "systemd" ]; then
 elif [ "$INIT_SYS" = "openrc" ]; then
     rc-service rustx-web stop 2>/dev/null || true
 fi
-
-for proc in rustx-web-daemon rustx-shell rustx-terminal rustx-store rustx-notepad rustx-files rustx-archive rustx-monitor rustx-video rustx-photo rustx-audio rustx-documents rustx-shot rustx-calc Xorg Xvfb pulseaudio; do
-    pkill -9 -x "$proc" 2>/dev/null || true
-done
 
 # Install minimal runtime packages (Xorg dummy + Xvfb fallback + PulseAudio + X11 utils)
 echo "[*] Step 2/5: Installing minimal display, audio & utility packages..."
@@ -442,7 +469,6 @@ EOF
 
 cat << 'EOF' > /etc/X11/xorg-rustx-dummy.conf
 Section "Module"
-    Disable "glx"
     Disable "dri"
     Disable "dri2"
 EndSection
@@ -501,8 +527,8 @@ load-module module-always-sink
 set-default-sink rustx_sink
 EOF
 
-TLS_CERT=""
-TLS_KEY=""
+TLS_CERT="${EXISTING_TLS_CERT:-}"
+TLS_KEY="${EXISTING_TLS_KEY:-}"
 if [ "$ENABLE_TLS" -eq 1 ]; then
     if [ ! -f /etc/rustx-web/tls.crt ] || [ ! -f /etc/rustx-web/tls.key ]; then
         openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
@@ -516,8 +542,16 @@ if [ "$ENABLE_TLS" -eq 1 ]; then
     TLS_KEY="/etc/rustx-web/tls.key"
 fi
 
-cat << EOF > /etc/rustx-web/config.conf
+# The service can atomically update this file without writing to /etc.
+install -d -m 0700 -o "$DESK_USER" -g "$DESK_USER" /var/lib/rustx-web
+CONFIG_TEMP="$(mktemp /var/lib/rustx-web-config.XXXXXX)"
+if [ -n "$AUTH_PASSWORD" ] && ! [[ "$AUTH_PASSWORD" =~ ^sha256:[[:xdigit:]]{64}$ ]]; then
+    PASSWORD_HASH="$(printf '%s' "$AUTH_PASSWORD" | sha256sum)"
+    AUTH_PASSWORD="sha256:${PASSWORD_HASH%% *}"
+fi
+cat << EOF > "$CONFIG_TEMP"
 # rustx-web configuration
+MODE="${MODE}"
 DESKTOP="${DESKTOP}"
 RESOLUTION="${RESOLUTION}"
 DISPLAY_NUM=":0"
@@ -528,23 +562,18 @@ AUTH_PASSWORD="${AUTH_PASSWORD}"
 TLS_CERT="${TLS_CERT}"
 TLS_KEY="${TLS_KEY}"
 AUDIO_FIFO="/tmp/rustx-audio.fifo"
+FILES_ROOT="${FILES_ROOT:-}"
+PORTAL_CONFIG="${PORTAL_CONFIG:-}"
+# Additional allowed hostnames for passwordless access (comma-separated).
+PORTAL_HOSTS="${PORTAL_HOSTS:-}"
 EOF
+chown "${DESK_USER}:${DESK_USER}" "$CONFIG_TEMP"
+mv -fT "$CONFIG_TEMP" /var/lib/rustx-web/config.conf
+ln -sfn /var/lib/rustx-web/config.conf /etc/rustx-web/config.conf
 
 cat << 'EOF' > /usr/local/bin/rustx-web-session
 #!/usr/bin/env bash
 set -e
-
-RESOLUTION="1920x1080"
-DISPLAY_NUM=":0"
-AUDIO_FIFO="/tmp/rustx-audio.fifo"
-# shellcheck disable=SC1091
-[ -f /etc/rustx-web/config.conf ] && . /etc/rustx-web/config.conf
-
-DISP_ID="${DISPLAY_NUM#:}"
-
-rm -f "/tmp/.X${DISP_ID}-lock" "/tmp/.X11-unix/X${DISP_ID}" 2>/dev/null || true
-mkdir -p /tmp/.X11-unix 2>/dev/null || true
-chmod 1777 /tmp/.X11-unix 2>/dev/null || true
 
 if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
     export XDG_RUNTIME_DIR="/tmp/runtime-${USER:-desk}"
@@ -563,86 +592,15 @@ if [ -n "${LC_ALL:-}" ] && { [ "${LC_ALL}" = "C" ] || [ "${LC_ALL}" = "POSIX" ];
 fi
 export LC_CTYPE="${LANG}"
 
-# Prepare PulseAudio pipe-sink for browser audio capture
-if command -v pulseaudio >/dev/null 2>&1 && [ -f /etc/rustx-web/pulse.pa ]; then
-    rm -f "${AUDIO_FIFO}" 2>/dev/null || true
-    mkfifo -m 0666 "${AUDIO_FIFO}" 2>/dev/null || true
-    pulseaudio --kill 2>/dev/null || true
-    pulseaudio --daemonize=no --exit-idle-time=-1 -n --file=/etc/rustx-web/pulse.pa >/tmp/rustx-pulse.log 2>&1 &
-    export PULSE_SINK="rustx_sink"
-fi
-
-X_STARTED=0
-if command -v Xorg >/dev/null 2>&1 && [ -f /etc/X11/xorg-rustx-dummy.conf ]; then
-    echo "Starting Xorg dummy ${DISPLAY_NUM} at ${RESOLUTION} (XRandR live resize enabled)..."
-    Xorg "${DISPLAY_NUM}" -config /etc/X11/xorg-rustx-dummy.conf -nolisten tcp -noreset -logfile /tmp/rustx-xorg.log >/tmp/rustx-xorg.out 2>&1 &
-    X_PID=$!
-    for _ in $(seq 1 30); do
-        if [ -e "/tmp/.X11-unix/X${DISP_ID}" ]; then
-            X_STARTED=1
-            break
-        fi
-        kill -0 "$X_PID" 2>/dev/null || break
-        sleep 0.1
-    done
-    if [ "$X_STARTED" -eq 0 ]; then
-        kill "$X_PID" 2>/dev/null || true
-        rm -f "/tmp/.X${DISP_ID}-lock" "/tmp/.X11-unix/X${DISP_ID}" 2>/dev/null || true
-        echo "Xorg dummy unavailable, falling back to Xvfb..."
-    fi
-fi
-
-if [ "$X_STARTED" -eq 0 ]; then
-    echo "Starting Xvfb ${DISPLAY_NUM} at ${RESOLUTION}x24 (rustx-shell + rustx-wm)..."
-    Xvfb "${DISPLAY_NUM}" -screen 0 "${RESOLUTION}x24" -nolisten tcp +extension GLX +extension RANDR +extension RENDER &
-    for _ in $(seq 1 30); do
-        [ -e "/tmp/.X11-unix/X${DISP_ID}" ] && break
-        sleep 0.1
-    done
-fi
-
-export DISPLAY="${DISPLAY_NUM}"
-export XDG_SESSION_TYPE=x11
-export XDG_CURRENT_DESKTOP=rustx-shell
-
-if [ "$X_STARTED" -eq 1 ] && command -v xrandr >/dev/null 2>&1; then
-    OUT_NAME=$(xrandr -q 2>/dev/null | awk '/ connected/{print $1; exit}')
-    [ -z "$OUT_NAME" ] && OUT_NAME="default"
-    if ! xrandr --output "$OUT_NAME" --mode "${RESOLUTION}" 2>/dev/null; then
-        W="${RESOLUTION%x*}"
-        H="${RESOLUTION#*x}"
-        MNAME="rustx_${W}x${H}"
-        HT=$((W + 160))
-        VT=$((H + (H * 32 + 500) / 1000))
-        [ "$VT" -lt $((H + 18)) ] && VT=$((H + 18))
-        HZ=60
-        PCLK_X100=$((HT * VT * HZ / 10000))
-        if [ "$PCLK_X100" -gt 29000 ]; then
-            HZ=30
-            PCLK_X100=$((HT * VT * HZ / 10000))
-        fi
-        PCLK=$(awk "BEGIN{printf \"%.2f\", ${PCLK_X100}/100}")
-        xrandr --newmode "$MNAME" "$PCLK" "$W" "$((W + 48))" "$((W + 80))" "$HT" "$H" "$((H + 3))" "$((H + 9))" "$VT" +hsync -vsync 2>/dev/null || true
-        xrandr --addmode "$OUT_NAME" "$MNAME" 2>/dev/null || true
-        xrandr --output "$OUT_NAME" --mode "$MNAME" 2>/dev/null || true
-    fi
-fi
-
-xset s off -dpms s noblank 2>/dev/null || true
-
-eval "$(dbus-launch --sh-syntax)"
-export DBUS_SESSION_BUS_ADDRESS
-/usr/local/bin/rustx-shell &
-sleep 0.5
-
-exec /usr/local/bin/rustx-web-daemon
+# The supervisor reads MODE (absent means desktop). Only streamed sessions
+# start a display server, desktop shell/kiosk, D-Bus and audio.
+exec /usr/local/bin/rustx-web-daemon --portal
 EOF
 chmod 755 /usr/local/bin/rustx-web-session
 
 # Install & start service
 echo "[*] Step 5/5: Registering rustx-web service (${INIT_SYS})..."
 mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
-rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 2>/dev/null || true
 
 if [ "$INIT_SYS" = "systemd" ]; then
     mkdir -p /etc/systemd/journald.conf.d
@@ -655,7 +613,7 @@ JEOF
     systemctl disable --now postfix 2>/dev/null || true
     cat << EOF > /etc/systemd/system/rustx-web.service
 [Unit]
-Description=rustx-web (Xorg/Xvfb + PulseAudio + rustx-shell + TurboJPEG Stream)
+Description=rustx-web Control Panel and GUI sessions
 After=network.target
 
 [Service]
@@ -668,8 +626,9 @@ Environment=USER=${DESK_USER}
 Environment=LOGNAME=${DESK_USER}
 Environment=LANG=C.UTF-8
 Nice=-5
-ExecStartPre=+/bin/sh -c 'mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix && rm -f /tmp/.X0-lock /tmp/.X11-unix/X0'
+ExecStartPre=+/bin/sh -c 'mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix'
 ExecStart=/usr/local/bin/rustx-web-session
+KillMode=mixed
 Restart=always
 RestartSec=2
 StandardOutput=journal
@@ -689,7 +648,7 @@ elif [ "$INIT_SYS" = "openrc" ]; then
 #!/sbin/openrc-run
 
 name="rustx-web"
-description="rustx-web (Xorg/Xvfb + PulseAudio + rustx-shell + TurboJPEG Stream)"
+description="rustx-web Control Panel and GUI sessions"
 command="/usr/local/bin/rustx-web-session"
 command_user="${DESK_USER}:${DESK_USER}"
 command_background=true
@@ -708,7 +667,6 @@ depend() {
 start_pre() {
     mkdir -p /tmp/.X11-unix
     chmod 1777 /tmp/.X11-unix
-    rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
     touch /var/log/rustx-web.log
     chown "${DESK_USER}:${DESK_USER}" /var/log/rustx-web.log
 }
@@ -720,9 +678,11 @@ EOF
     MANAGE_RESTART="rc-service rustx-web restart"
     MANAGE_LOGS="tail -f /var/log/rustx-web.log"
 else
+    touch /var/log/rustx-web.log
+    chown "${DESK_USER}:${DESK_USER}" /var/log/rustx-web.log
     su - "${DESK_USER}" -c "nohup /usr/local/bin/rustx-web-session >/var/log/rustx-web.log 2>&1 &"
     MANAGE_STATUS="pgrep -af rustx-web"
-    MANAGE_RESTART="pkill -f rustx-web && su - ${DESK_USER} -c 'nohup /usr/local/bin/rustx-web-session >/var/log/rustx-web.log 2>&1 &'"
+    MANAGE_RESTART="Stop the supervisor with SIGTERM, then run /usr/local/bin/rustx-web-session as ${DESK_USER}"
     MANAGE_LOGS="tail -f /var/log/rustx-web.log"
 fi
 
@@ -730,14 +690,15 @@ IP=$(ip -4 -o addr show scope global 2>/dev/null | awk '{split($4,a,"/"); print 
 [ -z "$IP" ] && IP=$(hostname -I 2>/dev/null | awk '{print $1}')
 [ -z "$IP" ] && IP="<CONTAINER_IP>"
 PROTO="http"
-[ "$ENABLE_TLS" -eq 1 ] && PROTO="https"
+[ -n "$TLS_CERT" ] && [ -n "$TLS_KEY" ] && PROTO="https"
 
 echo ""
 echo -e "${GREEN}==============================================================${NC}"
 echo -e "${BOLD}${GREEN}  rustx-web is ready!${NC}"
 echo -e "${GREEN}==============================================================${NC}"
 echo -e "  ${BOLD}URL:${NC}         ${CYAN}${PROTO}://${IP}:${HTTP_PORT}${NC}"
-echo -e "  ${BOLD}Bundle:${NC}      11-binary pure-Rust desktop suite (shell + terminal + store + 7 core apps + web-daemon)"
+echo -e "  ${BOLD}Panel:${NC}       ${CYAN}${PROTO}://${IP}:${HTTP_PORT}/control${NC} (${MODE})"
+echo -e "  ${BOLD}Bundle:${NC}      14-binary pure-Rust suite (shell + 11 desktop apps + store + daemon)"
 echo -e "  ${BOLD}Display:${NC}     ${RESOLUTION} @ ${FPS_TARGET} FPS (live XRandR + PulseAudio stream)"
 echo -e "  ${BOLD}Login:${NC}       ${DESK_USER} / ${DESK_USER} ${DIM}(passwordless sudo)${NC}"
 echo -e "  ${BOLD}Updater:${NC}     rustx-update"
