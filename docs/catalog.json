@@ -467,6 +467,35 @@
       "icon": "antigravity-gui.png"
     },
     {
+      "id": "ollama",
+      "name": "Ollama",
+      "category": "dev",
+      "desc": "Run local large language models (Llama, Qwen, Gemma, DeepSeek)",
+      "badge": "OL",
+      "color": "#18181B",
+      "source": "upstream",
+      "apt": [],
+      "pacman": [
+        "ollama"
+      ],
+      "dnf": [
+        "ollama"
+      ],
+      "apk": [
+        "ollama"
+      ],
+      "check_bin": [
+        "ollama"
+      ],
+      "check_pkg": "ollama",
+      "launch": "ollama --help; bash",
+      "terminal": true,
+      "desktop_fix": [],
+      "upstream_cmd": "(command -v zstd >/dev/null 2>&1 || { DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends zstd; }) && curl -fsSL https://ollama.com/install.sh | sh && printf '[Desktop Entry]\\nType=Application\\nName=Ollama\\nComment=Run local large language models\\nExec=/usr/local/bin/rustx-terminal -T \"Ollama\" -e bash -lc \"ollama --help; exec bash\"\\nIcon=ollama\\nTerminal=false\\nCategories=Development;ConsoleOnly;\\n' > /usr/share/applications/ollama.desktop",
+      "remove_cmd": "if command -v pacman >/dev/null 2>&1 && pacman -Qi ollama >/dev/null 2>&1; then pacman -Rs --noconfirm ollama; elif command -v dnf >/dev/null 2>&1 && rpm -q ollama >/dev/null 2>&1; then dnf remove -y ollama; elif command -v apk >/dev/null 2>&1 && apk info -e ollama >/dev/null 2>&1; then apk del ollama; else if command -v systemctl >/dev/null 2>&1; then systemctl stop ollama 2>/dev/null || true; systemctl disable ollama 2>/dev/null || true; fi; rm -rf /etc/systemd/system/ollama.service /etc/systemd/system/ollama.service.d /usr/local/bin/ollama /usr/local/lib/ollama /usr/lib/ollama /usr/share/applications/ollama.desktop; if command -v systemctl >/dev/null 2>&1; then systemctl daemon-reload 2>/dev/null || true; fi; id ollama >/dev/null 2>&1 && userdel ollama 2>/dev/null || true; getent group ollama >/dev/null 2>&1 && groupdel ollama 2>/dev/null || true; fi",
+      "icon": "ollama.svg"
+    },
+    {
       "id": "vscode",
       "name": "VS Code",
       "category": "dev",
