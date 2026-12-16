@@ -68,7 +68,7 @@ if [ "$CMD" = "status" ]; then
     fi
     if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet rustx-web 2>/dev/null; then
         echo -e "${GREEN}rustx-web system service is active${NC}"
-        [ -f /etc/rustx-web/config.conf ] && grep -E '^(RESOLUTION|HTTP_PORT|FPS_TARGET)=' /etc/rustx-web/config.conf || true
+        [ -f /etc/rustx-web/config.conf ] && grep -E '^(MODE|RESOLUTION|HTTP_PORT|FPS_TARGET)=' /etc/rustx-web/config.conf || true
         exit 0
     fi
     echo -e "${YELLOW}rustx is not running.${NC}"

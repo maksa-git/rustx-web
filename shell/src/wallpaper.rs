@@ -11,7 +11,7 @@ fn orb_falloff(tx: f32, ty: f32, cx: f32, cy: f32, k: f32) -> f32 {
 
 pub fn wallpaper_rgb(preset: usize, tx: f32, ty: f32, px: u32, py: u32) -> (u8, u8, u8) {
     // Sweeping curved silk-ribbon crest & dual-octave caustic sheen
-    let bend = tx * 3.1 - ty * 2.25 + 0.42 * ((tx * 2.1 + ty * 1.4) * 3.14159).sin();
+    let bend = tx * 3.1 - ty * 2.25 + 0.42 * ((tx * 2.1 + ty * 1.4) * std::f32::consts::PI).sin();
     let ribbon1 = ((bend * 2.2).sin() * 0.5 + 0.5).powi(3);
     let ribbon2 = (((tx * 1.8 + ty * 3.1 - 0.6).cos() * 0.5 + 0.5).powi(4))
         * (1.0 - (ty - 0.52).abs() * 1.35).max(0.0);
