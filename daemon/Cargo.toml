@@ -9,7 +9,7 @@ tokio = { version = "1.40", features = ["full"] }
 axum = { version = "0.8", features = ["ws"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["cors"] }
-hyper = "1"
+hyper = { version = "1", features = ["client"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "http1"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "ring"] }
 rustls-pemfile = "2.2"

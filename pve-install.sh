@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # rustx-web — Proxmox VE Host TUI LXC Provisioner
-# Spins up a hardened unprivileged Debian LXC (nesting=1) with rustx-shell +
+# Spins up a Debian LXC (unprivileged by default, nesting=1) with rustx-shell +
 # rustx-wm + TurboJPEG browser streaming ready out of the box.
 #
 # Run on Proxmox VE host as root:
@@ -66,6 +66,8 @@ STATIC_CIDR=""
 GATEWAY_IP=""
 VLAN_TAG=""
 HTTP_PORT="8080"
+RUSTX_MODE="setup"
+UNPRIVILEGED=1
 FPS_TARGET="60"
 JPEG_QUALITY="78"
 CT_PASSWORD="rustx"
@@ -253,7 +255,7 @@ run_wizard() {
     CURRENT_STEP="Interactive configuration"
 
     if ! wt_box --title "rustx-web · Proxmox VE Setup" --yesno \
-        "This wizard creates a clean, isolated Debian LXC container running the pure-Rust browser desktop:\n\n  • Window Manager & DE:  rustx-wm + rustx-shell (Obsidian Glass)\n  • Built-in Apps:        102-app Store + 11 pure-Rust desktop apps (Notepad, Files, Documents, Archive, Monitor, Photo, Audio, Video, Shot, Calculator, Terminal)\n  • Streaming Portal:     rustx-web-daemon (60/1 FPS TurboJPEG)\n  • Footprint:            ~98 MB container RAM, zero Openbox/XFCE bloat\n\nAutomatically enforced (no manual PVE edits needed):\n  • Unprivileged Container: Yes (--unprivileged 1)\n  • Nested Features:        Enabled (--features nesting=1)\n\nNo host files or existing CTs/VMs are touched.\nProceed?" 20 74; then
+        "Create a Debian LXC for the rustx-web App Portal or Desktop.\n\nThe native browser Control Panel manages GUI apps on dedicated ports and can launch a full RustX desktop. Unprivileged isolation is the default. A privileged hardware option is available for tools such as LACT. Nesting is enabled.\n\nProceed?" 16 74; then
         abort_cancel
     fi
 
@@ -263,6 +265,29 @@ run_wizard() {
         "default" "Quick   — Auto CTID, 2 vCPU, 2048 MB RAM, 8 GB disk, DHCP" \
         "custom"  "Custom  — Configure CTID, Disk, CPU, RAM, Network & Password"); then
         abort_cancel
+    fi
+
+    if ! RUSTX_MODE=$(wt --title "Initial Browser Mode" --menu \
+        "Choose what opens on the main web port:" 15 72 3 \
+        "setup" "First-run setup wizard (default)" \
+        "portal" "App Portal with on-demand GUI sessions" \
+        "desktop" "Full RustX desktop"); then
+        abort_cancel
+    fi
+
+    local isolation
+    if ! isolation=$(wt --title "Container Isolation" --menu \
+        "Choose isolation. Hardware access must be configured separately." 13 76 2 \
+        "unprivileged" "Unprivileged (recommended)" \
+        "hardware" "Hardware / Privileged — LACT, GPU devices and sysfs"); then
+        abort_cancel
+    fi
+    if [ "$isolation" = "hardware" ]; then
+        if ! wt_box --title "Confirm Privileged Container" --defaultno --yesno \
+            "A privileged container maps container root to host root and reduces isolation. Select only for a trusted workload that needs hardware access. Continue?" 12 70; then
+            abort_cancel
+        fi
+        UNPRIVILEGED=0
     fi
 
     CTID=$(pvesh get /cluster/nextid 2>/dev/null | tr -cd '0-9' || true)
@@ -483,8 +508,10 @@ run_wizard() {
         zram_label="Enabled (host zram + 1024 MB CT swap)"
     fi
 
+    local isolation_label="Unprivileged"
+    [ "$UNPRIVILEGED" -eq 1 ] || isolation_label="Hardware / Privileged"
     if ! wt_box --title "Confirm Container Provisioning" --yesno \
-        "Review configuration before creating CT ${CTID}:\n\n┌────────────────────────────────────────────────────────────┐\n│  CT ID / Hostname : ${CTID} / ${HOSTNAME}\n│  Root Disk        : ${ROOTFS_STORAGE} (${DISK_GB} GB)\n│  Template Pool    : ${TMPL_STORAGE} (Debian 13/12)\n│  CPU / Memory     : ${CORES} cores / ${RAM_MB} MB RAM\n│  Host ZRAM / Swap : ${zram_label}\n│  Network          : ${BRIDGE} · ${ip_label}\n│  Resolution       : ${RESOLUTION} @ ${FPS_TARGET} FPS\n│  Web Portal Port  : ${HTTP_PORT}\n│  Login (root/desk): ${pw_label}\n│  LXC Isolation    : Unprivileged + nesting=1 (enforced)\n└────────────────────────────────────────────────────────────┘\n\nCreate container and install rustx-web now?" 22 70; then
+        "Review configuration before creating CT ${CTID}:\n\n┌────────────────────────────────────────────────────────────┐\n│  CT ID / Hostname : ${CTID} / ${HOSTNAME}\n│  Root Disk        : ${ROOTFS_STORAGE} (${DISK_GB} GB)\n│  Template Pool    : ${TMPL_STORAGE} (Debian 13/12)\n│  CPU / Memory     : ${CORES} cores / ${RAM_MB} MB RAM\n│  Host ZRAM / Swap : ${zram_label}\n│  Network          : ${BRIDGE} · ${ip_label}\n│  Resolution       : ${RESOLUTION} @ ${FPS_TARGET} FPS\n│  Web Port / Mode  : ${HTTP_PORT} / ${RUSTX_MODE}\n│  Login (root/desk): ${pw_label}\n│  LXC Isolation    : ${isolation_label} + nesting=1\n└────────────────────────────────────────────────────────────┘\n\nCreate container and install rustx-web now?" 22 70; then
         abort_cancel
     fi
 }
@@ -612,7 +639,7 @@ create_and_provision_ct() {
     setup_host_zram
 
     CURRENT_STEP="Creating LXC CT ${CTID}"
-    step_banner 2 5 "Creating unprivileged LXC CT ${CTID} (${HOSTNAME}, nesting=1)"
+    step_banner 2 5 "Creating LXC CT ${CTID} (${HOSTNAME}, unprivileged=${UNPRIVILEGED}, nesting=1)"
     pct create "$CTID" "$TEMPLATE_VOL" \
         --hostname "$HOSTNAME" \
         --cores "$CORES" \
@@ -621,7 +648,7 @@ create_and_provision_ct() {
         --rootfs "${ROOTFS_STORAGE}:${DISK_GB}" \
         --net0 "$net0_cfg" \
         --ostype debian \
-        --unprivileged 1 \
+        --unprivileged "$UNPRIVILEGED" \
         --features nesting=1 \
         --onboot 1 \
         --start 0 \
@@ -652,12 +679,13 @@ create_and_provision_ct() {
     fi
 
     CURRENT_STEP="Installing rustx-web inside CT ${CTID}"
-    step_banner 4 5 "Installing 11-binary pure-Rust desktop suite + web-daemon inside CT ${CTID}"
+    step_banner 4 5 "Installing rustx-web inside CT ${CTID} (${RUSTX_MODE} mode)"
     pct exec "$CTID" -- env \
         REPO="$REPO" \
         BRANCH="$BRANCH" \
         RESOLUTION="$RESOLUTION" \
         HTTP_PORT="$HTTP_PORT" \
+        RUSTX_MODE="$RUSTX_MODE" \
         FPS_TARGET="$FPS_TARGET" \
         JPEG_QUALITY="$JPEG_QUALITY" \
         bash -euc '
@@ -667,7 +695,7 @@ create_and_provision_ct() {
                 apt-get install -y --no-install-recommends curl ca-certificates
             fi
             curl -fsSL "https://raw.githubusercontent.com/${REPO}/${BRANCH}/install.sh" \
-                | bash -s -- -y --res "${RESOLUTION}" --port "${HTTP_PORT}" --fps "${FPS_TARGET}" --quality "${JPEG_QUALITY}" --user "desk"
+                | bash -s -- -y --mode "${RUSTX_MODE}" --res "${RESOLUTION}" --port "${HTTP_PORT}" --fps "${FPS_TARGET}" --quality "${JPEG_QUALITY}" --user "desk"
         '
 
     CURRENT_STEP="Configuring Proxmox CT Notes & verifying service"
@@ -685,8 +713,9 @@ create_and_provision_ct() {
     local notes
     notes=$(cat << EOF
 ### rustx-web (Pure-Rust Browser Desktop)
-- **Web Portal:** http://${ct_ip}:${HTTP_PORT}
-- **Bundle:** 11-binary pure-Rust desktop suite (shell + terminal + store + 7 core apps + web-daemon)
+- **Control Panel:** http://${ct_ip}:${HTTP_PORT}/control
+- **Initial Mode:** ${RUSTX_MODE}
+- **Bundle:** 14-binary pure-Rust suite (shell + 11 desktop apps + store + daemon)
 - **Features:** Audio Stream, Drag-and-Drop Files, Two-Way Clipboard, Live XRandR Resize
 - **Updater:** \`rustx-update\`
 - **Resolution:** ${RESOLUTION} @ ${FPS_TARGET} FPS
@@ -737,11 +766,16 @@ main() {
     echo -e "${GREEN}│${NC}  ${BOLD}${GREEN}✓ rustx-web CT ${CTID} (${HOSTNAME}) is ready!${NC}              ${GREEN}│${NC}"
     echo -e "${GREEN}├────────────────────────────────────────────────────────────┤${NC}"
     echo -e "${GREEN}│${NC}  ${BOLD}URL:${NC}         ${CYAN}http://${ct_ip}:${HTTP_PORT}${NC}"
+    echo -e "${GREEN}│${NC}  ${BOLD}Panel:${NC}       ${CYAN}http://${ct_ip}:${HTTP_PORT}/control${NC} (${RUSTX_MODE})"
     echo -e "${GREEN}│${NC}  ${BOLD}Service:${NC}     rustx-web.service (${SVC_STATUS})"
     echo -e "${GREEN}│${NC}  ${BOLD}Resolution:${NC}  ${RESOLUTION} @ ${FPS_TARGET} FPS"
     echo -e "${GREEN}│${NC}  ${BOLD}Login:${NC}       ${cred_msg}"
     echo -e "${GREEN}│${NC}  ${BOLD}Enter CT:${NC}    pct enter ${CTID}"
     echo -e "${GREEN}└────────────────────────────────────────────────────────────┘${NC}"
+    if [ "$UNPRIVILEGED" -eq 0 ]; then
+        echo "GPU passthrough: on the PVE host, select the required /dev/dri node under CT ${CTID} → Resources → Device Passthrough (e.g. /dev/dri/renderD128)."
+        echo "For LACT, check the matching card node, container device permissions and driver-specific sysfs access. Restart the CT after changing passthrough."
+    fi
     echo ""
 }
 

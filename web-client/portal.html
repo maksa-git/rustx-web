@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>rustx-web · Control Panel</title>
+    <link rel="icon" href="/favicon.svg">
+    <link rel="stylesheet" href="/m3e-tokens.css?v=__UI_VERSION__">
+    <link rel="stylesheet" href="/portal.css?v=__UI_VERSION__">
+    <script src="/portal.js?v=__UI_VERSION__" defer></script>
+</head>
+<body data-view="__PORTAL_VIEW__" data-app="__APP_NAME__">
+    <header class="masthead">
+        <a class="brand" href="/control"><img src="/favicon.svg" width="32" height="32" alt=""> rustx-web</a>
+        <div class="actions">
+            <button id="theme" type="button">Theme: System</button>
+            <button id="logout" type="button" hidden>Lock</button>
+        </div>
+    </header>
+    <main>
+        <p id="notice" role="alert" hidden></p>
+        <section id="session-page" class="hero" hidden aria-live="polite">
+            <p class="eyebrow">GUI Session</p>
+            <h1 id="session-title"></h1>
+            <p id="session-detail"></p>
+            <a id="retry" class="button primary" href="/?retry=1" hidden>Try again</a>
+        </section>
+        <section id="login" class="hero" hidden>
+            <p class="eyebrow">Sign in</p>
+            <h1 id="login-title">Unlock rustx-web</h1>
+            <form id="login-form" class="form">
+                <label>Password <input id="login-password" type="password" autocomplete="current-password" required></label>
+                <button class="primary" type="submit">Unlock</button>
+            </form>
+        </section>
+        <section id="welcome" class="hero" hidden>
+            <p class="eyebrow">First-run setup</p>
+            <h1>Welcome to rustx-web</h1>
+            <p>Choose what opens on this port. You can change this anytime from the Control Panel.</p>
+            <form id="setup-form" class="form">
+                <fieldset class="choices">
+                    <legend>Choose a mode</legend>
+                    <label class="choice"><input type="radio" name="mode" value="portal" checked>
+                        <span><strong>App Portal Mode</strong><small>Pin fullscreen apps on dedicated ports. Open a full desktop when you need it.</small></span>
+                    </label>
+                    <label class="choice"><input type="radio" name="mode" value="desktop">
+                        <span><strong>Desktop Mode</strong><small>Open the full RustX desktop on this port.</small></span>
+                    </label>
+                </fieldset>
+                <label>Login password (optional)
+                    <input id="setup-password" type="password" autocomplete="new-password" maxlength="1024" placeholder="Leave blank to keep the current setting">
+                </label>
+                <p class="muted">Without a password, anyone who can reach these ports can manage and launch apps.</p>
+                <button class="primary" type="submit">Finish setup</button>
+            </form>
+        </section>
+        <section id="panel" hidden>
+            <div id="dashboard" class="hero" hidden>
+                <p class="eyebrow" id="active-mode"></p>
+                <h1>Control Panel</h1>
+                <p id="stats" class="muted"></p>
+                <div class="actions">
+                    <button id="switch-mode" type="button"></button>
+                    <a id="open-primary" class="button primary" href="/" hidden>Open primary desktop</a>
+                    <button id="edit-password" type="button">Login settings</button>
+                </div>
+            </div>
+            <div class="section-head">
+                <div><h2>Pinned apps</h2><p id="app-info" class="muted">Open each app on its dedicated port.</p></div>
+                <button id="add" class="primary" type="button">Add app</button>
+            </div>
+            <div id="apps" class="cards"></div>
+        </section>
+    </main>
+    <dialog id="app-dialog" aria-labelledby="app-title">
+        <form id="app-form" class="form">
+            <h2 id="app-title">Add app</h2>
+            <label id="discovery">Installed apps
+                <select id="installed"><option value="">Enter a custom command</option></select>
+            </label>
+            <label>Name <input name="name" required maxlength="120"></label>
+            <label id="command-field">Command <input name="command" required maxlength="8192" placeholder="e.g. wireshark"></label>
+            <div class="choices">
+                <label>Port <input name="port" type="number" required min="1" max="65535"></label>
+                <label>Run mode <select name="run_mode"><option value="on_demand">On-demand</option><option value="always_on">Always-on</option></select></label>
+            </div>
+            <label>Idle timeout (seconds) <input name="idle_timeout_secs" type="number" min="1" max="86400" required></label>
+            <label class="check"><input name="auto_restart" type="checkbox"> Automatically restart after exit</label>
+            <label class="check"><input name="enabled" type="checkbox"> Enabled</label>
+            <p id="app-error" class="error" role="alert" hidden></p>
+            <div class="actions"><button class="primary" type="submit">Save app</button><button type="button" data-close="app-dialog">Cancel</button></div>
+        </form>
+    </dialog>
+    <dialog id="password-dialog" aria-labelledby="password-title">
+        <form id="password-form" class="form">
+            <h2 id="password-title">Login settings</h2>
+            <label>New password <input id="new-password" type="password" autocomplete="new-password" maxlength="1024"></label>
+            <p class="muted">Leave blank to remove the password and allow anyone who can reach these ports to manage this server.</p>
+            <p id="password-error" class="error" role="alert" hidden></p>
+            <div class="actions"><button class="primary" type="submit">Save password</button><button type="button" data-close="password-dialog">Cancel</button></div>
+        </form>
+    </dialog>
+</body>
+</html>

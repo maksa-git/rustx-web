@@ -1,6 +1,7 @@
 mod apps;
 mod clipboard;
 mod glass;
+mod kiosk;
 mod launcher;
 mod notify;
 mod panel;
@@ -652,6 +653,21 @@ fn spawn_update_cmd(apply: bool, tx: mpsc::Sender<UpdateWorkerMsg>) {
 }
 
 fn main() {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--kiosk") {
+        let command = match (args.next().as_deref(), args.next(), args.next()) {
+            (Some("--exec"), Some(command), None) if !command.trim().is_empty() => command,
+            _ => {
+                eprintln!("Usage: rustx-shell --kiosk --exec <command>");
+                std::process::exit(2);
+            }
+        };
+        if let Err(error) = kiosk::run(&command) {
+            eprintln!("rustx-shell kiosk: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let toggle_signal = Arc::new(AtomicBool::new(false));
     let _ = signal_hook::flag::register(SIGUSR1, Arc::clone(&toggle_signal));
     let reload_signal = Arc::new(AtomicBool::new(false));

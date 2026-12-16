@@ -96,7 +96,7 @@ pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     out
 }
 
-fn sha256_hex(data: &[u8]) -> String {
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
     let digest = sha256_bytes(data);
     let mut s = String::with_capacity(64);
     for b in digest {
@@ -117,7 +117,7 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     let mut raw = [0u8; 32];
     if let Ok(mut f) = File::open("/dev/urandom") {
         if f.read_exact(&mut raw).is_ok() {
@@ -274,20 +274,22 @@ pub async fn auth_login(
         )
             .into_response();
     }
-    let tok = auth.create_session();
-    let secure_attr = if auth.tls_active { "; Secure" } else { "" };
-    let cookie = format!(
-        "{}={}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}{}",
-        COOKIE_NAME,
-        tok,
-        SESSION_TTL.as_secs(),
-        secure_attr
-    );
-    (
-        [(header::SET_COOKIE, cookie)],
-        Json(serde_json::json!({ "ok": true })),
-    )
-        .into_response()
+    auth.session_response(serde_json::json!({ "ok": true }))
+}
+
+impl AuthManager {
+    pub(crate) fn session_response(&self, body: serde_json::Value) -> Response {
+        let tok = self.create_session();
+        let secure_attr = if self.tls_active { "; Secure" } else { "" };
+        let cookie = format!(
+            "{}={}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}{}",
+            COOKIE_NAME,
+            tok,
+            SESSION_TTL.as_secs(),
+            secure_attr
+        );
+        ([(header::SET_COOKIE, cookie)], Json(body)).into_response()
+    }
 }
 
 pub async fn auth_logout(
