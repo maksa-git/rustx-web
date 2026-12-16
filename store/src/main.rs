@@ -19,7 +19,106 @@ use ui::{draw_ui, hit_test, HitZone, StoreState, BASE_H, BASE_W};
 use x11rb::protocol::xproto::KeyButMask;
 use x11rb::protocol::Event;
 
+fn bundle_id(bundle: &catalog::Bundle) -> String {
+    format!("bundle:{}", bundle.name.replace('%', "%25").replace(',', "%2C"))
+}
+
+fn cli_catalog(catalog: catalog::Catalog, mgr: PkgMgr) -> serde_json::Value {
+    use serde_json::json;
+
+    let metadata = mgr.installed_meta();
+    let package_meta = |app: &catalog::StoreApp| {
+        let packages = installer::packages_for_distro(app, mgr);
+        metadata.get(&app.check_pkg).or_else(|| {
+            metadata.get(packages.first()?)
+                .filter(|_| packages.iter().all(|pkg| metadata.contains_key(pkg)))
+        })
+    };
+    let installed = catalog::installed_apps(&catalog.apps, |app| package_meta(app).is_some());
+    let apps: Vec<_> = catalog.apps.iter().map(|app| json!({
+        "id": app.id, "name": app.name, "category": app.category, "desc": app.desc,
+        "badge": app.badge, "icon": app.icon, "exec": installer::launch_command(app),
+        "terminal": app.terminal,
+    })).collect();
+    let bundles: Vec<_> = catalog.bundles.iter().map(|bundle| json!({
+        "id": bundle_id(bundle), "name": bundle.name, "desc": bundle.desc, "apps": bundle.apps,
+    })).collect();
+    let installed: std::collections::BTreeMap<_, _> = catalog.apps.iter()
+        .filter(|app| installed.contains(&app.id))
+        .map(|app| (&app.id, package_meta(app)))
+        .collect();
+    json!({ "version": catalog.version, "apps": apps, "bundles": bundles,
+        "pkg_mgr": mgr.name(), "installed": installed })
+}
+
+fn run_cli(args: &[String]) -> Result<bool, String> {
+    let mgr = PkgMgr::detect();
+    match args {
+        [flag] if flag == "--cli-catalog" || flag == "--cli-refresh" => {
+            let catalog = if flag == "--cli-refresh" {
+                catalog::fetch_remote_catalog()?
+            } else {
+                load_initial_catalog()
+            };
+            println!("{}", cli_catalog(catalog, mgr));
+        }
+        [flag, query] if flag == "--cli-search" => {
+            if mgr != PkgMgr::Apt {
+                return Err("Package search requires APT on this system".into());
+            }
+            let hits = installer::search_apt(query)?;
+            println!("{}", serde_json::json!(hits));
+        }
+        [flag, target] if flag == "--cli-install" || flag == "--cli-remove" => {
+            let catalog = load_initial_catalog();
+            let find_app = |id: &str| {
+                catalog.apps.iter().find(|app| app.id == id).cloned()
+                    .ok_or_else(|| format!("Unknown app ID: {id}"))
+            };
+            let (tx, rx) = mpsc::channel();
+            if flag == "--cli-install" {
+                let bundle = catalog.bundles.iter().find(|bundle| bundle_id(bundle) == *target);
+                let ids: Vec<&str> = match bundle {
+                    Some(bundle) => bundle.apps.iter().map(String::as_str).collect(),
+                    None => target.split(',').collect(),
+                };
+                let mut seen = std::collections::HashSet::new();
+                let apps = ids.into_iter().filter(|id| seen.insert(*id))
+                    .map(find_app).collect::<Result<Vec<_>, _>>()?;
+                spawn_batch_install(apps, Vec::new(), mgr, tx, None);
+            } else {
+                spawn_remove_app(find_app(target)?, mgr, tx, None);
+            }
+            for message in rx {
+                match message {
+                    WorkerMsg::Log(line) => println!("{line}"),
+                    WorkerMsg::Progress { done, total, stage } => println!("[{done}/{total}] {stage}"),
+                    WorkerMsg::Done { ok, summary } => {
+                        println!("{summary}");
+                        return Ok(ok);
+                    }
+                    _ => {}
+                }
+            }
+            return Err("Installer ended without a result".into());
+        }
+        _ => return Err("Usage: rustx-store --cli-catalog | --cli-refresh | --cli-install <ids or bundle ID> | --cli-remove <id> | --cli-search <query>".into()),
+    }
+    Ok(true)
+}
+
 fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|flag| flag.starts_with("--cli-")) {
+        match run_cli(&args) {
+            Ok(true) => return,
+            Ok(false) => std::process::exit(1),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+    }
     let mut win = match AppWindow::with_window_class(
         "RustX Store", ("rustx-store", "RustX-Store"), (BASE_W, BASE_H), 136,
     ) {
