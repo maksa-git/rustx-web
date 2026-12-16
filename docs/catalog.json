@@ -496,6 +496,31 @@
       "icon": "ollama.svg"
     },
     {
+      "id": "lm-studio",
+      "name": "LM Studio",
+      "category": "dev",
+      "desc": "Discover, download, and run local LLMs with a desktop GUI & OpenAI API server",
+      "badge": "LM",
+      "color": "#4F46E5",
+      "source": "upstream",
+      "apt": [],
+      "pacman": [],
+      "dnf": [],
+      "apk": [],
+      "check_bin": [
+        "lm-studio"
+      ],
+      "check_pkg": "",
+      "launch": "lm-studio",
+      "terminal": false,
+      "desktop_fix": [
+        "lm-studio"
+      ],
+      "upstream_cmd": "ARCH_TAG=\"x64\"; case \"$(uname -m)\" in aarch64|arm64) ARCH_TAG=\"arm64\" ;; esac; URL=\"https://lmstudio.ai/download/latest/linux/${ARCH_TAG}?format=AppImage\"; echo \"Downloading LM Studio (${ARCH_TAG})...\" && curl -fsSL -o /tmp/rx_lmstudio.AppImage \"$URL\" && chmod +x /tmp/rx_lmstudio.AppImage && rm -rf /tmp/rx_lmstudio_extract && mkdir -p /tmp/rx_lmstudio_extract && (cd /tmp/rx_lmstudio_extract && /tmp/rx_lmstudio.AppImage --appimage-extract >/dev/null) && rm -rf /opt/lm-studio && mv /tmp/rx_lmstudio_extract/squashfs-root /opt/lm-studio && rm -rf /tmp/rx_lmstudio_extract /tmp/rx_lmstudio.AppImage && chmod -R a+rX /opt/lm-studio && BIN=\"/opt/lm-studio/lm-studio\"; [ -x \"$BIN\" ] || BIN=\"/opt/lm-studio/AppRun\"; printf '#!/bin/sh\\nexec \"%s\" --no-sandbox --disable-dev-shm-usage \"$@\"\\n' \"$BIN\" > /usr/local/bin/lm-studio && chmod 755 /usr/local/bin/lm-studio && (command -v apt-get >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libgtk-3-0 libnss3 libgbm1 libatk-bridge2.0-0 libdrm2 libxkbcommon0 libxtst6 >/dev/null 2>&1 || true) && printf '[Desktop Entry]\\nType=Application\\nName=LM Studio\\nComment=Discover, download, and run local LLMs\\nExec=/usr/local/bin/lm-studio %%U\\nIcon=lm-studio\\nTerminal=false\\nCategories=Development;Science;AI;\\n' > /usr/share/applications/lm-studio.desktop",
+      "remove_cmd": "rm -rf /opt/lm-studio /usr/local/bin/lm-studio /usr/share/applications/lm-studio.desktop",
+      "icon": "lm-studio.svg"
+    },
+    {
       "id": "vscode",
       "name": "VS Code",
       "category": "dev",
