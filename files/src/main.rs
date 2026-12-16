@@ -17,7 +17,7 @@ use rustx_common::app::{
     KEY_DOWN, KEY_END, KEY_ESCAPE, KEY_HOME, KEY_KP_ENTER, KEY_LEFT, KEY_RETURN, KEY_RIGHT, KEY_UP,
 };
 use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
-use rustx_common::icons::{draw_icon_btn, draw_icon_input, draw_symbol, draw_symbol_state, Symbol};
+use rustx_common::icons::{draw_symbol, Symbol};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
 use rustx_common::theme::{m3e, AccentPalette};
 use rustx_common::trash::{

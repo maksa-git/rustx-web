@@ -4,6 +4,7 @@ mod capture;
 mod clipboard;
 mod files;
 mod input;
+mod portal;
 mod turbo;
 
 use anyhow::Result;
@@ -554,14 +555,44 @@ fn preset_name(idx: u8) -> &'static str {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter("info,rustx_web_daemon=debug")
         .init();
 
+    let mode = std::env::args().nth(1);
+    let current_thread = matches!(mode.as_deref(), Some("--portal" | "--session"));
+    let mut runtime = if current_thread {
+        tokio::runtime::Builder::new_current_thread()
+    } else {
+        tokio::runtime::Builder::new_multi_thread()
+    };
+    if mode.as_deref() == Some("--stream") {
+        runtime.worker_threads(2);
+    }
+    runtime.enable_all().build()?.block_on(async {
+        match mode.as_deref() {
+            Some("--portal") => portal::run(load_config()).await,
+            Some("--session") => portal::run_session().await,
+            mode => run_stream(load_config(), mode == Some("--stream")).await,
+        }
+    })
+}
+
+async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
+    let listener = if internal {
+        let listener = tokio::net::TcpListener::from_std(portal::inherited_listener()?)?;
+        config.display = std::env::var("DISPLAY")?;
+        config.port = listener.local_addr()?.port();
+        config.audio_fifo = std::env::var("RUSTX_AUDIO_FIFO")?;
+        config.auth_password.clear();
+        config.tls_cert.clear();
+        config.tls_key.clear();
+        listener
+    } else {
+        tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], config.port))).await?
+    };
     info!("Starting rustx-web streaming daemon (Zero-Copy TurboJPEG + Audio + Files)...");
-    let config = load_config();
 
     let tls_acceptor = if !config.tls_cert.is_empty() && !config.tls_key.is_empty() {
         Some(auth::load_tls_acceptor(&config.tls_cert, &config.tls_key)?)
@@ -1074,8 +1105,9 @@ async fn main() -> Result<()> {
         .route("/api/auth/logout", post(auth::auth_logout))
         .with_state(auth.clone());
 
+    let kiosk = internal && std::env::var_os("RUSTX_KIOSK").is_some();
     let app = Router::new()
-        .route("/", get(serve_index))
+        .route("/", get(move || async move { serve_index(kiosk, internal) }))
         .route("/favicon.svg", get(serve_favicon))
         .route("/player.js", get(serve_js))
         .route("/style.css", get(serve_css))
@@ -1094,19 +1126,33 @@ async fn main() -> Result<()> {
         .route("/ws/audio", get(ws_audio_handler))
         .with_state(state.clone())
         .merge(auth_routes)
-        .layer(middleware::from_fn_with_state(auth.clone(), auth::require_auth))
-        .layer(CorsLayer::permissive());
+        .layer(middleware::from_fn_with_state(auth, auth::require_auth));
+    let app = if internal {
+        let secret = std::env::var("RUSTX_WORKER_SECRET")?;
+        let app = app.layer(middleware::from_fn(move |req: axum::extract::Request, next: middleware::Next| {
+            let allowed = req.headers().get("x-rustx-worker").is_some_and(|value| value == secret.as_str());
+            async move {
+                if allowed {
+                    next.run(req).await
+                } else {
+                    axum::http::StatusCode::FORBIDDEN.into_response()
+                }
+            }
+        }));
+        fs::write(std::env::var("RUSTX_READY_FILE")?, "")?;
+        app
+    } else {
+        app.layer(CorsLayer::permissive())
+    };
+    info!("rustx-web listening on {}", listener.local_addr()?);
+    serve(listener, app, tls_acceptor).await
+}
 
-    let addr = SocketAddr::from(([0, 0, 0, 0], config.port));
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-
-    info!(
-        "rustx-web {} server listening on {}://0.0.0.0:{}",
-        if tls_acceptor.is_some() { "HTTPS/WSS" } else { "HTTP/WS" },
-        if tls_acceptor.is_some() { "https" } else { "http" },
-        config.port
-    );
-
+async fn serve(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    tls_acceptor: Option<tokio_rustls::TlsAcceptor>,
+) -> Result<()> {
     async fn serve_io<I>(io: TokioIo<I>, svc: Router)
     where
         I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -1119,22 +1165,23 @@ async fn main() -> Result<()> {
         let _ = builder.serve_connection_with_upgrades(io, hyper_svc).await;
     }
 
+    let mut connections = tokio::task::JoinSet::new();
     loop {
-        let (tcp_stream, _) = match listener.accept().await {
-            Ok(pair) => pair,
-            Err(_) => continue,
+        let (tcp_stream, _) = tokio::select! {
+            result = listener.accept() => result?,
+            Some(_) = connections.join_next() => continue,
         };
         let _ = tcp_stream.set_nodelay(true);
         let svc = app.clone();
         if let Some(ref acceptor) = tls_acceptor {
             let tls = acceptor.clone();
-            tokio::spawn(async move {
-                if let Ok(tls_stream) = tls.accept(tcp_stream).await {
+            connections.spawn(async move {
+                if let Ok(Ok(tls_stream)) = tokio::time::timeout(Duration::from_secs(10), tls.accept(tcp_stream)).await {
                     serve_io(TokioIo::new(tls_stream), svc).await;
                 }
             });
         } else {
-            tokio::spawn(async move {
+            connections.spawn(async move {
                 serve_io(TokioIo::new(tcp_stream), svc).await;
             });
         }
@@ -1143,14 +1190,16 @@ async fn main() -> Result<()> {
 
 const UI_VERSION: &str = env!("RUSTX_UI_VERSION");
 
-async fn serve_index() -> impl IntoResponse {
+fn serve_index(kiosk: bool, supervised: bool) -> impl IntoResponse {
     let mut html = include_str!("../../web-client/index.html").to_owned();
     for asset in ["m3e-tokens.css", "style.css", "player.js", "favicon.svg"] {
         html = html.replace(&format!("/{asset}\""), &format!("/{asset}?v={UI_VERSION}\""));
     }
     (
         [("cache-control", "no-store")],
-        Html(html.replace("__UI_VERSION__", UI_VERSION)),
+        Html(html.replace("__UI_VERSION__", UI_VERSION)
+            .replace("__STREAM_MODE__", if kiosk { "kiosk" } else { "desktop" })
+            .replace("__PORTAL_LINK__", if supervised { "" } else { " hidden" })),
     )
 }
 

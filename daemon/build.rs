@@ -8,6 +8,9 @@ fn main() {
         "../web-client/m3e-tokens.css",
         "../web-client/player.js",
         "../web-client/favicon.svg",
+        "../web-client/portal.html",
+        "../web-client/portal.css",
+        "../web-client/portal.js",
         "../shell/assets/gsflex-regular.ttf",
         "../shell/assets/gsflex-semibold.ttf",
     ] {
