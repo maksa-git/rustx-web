@@ -573,7 +573,13 @@ fn main() -> Result<()> {
     runtime.enable_all().build()?.block_on(async {
         match mode.as_deref() {
             Some("--portal") => portal::run(load_config()).await,
-            Some("--session") => portal::run_session().await,
+            Some("--session") => {
+                let code = portal::run_session().await?;
+                if code != 0 {
+                    std::process::exit(code);
+                }
+                Ok(())
+            }
             mode => run_stream(load_config(), mode == Some("--stream")).await,
         }
     })

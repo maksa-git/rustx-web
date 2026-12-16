@@ -295,10 +295,13 @@ for exe in /proc/[0-9]*/exe; do
     fi
 done
 
-if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
-    systemctl --no-block restart rustx-web
-elif command -v rc-service >/dev/null 2>&1; then
-    rc-service rustx-web restart
-fi
-
+# Finish all updater work before a service restart can terminate this process.
+rm -rf "$TMP_DIR"
+trap - EXIT
 echo "Updated rustx-web (${REMOTE_SHA:0:12})"
+
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    exec systemctl --no-block restart rustx-web
+elif command -v rc-service >/dev/null 2>&1; then
+    exec rc-service rustx-web restart
+fi

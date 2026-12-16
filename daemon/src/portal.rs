@@ -1,5 +1,7 @@
 mod config;
 mod session;
+mod store;
+mod update;
 
 use super::{auth, AppConfig};
 pub(crate) use session::{inherited_listener, run_session};
@@ -50,6 +52,9 @@ struct Portal {
     resolution: String,
     tls: Option<TlsAcceptor>,
     cpu: SyncMutex<Option<(u64, u64)>>,
+    update: Mutex<update::Update>,
+    store_job: Mutex<store::Job>,
+    boot_id: String,
 }
 
 struct Supervisor {
@@ -100,10 +105,11 @@ impl Instance {
     async fn tick(&mut self, app: &App, resolution: &str) {
         if let Some(session) = self.session.as_mut() {
             let ready = session.ready();
-            let exit = session.exit_status();
-            if let Some(success) = exit {
+            if let Some(code) = session.exit_code() {
                 self.stop().await;
-                if !success || !ready {
+                if code == session::KIOSK_CRASH_LOOP {
+                    self.error = Some("App closed repeatedly. Check its command and try again.".into());
+                } else if code != 0 || !ready {
                     self.failed(
                         app,
                         "Session exited before it could continue; see the service log.".into(),
@@ -171,8 +177,17 @@ impl Portal {
                 .route("/api/portal/mode", put(change_mode))
                 .route("/api/portal/password", put(change_password))
                 .route("/api/portal/stats", get(stats))
+                .route("/api/portal/update", get(update::status))
+                .route("/api/portal/update/check", post(update::check))
+                .route("/api/portal/update/apply", post(update::apply))
+                .route("/api/portal/store/catalog", get(store::catalog))
+                .route("/api/portal/store/install", post(store::install))
+                .route("/api/portal/store/remove", post(store::remove))
+                .route("/api/portal/store/job", get(store::job))
+                .route("/api/portal/store/icon/{name}", get(store::icon))
                 .route("/api/portal/installed", get(installed))
                 .route("/api/portal/apps", get(apps).post(create_app))
+                .route("/api/portal/apps/next-port", get(next_app_port))
                 .route("/api/portal/apps/{id}", put(update_app).delete(delete_app))
                 .route("/api/portal/apps/{id}/{action}", post(app_action));
         } else {
@@ -326,6 +341,9 @@ pub(crate) async fn run(config: AppConfig) -> Result<()> {
         resolution,
         tls,
         cpu: SyncMutex::new(cpu_ticks()),
+        update: Mutex::default(),
+        store_job: Mutex::default(),
+        boot_id: auth::random_token(),
     });
     let mut main = portal.listen(main_listener, config.port);
     {
@@ -598,6 +616,19 @@ async fn installed() -> ApiResult<Json<Vec<config::InstalledApp>>> {
         .await
         .map(Json)
         .map_err(ApiError::internal)
+}
+
+async fn next_app_port(State(portal): State<Shared>) -> ApiResult<Json<u16>> {
+    let used: std::collections::HashSet<_> = portal.state.lock().await.settings.all()
+        .map(|app| app.port)
+        .chain(std::iter::once(portal.main_port))
+        .collect();
+    for port in 8081..=u16::MAX {
+        if !used.contains(&port) && bind(port).await.is_ok() {
+            return Ok(Json(port));
+        }
+    }
+    Err(ApiError(StatusCode::CONFLICT, "No free app port found".into()))
 }
 
 async fn apps(State(portal): State<Shared>) -> Json<Value> {

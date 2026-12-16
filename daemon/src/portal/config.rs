@@ -73,9 +73,9 @@ pub(super) struct App {
     pub run_mode: RunMode,
     #[serde(default = "idle_timeout")]
     pub idle_timeout_secs: u64,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub auto_restart: bool,
-    #[serde(default = "enabled")]
+    #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
@@ -87,7 +87,7 @@ fn idle_timeout() -> u64 {
     300
 }
 
-fn enabled() -> bool {
+fn default_true() -> bool {
     true
 }
 
@@ -110,6 +110,19 @@ impl App {
     pub fn is_desktop(&self) -> bool {
         matches!(self.id.as_str(), DESKTOP | PRIMARY)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn kiosk_reopen_is_default_and_explicit_opt_out_round_trips() {
+    let mut json = serde_json::json!({"id":"demo","name":"Demo","port":8081,"command":"demo"});
+    let app: App = serde_json::from_value(json.clone()).unwrap();
+    assert!(app.auto_restart);
+    json["auto_restart"] = false.into();
+    let app: App = serde_json::from_value(json).unwrap();
+    assert!(!app.auto_restart);
+    assert_eq!(serde_json::to_value(app).unwrap()["auto_restart"], false);
+    assert!(!App::desktop(DESKTOP, 8089).auto_restart);
 }
 
 #[derive(Clone, Deserialize, Serialize)]

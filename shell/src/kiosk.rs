@@ -572,6 +572,21 @@ impl Wm {
 struct AppChild {
     child: Child,
     group: i32,
+    started: Instant,
+}
+
+impl AppChild {
+    fn launch(command: &str) -> io::Result<Self> {
+        let child = Command::new("sh")
+            .args(["-c", command])
+            .process_group(0)
+            .spawn()?;
+        Ok(Self {
+            group: child.id() as i32,
+            child,
+            started: Instant::now(),
+        })
+    }
 }
 
 impl Drop for AppChild {
@@ -588,7 +603,22 @@ impl Drop for AppChild {
     }
 }
 
-pub(crate) fn run(command: &str) -> Result<()> {
+fn reopen_delay(lifetime: Duration, rapid_exits: &mut u8) -> Option<Duration> {
+    if lifetime >= Duration::from_secs(5) {
+        *rapid_exits = 0;
+        return Some(Duration::from_millis(150));
+    }
+    *rapid_exits += 1;
+    match *rapid_exits {
+        1 => Some(Duration::from_secs(1)),
+        2 => Some(Duration::from_secs(2)),
+        3 | 4 => Some(Duration::from_secs(5)),
+        _ => None,
+    }
+}
+
+// False signals crash-loop exhaustion to the session supervisor.
+pub(crate) fn run(command: &str, keep_alive: bool) -> Result<bool> {
     use signal_hook::consts::{SIGCHLD, SIGINT, SIGTERM};
     let mut wm = Wm::new()?;
     let (mut wake, notify) = UnixStream::pair()?;
@@ -600,14 +630,9 @@ pub(crate) fn run(command: &str) -> Result<()> {
     for signal in [SIGCHLD, SIGTERM, SIGINT] {
         signal_hook::low_level::pipe::register(signal, notify.try_clone()?)?;
     }
-    let child = Command::new("sh")
-        .args(["-c", command])
-        .process_group(0)
-        .spawn()?;
-    let mut app = AppChild {
-        group: child.id() as i32,
-        child,
-    };
+    let mut app = None;
+    let mut reopen_at = Instant::now();
+    let mut rapid_exits = 0;
     let mut fds = [
         libc::pollfd {
             fd: wm.conn.stream().as_raw_fd(),
@@ -622,20 +647,38 @@ pub(crate) fn run(command: &str) -> Result<()> {
     ];
     loop {
         if stop.load(Ordering::Relaxed) {
-            return Ok(());
+            return Ok(true);
         }
-        if let Some(status) = app.child.try_wait()? {
-            return if status.success() {
-                Ok(())
-            } else {
-                Err(format!("App exited with {status}").into())
-            };
+        if app.is_none() && Instant::now() >= reopen_at {
+            app = Some(AppChild::launch(command)?);
+        }
+        if let Some(running) = app.as_mut() {
+            if let Some(status) = running.child.try_wait()? {
+                if !keep_alive {
+                    return if status.success() {
+                        Ok(true)
+                    } else {
+                        Err(format!("App exited with {status}").into())
+                    };
+                }
+                let Some(delay) = reopen_delay(running.started.elapsed(), &mut rapid_exits) else {
+                    eprintln!("rustx-shell kiosk: app exited rapidly five times ({status})");
+                    return Ok(false);
+                };
+                app = None;
+                reopen_at = Instant::now() + delay;
+            }
         }
         while let Some(event) = wm.conn.poll_for_event()? {
             wm.event(event)?;
         }
         wm.conn.flush()?;
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } < 0 {
+        let timeout = if app.is_some() {
+            -1
+        } else {
+            (reopen_at.saturating_duration_since(Instant::now()).as_millis() + 1) as i32
+        };
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) } < 0 {
             let error = io::Error::last_os_error();
             if error.kind() != io::ErrorKind::Interrupted {
                 return Err(error.into());
@@ -651,6 +694,16 @@ pub(crate) fn run(command: &str) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn rapid_exits_back_off_and_stop_until_a_healthy_run_resets_the_count() {
+        let mut rapid = 0;
+        for seconds in [1, 2, 5, 5] {
+            assert_eq!(reopen_delay(Duration::ZERO, &mut rapid), Some(Duration::from_secs(seconds)));
+        }
+        assert_eq!(reopen_delay(Duration::ZERO, &mut rapid), None);
+        assert_eq!(reopen_delay(Duration::from_secs(5), &mut rapid), Some(Duration::from_millis(150)));
+        assert_eq!(reopen_delay(Duration::from_millis(4999), &mut rapid), Some(Duration::from_secs(1)));
+    }
     #[test]
     fn fills_screen_with_main_and_centers_dialog() {
         let requested = Geometry {

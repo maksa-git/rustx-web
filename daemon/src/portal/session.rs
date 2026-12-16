@@ -18,6 +18,9 @@ use tokio::{
     process::{Child, Command},
 };
 
+// rustx-shell and the session runner both report kiosk crash-loop exhaustion.
+pub(super) const KIOSK_CRASH_LOOP: i32 = 75;
+
 pub(super) struct Session {
     child: Child,
     sid: i32,
@@ -96,11 +99,11 @@ impl Session {
         self.dir.join("ready").is_file()
     }
 
-    pub fn exit_status(&mut self) -> Option<bool> {
+    pub fn exit_code(&mut self) -> Option<i32> {
         match self.child.try_wait() {
             Ok(None) => None,
-            Ok(Some(status)) => Some(status.success()),
-            Err(_) => Some(false),
+            Ok(Some(status)) => Some(status.code().unwrap_or(1)),
+            Err(_) => Some(1),
         }
     }
 
@@ -300,7 +303,7 @@ async fn start_x(dir: &Path, resolution: &str, dummy: bool) -> Result<(Child, St
     Ok((child, format!(":{display}")))
 }
 
-pub(crate) async fn run_session() -> Result<()> {
+pub(crate) async fn run_session() -> Result<i32> {
     let listener = inherited_listener()?;
     let app: App = serde_json::from_str(&std::env::var("RUSTX_SESSION_APP")?)?;
     let dir =
@@ -393,6 +396,9 @@ pub(crate) async fn run_session() -> Result<()> {
         .kill_on_drop(true);
     if !app.is_desktop() {
         wm.args(["--kiosk", "--exec", &app.command]);
+        if app.auto_restart {
+            wm.arg("--keep-alive");
+        }
     }
     let mut wm = wm.spawn().context("Start rustx-shell")?;
     let mut worker = Command::new(exe);
@@ -410,13 +416,17 @@ pub(crate) async fn run_session() -> Result<()> {
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {
         result = x.wait() => Err(anyhow!("X server exited: {}", result?)),
-        result = wm.wait() => if result?.success() { Ok(()) } else { bail!("rustx-shell exited unsuccessfully") },
+        result = wm.wait() => match result?.code() {
+            Some(0) => Ok(0),
+            Some(KIOSK_CRASH_LOOP) if !app.is_desktop() => Ok(KIOSK_CRASH_LOOP),
+            _ => bail!("rustx-shell exited unsuccessfully"),
+        },
         result = worker.wait() => Err(anyhow!("Stream worker exited: {}", result?)),
         _ = terminate.recv() => {
             let _ = tokio::time::timeout(Duration::from_millis(350), async {
                 tokio::join!(x.wait(), wm.wait(), worker.wait())
             }).await;
-            Ok(())
+            Ok(0)
         }
     }
 }
