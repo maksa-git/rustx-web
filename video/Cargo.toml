@@ -7,4 +7,3 @@ edition.workspace = true
 rustx-common = { path = "../common", features = ["gfx", "icons"] }
 rustx-media = { path = "../media", features = ["video"] }
 x11rb = { workspace = true, features = ["xfixes"] }
-libc.workspace = true

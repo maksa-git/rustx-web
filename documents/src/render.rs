@@ -1598,9 +1598,7 @@ fn draw_reflow_view(
                 let row_hit = !q.is_empty() && cells.iter().any(|c| c.to_lowercase().contains(&q));
                 for (ci, c) in cells.iter().enumerate() {
                     let cx = sx + 14 + (ci as i32) * tw;
-                    let cell_bg = if row_hit && cur_hit_blk == Some(*block_idx) {
-                        accent.soft_bg
-                    } else if *is_header {
+                    let cell_bg = if *is_header || (row_hit && cur_hit_blk == Some(*block_idx)) {
                         accent.soft_bg
                     } else {
                         bg_sheet

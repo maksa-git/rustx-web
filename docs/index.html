@@ -3,73 +3,69 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>rustx-web — Pure-Rust Browser Desktop Suite, WM &amp; 105-App Store</title>
-  <meta name="description" content="Pure-Rust headless Linux desktop suite with Material 3 Expressive dynamic wallpaper theming, Google Sans Flex typography, 12 built-in apps (Files + XDG Trash, Documents, Shot, Calc, Notepad, Archive, Monitor, Photo, Audio, Video, Terminal, Store), frosted glass, custom wallpaper chooser, top-bar language switcher, <4 ms wakeup streaming, WebGL1 filter, and 14 static musl binaries (46.05 MB total)." />
+  <title>rustx-web — Pure-Rust Linux Desktop &amp; Browser App Portal</title>
+  <meta name="description" content="Lightweight pure-Rust Linux desktop environment and browser app portal for headless servers, containers, and VMs. Static musl binaries, Material 3 UI, X11 DAMAGE streaming, and native browser Control Panel." />
   <link rel="icon" type="image/svg+xml" href="logo.svg" />
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="rustx-web — Pure-Rust Linux Desktop Suite in Your Browser" />
-  <meta property="og:description" content="Zero GTK, XFCE, or VNC bloat. Material 3 Expressive wallpaper-synced UI, 12 built-in pure-Rust desktop apps, XDG Trash, custom wallpaper picker, top-bar language switcher, <4 ms X11 stream, WebGL1 filter, 14 static musl binaries (46.05 MB total), and 105-app Store." />
+  <meta property="og:title" content="rustx-web — Pure-Rust Linux Desktop &amp; Browser App Portal" />
+  <meta property="og:description" content="Lightweight pure-Rust Linux desktop and single-app browser portal for containers and VMs. Static musl binaries, native Control Panel, and 12 built-in apps." />
   <meta property="og:url" content="https://maksa-git.github.io/rustx-web/" />
   <meta property="og:image" content="https://maksa-git.github.io/rustx-web/og-card.png" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="rustx-web — Pure-Rust Linux Desktop Suite in Your Browser" />
-  <meta name="twitter:description" content="14 static musl binaries (46.05 MB total), Material 3 Expressive wallpaper-synced UI, 12 built-in pure-Rust desktop apps, XDG Trash, custom wallpapers, <4 ms wakeup stream, and 105-app Store." />
+  <meta name="twitter:title" content="rustx-web — Pure-Rust Linux Desktop &amp; Browser App Portal" />
+  <meta name="twitter:description" content="Lightweight pure-Rust Linux desktop and single-app browser portal for containers and VMs." />
   <meta name="twitter:image" content="https://maksa-git.github.io/rustx-web/og-card.png" />
   <style>
     :root {
-      --bg: #090b0e;
-      --surface: #0e1014;
-      --sidebar: #111419;
-      --header: #14171e;
-      --card: #171b22;
-      --card-hi: #1c2029;
-      --line: rgba(255, 255, 255, 0.08);
-      --line-strong: rgba(255, 255, 255, 0.14);
-      --line-hi: rgba(96, 165, 250, 0.48);
-      --text: #f3f4f6;
-      --muted: #9ca3af;
-      --dim: #6b7280;
-      --blue: #3b82f6;
-      --blue-hi: #60a5fa;
-      --green: #10b981;
-      --radius: 14px;
+      --bg: #0d1020;
+      --surface: #111326;
+      --card: #181b33;
+      --card-hi: #222645;
+      --outline: #2d335b;
+      --outline-hi: #414869;
+      --primary: #afc4ff;
+      --on-primary: #101b46;
+      --primary-container: #2a3869;
+      --on-primary-container: #d3e3fd;
+      --tertiary: #f2b880;
+      --text: #edf0ff;
+      --muted: #bec5e3;
+      --dim: #8b93b5;
+      --radius: 16px;
+      --font-ui: "Google Sans Flex", "Inter", system-ui, -apple-system, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
     [hidden] { display: none !important; }
     html { scroll-behavior: smooth; }
     body {
-      background:
-        radial-gradient(920px 520px at 14% -4%, rgba(59, 130, 246, 0.14), transparent 62%),
-        radial-gradient(760px 440px at 88% 8%, rgba(16, 185, 129, 0.09), transparent 60%),
-        var(--bg);
+      background: var(--bg);
       color: var(--text);
-      font-family: "Google Sans Flex", "Google Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: var(--font-ui);
       line-height: 1.55;
       -webkit-font-smoothing: antialiased;
     }
-    a { color: #93c5fd; text-decoration: none; }
+    a { color: var(--primary); text-decoration: none; }
     a:hover { text-decoration: underline; }
-    code, pre { font-family: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, monospace; }
-    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 22px; }
+    code, pre { font-family: var(--font-mono); font-size: 0.92em; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 0 22px; }
 
-    /* Sticky Tonal Glass Nav */
     header {
       position: sticky;
       top: 0;
-      z-index: 60;
-      background: rgba(9, 11, 14, 0.86);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
-      border-bottom: 1px solid var(--line);
+      z-index: 40;
+      background: rgba(13, 16, 32, 0.9);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--outline);
     }
     .nav {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 14px;
-      padding-top: 10px;
-      padding-bottom: 10px;
+      padding: 12px 0;
       flex-wrap: wrap;
     }
     .brand {
@@ -79,362 +75,225 @@
       font-weight: 700;
       font-size: 16px;
       color: var(--text);
-      letter-spacing: -0.02em;
     }
-    .brand img { width: 24px; height: 24px; display: block; }
+    .brand img { width: 26px; height: 26px; display: block; }
     .nav-links {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 6px 18px;
-      font-size: 13.5px;
-      font-weight: 500;
+      gap: 8px 18px;
+      font-size: 14px;
       color: var(--muted);
     }
     .nav-links a { color: var(--muted); }
     .nav-links a:hover { color: var(--text); text-decoration: none; }
     .nav-cta {
-      padding: 6px 13px;
-      border-radius: 999px;
-      background: rgba(59, 130, 246, 0.14);
-      border: 1px solid var(--line-hi);
-      color: #dbeafe !important;
-      font-weight: 600;
-    }
-    .nav-cta:hover { background: rgba(59, 130, 246, 0.24); }
-
-    /* Hero */
-    .hero { padding: 62px 0 42px; text-align: center; }
-    .kicker {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
       padding: 6px 14px;
       border-radius: 999px;
-      background: rgba(16, 185, 129, 0.1);
-      border: 1px solid rgba(52, 211, 153, 0.34);
-      color: #6ee7b7;
-      font-size: 12px;
+      background: var(--primary-container);
+      color: var(--on-primary-container) !important;
       font-weight: 600;
-      margin-bottom: 20px;
     }
-    .kdot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      flex-shrink: 0;
-      background: #34d399;
-      box-shadow: 0 0 8px rgba(52, 211, 153, 0.85);
-    }
-    h1 {
-      font-size: clamp(32px, 5vw, 54px);
-      font-weight: 800;
-      letter-spacing: -0.03em;
-      line-height: 1.07;
-      max-width: 840px;
-      margin: 0 auto 16px;
+
+    .hero { padding: 52px 0 32px; }
+    .hero h1 {
+      font-size: clamp(28px, 4.4vw, 44px);
+      font-weight: 750;
+      letter-spacing: -0.02em;
+      line-height: 1.12;
+      max-width: 780px;
+      margin-bottom: 14px;
     }
     .hero p {
       color: var(--muted);
-      font-size: 17px;
-      max-width: 700px;
-      margin: 0 auto 26px;
+      font-size: 16px;
+      max-width: 720px;
+      margin-bottom: 22px;
     }
-    .hero-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 34px; }
+    .hero-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 28px; }
     .btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      padding: 11px 21px;
-      border-radius: 11px;
+      padding: 10px 18px;
+      border-radius: 999px;
       font-size: 14px;
       font-weight: 600;
-      border: 1px solid var(--line-strong);
-      transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+      border: 1px solid var(--outline-hi);
+      cursor: pointer;
     }
-    .btn:hover { text-decoration: none; transform: translateY(-1px); }
+    .btn:hover { text-decoration: none; }
     .btn-primary {
-      background: linear-gradient(180deg, #3b82f6, #2563eb);
-      border-color: var(--blue-hi);
-      color: #fff;
-      box-shadow: 0 8px 26px rgba(37, 99, 235, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+      background: var(--primary);
+      border-color: var(--primary);
+      color: var(--on-primary);
     }
     .btn-ghost { background: var(--card); color: var(--text); }
-    .btn-ghost:hover { background: var(--card-hi); border-color: rgba(255, 255, 255, 0.22); }
+    .btn-ghost:hover { background: var(--card-hi); }
 
-    .metrics {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 12px;
+    .preview {
+      width: 100%;
+      border-radius: 20px;
+      border: 1px solid var(--outline);
+      display: block;
     }
-    .metric {
-      background: linear-gradient(180deg, var(--card) 0%, var(--sidebar) 100%);
-      border: 1px solid var(--line);
+
+    section { padding: 36px 0; }
+    .sec-head { margin-bottom: 16px; }
+    .sec-head h2 { font-size: clamp(21px, 2.8vw, 26px); font-weight: 700; letter-spacing: -0.015em; }
+    .sec-head p { color: var(--muted); font-size: 14.5px; margin-top: 4px; max-width: 740px; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--outline);
       border-radius: var(--radius);
-      padding: 17px 14px;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+      padding: 16px 18px;
     }
-    .metric-val { font-size: 26px; font-weight: 800; letter-spacing: -0.02em; }
-    .metric-lbl { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
+    .card h3 { font-size: 15px; font-weight: 650; margin-bottom: 6px; }
+    .card p { font-size: 13.5px; color: var(--muted); }
+    .suite-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+    .suite-head h3 { margin-bottom: 0; }
 
-    /* Sections */
-    section { padding: 40px 0; }
-    .sec-head { margin-bottom: 18px; }
-    .sec-head h2 { font-size: clamp(22px, 3vw, 28px); font-weight: 750; letter-spacing: -0.02em; }
-    .sec-head p { color: var(--muted); font-size: 14.5px; margin-top: 4px; }
-
-    /* Tabs */
     .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
     .tab {
       background: var(--card);
-      border: 1px solid var(--line);
+      border: 1px solid var(--outline);
       color: var(--muted);
       padding: 8px 14px;
-      border-radius: 10px;
+      border-radius: 999px;
       font-size: 13px;
       font-weight: 600;
       cursor: pointer;
     }
-    .tab:hover { color: var(--text); border-color: var(--line-strong); }
+    .tab:hover { color: var(--text); background: var(--card-hi); }
     .tab.active {
-      background: linear-gradient(180deg, #3b82f6, #2563eb);
-      border-color: var(--blue-hi);
-      color: #fff;
+      background: var(--primary);
+      border-color: var(--primary);
+      color: var(--on-primary);
     }
 
-    /* Bento Grid */
-    .bento { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-    .bento-card {
-      background: linear-gradient(180deg, var(--card) 0%, var(--sidebar) 100%);
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      padding: 18px;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-    }
-    .bento-card:hover { border-color: var(--line-hi); background: var(--card-hi); }
-    .bento-tag {
-      display: inline-block;
-      font-size: 11px;
-      font-weight: 650;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: var(--blue-hi);
-      margin-bottom: 6px;
-    }
-    .bento-card h3 { font-size: 15.5px; font-weight: 700; margin-bottom: 6px; }
-    .bento-card p { font-size: 13px; color: var(--muted); }
-    .suite-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
-    .suite-head h3 { margin-bottom: 0; flex: 1; }
-
-    /* Footprint Comparison */
-    .compare-box {
-      background: linear-gradient(180deg, var(--card) 0%, var(--sidebar) 100%);
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      padding: 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-    }
-    .cmp-row { display: grid; grid-template-columns: 240px 1fr 140px; gap: 14px; align-items: center; }
-    .cmp-name { font-size: 13.5px; font-weight: 650; }
-    .cmp-sub { font-size: 11.5px; color: var(--dim); }
-    .cmp-track {
-      height: 11px;
-      border-radius: 999px;
-      background: var(--bg);
-      border: 1px solid var(--line);
-      overflow: hidden;
-    }
-    .cmp-fill { height: 100%; border-radius: 999px; }
-    .cmp-fill.rustx { background: linear-gradient(90deg, #10b981, #3b82f6); }
-    .cmp-fill.xfce { background: #4b5563; }
-    .cmp-fill.kasm { background: #374151; }
-    .cmp-val { text-align: right; font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; }
-    .cmp-val.good { color: #34d399; }
-    .cmp-val.dim { color: var(--muted); }
-
-    /* Interactive Store Explorer */
-    .explorer {
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: var(--radius);
-      padding: 18px;
-    }
-    .explorer-top {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 12px;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 12px;
-    }
-    .search-box {
-      flex: 1 1 280px;
-      background: var(--bg);
-      border: 1px solid var(--line-strong);
-      border-radius: 10px;
-      padding: 10px 14px;
-      color: var(--text);
-      font-size: 14px;
-      outline: none;
-    }
-    .search-box:focus { border-color: var(--blue); }
-    .catalog-count { font-size: 13px; color: var(--muted); font-weight: 600; }
-
-    .pill-row { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 10px; }
-    .bundle-pill, .cat-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      background: var(--card);
-      border: 1px solid var(--line);
-      color: var(--muted);
-      padding: 6px 11px;
-      border-radius: 9px;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .b-dot { width: 8px; height: 8px; border-radius: 50%; }
-    .bundle-pill.active {
-      background: rgba(59, 130, 246, 0.2);
-      border-color: var(--blue-hi);
-      color: var(--text);
-    }
-    .cat-pill.active { background: var(--blue); border-color: var(--blue-hi); color: #fff; }
-
-    .app-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
-      gap: 10px;
-      max-height: 510px;
-      overflow-y: auto;
-      padding-right: 4px;
-    }
-    .app-card {
-      background: var(--card);
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      padding: 12px 13px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-    .app-card:hover { background: var(--card-hi); border-color: var(--line-strong); }
-    .app-head { display: flex; align-items: center; gap: 10px; }
-    .app-icon { width: 32px; height: 32px; object-fit: contain; flex-shrink: 0; }
-    .app-name {
-      font-size: 13.5px;
-      font-weight: 650;
-      flex: 1;
-      min-width: 0;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .src-tag {
-      font-size: 10px;
-      font-weight: 700;
-      padding: 2px 7px;
-      border-radius: 999px;
-      text-transform: uppercase;
-    }
-    .src-apt { background: var(--card-hi); border: 1px solid var(--line); color: var(--muted); }
-    .src-upstream { background: #211b33; border: 1px solid #372b54; color: #c4b5fd; }
-    .app-desc { font-size: 12px; color: var(--muted); }
-    .empty-state {
-      text-align: center;
-      padding: 36px 16px;
-      color: var(--muted);
-      font-size: 14px;
-    }
-    .empty-state button { margin-top: 10px; }
-
-    /* Quick Start */
     .install-box {
-      background: var(--card);
-      border: 1px solid var(--line);
+      background: var(--surface);
+      border: 1px solid var(--outline);
       border-radius: var(--radius);
-      padding: 20px;
+      padding: 18px;
     }
-    .pane-desc { font-size: 14px; color: var(--muted); }
-    .pane-note { font-size: 13px; color: var(--dim); }
+    .pane-desc { font-size: 13.5px; color: var(--muted); margin-bottom: 10px; }
+    .pane-note { font-size: 13px; color: var(--dim); margin-top: 10px; }
     .cmd-row {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 12px;
+      gap: 10px;
       background: var(--bg);
-      border: 1px solid var(--line);
-      border-radius: 11px;
+      border: 1px solid var(--outline);
+      border-radius: 12px;
       padding: 12px 14px;
-      margin: 10px 0;
       overflow-x: auto;
     }
-    .cmd-row code { font-size: 13px; color: #e5e7eb; white-space: nowrap; }
+    .cmd-row code { flex: 1; white-space: nowrap; color: var(--text); font-size: 13px; }
     .copy-btn {
-      flex-shrink: 0;
+      background: var(--card-hi);
+      border: 1px solid var(--outline-hi);
+      color: var(--text);
       padding: 6px 12px;
-      border-radius: 8px;
-      border: 1px solid var(--line-hi);
-      background: rgba(59, 130, 246, 0.16);
-      color: #dbeafe;
+      border-radius: 999px;
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
+      flex-shrink: 0;
     }
-    .copy-btn:hover { background: rgba(59, 130, 246, 0.3); }
 
-    /* Stack Table */
-    .table-wrap {
-      border: 1px solid var(--line);
+    .explorer {
+      background: var(--surface);
+      border: 1px solid var(--outline);
       border-radius: var(--radius);
-      overflow-x: auto;
+      padding: 18px;
+    }
+    .explorer-top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 12px; }
+    .search-box {
+      flex: 1;
+      min-width: 220px;
+      background: var(--bg);
+      border: 1px solid var(--outline-hi);
+      border-radius: 999px;
+      padding: 10px 16px;
+      color: var(--text);
+      font-size: 14px;
+      font-family: var(--font-ui);
+    }
+    .catalog-count { font-size: 13px; color: var(--muted); }
+    .pill-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    .bundle-pill, .cat-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
       background: var(--card);
-    }
-    table { width: 100%; border-collapse: collapse; font-size: 13.5px; min-width: 640px; }
-    th, td { padding: 12px 15px; border-bottom: 1px solid var(--line); text-align: left; }
-    th {
-      background: var(--header);
-      font-size: 11.5px;
-      text-transform: uppercase;
+      border: 1px solid var(--outline);
       color: var(--muted);
-      letter-spacing: 0.05em;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
     }
+    .bundle-pill.active, .cat-pill.active {
+      background: var(--primary-container);
+      border-color: var(--primary);
+      color: var(--on-primary-container);
+    }
+    .b-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+    .app-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+    .app-card {
+      background: var(--card);
+      border: 1px solid var(--outline);
+      border-radius: 14px;
+      padding: 12px 14px;
+    }
+    .app-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+    .app-icon { width: 28px; height: 28px; flex-shrink: 0; object-fit: contain; }
+    .app-name { font-size: 14px; font-weight: 650; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .src-tag {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--card-hi);
+      color: var(--muted);
+    }
+    .src-upstream { background: rgba(242, 184, 128, 0.16); color: var(--tertiary); }
+    .app-desc { font-size: 12.5px; color: var(--muted); }
+    .empty-state { text-align: center; padding: 28px 12px; color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 12px; }
+
+    .table-wrap { overflow-x: auto; border: 1px solid var(--outline); border-radius: var(--radius); background: var(--surface); }
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    th, td { text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--outline); }
+    th { color: var(--muted); font-weight: 650; background: var(--card); }
     tr:last-child td { border-bottom: none; }
-    .comp-cell { display: inline-flex; align-items: center; gap: 10px; font-weight: 650; }
-    .comp-ico { width: 22px; height: 22px; object-fit: contain; }
+    .comp-cell { display: inline-flex; align-items: center; gap: 9px; font-weight: 650; }
+    .comp-ico { width: 20px; height: 20px; object-fit: contain; }
 
     footer {
-      border-top: 1px solid var(--line);
-      padding: 26px 0 40px;
-      color: var(--dim);
-      font-size: 13px;
+      border-top: 1px solid var(--outline);
+      padding: 24px 0 36px;
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
-      gap: 12px;
+      gap: 10px;
+      font-size: 13px;
+      color: var(--dim);
     }
 
-    @media (max-width: 900px) {
-      .bento { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .cmp-row { grid-template-columns: 180px 1fr 120px; }
+    @media (max-width: 860px) {
+      .grid-3, .app-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
-    @media (max-width: 640px) {
-      .nav-links { font-size: 12.5px; gap: 6px 12px; }
-      .kicker { font-size: 11px; padding: 5px 11px; }
-      .hero { padding: 42px 0 28px; }
-      .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .bento { grid-template-columns: 1fr; }
-      .cmp-row { grid-template-columns: 1fr; gap: 6px; }
-      .cmp-val { text-align: left; }
+    @media (max-width: 600px) {
+      .grid-2, .grid-3, .app-grid { grid-template-columns: 1fr; }
     }
   </style>
 </head>
 <body>
-
 <header>
   <div class="wrap nav">
     <a class="brand" href="#">
@@ -442,12 +301,11 @@
       <span>rustx-web</span>
     </a>
     <nav class="nav-links" aria-label="Primary">
-      <a href="#features">Capabilities</a>
+      <a href="#modes">Modes</a>
       <a href="#suite">Built-In Apps</a>
-      <a href="#benchmarks">Footprint</a>
-      <a href="#store">Store</a>
-      <a href="#quickstart">Quick Start</a>
-      <a href="#stack">Stack</a>
+      <a href="#store">Catalog</a>
+      <a href="#quickstart">Install</a>
+      <a href="#stack">Architecture</a>
       <a class="nav-cta" href="https://github.com/maksa-git/rustx-web" target="_blank" rel="noopener">GitHub</a>
     </nav>
   </div>
@@ -455,213 +313,109 @@
 
 <main class="wrap">
   <section class="hero">
-    <div class="kicker"><span class="kdot"></span>Pure Rust · Material 3 Expressive · 12 Built-In Apps · WebGL1 Filter</div>
-    <h1>A complete Linux desktop suite in 46.1 MB — streamed to your browser.</h1>
+    <h1>Pure-Rust Linux desktop and browser app portal.</h1>
     <p>
-      Zero GTK, XFCE, Openbox, or compositor bloat. Material 3 Expressive dynamic wallpaper theming, <strong>Google Sans Flex</strong> typography, animated wavy/thick sliders, and 12 built-in apps: <strong>Files + XDG Trash</strong>, <strong>Documents</strong> (PDF/Office/Sheets/E-Books), <strong>Shot</strong> (4× Loupe + Studio), <strong>Calc</strong> (Basic &amp; Scientific), <strong>Notepad</strong>, <strong>Archive</strong>, <strong>Monitor</strong>, <strong>Photo</strong>, <strong>Audio</strong>, <strong>Video</strong>, <strong>Terminal</strong>, and <strong>105-app Store</strong> (with Helium, Ollama, LM Studio, Codex, Claude, Antigravity &amp; OpenCode 2), custom wallpaper chooser, top-bar language switcher, event-driven <code>poll()</code> streaming (3.7 ms wakeup RTT), parallel strip TurboJPEG + lossless PNG tiles, Auto-Fit + Crisp defaults, and live Display Scale tuning in 118 MB booted LXC RAM.
+      Built for headless servers, Proxmox LXC containers, and VMs without GTK, Qt, XFCE, Openbox, or VNC.
+      Run a native browser Control Panel to expose single GUI apps fullscreen on dedicated ports, or stream the full RustX desktop and its 12 built-in apps.
     </p>
     <div class="hero-actions">
-      <a class="btn btn-primary" href="#quickstart">Deploy in 1 Command</a>
-      <a class="btn btn-ghost" href="#suite">Explore 12 Built-In Apps</a>
+      <a class="btn btn-primary" href="#quickstart">Install</a>
+      <a class="btn btn-ghost" href="#store">Browse Store Catalog</a>
+      <a class="btn btn-ghost" href="https://github.com/maksa-git/rustx-web" target="_blank" rel="noopener">Source on GitHub</a>
     </div>
-
-    <div class="metrics">
-      <div class="metric"><div class="metric-val" id="stat-total-mb">46.1 MB</div><div class="metric-lbl">14 static musl binaries total</div></div>
-      <div class="metric"><div class="metric-val">118 MB</div><div class="metric-lbl">Live Debian 13 LXC RAM</div></div>
-      <div class="metric"><div class="metric-val">3.7 ms</div><div class="metric-lbl">Measured WS wakeup RTT</div></div>
-      <div class="metric"><div class="metric-val">60 FPS</div><div class="metric-lbl">Parallel strips + PNG + WebGL1</div></div>
-    </div>
+    <img class="preview" src="screenshots/desktop.png" alt="rustx-web desktop with RustX Monitor and RustX Calc" />
   </section>
 
-  <section id="features">
+  <section id="modes">
     <div class="sec-head">
-      <h2>Zero-Compositor Material 3 Glass &amp; Mouse-First Controls</h2>
-      <p>Dynamic wallpaper-tinted tonal surfaces, rounded X11 <code>SHAPE</code> chrome, and wavy/thick M3 controls without Picom or GPU overhead — every action works via clicks and drag gestures.</p>
+      <h2>Two Ways to Run</h2>
+      <p>Fresh installs greet you in a native browser Setup Wizard on port <code>8080</code>. Switch modes anytime from <code>/control</code>.</p>
     </div>
 
-    <div class="bento">
-      <article class="bento-card">
-        <span class="bento-tag">Dynamic Palette &amp; SHAPE</span>
-        <h3>Material 3 Expressive &amp; Wallpaper Seed</h3>
-        <p>Extracts the dominant hue from any preset or custom wallpaper (<code>RustX.seed</code>), paints precomputed 1/4-res Gaussian <code>BackdropBlur</code>, renders <code>Google Sans Flex</code> typography, and syncs live via X11 &amp; WebSocket into the web portal.</p>
+    <div class="grid-2">
+      <article class="card">
+        <h3>App Portal Mode</h3>
+        <p>
+          Pure HTML/CSS/JS Control Panel (zero X11 streaming for the panel itself) with a built-in browser App Store and self-updater.
+          Pin individual GUI apps such as LACT, Wireshark, GParted, or KiCad to dedicated ports (<code>:8081</code>, <code>:8082</code>, …) with on-demand startup, idle teardown, borderless kiosk fitting, and automatic reopen if closed.
+        </p>
       </article>
-      <article class="bento-card">
-        <span class="bento-tag">Window Manager &amp; Desktop</span>
-        <h3>Trash Dock, Layouts &amp; 7-Zone Snap</h3>
-        <p>Floating pill dock with XDG Trash indicator &amp; tooltips, frosted top bar with GNOME-style keyboard layout menu, 4 workspaces, calendar popup, and 48 px edge/corner window snapping.</p>
-      </article>
-      <article class="bento-card">
-        <span class="bento-tag">Hybrid Stream &amp; GPU Filter</span>
-        <h3>Lossless PNG + WebGL1 Deband</h3>
-        <p>Parallel strip TurboJPEG for motion, lossless PNG tiles for crisp text/UI, 1:1 <code>devicePixelRatio</code> Auto-Fit, and a single-pass WebGL1 deband/deblock/IGN-dither filter (auto 2D fallback) smooth even on old Celerons.</p>
-      </article>
-      <article class="bento-card">
-        <span class="bento-tag">Ultra-Low Latency</span>
-        <h3>&lt;4 ms Poll Wakeup &amp; ACK Pacing</h3>
-        <p>Event-driven X11 FD <code>poll()</code>, <code>XFixesCursorNotify</code>, <code>TCP_NODELAY</code>, leading-edge mouse coalescing, atomic wheel events, and per-client ACK credits keep queue depth flat with zero partial-tile stalls.</p>
-      </article>
-      <article class="bento-card">
-        <span class="bento-tag">Workspace Sync</span>
-        <h3>Files &amp; Two-Way Clipboard</h3>
-        <p>Drag files onto the canvas with live XHR progress or browse <code>/api/files*</code> (up to 512 MB), plus XFixes two-way <code>CLIPBOARD</code> sync.</p>
-      </article>
-      <article class="bento-card">
-        <span class="bento-tag">Security &amp; Customization</span>
-        <h3>Auth, TLS, Wallpapers &amp; Sliders</h3>
-        <p>SHA-256 session cookies (<code>--password</code>), embedded <code>rustls</code> HTTPS/WSS (<code>--tls</code>), custom image wallpaper chooser (PNG/JPEG/WEBP/BMP/GIF + live reload), continuous Display Scale slider, and <code>rustx-update</code>.</p>
+      <article class="card">
+        <h3>Desktop Mode</h3>
+        <p>
+          Full native X11 desktop managed by <code>rustx-shell</code> with Material 3 wallpaper-extracted theming, floating dock with XDG Trash, workspace switcher, 7-zone window snapping, event-driven <code>DAMAGE</code> streaming (TurboJPEG + lossless PNG tiles), PulseAudio output, clipboard sync, and drag-and-drop file transfer.
+        </p>
       </article>
     </div>
   </section>
 
   <section id="suite">
     <div class="sec-head">
-      <h2>Built-In Pure-Rust Desktop Suite (12 Apps)</h2>
-      <p>Every utility launches on demand (0 MB closed RAM) on shared <code>rustx-common::app</code> glass UI and <code>rustx-media</code> decoders.</p>
+      <h2>Built-In Native Apps</h2>
+      <p>12 standalone static <code>musl</code> apps built on shared <code>rustx-common</code> UI primitives and <code>rustx-media</code> decoders.</p>
     </div>
 
-    <div class="bento">
-      <article class="bento-card">
-        <div class="suite-head">
-          <img class="app-icon" src="icons/rustx-files.svg" alt="RustX Files" />
-          <h3>RustX Files</h3>
-          <span class="src-tag src-apt">1.63 MB</span>
-        </div>
-        <p>Places, mounts &amp; XDG Trash sidebar, disk bar, breadcrumbs, filter/sort, multi-select, Terminal Here, <code>Move to Trash</code> / <code>Restore</code>, image wallpaper hook, Open in Documents &amp; <code>rustx-archive</code> actions.</p>
+    <div class="grid-3">
+      <article class="card">
+        <div class="suite-head"><img class="app-icon" src="icons/rustx-files.svg" alt="" /><h3>RustX Files</h3></div>
+        <p>File manager with Places &amp; mounts sidebar, XDG Trash, breadcrumbs, thumbnails, disk usage bar, Terminal Here, wallpaper setter, and archive hooks.</p>
       </article>
-      <article class="bento-card">
-        <div class="suite-head">
-          <img class="app-icon" src="icons/rustx-documents.svg" alt="RustX Documents" />
-          <h3>RustX Documents</h3>
-          <span class="src-tag src-apt">11.11 MB</span>
-        </div>
-        <p>Pure-Rust <code>hayro</code> PDF viewer (search, text copy, Night Invert, unlock), DOCX/ODT/RTF, <code>calamine</code> spreadsheets + CSV export, PPTX/ODP slides, EPUB/FB2/CBZ comics, XPS &amp; Markdown/HTML.</p>
+      <article class="card">
+        <div class="suite-head"><img class="app-icon" src="icons/rustx-documents.svg" alt="" /><h3>RustX Documents</h3></div>
+        <p>PDF viewer (search, copy, password unlock, Night Invert), DOCX/ODT/RTF, XLSX/ODS/CSV spreadsheets, PPTX/ODP slides, EPUB/CBZ, and Markdown.</p>
       </article>
-      <article class="bento-card">
-        <div class="suite-head">
-          <img class="app-icon" src="icons/rustx-shot.svg" alt="RustX Shot" />
-          <h3>RustX Shot</h3>
-          <span class="src-tag src-apt">3.94 MB</span>
-        </div>
-        <p>Fullscreen, Region (8 handles + 4× Pixel Loupe) &amp; Window capture, plus non-destructive Annotation Studio (Arrows, Highlight, Step <code>#1..#N</code>, Pixelate, Redact, Beautify frames &amp; <code>image/png</code> clipboard).</p>
+      <article class="card">
+        <div class="suite-head"><img class="app-icon" src="icons/rustx-shot.svg" alt="" /><h3>RustX Shot</h3></div>
+        <p>Fullscreen, window, and region capture (with 4× pixel loupe) plus a non-destructive annotation studio with PNG clipboard and export.</p>
       </article>
-      <article class="bento-card">
-        <div class="suite-head">
-          <img class="app-icon" src="icons/rustx-calc.svg" alt="RustX Calc" />
-          <h3>RustX Calc</h3>
-          <span class="src-tag src-apt">1.53 MB</span>
-        </div>
-        <p>Classic desktop calculator: compact <strong>Basic</strong> (<code>340×480</code>) &amp; expanded <strong>Scientific</strong> (<code>580×480</code>) with connected segmented pill, morphing keypad, <code>DEG</code>/<code>RAD</code>, <code>2nd</code> functions, memory &amp; History popover.</p>
+      <article class="card">
+        <div class="suite-head"><img class="app-icon" src="icons/rustx-calc.svg" alt="" /><h3>RustX Calc</h3></div>
+        <p>Basic and expandable Scientific calculator with history, memory, numpad support, and <code>--eval</code> CLI mode.</p>
       </article>
-      <article class="bento-card">
-        <div class="suite-head">
-          <img class="app-icon" src="icons/rustx-notepad.svg" alt="RustX Notepad" />
-          <h3>RustX Notepad</h3>
-          <span class="src-tag src-apt">2.13 MB</span>
-        </div>
-        <p>Multi-tab text &amp; code editor with pill tabs, syntax highlighting, gutter line numbers, undo/redo, Find &amp; Replace, X11 clipboard copy/paste, file dialogs, and unsaved guard.</p>
+      <article class="card">
+        <div class="suite-head"><img class="app-icon" src="icons/rustx-notepad.svg" alt="" /><h3>RustX Notepad</h3></div>
+        <p>Multi-tab text and code editor with syntax highlighting, line numbers, undo/redo, Find &amp; Replace, and unsaved-close guard.</p>
       </article>
-      <article class="bento-card">
-        <div class="suite-head">
-          <img class="app-icon" src="icons/rustx-archive.svg" alt="RustX Archive" />
-          <h3>RustX Archive</h3>
-          <span class="src-tag src-apt">2.03 MB</span>
-        </div>
-        <p>Pure-Rust ZIP/TAR/GZ plus <code>7z</code>/<code>unrar</code> backends, zip-slip protection, integrity checks, double-click preview, CLI hooks for Files, and 1-click tool install.</p>
+      <article class="card">
+        <div class="suite-head"><img class="app-icon" src="icons/rustx-archive.svg" alt="" /><h3>RustX Archive</h3></div>
+        <p>Archive browser and extractor for ZIP, TAR, TAR.GZ, 7Z, and RAR with zip-slip protection and Files integration.</p>
       </article>
-      <article class="bento-card">
-        <div class="suite-head">
-          <img class="app-icon" src="icons/rustx-monitor.svg" alt="RustX Monitor" />
-          <h3>RustX Monitor</h3>
-          <span class="src-tag src-apt">1.45 MB</span>
-        </div>
-        <p>Connected M3 tabs, live CPU, RAM, Network &amp; Disk overview cards with 60 s sparklines, per-core bars, searchable process manager (<code>SIGTERM</code>/<code>SIGKILL</code>), storage mounts &amp; sysinfo.</p>
+      <article class="card">
+        <div class="suite-head"><img class="app-icon" src="icons/rustx-monitor.svg" alt="" /><h3>RustX Monitor</h3></div>
+        <p>System telemetry with per-CPU history charts, memory/network/disk graphs, searchable process manager, storage mounts, and system specs.</p>
       </article>
-      <article class="bento-card">
-        <div class="suite-head">
-          <img class="app-icon" src="icons/rustx-photo.svg" alt="RustX Photo" />
-          <h3>RustX Photo</h3>
-          <span class="src-tag src-apt">3.59 MB</span>
-        </div>
-        <p>Async image viewer (<code>image</code>, <code>resvg</code>, <code>ffmpeg</code> fallback) with sibling gallery nav, cursor wheel zoom, pan, rotate/flip/Save Copy, live Set as Wallpaper, Move to Trash &amp; slideshow.</p>
+      <article class="card">
+        <div class="suite-head"><img class="app-icon" src="icons/rustx-photo.svg" alt="" /><h3>RustX Photo</h3></div>
+        <p>Image viewer with sibling gallery navigation, cursor zoom, pan, rotate/flip, slideshow, Trash support, and Set as Wallpaper.</p>
       </article>
-      <article class="bento-card">
-        <div class="suite-head">
-          <img class="app-icon" src="icons/rustx-audio.svg" alt="RustX Audio" />
-          <h3>RustX Audio</h3>
-          <span class="src-tag src-apt">2.99 MB</span>
-        </div>
-        <p><code>symphonia</code> + <code>ffmpeg</code> audio player with PulseAudio <code>PcmSink</code>, 24-band Goertzel spectrum visualizer, animated wavy scrubber, morphing Play squircle, thick volume slider &amp; queue.</p>
+      <article class="card">
+        <div class="suite-head"><img class="app-icon" src="icons/rustx-audio.svg" alt="" /><h3>RustX Audio</h3></div>
+        <p>Audio player with PulseAudio output, 24-band spectrum visualizer, wavy timeline scrubber, and playlist queue.</p>
       </article>
-      <article class="bento-card">
-        <div class="suite-head">
-          <img class="app-icon" src="icons/rustx-video.svg" alt="RustX Video" />
-          <h3>RustX Video</h3>
-          <span class="src-tag src-apt">1.63 MB</span>
-        </div>
-        <p>Theater video player powered by <code>ffprobe</code> + dual-pipe <code>ffmpeg</code> + PulseAudio, animated wavy timeline scrubber, speed cycle, loop, Info overlay &amp; 1-click FFmpeg installer.</p>
+      <article class="card">
+        <div class="suite-head"><img class="app-icon" src="icons/rustx-video.svg" alt="" /><h3>RustX Video</h3></div>
+        <p>Video player powered by <code>ffmpeg</code>/<code>ffprobe</code> with seek, frame step, speed controls, and media info overlay.</p>
       </article>
-      <article class="bento-card">
-        <div class="suite-head">
-          <img class="app-icon" src="icons/rustx-terminal.svg" alt="RustX Terminal" />
-          <h3>RustX Terminal</h3>
-          <span class="src-tag src-apt">1.45 MB</span>
-        </div>
-        <p><code>/dev/ptmx</code> + <code>vte</code> PTY emulator syncing live with wallpaper seed theme, <code>4,000</code>-line LZ4 <code>rustx-cram</code> scrollback, procedural Braille/Box glyphs, drag-copy &amp; close confirmation.</p>
+      <article class="card">
+        <div class="suite-head"><img class="app-icon" src="icons/rustx-terminal.svg" alt="" /><h3>RustX Terminal</h3></div>
+        <p>PTY terminal synced live to the active wallpaper palette, LZ4-compressed scrollback, drag-copy, and active-job close guard.</p>
       </article>
-      <article class="bento-card">
-        <div class="suite-head">
-          <img class="app-icon" src="icons/rustx-store.svg" alt="RustX Store" />
-          <h3>RustX Store</h3>
-          <span class="src-tag src-apt">3.30 MB</span>
-        </div>
-        <p>105-app multi-distro App Store with 5 starter bundles, 138 icons, AI Coding Suite (incl. OpenCode 2, Ollama &amp; LM Studio), APT search, Installed versions &amp; System Updates.</p>
+      <article class="card">
+        <div class="suite-head"><img class="app-icon" src="icons/rustx-store.svg" alt="" /><h3>RustX Store</h3></div>
+        <p>Multi-distro curated catalog, starter bundles, package search, and headless CLI backend shared with the browser Control Panel Store.</p>
       </article>
-    </div>
-  </section>
-
-  <section id="benchmarks">
-    <div class="sec-head">
-      <h2>Measured LXC Footprint Comparison</h2>
-      <p>Idle booted container memory comparison inside unprivileged Linux containers (<code>2560x1440</code> <code>rustx-web</code> measured via <code>free -m</code>).</p>
-    </div>
-
-    <div class="compare-box">
-      <div class="cmp-row">
-        <div>
-          <div class="cmp-name">rustx-web (Pure Rust)</div>
-          <div class="cmp-sub">Measured live on Debian 13 LXC · 14 static musl bins (46.05 MB)</div>
-        </div>
-        <div class="cmp-track"><div class="cmp-fill rustx" style="width: 14%"></div></div>
-        <div class="cmp-val good">118 MB RAM</div>
-      </div>
-      <div class="cmp-row">
-        <div>
-          <div class="cmp-name">XFCE4 + x11vnc + noVNC</div>
-          <div class="cmp-sub">Typical reference container stack</div>
-        </div>
-        <div class="cmp-track"><div class="cmp-fill xfce" style="width: 58%"></div></div>
-        <div class="cmp-val dim">~480–650 MB</div>
-      </div>
-      <div class="cmp-row">
-        <div>
-          <div class="cmp-name">Kasm / Full Desktop Container</div>
-          <div class="cmp-sub">Typical reference container stack</div>
-        </div>
-        <div class="cmp-track"><div class="cmp-fill kasm" style="width: 88%"></div></div>
-        <div class="cmp-val dim">~700–950 MB</div>
-      </div>
     </div>
   </section>
 
   <section id="store">
     <div class="sec-head">
-      <h2>Interactive RustX Store Catalog (105 Apps · 5 Bundles)</h2>
-      <p>Zero Gaming/Emulation bloat. Multi-distro mappings plus official AI coding installers (Codex, Claude, Antigravity, OpenCode, Ollama, LM Studio) and automatic <code>--no-sandbox</code> LXC wrappers for Chromium &amp; Electron apps.</p>
+      <h2 id="store-heading">Store Catalog</h2>
+      <p>Multi-distro package mappings, starter bundles, and container-safe wrappers — available both as a desktop app and natively inside the browser Control Panel.</p>
     </div>
 
     <div class="explorer">
       <div class="explorer-top">
-        <input id="app-search" class="search-box" type="search" placeholder="Search 105 curated apps (e.g. lm studio, ollama, helium, codex, claude, antigravity, opencode, vscode, btop)..." />
+        <input id="app-search" class="search-box" type="search" placeholder="Search apps and bundles..." />
         <div id="catalog-count" class="catalog-count">Loading catalog...</div>
       </div>
 
@@ -677,157 +431,92 @@
 
   <section id="quickstart">
     <div class="sec-head">
-      <h2>Quick Start</h2>
-      <p>Deploy from a Proxmox VE host, inside any <code>x86_64</code> / <code>aarch64</code> container, or with Docker Compose.</p>
+      <h2>Installation</h2>
+      <p>Supports Proxmox VE LXC hosts, existing Linux containers/VMs (<code>x86_64</code> and <code>aarch64</code>), Arch/CachyOS on-demand sessions, and Docker Compose.</p>
     </div>
 
     <div class="install-box">
       <div class="tabs" id="install-tabs">
-        <button class="tab active" data-target="pve">Proxmox VE Host (TUI Wizard)</button>
-        <button class="tab" data-target="arch">Arch / CachyOS (<code>rustx</code> CLI)</button>
-        <button class="tab" data-target="ct">Existing Container (Debian / Ubuntu / Arch / Fedora / Alpine)</button>
-        <button class="tab" data-target="docker">Docker Compose</button>
+        <button class="tab active" data-target="pve" type="button">Proxmox VE Host</button>
+        <button class="tab" data-target="ct" type="button">Linux Container / VM</button>
+        <button class="tab" data-target="arch" type="button">Arch / CachyOS CLI</button>
+        <button class="tab" data-target="docker" type="button">Docker Compose</button>
       </div>
 
       <div id="pane-pve" class="install-pane">
-        <p class="pane-desc">Run as <code>root</code> in your Proxmox VE host shell:</p>
+        <p class="pane-desc">Run as <code>root</code> on the Proxmox VE host:</p>
         <div class="cmd-row">
           <code id="cmd-pve">bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/pve-install.sh)"</code>
-          <button class="copy-btn" data-copy="cmd-pve">Copy</button>
+          <button class="copy-btn" data-copy="cmd-pve" type="button">Copy</button>
         </div>
-        <p class="pane-note">Enforces <code>--unprivileged 1</code> + <code>--features nesting=1</code>, enables Host ZRAM (<code>--zram</code> default for <code>rustx-cram</code>), installs all 14 binaries + 134 icons + <code>rustx-update</code>, and writes <code>http://&lt;CT_IP&gt;:8080</code> to container Notes.</p>
-      </div>
-
-      <div id="pane-arch" class="install-pane" hidden>
-        <p class="pane-desc">Run on <strong>CachyOS / Arch Linux</strong> (handles <code>pipewire-pulse</code> cleanly, leaves <code>:0</code> untouched):</p>
-        <div class="cmd-row">
-          <code id="cmd-arch">curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/arch-install.sh | bash</code>
-          <button class="copy-btn" data-copy="cmd-arch">Copy</button>
-        </div>
-        <p class="pane-note">Run <code>rustx</code> in your terminal to launch on a free display &amp; port and print the browser URL (<code>rustx --open</code>, <code>rustx --bg</code>, <code>rustx stop</code>).</p>
+        <p class="pane-note">Creates a Debian LXC (unprivileged by default, with an optional Hardware / Privileged choice for tools like LACT), enables nesting, and writes the portal URL to CT Notes.</p>
       </div>
 
       <div id="pane-ct" class="install-pane" hidden>
-        <p class="pane-desc">Run as <code>root</code> inside Debian, Ubuntu, Arch, Fedora, openSUSE, or Alpine (optional <code>--password</code> and <code>--tls</code>):</p>
+        <p class="pane-desc">Run as <code>root</code> on Debian, Ubuntu, Arch, Fedora, openSUSE, or Alpine:</p>
         <div class="cmd-row">
-          <code id="cmd-ct">curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/install.sh | bash -s -- -y --res 1920x1080 --port 8080</code>
-          <button class="copy-btn" data-copy="cmd-ct">Copy</button>
+          <code id="cmd-ct">curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/install.sh | bash</code>
+          <button class="copy-btn" data-copy="cmd-ct" type="button">Copy</button>
         </div>
-        <p class="pane-note">Update anytime with <code>rustx-update</code> or Settings → About System. Portal opens at <code>http://&lt;CONTAINER_IP&gt;:8080</code>.</p>
+        <p class="pane-note">Unattended options: <code>--mode setup|portal|desktop</code>, <code>--res</code>, <code>--port</code>, <code>--fps</code>, <code>--quality</code>, <code>--password</code>, and <code>--tls</code>.</p>
+      </div>
+
+      <div id="pane-arch" class="install-pane" hidden>
+        <p class="pane-desc">Install on Arch Linux / CachyOS without touching your primary desktop session:</p>
+        <div class="cmd-row">
+          <code id="cmd-arch">curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/arch-install.sh | bash</code>
+          <button class="copy-btn" data-copy="cmd-arch" type="button">Copy</button>
+        </div>
+        <p class="pane-note">Launch anytime with <code>rustx</code> (<code>rustx --open</code>, <code>rustx --bg</code>, <code>rustx stop</code>, <code>rustx update</code>).</p>
       </div>
 
       <div id="pane-docker" class="install-pane" hidden>
-        <p class="pane-desc">Clone the repository and boot a ready-to-stream container desktop:</p>
+        <p class="pane-desc">Clone the repository and start with Docker Compose:</p>
         <div class="cmd-row">
           <code id="cmd-docker">docker compose up -d --build</code>
-          <button class="copy-btn" data-copy="cmd-docker">Copy</button>
+          <button class="copy-btn" data-copy="cmd-docker" type="button">Copy</button>
         </div>
-        <p class="pane-note">Runs Xorg dummy + PulseAudio with configurable <code>RESOLUTION</code>, <code>AUTH_PASSWORD</code>, and persistent <code>/home/desk</code> volume.</p>
+        <p class="pane-note">Configurable via <code>MODE</code>, <code>RESOLUTION</code>, <code>HTTP_PORT</code>, <code>FPS_TARGET</code>, <code>JPEG_QUALITY</code>, and <code>AUTH_PASSWORD</code>.</p>
       </div>
     </div>
   </section>
 
   <section id="stack">
     <div class="sec-head">
-      <h2>Pure-Rust Workspace &amp; Measured Footprint</h2>
-      <p>Shared <code>rustx-common</code> + <code>rustx-media</code> crates plus fourteen static <code>musl</code> PIE executables (<code>x86_64</code> &amp; <code>aarch64</code>).</p>
+      <h2>Workspace Structure</h2>
+      <p>16 Rust workspace crates producing 14 static <code>musl</code> PIE binaries plus shared UI and media libraries.</p>
     </div>
 
     <div class="table-wrap">
       <table>
         <thead>
-          <tr><th>Component</th><th>Static Binary</th><th>Live RSS</th><th>Role &amp; Subsystems</th></tr>
+          <tr><th>Component</th><th>Crate</th><th>Role</th></tr>
         </thead>
         <tbody>
           <tr>
-            <td><span class="comp-cell"><img class="comp-ico" src="logo.svg" alt="" />rustx-shell</span></td>
-            <td id="sz-shell">3.99 MB musl</td>
-            <td>~25 MB</td>
-            <td>M3 Expressive X11 WM + <code>20 px</code> <code>SHAPE</code> frames, <code>BackdropBlur</code> glass, <code>RustX.seed</code> palette extraction, Trash dock, language switcher, Display Scale slider</td>
+            <td><span class="comp-cell"><img class="comp-ico" src="logo.svg" alt="" />rustx-web-daemon</span></td>
+            <td><code>daemon/</code></td>
+            <td>Native browser Control Panel, per-app port supervisor, X11 <code>DAMAGE</code> stream, TurboJPEG/PNG tiles, audio, clipboard, files, TLS/auth</td>
           </tr>
           <tr>
-            <td><span class="comp-cell"><img class="comp-ico" src="icons/cat-comms.svg" alt="" />rustx-web-daemon</span></td>
-            <td id="sz-daemon">5.33 MB musl</td>
-            <td>~4.6 MB idle / ~19 MB stream</td>
-            <td>X11 <code>poll()</code>, <code>inotify</code> live <code>JPEG_QUALITY</code> + <code>THEME_SEED</code> WS sync, strip TurboJPEG + PNG tiles, WebGL1 shader, ADPCM audio, <code>/api/files*</code>, <code>rustls</code></td>
-          </tr>
-          <tr>
-            <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-terminal.svg" alt="" />rustx-terminal</span></td>
-            <td id="sz-term">1.45 MB musl</td>
-            <td>~22 MB open</td>
-            <td><code>/dev/ptmx</code> + VTE, live <code>RustX.seed</code> tonal palette, 4,000-line LZ4 <code>rustx-cram</code> scrollback, procedural glyphs, auto drag-copy</td>
+            <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-launcher.svg" alt="" />rustx-shell</span></td>
+            <td><code>shell/</code></td>
+            <td>Window manager, top bar, dock with Trash, launcher, notifications, Settings, and <code>--kiosk</code> single-app WM mode</td>
           </tr>
           <tr>
             <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-store.svg" alt="" />rustx-store</span></td>
-            <td id="sz-store">3.27 MB musl</td>
-            <td>0 MB closed / ~29 MB open</td>
-            <td>Zero-daemon 105-app Store, 138 embedded icons (LZ4 cache), M3 cards, AI Coding Suite, Installed metadata, Updates &amp; APT Search</td>
+            <td><code>store/</code></td>
+            <td>Curated multi-distro catalog, bundles, package search, and headless CLI backend for the browser Store</td>
           </tr>
           <tr>
-            <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-files.svg" alt="" />rustx-files</span></td>
-            <td>1.63 MB musl</td>
-            <td>0 MB closed</td>
-            <td>Places, mounts &amp; XDG Trash sidebar (<code>--trash</code>), pill breadcrumbs, filter/sort, Terminal Here, Wallpaper, Open in Documents &amp; <code>rustx-archive</code> actions</td>
+            <td><span class="comp-cell">11 Built-In Utilities</span></td>
+            <td><code>terminal/</code>, <code>files/</code>, <code>notepad/</code>, <code>documents/</code>, <code>shot/</code>, <code>photo/</code>, <code>audio/</code>, <code>video/</code>, <code>archive/</code>, <code>monitor/</code>, <code>calc/</code></td>
+            <td>On-demand native X11 desktop applications sharing Material 3 theme and widgets</td>
           </tr>
           <tr>
-            <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-documents.svg" alt="" />rustx-documents</span></td>
-            <td>11.11 MB musl</td>
-            <td>0 MB closed</td>
-            <td><code>hayro</code> PDF + search/copy/unlock, <code>DOCX</code>/<code>ODT</code>/<code>PPTX</code>/<code>ODP</code>/<code>RTF</code>, <code>calamine</code> spreadsheets + CSV export, <code>EPUB</code>/<code>FB2</code>/<code>CBZ</code>/<code>XPS</code>/Markdown</td>
-          </tr>
-          <tr>
-            <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-shot.svg" alt="" />rustx-shot</span></td>
-            <td>3.94 MB musl</td>
-            <td>0 MB closed</td>
-            <td>Fullscreen, Region (8 handles + 4× Pixel Loupe) &amp; Window capture overlays + Studio (Arrows, Highlight, Steps, Pixelate, Redact, Beautify &amp; PNG clipboard)</td>
-          </tr>
-          <tr>
-            <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-calc.svg" alt="" />rustx-calc</span></td>
-            <td>1.53 MB musl</td>
-            <td>0 MB closed</td>
-            <td>Classic compact Basic (<code>340×480</code>) &amp; expanded Scientific (<code>580×480</code>) w/ segmented switcher, morphing keys, <code>DEG</code>/<code>RAD</code>, <code>2nd</code> keys, memory, History &amp; <code>--eval</code> CLI</td>
-          </tr>
-          <tr>
-            <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-notepad.svg" alt="" />rustx-notepad</span></td>
-            <td>2.12 MB musl</td>
-            <td>0 MB closed</td>
-            <td>Multi-tab code &amp; text editor, pill tabs, syntax highlight, gutter lines, undo/redo, Find &amp; Replace, X11 clipboard, unsaved guard</td>
-          </tr>
-          <tr>
-            <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-archive.svg" alt="" />rustx-archive</span></td>
-            <td>2.03 MB musl</td>
-            <td>0 MB closed</td>
-            <td><code>zip</code>/<code>tar</code>/<code>flate2</code> + <code>7z</code>/<code>unrar</code>/<code>bsdtar</code>, zip-slip guard, CLI integration, preview, integrity test &amp; tool installer</td>
-          </tr>
-          <tr>
-            <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-monitor.svg" alt="" />rustx-monitor</span></td>
-            <td>1.45 MB musl</td>
-            <td>0 MB closed</td>
-            <td>Connected segmented tabs, 60 s sparklines for CPU/RAM/Net/Disk, per-core bars, searchable process table, storage &amp; sysinfo</td>
-          </tr>
-          <tr>
-            <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-photo.svg" alt="" />rustx-photo</span></td>
-            <td>3.59 MB musl</td>
-            <td>0 MB closed</td>
-            <td>Async <code>image</code>/<code>resvg</code>/<code>ffmpeg</code> decode, sibling nav, cursor zoom, pan, rotate/flip, Save Copy, live Wallpaper, Trash &amp; slideshow</td>
-          </tr>
-          <tr>
-            <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-audio.svg" alt="" />rustx-audio</span></td>
-            <td>2.99 MB musl</td>
-            <td>0 MB closed</td>
-            <td><code>symphonia</code>/<code>ffmpeg</code> + PulseAudio <code>PcmSink</code>, 24-band Goertzel spectrum, animated wavy scrubber, morphing Play &amp; playlist queue</td>
-          </tr>
-          <tr>
-            <td><span class="comp-cell"><img class="comp-ico" src="icons/rustx-video.svg" alt="" />rustx-video</span></td>
-            <td>1.63 MB musl</td>
-            <td>0 MB closed</td>
-            <td><code>ffprobe</code> + dual-pipe <code>ffmpeg</code> theater viewport, wavy M3 scrubber, speed cycle, loop, Info overlay &amp; FFmpeg installer</td>
-          </tr>
-          <tr>
-            <td><strong>Total Suite (14 Binaries / Booted LXC)</strong></td>
-            <td><strong id="sz-total">46.05 MB total</strong></td>
-            <td><strong>118 MB idle RAM</strong></td>
-            <td>Full <code>2560x1440</code> Xorg dummy (<code>58.1 MB</code>, no GLX/DRI) + lazy XShm + PulseAudio + WebSocket portal + 12 desktop apps + XDG Trash</td>
+            <td><span class="comp-cell">Shared Libraries</span></td>
+            <td><code>common/</code>, <code>media/</code></td>
+            <td>X11 windowing, software canvas, embedded Google Sans Flex fonts, Material 3 palettes, UI widgets, XDG Trash, and media decoders</td>
           </tr>
         </tbody>
       </table>
@@ -836,7 +525,7 @@
 </main>
 
 <footer class="wrap">
-  <div><strong>rustx-web</strong> — MIT License · Pure-Rust Linux Container Desktop</div>
+  <div><strong>rustx-web</strong> — MIT License</div>
   <div><a href="https://github.com/maksa-git/rustx-web" target="_blank" rel="noopener">github.com/maksa-git/rustx-web</a></div>
 </footer>
 
@@ -844,7 +533,6 @@
 (() => {
   const $ = (id) => document.getElementById(id);
 
-  // Quick start tabs + clipboard copy
   $('install-tabs').addEventListener('click', (e) => {
     const btn = e.target.closest('.tab');
     if (!btn) return;
@@ -856,13 +544,12 @@
     btn.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText($(btn.dataset.copy).textContent);
-        btn.textContent = 'Copied!';
+        btn.textContent = 'Copied';
         setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
       } catch {}
     });
   });
 
-  // Store catalog explorer
   const CAT_LABELS = {
     all: 'All Apps', browsers: 'Browsers', dev: 'Dev & IDEs', files: 'Files & Utils',
     system: 'System & TUI', media: 'Media', graphics: 'Graphics & 3D',
@@ -893,7 +580,7 @@
         <div class="app-head">
           <img class="app-icon" src="icons/${esc(a.icon || `${a.id}.svg`)}" alt="${esc(a.name)}" loading="lazy" />
           <div class="app-name" title="${esc(a.name)}">${esc(a.name)}</div>
-          <span class="src-tag ${a.source === 'upstream' ? 'src-upstream' : 'src-apt'}">${esc(a.source)}</span>
+          <span class="src-tag ${a.source === 'upstream' ? 'src-upstream' : ''}">${esc(a.source)}</span>
         </div>
         <div class="app-desc">${esc(a.desc)}</div>
       </div>`).join('');
@@ -912,11 +599,14 @@
     .then((r) => r.json())
     .then((data) => {
       catalog = data;
+      $('store-heading').textContent = `Store Catalog (${data.apps.length} Apps · ${data.bundles.length} Bundles)`;
+
       const bundleBar = $('bundle-bar');
       bundleBar.innerHTML = '';
       for (const b of data.bundles) {
         const btn = document.createElement('button');
         btn.className = 'bundle-pill';
+        btn.type = 'button';
         btn.dataset.bundle = b.id;
         const dot = document.createElement('span');
         dot.className = 'b-dot';
@@ -938,7 +628,7 @@
       const catBar = $('cat-bar');
       catBar.innerHTML = Object.keys(CAT_LABELS).map((k) => {
         const cnt = k === 'all' ? data.apps.length : data.apps.filter((a) => a.category === k).length;
-        return `<button class="cat-pill${k === 'all' ? ' active' : ''}" data-cat="${k}">${CAT_LABELS[k]} (${cnt})</button>`;
+        return `<button class="cat-pill${k === 'all' ? ' active' : ''}" type="button" data-cat="${k}">${CAT_LABELS[k]} (${cnt})</button>`;
       }).join('');
 
       catBar.addEventListener('click', (e) => {

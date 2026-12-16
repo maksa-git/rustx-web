@@ -8,4 +8,3 @@ rustx-common = { path = "../common", features = ["gfx", "icons"] }
 x11rb = { workspace = true, features = ["xfixes"] }
 serde.workspace = true
 serde_json.workspace = true
-libc.workspace = true

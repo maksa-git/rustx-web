@@ -8,5 +8,3 @@ rustx-common = { path = "../common", features = ["gfx", "icons"] }
 rustx-media = { path = "../media", features = ["image"] }
 x11rb = { workspace = true, features = ["xfixes"] }
 chrono.workspace = true
-libc.workspace = true
-image.workspace = true

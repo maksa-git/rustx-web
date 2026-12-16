@@ -130,28 +130,6 @@ pub fn draw_modal_surface(
     sc.stroke_rounded_rect(x, y, width, height, 22, accent.border_subtle, 235);
 }
 
-#[cfg(test)]
-mod toolbar_tests {
-    use super::*;
-
-    #[test]
-    fn toolbar_hit_uses_the_same_bounds_as_layout() {
-        let mut layout = ToolbarLayout::new(Rect::new(10, 8, 63, 26), 5);
-        let first = ToolbarButton::new(0, layout.place(30).unwrap(), "Open");
-        layout.advance(4);
-        let second = ToolbarButton::new(1, layout.place(24).unwrap(), "Save");
-        assert_eq!(second.bounds.x + second.bounds.width, 73);
-        assert!(layout.place(1).is_none());
-
-        let buttons = [first, second];
-        assert_eq!(toolbar_hit(&buttons, 39, 33), Some(0));
-        assert_eq!(toolbar_hit(&buttons, 40, 33), None);
-        assert_eq!(toolbar_hit(&buttons, 49, 8), Some(1));
-        assert_eq!(toolbar_hit(&buttons, 73, 8), None);
-        assert_eq!(toolbar_hit(&buttons, 49, 34), None);
-    }
-}
-
 fn draw_button_label(
     sc: &mut ScaledCanvas,
     fonts: &mut FontCache,
@@ -605,5 +583,27 @@ impl ContextMenu {
             };
             sc.draw_text_w(fonts, label, self.x + 14, ry + 19, 11.5, fg, hov && *enabled);
         }
+    }
+}
+
+#[cfg(test)]
+mod toolbar_tests {
+    use super::*;
+
+    #[test]
+    fn toolbar_hit_uses_the_same_bounds_as_layout() {
+        let mut layout = ToolbarLayout::new(Rect::new(10, 8, 63, 26), 5);
+        let first = ToolbarButton::new(0, layout.place(30).unwrap(), "Open");
+        layout.advance(4);
+        let second = ToolbarButton::new(1, layout.place(24).unwrap(), "Save");
+        assert_eq!(second.bounds.x + second.bounds.width, 73);
+        assert!(layout.place(1).is_none());
+
+        let buttons = [first, second];
+        assert_eq!(toolbar_hit(&buttons, 39, 33), Some(0));
+        assert_eq!(toolbar_hit(&buttons, 40, 33), None);
+        assert_eq!(toolbar_hit(&buttons, 49, 8), Some(1));
+        assert_eq!(toolbar_hit(&buttons, 73, 8), None);
+        assert_eq!(toolbar_hit(&buttons, 49, 34), None);
     }
 }
