@@ -2,7 +2,7 @@ use super::{auth, check_auth, ApiError, ApiResult, Shared};
 use axum::{extract::State, http::StatusCode, Extension, Json};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::{fs, io, path::Path, process::Stdio, sync::Arc, time::Duration};
+use std::{fs, io, path::Path, process::Stdio, time::Duration};
 use tokio::process::Command;
 
 const UPDATER: &str = "/usr/local/bin/rustx-update";
@@ -62,7 +62,7 @@ fn busy() -> ApiError {
 
 pub(super) async fn check(
     State(portal): State<Shared>,
-    Extension(auth): Extension<Arc<auth::AuthManager>>,
+    Extension(auth): Extension<auth::Grant>,
 ) -> ApiResult<StatusCode> {
     let state = portal.state.lock().await;
     check_auth(&state, &auth)?;
@@ -99,14 +99,8 @@ pub(super) async fn check(
     Ok(StatusCode::ACCEPTED)
 }
 
-fn systemd_command(euid: libc::uid_t) -> Command {
-    let mut command = if euid == 0 {
-        Command::new("/usr/bin/systemd-run")
-    } else {
-        let mut command = Command::new("sudo");
-        command.args(["-n", "/usr/bin/systemd-run"]);
-        command
-    };
+fn systemd_command() -> Command {
+    let mut command = Command::new("/usr/bin/systemd-run");
     // The transient unit leaves the daemon's cgroup. Its only piped output is a
     // start marker; updater output goes to the journal and survives the daemon.
     command
@@ -141,8 +135,8 @@ fn detach(command: &mut Command) {
 }
 
 async fn run_apply() -> Result<(), String> {
-    if Path::new("/run/systemd/system").is_dir() {
-        let mut launcher = systemd_command(unsafe { libc::geteuid() });
+    if unsafe { libc::geteuid() } == 0 && Path::new("/run/systemd/system").is_dir() {
+        let mut launcher = systemd_command();
         detach(&mut launcher);
         match launcher.output().await {
             Ok(output) if output.status.success() => return Ok(()),
@@ -171,6 +165,7 @@ async fn run_apply() -> Result<(), String> {
             }
         }
     }
+    // Non-root updater re-execs itself through the scoped sudo rule.
     // This stays in the original cgroup on systemd. rustx-update finishes
     // writing files and cleaning up before handing off its restart request.
     let mut command = Command::new(UPDATER);
@@ -186,7 +181,7 @@ async fn run_apply() -> Result<(), String> {
 
 pub(super) async fn apply(
     State(portal): State<Shared>,
-    Extension(auth): Extension<Arc<auth::AuthManager>>,
+    Extension(auth): Extension<auth::Grant>,
 ) -> ApiResult<StatusCode> {
     let state = portal.state.lock().await;
     check_auth(&state, &auth)?;
@@ -221,16 +216,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn systemd_launch_uses_noninteractive_sudo_only_for_non_root() {
-        let non_root = systemd_command(1000);
-        let non_root = non_root.as_std();
-        let root = systemd_command(0);
-        let root = root.as_std();
-        let mut args = non_root.get_args();
-        assert_eq!(non_root.get_program(), "sudo");
-        assert_eq!(args.next().unwrap(), "-n");
-        assert_eq!(args.next().unwrap(), root.get_program());
-        assert!(args.eq(root.get_args()));
+    fn systemd_launch_uses_systemd_run_directly() {
+        let command = systemd_command();
+        let command = command.as_std();
+        let mut args = command.get_args();
+        assert_eq!(command.get_program(), "/usr/bin/systemd-run");
+        assert_eq!(args.next().unwrap(), "--unit=rustx-web-update.service");
     }
 
     #[test]

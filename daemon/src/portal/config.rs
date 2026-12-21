@@ -110,6 +110,17 @@ impl App {
     pub fn is_desktop(&self) -> bool {
         matches!(self.id.as_str(), DESKTOP | PRIMARY)
     }
+
+    // Presentation and idle-timeout changes are live; preserve the user's work.
+    pub fn same_runner(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.enabled == other.enabled
+            && self.port == other.port
+            && self.command == other.command
+            && self.env == other.env
+            && self.auto_restart == other.auto_restart
+            && self.run_mode == other.run_mode
+    }
 }
 
 #[cfg(test)]
@@ -186,6 +197,11 @@ impl Settings {
             {
                 bail!("Invalid environment for {}", app.id);
             }
+            // The runner receives the serialized app in a single environment
+            // entry. Leave headroom under Linux's per-string exec limit.
+            if serde_json::to_vec(app)?.len() > 120 * 1024 {
+                bail!("App configuration is too large for {}", app.id);
+            }
         }
         Ok(())
     }
@@ -213,7 +229,7 @@ pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
-    let temp = parent.join(format!(".rustx-{}.tmp", super::auth::random_token()));
+    let temp = parent.join(format!(".rustx-{}.tmp", super::auth::random_token()?));
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -336,9 +352,29 @@ pub(super) fn discover() -> Vec<InstalledApp> {
                 if path.extension().is_none_or(|ext| ext != "desktop") {
                     continue;
                 }
-                let Ok(text) = fs::read_to_string(&path) else {
+                let Ok(file) = OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&path)
+                else {
                     continue;
                 };
+                if !file
+                    .metadata()
+                    .is_ok_and(|meta| meta.is_file() && meta.len() <= 1024 * 1024)
+                {
+                    continue;
+                }
+                let mut text = String::new();
+                use std::io::Read;
+                if file
+                    .take(1024 * 1024 + 1)
+                    .read_to_string(&mut text)
+                    .is_err()
+                    || text.len() > 1024 * 1024
+                {
+                    continue;
+                }
                 let id = path
                     .strip_prefix(&applications)
                     .unwrap_or(&path)

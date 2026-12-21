@@ -1,13 +1,67 @@
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
+use rustx_common::shell_files::publish_file;
 use rustx_media::classify::command_exists;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+pub struct ScratchDir(pub PathBuf);
+
+impl ScratchDir {
+    pub fn create(parent: &Path) -> Result<Self, String> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        for _ in 0..64 {
+            let name = format!(".rustx-archive-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+            let dir = parent.join(name);
+            match fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Err("Cannot allocate private archive directory".into())
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+// Create one level at a time so a pre-existing link cannot redirect a
+// subsequent create_dir_all outside the selected extraction directory.
+fn ensure_directory(root: &Path, path: &Path) -> Result<(), String> {
+    let mut current = root.to_owned();
+    for part in path.strip_prefix(root).map_err(|e| e.to_string())?.components() {
+        if !matches!(part, Component::Normal(_)) { return Err("Invalid directory".into()); }
+        current.push(part);
+        match fs::create_dir(&current) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(&current).is_ok_and(|m| m.is_dir()) => {}
+            Err(e) => return Err(format!("Cannot extract into {}: {e}", current.display())),
+        }
+    }
+    Ok(())
+}
+
+fn extract_file(root: &Path, dest: &Path, reader: &mut impl Read) -> Result<(), String> {
+    if dest == root { return Err("Missing archive entry name".into()); }
+    ensure_directory(root, dest.parent().ok_or("Invalid entry path")?)?;
+    if dest.try_exists().map_err(|e| e.to_string())? {
+        return Err(format!("Destination already exists: {}", dest.display()));
+    }
+    publish_file(dest, false, |out| io::copy(reader, out).map(|_| ()))
+        .map_err(|e| format!("Cannot extract {}: {e}", dest.display()))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CreateFormat {
@@ -134,13 +188,14 @@ pub fn archive_stem(archive: &Path) -> String {
     let lower = fname.to_ascii_lowercase();
     for suffix in [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz"] {
         if lower.ends_with(suffix) && fname.len() > suffix.len() {
-            return fname[..fname.len() - suffix.len()].to_string();
+            let stem = &fname[..fname.len() - suffix.len()];
+            return if matches!(stem, "." | "..") { "extracted" } else { stem }.to_string();
         }
     }
     archive
         .file_stem()
         .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
+        .filter(|s| !matches!(*s, "" | "." | ".."))
         .unwrap_or("extracted")
         .to_string()
 }
@@ -233,9 +288,9 @@ pub fn parse_7z_slt(stdout: &str) -> Vec<ArchiveEntry> {
             flush(&mut out, &mut cur_name, &mut cur_size, &mut cur_packed, &mut cur_dir, &mut cur_enc);
             continue;
         }
-        if let Some((k, v)) = t.split_once(" = ") {
+        if let Some((k, v)) = line.split_once(" = ") {
             match k.trim() {
-                "Path" => cur_name = Some(v.trim().to_string()),
+                "Path" => cur_name = Some(v.to_string()),
                 "Size" => cur_size = v.trim().parse().unwrap_or(0),
                 "Packed Size" => cur_packed = v.trim().parse().unwrap_or(0),
                 "Folder" => cur_dir = v.trim() == "+",
@@ -256,25 +311,30 @@ pub fn parse_7z_slt(stdout: &str) -> Vec<ArchiveEntry> {
 pub fn parse_tar_tvf(stdout: &str) -> Vec<ArchiveEntry> {
     let mut out = Vec::new();
     for line in stdout.lines() {
-        let t = line.trim();
-        if t.is_empty() {
-            continue;
-        }
-        let cols: Vec<&str> = t.split_whitespace().collect();
-        if cols.len() >= 6 {
-            let is_dir = cols[0].starts_with('d');
-            let size = cols[2].parse::<u64>().unwrap_or(0);
-            let name = cols[5..].join(" ");
-            let clean = name.trim_start_matches("./").to_string();
-            if !clean.is_empty() && clean != "." {
-                out.push(ArchiveEntry {
-                    name: clean,
-                    is_dir,
-                    size,
-                    compressed_size: size,
-                    encrypted: false,
-                });
-            }
+        // GNU tar prints owner/group and an ISO date. bsdtar adds the link
+        // count, separates owner and group, and uses three date fields.
+        let mut rest = line;
+        let mut cols = std::iter::from_fn(|| {
+            let (field, tail) = rest.trim_start().split_once(char::is_whitespace)?;
+            rest = tail;
+            Some(field)
+        });
+        let Some(mode) = cols.next() else { continue };
+        if !mode.starts_with(['d', '-']) { continue; }
+        let Some(owner_or_links) = cols.next() else { continue };
+        let gnu = owner_or_links.contains('/');
+        let Some(size) = cols.nth(if gnu { 0 } else { 2 }).and_then(|s| s.parse::<u64>().ok()) else { continue };
+        if cols.nth(if gnu { 1 } else { 2 }).is_none() { continue; }
+        // Keep repeated spaces in filenames so selection matches extracted paths.
+        let clean = rest.trim_start_matches("./").trim_end_matches('/');
+        if !clean.is_empty() && clean != "." {
+            out.push(ArchiveEntry {
+                name: clean.to_owned(),
+                is_dir: mode.starts_with('d'),
+                size,
+                compressed_size: size,
+                encrypted: false,
+            });
         }
     }
     out
@@ -312,7 +372,26 @@ pub fn parse_unrar_list(stdout: &str) -> Vec<ArchiveEntry> {
     out
 }
 
+fn external_listing(cmd: &mut Command) -> Result<Option<String>, String> {
+    const LIMIT: u64 = 32 * 1024 * 1024;
+    let mut child = cmd.env("LC_ALL", "C.UTF-8")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    let read = child.stdout.take().unwrap().take(LIMIT + 1).read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() as u64 > LIMIT {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(read.err().map_or_else(|| "Archive listing exceeds 32 MiB".into(), |e| e.to_string()));
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    Ok(status.success().then(|| String::from_utf8_lossy(&bytes).into_owned()))
+}
+
 pub fn list_archive(path: &Path) -> Result<(ArchiveStats, Vec<ArchiveEntry>), String> {
+    let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let path = absolute.as_path();
+    if !path.is_file() { return Err("Expected a regular archive file".into()); }
     let arc_file_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let kind = classify_archive(path);
 
@@ -362,6 +441,9 @@ pub fn list_archive(path: &Path) -> Result<(ArchiveStats, Vec<ArchiveEntry>), St
             let mut total_size = 0u64;
             for item in ar.entries().map_err(|e| format!("Invalid TAR archive: {}", e))? {
                 let entry = item.map_err(|e| format!("TAR entry error: {}", e))?;
+                if !entry.header().entry_type().is_file() && !entry.header().entry_type().is_dir() {
+                    continue;
+                }
                 let name = entry
                     .path()
                     .map(|p| p.to_string_lossy().trim_start_matches("./").trim_end_matches('/').to_string())
@@ -414,26 +496,9 @@ pub fn list_archive(path: &Path) -> Result<(ArchiveStats, Vec<ArchiveEntry>), St
         ArcKind::TarExt | ArcKind::SevenZ | ArcKind::Rar | ArcKind::Other7z => {
             if let Some(bin7z) = find_7z_bin() {
                 if kind != ArcKind::TarExt {
-                    let out = Command::new(bin7z)
-                        .args(["l", "-slt", "-ba"])
-                        .arg(path)
-                        .stdin(Stdio::null())
-                        .output()
-                        .map_err(|e| format!("Failed running {}: {}", bin7z, e))?;
-                    if out.status.success() {
-                        // With -ba there is no header separator; fallback to regular `l -slt` if needed.
-                        let stdout = String::from_utf8_lossy(&out.stdout);
-                        let mut entries = parse_7z_slt(&format!("----------\n{}", stdout));
-                        if entries.is_empty() {
-                            let out2 = Command::new(bin7z)
-                                .args(["l", "-slt"])
-                                .arg(path)
-                                .stdin(Stdio::null())
-                                .output()
-                                .map_err(|e| e.to_string())?;
-                            entries = parse_7z_slt(&String::from_utf8_lossy(&out2.stdout));
-                        }
-                        let total: u64 = entries.iter().map(|e| e.size).sum();
+                    if let Some(stdout) = external_listing(Command::new(bin7z).args(["l", "-slt", "-spd", "--"]).arg(path))? {
+                        let entries = parse_7z_slt(&stdout);
+                        let total = entries.iter().fold(0u64, |n, e| n.saturating_add(e.size));
                         return Ok((
                             ArchiveStats {
                                 format_label: if kind == ArcKind::Rar { "RAR" } else { "7Z / Archive" }.to_string(),
@@ -450,15 +515,9 @@ pub fn list_archive(path: &Path) -> Result<(ArchiveStats, Vec<ArchiveEntry>), St
             if kind == ArcKind::Rar {
                 if let Some(unrar) = find_unrar_bin() {
                     let arg = if unrar == "unrar" { "l" } else { "-t" };
-                    let out = Command::new(unrar)
-                        .arg(arg)
-                        .arg(path)
-                        .stdin(Stdio::null())
-                        .output()
-                        .map_err(|e| format!("Failed running {}: {}", unrar, e))?;
-                    if out.status.success() {
-                        let entries = parse_unrar_list(&String::from_utf8_lossy(&out.stdout));
-                        let total: u64 = entries.iter().map(|e| e.size).sum();
+                    if let Some(stdout) = external_listing(Command::new(unrar).arg(arg).arg(path))? {
+                        let entries = parse_unrar_list(&stdout);
+                        let total = entries.iter().fold(0u64, |n, e| n.saturating_add(e.size));
                         return Ok((
                             ArchiveStats {
                                 format_label: "RAR".to_string(),
@@ -474,15 +533,9 @@ pub fn list_archive(path: &Path) -> Result<(ArchiveStats, Vec<ArchiveEntry>), St
             }
             if command_exists("bsdtar") || (kind == ArcKind::TarExt && command_exists("tar")) {
                 let bin = if command_exists("bsdtar") { "bsdtar" } else { "tar" };
-                let out = Command::new(bin)
-                    .args(["-tvf"])
-                    .arg(path)
-                    .stdin(Stdio::null())
-                    .output()
-                    .map_err(|e| format!("Failed running {}: {}", bin, e))?;
-                if out.status.success() {
-                    let entries = parse_tar_tvf(&String::from_utf8_lossy(&out.stdout));
-                    let total: u64 = entries.iter().map(|e| e.size).sum();
+                if let Some(stdout) = external_listing(Command::new(bin).arg("-tvf").arg(path))? {
+                    let entries = parse_tar_tvf(&stdout);
+                    let total = entries.iter().fold(0u64, |n, e| n.saturating_add(e.size));
                     return Ok((
                         ArchiveStats {
                             format_label: "TAR / Libarchive".to_string(),
@@ -506,6 +559,10 @@ pub fn extract_archive(
     selected: Option<&[String]>,
     on_progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<usize, String> {
+    if !archive.is_file() { return Err("Expected a regular archive file".into()); }
+    if selected.is_some_and(|s| s.is_empty()) { return Err("No entries selected".into()); }
+    let dest_dir = if dest_dir.as_os_str().is_empty() { Path::new(".") } else { dest_dir };
+    if dest_dir.is_symlink() { return Err("Cannot extract into a symbolic link".into()); }
     fs::create_dir_all(dest_dir).map_err(|e| format!("Cannot create {}: {}", dest_dir.display(), e))?;
     let kind = classify_archive(archive);
 
@@ -527,13 +584,9 @@ pub fn extract_archive(
                 let out_path = safe_extract_path(dest_dir, &raw_name)?;
                 on_progress(i + 1, total, clean);
                 if entry.is_dir() {
-                    fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
+                    ensure_directory(dest_dir, &out_path)?;
                 } else {
-                    if let Some(parent) = out_path.parent() {
-                        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                    }
-                    let mut out_f = File::create(&out_path).map_err(|e| e.to_string())?;
-                    io::copy(&mut entry, &mut out_f).map_err(|e| e.to_string())?;
+                    extract_file(dest_dir, &out_path, &mut entry)?;
                     extracted += 1;
                 }
             }
@@ -566,13 +619,9 @@ pub fn extract_archive(
                 let out_path = safe_extract_path(dest_dir, &clean)?;
                 on_progress(idx + 1, idx + 1, &clean);
                 if entry.header().entry_type().is_dir() {
-                    fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
+                    ensure_directory(dest_dir, &out_path)?;
                 } else if entry.header().entry_type().is_file() {
-                    if let Some(parent) = out_path.parent() {
-                        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                    }
-                    let mut out_f = File::create(&out_path).map_err(|e| e.to_string())?;
-                    io::copy(&mut entry, &mut out_f).map_err(|e| e.to_string())?;
+                    extract_file(dest_dir, &out_path, &mut entry)?;
                     extracted += 1;
                 }
             }
@@ -584,76 +633,54 @@ pub fn extract_archive(
             on_progress(1, 1, &out_name);
             let f = File::open(archive).map_err(|e| e.to_string())?;
             let mut dec = GzDecoder::new(BufReader::new(f));
-            let mut out_f = File::create(&out_path).map_err(|e| e.to_string())?;
-            io::copy(&mut dec, &mut out_f).map_err(|e| e.to_string())?;
+            extract_file(dest_dir, &out_path, &mut dec)?;
             Ok(1)
         }
         ArcKind::TarExt | ArcKind::SevenZ | ArcKind::Rar | ArcKind::Other7z => {
+            let scratch = ScratchDir::create(dest_dir)?;
+            let archive = std::path::absolute(archive).map_err(|e| e.to_string())?;
+            let stage = std::path::absolute(&scratch.0).map_err(|e| e.to_string())?;
+            // Keep member names out of command-line option and wildcard parsing.
+            // Only copy selected regular files out of the private staging area.
+            let mut cmd;
             if kind == ArcKind::TarExt && command_exists("tar") {
                 on_progress(1, 1, "Extracting via tar...");
-                let mut cmd = Command::new("tar");
-                cmd.arg("-xf").arg(archive).arg("-C").arg(dest_dir);
-                if let Some(sel) = selected {
-                    for s in sel {
-                        cmd.arg(s);
-                    }
-                }
-                let out = cmd.output().map_err(|e| e.to_string())?;
-                if out.status.success() {
-                    return Ok(selected.map(|s| s.len()).unwrap_or(1));
-                }
-            }
-            if kind == ArcKind::Rar {
-                if let Some(unrar) = find_unrar_bin() {
-                    on_progress(1, 1, "Extracting RAR...");
-                    let mut cmd = Command::new(unrar);
-                    if unrar == "unrar" {
-                        cmd.args(["x", "-o+"]).arg(archive);
-                    } else {
-                        cmd.args(["-x", "-f"]).arg(archive);
-                    }
-                    if let Some(sel) = selected {
-                        for s in sel {
-                            cmd.arg(s);
-                        }
-                    }
-                    cmd.arg(dest_dir);
-                    let out = cmd.output().map_err(|e| e.to_string())?;
-                    if out.status.success() {
-                        return Ok(selected.map(|s| s.len()).unwrap_or(1));
-                    }
-                }
-            }
-            if let Some(bin7z) = find_7z_bin() {
+                cmd = Command::new("tar");
+                cmd.args(["--no-same-owner", "--no-same-permissions", "-xf"]).arg(&archive);
+            } else if let Some(unrar) = find_unrar_bin().filter(|_| kind == ArcKind::Rar) {
+                on_progress(1, 1, "Extracting RAR...");
+                cmd = Command::new(unrar);
+                cmd.args(if unrar == "unrar" { ["x", "-o-"] } else { ["-x", "-f"] }).arg(&archive);
+            } else if command_exists("bsdtar") {
+                cmd = Command::new("bsdtar");
+                cmd.arg("-xf").arg(&archive);
+            } else if let Some(bin7z) = find_7z_bin() {
                 on_progress(1, 1, "Extracting via 7-Zip...");
-                let mut cmd = Command::new(bin7z);
-                cmd.arg("x").arg("-y").arg(format!("-o{}", dest_dir.display())).arg(archive);
-                if let Some(sel) = selected {
-                    for s in sel {
-                        cmd.arg(s);
-                    }
-                }
-                let out = cmd.output().map_err(|e| e.to_string())?;
-                if out.status.success() {
-                    return Ok(selected.map(|s| s.len()).unwrap_or(1));
-                }
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                return Err(if err.is_empty() { "7z extraction failed".into() } else { err });
+                cmd = Command::new(bin7z);
+                cmd.args(["x", "-y", "-spd", "--"]).arg(&archive);
+            } else {
+                return Err("No archive extractor installed for this format".into());
             }
-            if command_exists("bsdtar") {
-                on_progress(1, 1, "Extracting via bsdtar...");
-                let out = Command::new("bsdtar")
-                    .arg("-xf")
-                    .arg(archive)
-                    .arg("-C")
-                    .arg(dest_dir)
-                    .output()
-                    .map_err(|e| e.to_string())?;
-                if out.status.success() {
-                    return Ok(1);
+            let status = cmd.current_dir(&stage).stdin(Stdio::null()).stdout(Stdio::null())
+                .status().map_err(|e| e.to_string())?;
+            if !status.success() { return Err(format!("Extraction failed ({status})")); }
+            let mut entries = Vec::new();
+            walk_dir_rel(&stage, Path::new(""), &mut entries)?;
+            let mut count = 0;
+            for (path, name, is_dir) in entries.into_iter().skip(1) {
+                let clean = name.trim_end_matches('/');
+                if selected.is_some_and(|sel| !sel.iter().any(|s| clean == s || clean.starts_with(&format!("{s}/")))) {
+                    continue;
+                }
+                let out = safe_extract_path(dest_dir, clean)?;
+                if is_dir {
+                    ensure_directory(dest_dir, &out)?;
+                } else {
+                    extract_file(dest_dir, &out, &mut File::open(path).map_err(|e| e.to_string())?)?;
+                    count += 1;
                 }
             }
-            Err("No archive extractor installed for this format (install 7zip or unrar-free)".to_string())
+            Ok(count)
         }
     }
 }
@@ -661,6 +688,7 @@ pub fn extract_archive(
 fn collect_inputs(sources: &[PathBuf]) -> Result<Vec<(PathBuf, String, bool)>, String> {
     let mut out = Vec::new();
     for src in sources {
+        if src.is_symlink() { return Err(format!("Cannot archive a symbolic link: {}", src.display())); }
         let base_name = src
             .file_name()
             .and_then(|s| s.to_str())
@@ -669,6 +697,8 @@ fn collect_inputs(sources: &[PathBuf]) -> Result<Vec<(PathBuf, String, bool)>, S
             walk_dir_rel(src, Path::new(base_name), &mut out)?;
         } else if src.is_file() {
             out.push((src.clone(), base_name.to_string(), false));
+        } else {
+            return Err(format!("Invalid source: {}", src.display()));
         }
     }
     Ok(out)
@@ -679,14 +709,19 @@ fn walk_dir_rel(
     rel: &Path,
     out: &mut Vec<(PathBuf, String, bool)>,
 ) -> Result<(), String> {
+    if rel.components().count() > 128 { return Err("Directory tree too deep".into()); }
     out.push((abs.to_path_buf(), format!("{}/", rel.to_string_lossy()), true));
-    for item in fs::read_dir(abs).map_err(|e| e.to_string())?.flatten() {
+    for item in fs::read_dir(abs).map_err(|e| e.to_string())? {
+        let item = item.map_err(|e| e.to_string())?;
+        let kind = item.file_type().map_err(|e| e.to_string())?;
         let p = item.path();
         let next_rel = rel.join(item.file_name());
-        if p.is_dir() {
+        if kind.is_dir() {
             walk_dir_rel(&p, &next_rel, out)?;
-        } else if p.is_file() {
+        } else if kind.is_file() {
             out.push((p, next_rel.to_string_lossy().into_owned(), false));
+        } else {
+            return Err(format!("Unsupported link or special file: {}", p.display()));
         }
     }
     Ok(())
@@ -701,9 +736,40 @@ pub fn create_archive(
     if sources.is_empty() {
         return Err("No source files selected".to_string());
     }
-    if let Some(parent) = dest_archive.parent() {
-        let _ = fs::create_dir_all(parent);
+    if fs::symlink_metadata(dest_archive).is_ok() {
+        return Err(format!("Archive already exists: {}", dest_archive.display()));
     }
+    let parent = std::path::absolute(dest_archive).map_err(|e| e.to_string())?;
+    let parent = parent.parent().ok_or("Invalid archive destination")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let parent = parent.canonicalize().map_err(|e| e.to_string())?;
+    check_sources(&parent, sources)?;
+    let scratch = ScratchDir::create(&parent)?;
+    let staged = scratch.0.join(format!("archive.{}", fmt.ext()));
+    write_archive(&staged, sources, fmt, on_progress)?;
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    rustx_common::transfer::rename_no_replace(&staged, dest_archive)
+        .map_err(|e| format!("Could not publish archive: {e}"))
+}
+
+fn check_sources(parent: &Path, sources: &[PathBuf]) -> Result<(), String> {
+    for src in sources {
+        if src.is_symlink() || !(src.is_file() || src.is_dir()) {
+            return Err(format!("Unsupported archive source: {}", src.display()));
+        }
+        if src.is_dir() && parent.starts_with(src.canonicalize().map_err(|e| e.to_string())?) {
+            return Err("Choose a destination outside the source folder".into());
+        }
+    }
+    Ok(())
+}
+
+fn write_archive(
+    dest_archive: &Path,
+    sources: &[PathBuf],
+    fmt: CreateFormat,
+    on_progress: &mut dyn FnMut(usize, usize, &str),
+) -> Result<(), String> {
     match fmt {
         CreateFormat::Zip => {
             let items = collect_inputs(sources)?;
@@ -747,11 +813,11 @@ pub fn create_archive(
             let bin7z = find_7z_bin().ok_or_else(|| "7-Zip (7z/7zz) is not installed".to_string())?;
             on_progress(1, 1, "Compressing with 7-Zip...");
             let mut cmd = Command::new(bin7z);
-            cmd.arg("a").arg("-y").arg(dest_archive);
+            cmd.args(["a", "-y", "-spd", "--"]).arg(dest_archive);
             for s in sources {
-                cmd.arg(s);
+                cmd.arg(std::path::absolute(s).map_err(|e| e.to_string())?);
             }
-            let out = cmd.output().map_err(|e| e.to_string())?;
+            let out = cmd.stdout(Stdio::null()).output().map_err(|e| e.to_string())?;
             if out.status.success() {
                 Ok(())
             } else {
@@ -766,11 +832,12 @@ pub fn create_archive(
             let mut cmd = Command::new("tar");
             cmd.arg("-cJf").arg(dest_archive);
             for s in sources {
+                let s = std::path::absolute(s).map_err(|e| e.to_string())?;
                 if let (Some(par), Some(name)) = (s.parent(), s.file_name()) {
-                    cmd.arg("-C").arg(par).arg(name);
+                    cmd.arg("-C").arg(par).arg(Path::new(".").join(name));
                 }
             }
-            let out = cmd.output().map_err(|e| e.to_string())?;
+            let out = cmd.stdout(Stdio::null()).output().map_err(|e| e.to_string())?;
             if out.status.success() {
                 Ok(())
             } else {
@@ -784,6 +851,27 @@ pub fn add_files_to_archive(archive: &Path, sources: &[PathBuf]) -> Result<(), S
     if sources.is_empty() {
         return Ok(());
     }
+    let meta = fs::symlink_metadata(archive).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.permissions().readonly() {
+        return Err("Expected writable regular archive".into());
+    }
+    fs::OpenOptions::new().write(true).open(archive).map_err(|e| e.to_string())?;
+    let abs = archive.canonicalize().map_err(|e| e.to_string())?;
+    let parent = abs.parent().ok_or("Invalid archive path")?;
+    check_sources(parent, sources)?;
+    if sources.iter().any(|s| s.canonicalize().is_ok_and(|p| p == abs)) {
+        return Err("Cannot add an archive to itself".into());
+    }
+    let scratch = ScratchDir::create(parent)?;
+    let staged = scratch.0.join(abs.file_name().ok_or("Invalid archive filename")?);
+    fs::copy(archive, &staged).map_err(|e| e.to_string())?;
+    append_to_copy(&staged, sources)?;
+    fs::set_permissions(&staged, fs::Permissions::from_mode(meta.permissions().mode() & 0o777))
+        .map_err(|e| e.to_string())?;
+    fs::rename(staged, archive).map_err(|e| e.to_string())
+}
+
+fn append_to_copy(archive: &Path, sources: &[PathBuf]) -> Result<(), String> {
     match classify_archive(archive) {
         ArcKind::Zip => {
             let items = collect_inputs(sources)?;
@@ -796,7 +884,7 @@ pub fn add_files_to_archive(archive: &Path, sources: &[PathBuf]) -> Result<(), S
             let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
             for (abs, rel, is_dir) in items {
                 if is_dir {
-                    let _ = zw.add_directory(&rel, opts);
+                    zw.add_directory(&rel, opts).map_err(|e| e.to_string())?;
                 } else {
                     zw.start_file(&rel, opts).map_err(|e| e.to_string())?;
                     let mut inf = File::open(&abs).map_err(|e| e.to_string())?;
@@ -809,11 +897,11 @@ pub fn add_files_to_archive(archive: &Path, sources: &[PathBuf]) -> Result<(), S
         ArcKind::SevenZ => {
             let bin7z = find_7z_bin().ok_or_else(|| "7-Zip is not installed".to_string())?;
             let mut cmd = Command::new(bin7z);
-            cmd.arg("a").arg("-y").arg(archive);
+            cmd.args(["a", "-y", "-spd", "--"]).arg(archive);
             for s in sources {
-                cmd.arg(s);
+                cmd.arg(std::path::absolute(s).map_err(|e| e.to_string())?);
             }
-            let out = cmd.output().map_err(|e| e.to_string())?;
+            let out = cmd.stdout(Stdio::null()).output().map_err(|e| e.to_string())?;
             if out.status.success() {
                 Ok(())
             } else {
@@ -825,6 +913,8 @@ pub fn add_files_to_archive(archive: &Path, sources: &[PathBuf]) -> Result<(), S
 }
 
 pub fn test_archive(archive: &Path) -> Result<String, String> {
+    let abs = std::path::absolute(archive).map_err(|e| e.to_string())?;
+    let archive = abs.as_path();
     match classify_archive(archive) {
         ArcKind::Zip => {
             let f = File::open(archive).map_err(|e| e.to_string())?;
@@ -840,7 +930,11 @@ pub fn test_archive(archive: &Path) -> Result<String, String> {
         }
         ArcKind::Tar | ArcKind::TarGz => {
             let (_, entries) = list_archive(archive)?;
-            Ok(format!("Integrity OK ({} entries verified)", entries.len()))
+            if classify_archive(archive) == ArcKind::TarGz {
+                let file = File::open(archive).map_err(|e| e.to_string())?;
+                io::copy(&mut GzDecoder::new(file), &mut io::sink()).map_err(|e| format!("Corrupt GZIP stream: {e}"))?;
+            }
+            Ok(format!("TAR structure OK ({} entries)", entries.len()))
         }
         ArcKind::SingleGz => {
             let f = File::open(archive).map_err(|e| e.to_string())?;
@@ -851,8 +945,9 @@ pub fn test_archive(archive: &Path) -> Result<String, String> {
         _ => {
             if let Some(bin7z) = find_7z_bin() {
                 let out = Command::new(bin7z)
-                    .arg("t")
+                    .args(["t", "-spd", "--"])
                     .arg(archive)
+                    .stdout(Stdio::null())
                     .output()
                     .map_err(|e| e.to_string())?;
                 if out.status.success() {
@@ -874,6 +969,89 @@ pub fn test_archive(archive: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extraction_and_creation_do_not_replace_existing_files_or_follow_links() {
+        use std::os::unix::fs::symlink;
+        let dir = ScratchDir::create(&std::env::temp_dir()).unwrap();
+        let src = dir.0.join("src");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("hello"), "source").unwrap();
+        let archive = dir.0.join("test.zip");
+        let create = || create_archive(&archive, std::slice::from_ref(&src), CreateFormat::Zip, &mut |_, _, _| {});
+        create().unwrap();
+        let before = fs::read(&archive).unwrap();
+        assert!(create().is_err());
+        assert!(add_files_to_archive(&archive, std::slice::from_ref(&archive)).is_err());
+        assert_eq!(fs::read(&archive).unwrap(), before);
+        let out = dir.0.join("out");
+        fs::create_dir(&out).unwrap();
+        symlink(&src, out.join("src")).unwrap();
+        let extract = || extract_archive(&archive, &out, None, &mut |_, _, _| {});
+        assert!(extract().is_err());
+        fs::remove_file(out.join("src")).unwrap();
+        fs::create_dir(out.join("src")).unwrap();
+        fs::write(out.join("src/hello"), "existing").unwrap();
+        assert!(extract().is_err());
+        assert_eq!(fs::read_to_string(out.join("src/hello")).unwrap(), "existing");
+        symlink(&src, src.join("cycle")).unwrap();
+        assert!(collect_inputs(&[src]).is_err());
+        assert_eq!(archive_stem(Path::new("...tar.gz")), "extracted");
+    }
+
+    #[test]
+    fn staged_append_roundtrips_and_failed_append_preserves_original() {
+        let dir = ScratchDir::create(&std::env::temp_dir()).unwrap();
+        let a = dir.0.join("first file");
+        let b = dir.0.join("second file");
+        fs::write(&a, "one").unwrap();
+        fs::write(&b, "two").unwrap();
+        for format in [CreateFormat::Zip, CreateFormat::SevenZ] {
+            if format == CreateFormat::SevenZ && find_7z_bin().is_none() { continue; }
+            let archive = dir.0.join(format!("pack.{}", format.ext()));
+            create_archive(&archive, std::slice::from_ref(&a), format, &mut |_, _, _| {}).unwrap();
+            add_files_to_archive(&archive, std::slice::from_ref(&b)).unwrap();
+            assert_eq!(list_archive(&archive).unwrap().1.len(), 2);
+            let before = fs::read(&archive).unwrap();
+            assert!(add_files_to_archive(&archive, &[dir.0.join("missing")]).is_err());
+            assert_eq!(fs::read(&archive).unwrap(), before);
+            let out = dir.0.join(format.ext());
+            extract_archive(&archive, &out, None, &mut |_, _, _| {}).unwrap();
+            assert_eq!(fs::read_to_string(out.join("first file")).unwrap(), "one");
+            assert_eq!(fs::read_to_string(out.join("second file")).unwrap(), "two");
+        }
+    }
+
+    #[test]
+    fn tar_listing_preserves_names_across_gnu_and_bsd_formats() {
+        let entries = parse_tar_tvf(concat!(
+            "-rw-r--r-- user/group 45 2026-12-21 10:30 ./a  file\n",
+            "drwxr-xr-x  0 user group 0 Dec 21 10:30 ./b  dir/\n",
+        ));
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].name, "a  file");
+        assert_eq!(entries[0].size, 45);
+        assert_eq!(entries[1].name, "b  dir");
+        assert!(entries[1].is_dir);
+    }
+
+    #[test]
+    fn external_tar_extracts_only_the_selected_files() {
+        if !command_exists("tar") || !command_exists("xz") { return; }
+        let dir = ScratchDir::create(&std::env::temp_dir()).unwrap();
+        let a = dir.0.join("a.txt");
+        let b = dir.0.join("b.txt");
+        fs::write(&a, "a").unwrap();
+        fs::write(&b, "b").unwrap();
+        let archive = dir.0.join("test.tar.xz");
+        create_archive(&archive, &[a, b], CreateFormat::TarXz, &mut |_, _, _| {}).unwrap();
+        assert!(list_archive(&archive).unwrap().1.iter().any(|e| e.name == "a.txt"));
+        let out = dir.0.join("out");
+        let count = extract_archive(&archive, &out, Some(&["a.txt".into()]), &mut |_, _, _| {}).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(out.join("a.txt")).unwrap(), "a");
+    }
 
     #[test]
     fn safe_extract_path_blocks_traversal() {

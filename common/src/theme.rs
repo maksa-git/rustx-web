@@ -1,5 +1,4 @@
 use std::f32::consts::TAU;
-use std::fs;
 use std::path::PathBuf;
 
 pub mod m3e {
@@ -248,7 +247,11 @@ impl AccentPalette {
         }
         let (h, raw_s, _) = rgb_to_hsl(seed);
         let neutral = raw_s < 0.12;
-        let surf_s = if neutral { 0.36 } else { (raw_s * 0.48).clamp(0.31, 0.44) };
+        let surf_s = if neutral {
+            0.36
+        } else {
+            (raw_s * 0.48).clamp(0.31, 0.44)
+        };
         let accent_s = if neutral {
             0.22
         } else {
@@ -350,6 +353,7 @@ pub const ACCENT_PRESETS: [(&str, u32); 6] = [
 pub const ACCENT_COUNT: usize = ACCENT_PRESETS.len();
 
 pub fn state_layer(fill: u32, foreground: u32, percent: u32) -> u32 {
+    let percent = percent.min(100);
     let blend = |shift: u32| {
         let background = (fill >> shift) & 255;
         let layer = (foreground >> shift) & 255;
@@ -360,13 +364,16 @@ pub fn state_layer(fill: u32, foreground: u32, percent: u32) -> u32 {
 
 #[inline]
 pub fn accent_by_idx(idx: usize) -> AccentPalette {
-    let (name, seed) = ACCENT_PRESETS.get(idx).copied().unwrap_or(ACCENT_PRESETS[0]);
+    let (name, seed) = ACCENT_PRESETS
+        .get(idx)
+        .copied()
+        .unwrap_or(ACCENT_PRESETS[0]);
     AccentPalette::from_seed(seed, name)
 }
 
 /// Extracts the most expressive dominant color seed (`0xRRGGBB`) from a BGRA image buffer.
 pub fn extract_wallpaper_seed(bgra: &[u8], w: u32, h: u32) -> u32 {
-    if w == 0 || h == 0 || bgra.len() < (w as usize) * (h as usize) * 4 {
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > (bgra.len() / 4) as u64 {
         return 0x7BA3FF;
     }
     const BINS: usize = 36;
@@ -383,10 +390,9 @@ pub fn extract_wallpaper_seed(bgra: &[u8], w: u32, h: u32) -> u32 {
         let py = ((gy as u64 * h as u64) / rows as u64) as u32;
         for gx in 0..cols {
             let px = ((gx as u64 * w as u64) / cols as u64) as u32;
-            let idx = ((py * w + px) * 4) as usize;
-            let rgb = ((bgra[idx + 2] as u32) << 16)
-                | ((bgra[idx + 1] as u32) << 8)
-                | (bgra[idx] as u32);
+            let idx = (py as usize * w as usize + px as usize) * 4;
+            let rgb =
+                ((bgra[idx + 2] as u32) << 16) | ((bgra[idx + 1] as u32) << 8) | (bgra[idx] as u32);
             let (hue, sat, lum) = rgb_to_hsl(rgb);
             if sat < 0.14 || lum < 0.07 || lum > 0.94 {
                 continue;
@@ -436,7 +442,7 @@ pub fn load_saved_accent() -> usize {
         return 0;
     };
     let path = PathBuf::from(home).join(".config/rustx-shell/settings.conf");
-    let Ok(content) = fs::read_to_string(path) else {
+    let Ok(content) = crate::shell_files::read_config(&path) else {
         return 0;
     };
     for line in content.lines() {
@@ -455,7 +461,7 @@ pub fn load_saved_accent() -> usize {
 pub fn load_saved_theme_seed() -> Option<u32> {
     let home = std::env::var("HOME").ok()?;
     let path = PathBuf::from(home).join(".config/rustx-shell/settings.conf");
-    let content = fs::read_to_string(path).ok()?;
+    let content = crate::shell_files::read_config(&path).ok()?;
     for line in content.lines() {
         if let Some(v) = line.trim().strip_prefix("THEME_SEED=") {
             if let Some(seed) = parse_seed_hex(v) {
@@ -473,7 +479,14 @@ pub fn read_x11_theme_seed(
 ) -> Option<u32> {
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
     let reply = conn
-        .get_property(false, root, AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING, 0, 65536)
+        .get_property(
+            false,
+            root,
+            AtomEnum::RESOURCE_MANAGER,
+            AtomEnum::STRING,
+            0,
+            65536,
+        )
         .ok()?
         .reply()
         .ok()?;
@@ -490,7 +503,10 @@ pub fn read_x11_theme_seed(
 
 #[cfg(feature = "gfx")]
 pub fn load_active_theme(
-    conn_opt: Option<(&x11rb::rust_connection::RustConnection, x11rb::protocol::xproto::Window)>,
+    conn_opt: Option<(
+        &x11rb::rust_connection::RustConnection,
+        x11rb::protocol::xproto::Window,
+    )>,
 ) -> AccentPalette {
     let idx = load_saved_accent();
     if let Some((conn, root)) = conn_opt {
@@ -534,7 +550,9 @@ mod tests {
 
         // Construct a lush green-emerald BGRA image -> seed should stay in green hue range (90..170)
         let mut buf = vec![0u8; 64 * 36 * 4];
-        for px in buf.chunks_exact_mut(4) {
+        assert_eq!(extract_wallpaper_seed(&[], u32::MAX, u32::MAX), 0x7BA3FF);
+        assert_eq!(state_layer(0, 0xffaa55, u32::MAX), 0xffaa55);
+        for px in buf.as_chunks_mut::<4>().0 {
             px[0] = 0x55; // B
             px[1] = 0xC8; // G
             px[2] = 0x38; // R
@@ -542,7 +560,11 @@ mod tests {
         }
         let seed = extract_wallpaper_seed(&buf, 64, 36);
         let (h, _, _) = rgb_to_hsl(seed);
-        assert!((100.0..=165.0).contains(&h), "unexpected extracted hue {}", h);
+        assert!(
+            (100.0..=165.0).contains(&h),
+            "unexpected extracted hue {}",
+            h
+        );
 
         let dyn_theme = AccentPalette::from_seed(seed, "Auto");
         assert!(contrast_ratio(dyn_theme.primary, dyn_theme.on_primary) >= 7.0);

@@ -12,11 +12,43 @@ const MONO_REG_BYTES: &[u8] = include_bytes!("../../terminal/assets/mono.ttf");
 #[cfg(feature = "mono")]
 const MONO_BOLD_BYTES: &[u8] = include_bytes!("../../terminal/assets/mono-bold.ttf");
 
+type Glyph = (fontdue::Metrics, Vec<u8>);
+
+#[derive(Default)]
+struct GlyphCache {
+    entries: HashMap<(char, u32, bool), Glyph>,
+    bytes: usize,
+}
+
+impl GlyphCache {
+    fn get(&mut self, ch: char, px: f32, bold: bool, render: impl FnOnce(f32) -> Glyph) -> &Glyph {
+        // Limit both the number of tiny glyphs and the bitmap storage used by
+        // large zoom levels. A new generation is filled lazily after eviction.
+        let px = if px.is_finite() {
+            px.clamp(0.0, 512.0)
+        } else {
+            0.0
+        };
+        let key = (ch, px.to_bits(), bold);
+        if (self.entries.len() >= 8192 || self.bytes >= 8 * 1024 * 1024)
+            && !self.entries.contains_key(&key)
+        {
+            self.entries.clear();
+            self.bytes = 0;
+        }
+        self.entries.entry(key).or_insert_with(|| {
+            let glyph = render(px);
+            self.bytes += glyph.1.capacity();
+            glyph
+        })
+    }
+}
+
 #[cfg(feature = "mono")]
 pub struct MonoFontCache {
     reg: Font,
     bold: Font,
-    glyphs: HashMap<(char, u32, bool), (fontdue::Metrics, Vec<u8>)>,
+    glyphs: GlyphCache,
 }
 
 #[cfg(feature = "mono")]
@@ -36,16 +68,13 @@ impl MonoFontCache {
         Self {
             reg,
             bold,
-            glyphs: HashMap::new(),
+            glyphs: GlyphCache::default(),
         }
     }
 
     pub fn rasterize(&mut self, ch: char, px: f32, bold: bool) -> &(fontdue::Metrics, Vec<u8>) {
-        let key = (ch, (px * 10.0) as u32, bold);
         let font = if bold { &self.bold } else { &self.reg };
-        self.glyphs
-            .entry(key)
-            .or_insert_with(|| font.rasterize(ch, px))
+        self.glyphs.get(ch, px, bold, |px| font.rasterize(ch, px))
     }
 
     pub fn cell_w(&mut self, px: f32) -> i32 {
@@ -74,10 +103,7 @@ impl MonoFontCache {
         bold: bool,
     ) {
         let (r, g, b) = unpack_rgb(color);
-        let (metrics, bitmap) = {
-            let entry = self.rasterize(ch, px, bold);
-            (entry.0, entry.1.clone())
-        };
+        let (metrics, bitmap) = self.rasterize(ch, px, bold);
         let gx = x + metrics.xmin;
         let gy = baseline_y - metrics.height as i32 - metrics.ymin;
         for row in 0..metrics.height {
@@ -116,7 +142,7 @@ pub struct FontCache {
     reg: Font,
     bold: Font,
     fallback: Font,
-    glyphs: HashMap<(char, u32, bool), (fontdue::Metrics, Vec<u8>)>,
+    glyphs: GlyphCache,
 }
 
 impl Default for FontCache {
@@ -137,15 +163,14 @@ impl FontCache {
             reg,
             bold,
             fallback,
-            glyphs: HashMap::new(),
+            glyphs: GlyphCache::default(),
         }
     }
 
     pub fn rasterize_w(&mut self, ch: char, px: f32, bold: bool) -> &(fontdue::Metrics, Vec<u8>) {
-        let key = (ch, (px * 10.0) as u32, bold);
         let primary = if bold { &self.bold } else { &self.reg };
         let fallback = &self.fallback;
-        self.glyphs.entry(key).or_insert_with(|| {
+        self.glyphs.get(ch, px, bold, |px| {
             if primary.lookup_glyph_index(ch) != 0 {
                 primary.rasterize(ch, px)
             } else {
@@ -185,15 +210,31 @@ pub struct Canvas {
 
 impl Canvas {
     pub fn new(width: u32, height: u32) -> Self {
-        Self {
-            width,
-            height,
-            data: vec![0u8; (width * height * 4) as usize],
-        }
+        let mut canvas = Self {
+            width: 0,
+            height: 0,
+            data: Vec::new(),
+        };
+        canvas.resize(width, height);
+        canvas
     }
 
+    /// Ignore invalid or unaffordable resizes and keep the previous frame.
     pub fn resize(&mut self, width: u32, height: u32) {
-        let needed = (width * height * 4) as usize;
+        if width > i16::MAX as u32
+            || height > i16::MAX as u32
+            || u64::from(width) * u64::from(height) > 64 * 1024 * 1024
+        {
+            return;
+        }
+        let needed = width as usize * height as usize * 4;
+        if self
+            .data
+            .try_reserve_exact(needed.saturating_sub(self.data.len()))
+            .is_err()
+        {
+            return;
+        }
         self.width = width;
         self.height = height;
         if self.data.len() != needed {
@@ -224,20 +265,15 @@ impl Canvas {
 
     pub fn clear(&mut self, color: u32) {
         let (r, g, b) = unpack_rgb(color);
-        for chunk in self.data.chunks_exact_mut(4) {
-            chunk[0] = b;
-            chunk[1] = g;
-            chunk[2] = r;
-            chunk[3] = 255;
-        }
+        self.data.as_chunks_mut::<4>().0.fill([b, g, r, 255]);
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32, alpha: u8) {
         let (r, g, b) = unpack_rgb(color);
         let x0 = x.max(0);
         let y0 = y.max(0);
-        let x1 = (x + w).min(self.width as i32);
-        let y1 = (y + h).min(self.height as i32);
+        let x1 = x.saturating_add(w).min(self.width as i32);
+        let y1 = y.saturating_add(h).min(self.height as i32);
         for py in y0..y1 {
             for px in x0..x1 {
                 self.blend_pixel(px, py, r, g, b, alpha);
@@ -426,7 +462,15 @@ impl Canvas {
         }
     }
 
-    pub fn draw_top_specular(&mut self, x: i32, y: i32, w: i32, radius: i32, color: u32, alpha: u8) {
+    pub fn draw_top_specular(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        radius: i32,
+        color: u32,
+        alpha: u8,
+    ) {
         let inset = radius.max(4);
         if w <= inset * 2 + 2 {
             return;
@@ -436,7 +480,11 @@ impl Canvas {
         let end = x + w - inset;
         for px in start..end {
             let edge_dist = (px - start).min(end - 1 - px);
-            let fade = if edge_dist < 6 { (edge_dist as f32 + 1.0) / 6.0 } else { 1.0 };
+            let fade = if edge_dist < 6 {
+                (edge_dist as f32 + 1.0) / 6.0
+            } else {
+                1.0
+            };
             self.blend_pixel(px, y, r, g, b, ((alpha as f32) * fade) as u8);
         }
     }
@@ -495,10 +543,19 @@ impl Canvas {
                 let lx = (px - x) as f32 + 0.5;
                 let ly = (py - y) as f32 + 0.5;
                 let on_edge = lx < 1.2 || lx > w as f32 - 1.2 || ly < 1.2 || ly > h as f32 - 1.2;
-                let in_corner = (lx < rad || lx > w as f32 - rad) && (ly < rad || ly > h as f32 - rad);
+                let in_corner =
+                    (lx < rad || lx > w as f32 - rad) && (ly < rad || ly > h as f32 - rad);
                 if in_corner {
-                    let dx = if lx < rad { rad - lx } else { lx - (w as f32 - rad) };
-                    let dy = if ly < rad { rad - ly } else { ly - (h as f32 - rad) };
+                    let dx = if lx < rad {
+                        rad - lx
+                    } else {
+                        lx - (w as f32 - rad)
+                    };
+                    let dy = if ly < rad {
+                        rad - ly
+                    } else {
+                        ly - (h as f32 - rad)
+                    };
                     let dist = (dx * dx + dy * dy).sqrt();
                     if (dist - (rad - 0.5)).abs() <= 0.85 {
                         let cov = (1.0 - (dist - (rad - 0.5)).abs() / 0.85).clamp(0.0, 1.0);
@@ -577,10 +634,7 @@ impl Canvas {
         let (r, g, b) = unpack_rgb(color);
         let mut cursor_x = x as f32;
         for ch in text.chars() {
-            let (metrics, bitmap) = {
-                let entry = fonts.rasterize_w(ch, px, bold);
-                (entry.0, entry.1.clone())
-            };
+            let (metrics, bitmap) = fonts.rasterize_w(ch, px, bold);
             let gx = cursor_x.round() as i32 + metrics.xmin;
             let gy = baseline_y - metrics.height as i32 - metrics.ymin;
             for row in 0..metrics.height {
@@ -621,22 +675,16 @@ impl Canvas {
 
     /// Alpha-blends a straight RGBA8888 bitmap onto the canvas.
     pub fn blit_rgba(&mut self, dst_x: i32, dst_y: i32, src_w: u32, src_h: u32, rgba: &[u8]) {
-        for sy in 0..src_h {
-            for sx in 0..src_w {
-                let idx = ((sy * src_w + sx) * 4) as usize;
-                if idx + 3 < rgba.len() {
-                    let a = rgba[idx + 3];
-                    if a > 0 {
-                        self.blend_pixel(
-                            dst_x + sx as i32,
-                            dst_y + sy as i32,
-                            rgba[idx],
-                            rgba[idx + 1],
-                            rgba[idx + 2],
-                            a,
-                        );
-                    }
-                }
+        if u64::from(src_w) * u64::from(src_h) > (rgba.len() / 4) as u64 {
+            return;
+        }
+        let x1 = (i64::from(dst_x) + i64::from(src_w)).min(i64::from(self.width)) as i32;
+        let y1 = (i64::from(dst_y) + i64::from(src_h)).min(i64::from(self.height)) as i32;
+        for y in dst_y.max(0)..y1 {
+            for x in dst_x.max(0)..x1 {
+                let idx =
+                    (y.abs_diff(dst_y) as usize * src_w as usize + x.abs_diff(dst_x) as usize) * 4;
+                self.blend_pixel(x, y, rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]);
             }
         }
     }
@@ -759,7 +807,10 @@ impl Canvas {
         if dst_w <= 0 || dst_h <= 0 || src_w == 0 || src_h == 0 || clip_w <= 0 || clip_h <= 0 {
             return;
         }
-        if rgba.len() < (src_w as usize) * (src_h as usize) * 4 {
+        if u64::from(src_w) * u64::from(src_h) > (rgba.len() / 4) as u64
+            || src_w > i32::MAX as u32
+            || src_h > i32::MAX as u32
+        {
             return;
         }
         let cx0 = clip_x.max(0);
@@ -792,17 +843,18 @@ impl Canvas {
                 let sx1 = (sx0 + 1).min(src_w - 1);
                 let wx = (fx - sx0 as f32).clamp(0.0, 1.0);
 
-                let i00 = ((sy0 * src_w + sx0) * 4) as usize;
-                let i10 = ((sy0 * src_w + sx1) * 4) as usize;
-                let i01 = ((sy1 * src_w + sx0) * 4) as usize;
-                let i11 = ((sy1 * src_w + sx1) * 4) as usize;
-
-                let mut ch = [0u8; 4];
-                for c in 0..4 {
-                    let top = rgba[i00 + c] as f32 * (1.0 - wx) + rgba[i10 + c] as f32 * wx;
-                    let bot = rgba[i01 + c] as f32 * (1.0 - wx) + rgba[i11 + c] as f32 * wx;
-                    ch[c] = (top * (1.0 - wy) + bot * wy).round().clamp(0.0, 255.0) as u8;
-                }
+                let offset = |x, y| (y as usize * src_w as usize + x as usize) * 4;
+                let ch = crate::pixels::bilinear(
+                    rgba,
+                    [
+                        offset(sx0, sy0),
+                        offset(sx1, sy0),
+                        offset(sx0, sy1),
+                        offset(sx1, sy1),
+                    ],
+                    wx,
+                    wy,
+                );
                 if ch[3] > 0 {
                     self.blend_pixel(px, py, ch[0], ch[1], ch[2], ch[3]);
                 }
@@ -814,10 +866,10 @@ impl Canvas {
         if w == 0 || h == 0 || self.width == 0 || self.height == 0 {
             return;
         }
-        let src_row_bytes = (w as usize) * 4;
-        if bgra.len() < (h as usize) * src_row_bytes {
+        if u64::from(w) * u64::from(h) > (bgra.len() / 4) as u64 {
             return;
         }
+        let src_row_bytes = (w as usize) * 4;
         let x0 = dst_x.max(0);
         let y0 = dst_y.max(0);
         let x1 = dst_x.saturating_add(w as i32).min(self.width as i32);
@@ -1044,8 +1096,8 @@ impl<'a> ScaledCanvas<'a> {
         if len <= 0 {
             return (p0, 0);
         }
-        let p1 = self.s(pos + len);
-        (p0, (p1 - p0).max(1))
+        let p1 = self.s(pos.saturating_add(len));
+        (p0, p1.saturating_sub(p0).max(1))
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32, alpha: u8) {
@@ -1067,7 +1119,8 @@ impl<'a> ScaledCanvas<'a> {
         let (sx, sw) = self.span(x, w);
         let (sy, sh) = self.span(y, h);
         let sr = self.s(radius).max(1);
-        self.inner.fill_rounded_rect(sx, sy, sw, sh, sr, color, alpha);
+        self.inner
+            .fill_rounded_rect(sx, sy, sw, sh, sr, color, alpha);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1158,13 +1211,23 @@ impl<'a> ScaledCanvas<'a> {
         let (sx, sw) = self.span(x, w);
         let (sy, sh) = self.span(y, h);
         let sr = self.s(radius).max(1);
-        self.inner.stroke_rounded_rect(sx, sy, sw, sh, sr, color, alpha);
+        self.inner
+            .stroke_rounded_rect(sx, sy, sw, sh, sr, color, alpha);
     }
 
-    pub fn draw_top_specular(&mut self, x: i32, y: i32, w: i32, radius: i32, color: u32, alpha: u8) {
+    pub fn draw_top_specular(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        radius: i32,
+        color: u32,
+        alpha: u8,
+    ) {
         let (sx, sw) = self.span(x, w);
         let sr = self.s(radius).max(1);
-        self.inner.draw_top_specular(sx, self.s(y), sw, sr, color, alpha);
+        self.inner
+            .draw_top_specular(sx, self.s(y), sw, sr, color, alpha);
     }
 
     pub fn fill_circle(&mut self, cx: i32, cy: i32, radius: f32, color: u32, alpha: u8) {
@@ -1206,8 +1269,15 @@ impl<'a> ScaledCanvas<'a> {
         color: u32,
         bold: bool,
     ) {
-        self.inner
-            .draw_text_w(fonts, text, self.s(x), self.s(baseline_y), px * self.scale, color, bold);
+        self.inner.draw_text_w(
+            fonts,
+            text,
+            self.s(x),
+            self.s(baseline_y),
+            px * self.scale,
+            color,
+            bold,
+        );
     }
 
     pub fn draw_text_bold(
@@ -1246,29 +1316,42 @@ impl<'a> ScaledCanvas<'a> {
         self.measure_text_w(fonts, text, px, false)
     }
 
-    pub fn truncate_text_w(&self, fonts: &mut FontCache, text: &str, px: f32, max_w: i32, bold: bool) -> String {
-        if self.measure_text_w(fonts, text, px, bold) <= max_w {
-            return text.to_string();
-        }
-        let mut out = String::new();
-        for ch in text.chars() {
-            let mut cand = out.clone();
-            cand.push(ch);
-            cand.push('…');
-            if self.measure_text_w(fonts, &cand, px, bold) > max_w {
-                break;
+    pub fn truncate_text_w(
+        &self,
+        fonts: &mut FontCache,
+        text: &str,
+        px: f32,
+        max_w: i32,
+        bold: bool,
+    ) -> String {
+        let px = px * self.scale;
+        let fits = |width: f32| (width.ceil() / self.scale).ceil() <= max_w as f32;
+        let ellipsis = fonts.rasterize_w('…', px, bold).0.advance_width;
+        let mut width = 0.0;
+        let mut end = 0;
+        for (i, ch) in text.char_indices() {
+            width += fonts.rasterize_w(ch, px, bold).0.advance_width;
+            if !fits(width) {
+                return if fits(ellipsis) {
+                    format!("{}…", &text[..end])
+                } else {
+                    String::new()
+                };
             }
-            out.push(ch);
+            if fits(width + ellipsis) {
+                end = i + ch.len_utf8();
+            }
         }
-        if out.is_empty() {
-            "…".to_string()
-        } else {
-            out.push('…');
-            out
-        }
+        text.to_owned()
     }
 
-    pub fn truncate_text_bold(&self, fonts: &mut FontCache, text: &str, px: f32, max_w: i32) -> String {
+    pub fn truncate_text_bold(
+        &self,
+        fonts: &mut FontCache,
+        text: &str,
+        px: f32,
+        max_w: i32,
+    ) -> String {
         self.truncate_text_w(fonts, text, px, max_w, true)
     }
 
@@ -1278,7 +1361,8 @@ impl<'a> ScaledCanvas<'a> {
 
     pub fn draw_stroke_dot(&mut self, x: i32, y: i32, color: u32, alpha: u8) {
         let d = self.scale.round().max(1.0) as i32;
-        self.inner.fill_rect(self.s(x), self.s(y), d, d, color, alpha);
+        self.inner
+            .fill_rect(self.s(x), self.s(y), d, d, color, alpha);
     }
 
     pub fn blit_rgba_scaled(&mut self, x: i32, y: i32, w: u32, h: u32, rgba: &[u8]) {
@@ -1297,7 +1381,8 @@ impl<'a> ScaledCanvas<'a> {
     ) {
         let (sx, sw) = self.span(x, w);
         let (sy, sh) = self.span(y, h);
-        self.inner.fill_vgradient_rect(sx, sy, sw, sh, top_col, bot_col, alpha);
+        self.inner
+            .fill_vgradient_rect(sx, sy, sw, sh, top_col, bot_col, alpha);
     }
 
     pub fn draw_line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: u32, alpha: u8) {
@@ -1362,23 +1447,40 @@ impl<'a> ScaledCanvas<'a> {
         let (cx, cw) = self.span(clip_x, clip_w);
         let (cy, ch) = self.span(clip_y, clip_h);
         self.inner.blit_rgba_scaled_clipped(
-            sx, sy, sw, sh, src_w, src_h, rgba, checkerboard, cx, cy, cw, ch,
+            sx,
+            sy,
+            sw,
+            sh,
+            src_w,
+            src_h,
+            rgba,
+            checkerboard,
+            cx,
+            cy,
+            cw,
+            ch,
         );
     }
 
     pub fn blit_bgra_rect(&mut self, dst_x: i32, dst_y: i32, w: u32, h: u32, bgra: &[u8]) {
-        self.inner.blit_bgra_rect(self.s(dst_x), self.s(dst_y), w, h, bgra);
+        self.inner
+            .blit_bgra_rect(self.s(dst_x), self.s(dst_y), w, h, bgra);
     }
 
     pub fn blit_canvas_rounded_scaled(&mut self, x: i32, y: i32, radius: i32, src: &Canvas) {
         let sr = self.s(radius).max(1);
-        self.inner.blit_canvas_rounded(self.s(x), self.s(y), sr, src);
+        self.inner
+            .blit_canvas_rounded(self.s(x), self.s(y), sr, src);
     }
 }
 
 #[inline]
 pub fn unpack_rgb(hex: u32) -> (u8, u8, u8) {
-    (((hex >> 16) & 0xFF) as u8, ((hex >> 8) & 0xFF) as u8, (hex & 0xFF) as u8)
+    (
+        ((hex >> 16) & 0xFF) as u8,
+        ((hex >> 8) & 0xFF) as u8,
+        (hex & 0xFF) as u8,
+    )
 }
 
 /// Unions two optional `(x, y, w, h)` pixel rectangles, ignoring non-positive sizes.
@@ -1399,7 +1501,7 @@ pub fn union_expose_rect(
             let ny0 = cy.min(y);
             let nx1 = cx.saturating_add(cw).max(x.saturating_add(w));
             let ny1 = cy.saturating_add(ch).max(y.saturating_add(h));
-            Some((nx0, ny0, nx1 - nx0, ny1 - ny0))
+            Some((nx0, ny0, nx1.saturating_sub(nx0), ny1.saturating_sub(ny0)))
         }
     }
 }
@@ -1407,6 +1509,22 @@ pub fn union_expose_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glyph_cache_is_bounded_across_zoom_changes() {
+        let mut cache = GlyphCache::default();
+        for i in 0..10_000 {
+            cache.get('a', i as f32 / 100.0, false, |_| {
+                (Default::default(), Vec::new())
+            });
+        }
+        assert!(cache.entries.len() < 8192);
+        cache.get('a', 250.0, false, |_| {
+            (Default::default(), vec![0; 8 * 1024 * 1024])
+        });
+        cache.get('b', 10.0, false, |_| (Default::default(), vec![0; 2]));
+        assert_eq!(cache.bytes, 2);
+    }
 
     #[test]
     fn union_expose_rect_merges_and_ignores_empty() {
@@ -1421,8 +1539,25 @@ mod tests {
     }
 
     #[test]
+    fn impossible_dimensions_leave_last_frame_intact() {
+        let mut canvas = Canvas::new(2, 2);
+        canvas.resize(65535, 65535);
+        canvas.blit_rgba(0, 0, u32::MAX, u32::MAX, &[]);
+        canvas.blit_rgba_scaled_fit(0, 0, 2, 2, u32::MAX, u32::MAX, &[], false);
+        canvas.blit_bgra_rect(0, 0, u32::MAX, u32::MAX, &[]);
+        assert_eq!((canvas.width, canvas.height), (2, 2));
+        assert_eq!(canvas.data, [0; 16]);
+    }
+
+    #[test]
     fn gsflex_fonts_and_fallback_glyphs_load() {
         let mut fc = FontCache::new();
+        let mut canvas = Canvas::new(1, 1);
+        let sc = ScaledCanvas::new(&mut canvas, 1.25);
+        assert_eq!(sc.truncate_text(&mut fc, "éΩ", 16.0, 0), "");
+        let text = sc.truncate_text(&mut fc, "éΩ…abcdefg", 16.0, 42);
+        assert!(text.ends_with('…'));
+        assert!(sc.measure_text(&mut fc, &text, 16.0) <= 42);
         let (ma, ba) = fc.rasterize_w('A', 16.0, false);
         assert!(ma.advance_width > 0.0 && !ba.is_empty());
         let (mb, bb) = fc.rasterize_w('9', 24.0, true);

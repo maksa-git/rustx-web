@@ -3,17 +3,18 @@ mod icons;
 mod installer;
 mod ui;
 
-use catalog::{detect_installed, installed_dpkg_meta, load_initial_catalog, Category};
+use catalog::{load_initial_catalog, Category};
 use icons::IconCache;
 use installer::{
     launch_app, spawn_apt_search, spawn_batch_install, spawn_catalog_refresh, spawn_check_updates,
-    spawn_remove_app, spawn_upgrade_packages, PkgMgr, WorkerMsg,
+    spawn_remove_app, PkgMgr, WorkerMsg,
 };
 use rustx_common::app::{
     AppCursor, AppFrame, AppWindow, SelfPipe, WindowEvent, KEY_BACKSPACE, KEY_ESCAPE, KEY_KP_ENTER,
     KEY_RETURN,
 };
 use rustx_common::gfx::FontCache;
+use std::io::Read;
 use std::sync::mpsc;
 use ui::{draw_ui, hit_test, HitZone, StoreState, BASE_H, BASE_W};
 use x11rb::protocol::xproto::KeyButMask;
@@ -27,13 +28,7 @@ fn cli_catalog(catalog: catalog::Catalog, mgr: PkgMgr) -> serde_json::Value {
     use serde_json::json;
 
     let metadata = mgr.installed_meta();
-    let package_meta = |app: &catalog::StoreApp| {
-        let packages = installer::packages_for_distro(app, mgr);
-        metadata.get(&app.check_pkg).or_else(|| {
-            metadata.get(packages.first()?)
-                .filter(|_| packages.iter().all(|pkg| metadata.contains_key(pkg)))
-        })
-    };
+    let package_meta = |app: &catalog::StoreApp| installer::package_meta(app, mgr, &metadata);
     let installed = catalog::installed_apps(&catalog.apps, |app| package_meta(app).is_some());
     let apps: Vec<_> = catalog.apps.iter().map(|app| json!({
         "id": app.id, "name": app.name, "category": app.category, "desc": app.desc,
@@ -75,7 +70,7 @@ fn run_cli(args: &[String]) -> Result<bool, String> {
                 catalog.apps.iter().find(|app| app.id == id).cloned()
                     .ok_or_else(|| format!("Unknown app ID: {id}"))
             };
-            let (tx, rx) = mpsc::channel();
+            let (tx, rx) = mpsc::sync_channel(256);
             if flag == "--cli-install" {
                 let bundle = catalog.bundles.iter().find(|bundle| bundle_id(bundle) == *target);
                 let ids: Vec<&str> = match bundle {
@@ -85,7 +80,7 @@ fn run_cli(args: &[String]) -> Result<bool, String> {
                 let mut seen = std::collections::HashSet::new();
                 let apps = ids.into_iter().filter(|id| seen.insert(*id))
                     .map(find_app).collect::<Result<Vec<_>, _>>()?;
-                spawn_batch_install(apps, Vec::new(), mgr, tx, None);
+                spawn_batch_install(apps, Vec::new(), Vec::new(), mgr, tx, None);
             } else {
                 spawn_remove_app(find_app(target)?, mgr, tx, None);
             }
@@ -109,6 +104,30 @@ fn run_cli(args: &[String]) -> Result<bool, String> {
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|flag| flag == "--privileged") {
+        if args.len() != 1 {
+            eprintln!("Usage: rustx-store --privileged");
+            std::process::exit(1);
+        }
+        if !installer::is_root() {
+            eprintln!("rustx-store --privileged requires root");
+            std::process::exit(1);
+        }
+        let mut input = Vec::new();
+        let result = std::io::stdin()
+            .take(installer::MAX_HELPER_INPUT as u64 + 1)
+            .read_to_end(&mut input)
+            .map_err(|error| format!("Cannot read privileged request: {error}"))
+            .and_then(|_| installer::run_privileged(&input));
+        match result {
+            Ok(true) => return,
+            Ok(false) => std::process::exit(1),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+    }
     if args.first().is_some_and(|flag| flag.starts_with("--cli-")) {
         match run_cli(&args) {
             Ok(true) => return,
@@ -130,9 +149,11 @@ fn main() {
     };
 
     let catalog = load_initial_catalog();
-    let installed = detect_installed(&catalog.apps);
-    let installed_meta = installed_dpkg_meta();
     let pkg_mgr = PkgMgr::detect();
+    let installed_meta = pkg_mgr.installed_meta();
+    let installed = catalog::installed_apps(&catalog.apps, |app| {
+        installer::package_meta(app, pkg_mgr, &installed_meta).is_some()
+    });
 
     let mut canvas = win.init_canvas();
     let (log_w, log_h) = win.logical_canvas_size(&canvas);
@@ -142,12 +163,10 @@ fn main() {
     let mut icons = IconCache::new();
     let mut frame = AppFrame::default();
 
-    let (tx, rx) = mpsc::channel::<WorkerMsg>();
+    let (tx, rx) = mpsc::sync_channel::<WorkerMsg>(256);
     let pipe = SelfPipe::new().expect("self-pipe init failed");
-    let mut refresh_requested = false;
-
-    // Trigger background catalog refresh on launch if curl works
-    spawn_catalog_refresh(tx.clone(), pipe.clone());
+    let mut refreshing = false;
+    let mut removing = false;
 
     let animation_clock = std::time::Instant::now();
 
@@ -200,6 +219,9 @@ fn main() {
                     }
                 }
                 Event::ButtonPress(e) => {
+                    if state.pending_remove.is_some() && e.detail != 1 {
+                        continue;
+                    }
                     if e.detail == 4 {
                         let step = 48;
                         let next = (state.scroll_y - step).max(0);
@@ -229,9 +251,11 @@ fn main() {
                                 state.accent = win.accent;
                                 (state.win_w, state.win_h) = win.logical_canvas_size(&canvas);
                                 state.clamp_scroll();
-                                refresh_requested = true;
                                 state.status_msg = Some((true, "Refreshing catalog & updates...".to_string()));
-                                spawn_catalog_refresh(tx.clone(), pipe.clone());
+                                if !refreshing {
+                                    refreshing = true;
+                                    spawn_catalog_refresh(tx.clone(), pipe.clone());
+                                }
                                 if !state.updates_checking {
                                     state.updates_checking = true;
                                     spawn_check_updates(state.pkg_mgr, tx.clone(), pipe.clone());
@@ -246,7 +270,7 @@ fn main() {
                                         state.apt_searching = true;
                                         state.apt_last_query = state.query.trim().to_string();
                                         spawn_apt_search(state.query.clone(), tx.clone(), pipe.clone());
-                                    } else if cat == Category::Updates && !state.updates_checked_once && !state.updates_checking {
+                                    } else if cat == Category::Updates && !state.updates_checked_once && !state.updates_checking && !state.busy {
                                         state.updates_checking = true;
                                         spawn_check_updates(state.pkg_mgr, tx.clone(), pipe.clone());
                                     }
@@ -267,7 +291,7 @@ fn main() {
                                         frame.invalidate();
                                     }
                                 } else if state.category == Category::Updates {
-                                    if state.updates.is_empty() {
+                                    if state.updates.is_empty() || state.updates_checking {
                                         if !state.updates_checking {
                                             state.updates_checking = true;
                                             spawn_check_updates(state.pkg_mgr, tx.clone(), pipe.clone());
@@ -322,14 +346,23 @@ fn main() {
                                 }
                             }
                             HitZone::CardRemove(app_idx) => {
+                                state.pending_remove = state.catalog.apps.get(app_idx).cloned();
+                                frame.invalidate();
+                            }
+                            HitZone::CancelRemove => {
+                                state.pending_remove = None;
+                                frame.invalidate();
+                            }
+                            HitZone::ConfirmRemove => {
                                 if !state.busy {
-                                    if let Some(app) = state.catalog.apps.get(app_idx).cloned() {
+                                    if let Some(app) = state.pending_remove.take() {
                                         state.busy = true;
                                         state.progress_done = 0;
                                         state.progress_total = 1;
                                         state.stage = format!("Removing {}...", app.name);
                                         state.status_msg = None;
                                         state.logs.clear();
+                                        removing = true;
                                         spawn_remove_app(app, state.pkg_mgr, tx.clone(), pipe.clone());
                                         frame.invalidate();
                                     }
@@ -355,39 +388,18 @@ fn main() {
                             }
                             HitZone::FooterInstall => {
                                 if !state.busy && state.total_queued() > 0 {
-                                    if !state.updates_queued.is_empty() && state.queued.is_empty() && state.apt_queued.is_empty() {
-                                        let pkgs: Vec<String> = state.updates_queued.iter().cloned().collect();
-                                        state.busy = true;
-                                        state.progress_done = 0;
-                                        state.progress_total = 1;
-                                        state.stage = format!("Upgrading {} package(s)...", pkgs.len());
-                                        state.status_msg = None;
-                                        state.logs.clear();
-                                        spawn_upgrade_packages(pkgs, state.pkg_mgr, tx.clone(), pipe.clone());
-                                        frame.invalidate();
-                                    } else {
-                                        let curated: Vec<_> = state
-                                            .catalog
-                                            .apps
-                                            .iter()
-                                            .filter(|a| state.queued.contains(&a.id))
-                                            .cloned()
-                                            .collect();
-                                        let mut raw: Vec<_> = state.apt_queued.iter().cloned().collect();
-                                        for u in &state.updates_queued {
-                                            if !raw.contains(u) {
-                                                raw.push(u.clone());
-                                            }
-                                        }
-                                        state.busy = true;
-                                        state.progress_done = 0;
-                                        state.progress_total = curated.len().max(1);
-                                        state.stage = "Preparing batch install...".to_string();
-                                        state.status_msg = None;
-                                        state.logs.clear();
-                                        spawn_batch_install(curated, raw, state.pkg_mgr, tx.clone(), pipe.clone());
-                                        frame.invalidate();
-                                    }
+                                    let curated = state.catalog.apps.iter()
+                                        .filter(|a| state.queued.contains(&a.id)).cloned().collect();
+                                    let raw = state.apt_queued.difference(&state.updates_queued).cloned().collect();
+                                    let upgrades = state.updates_queued.iter().cloned().collect();
+                                    state.busy = true;
+                                    state.progress_done = 0;
+                                    state.progress_total = state.total_queued();
+                                    state.stage = "Preparing selected packages...".into();
+                                    state.status_msg = None;
+                                    state.logs.clear();
+                                    spawn_batch_install(curated, raw, upgrades, state.pkg_mgr, tx.clone(), pipe.clone());
+                                    frame.invalidate();
                                 }
                             }
                             HitZone::FooterClear => {
@@ -418,6 +430,13 @@ fn main() {
                 Event::KeyPress(e) => {
                     let shift = (u16::from(e.state) & u16::from(KeyButMask::SHIFT)) != 0;
                     let (sym, ch) = win.keymap.keycode_to_key(e.detail, shift);
+                    if state.pending_remove.is_some() {
+                        if sym == KEY_ESCAPE {
+                            state.pending_remove = None;
+                            frame.invalidate();
+                        }
+                        continue;
+                    }
                     if sym == KEY_ESCAPE {
                         if !state.query.is_empty() {
                             state.query.clear();
@@ -456,7 +475,7 @@ fn main() {
 
         // Drain worker notifications
         pipe.drain();
-        while let Ok(msg) = rx.try_recv() {
+        for msg in rx.try_iter().take(256) {
             frame.invalidate();
             match msg {
                 WorkerMsg::Log(line) => {
@@ -472,15 +491,21 @@ fn main() {
                 }
                 WorkerMsg::Done { ok, summary } => {
                     state.busy = false;
-                    state.installed = detect_installed(&state.catalog.apps);
-                    state.installed_meta = installed_dpkg_meta();
-                    if ok {
+                    state.installed_meta = state.pkg_mgr.installed_meta();
+                    state.installed = catalog::installed_apps(&state.catalog.apps, |app| {
+                        installer::package_meta(app, state.pkg_mgr, &state.installed_meta).is_some()
+                    });
+                    if ok && !removing {
                         state.queued.retain(|id| !state.installed.contains(id));
                         state.apt_queued.clear();
                         state.updates_queued.clear();
                     }
+                    removing = false;
+                    state.updates_checked_once = false;
+                    state.clamp_scroll();
                     state.status_msg = Some((ok, summary));
-                    if state.category == Category::AptSearch && !state.apt_last_query.is_empty() {
+                    if state.category == Category::AptSearch && !state.apt_last_query.is_empty() && !state.apt_searching {
+                        state.apt_searching = true;
                         spawn_apt_search(state.apt_last_query.clone(), tx.clone(), pipe.clone());
                     }
                     if state.category == Category::Updates && !state.updates_checking {
@@ -490,35 +515,38 @@ fn main() {
                 }
                 WorkerMsg::AptResults(hits) => {
                     state.apt_searching = false;
-                    state.apt_results = hits;
+                    state.apt_results = hits.unwrap_or_else(|e| {
+                        state.status_msg = Some((false, e));
+                        Vec::new()
+                    });
                     state.clamp_scroll();
                 }
                 WorkerMsg::UpdatesChecked(list) => {
                     state.updates_checking = false;
-                    state.updates_checked_once = true;
-                    state.updates = list;
+                    state.updates_checked_once = list.is_ok();
+                    state.updates = match list {
+                        Ok(list) => list,
+                        Err(error) => {
+                            state.status_msg = Some((false, error));
+                            continue;
+                        }
+                    };
                     state.updates_queued.retain(|p| state.updates.iter().any(|u| &u.pkg == p));
                     state.clamp_scroll();
                 }
-                WorkerMsg::CatalogRefreshed(res) => match res {
-                    Ok(new_cat) => {
-                        if new_cat.version >= state.catalog.version && !new_cat.apps.is_empty() {
-                            state.installed = detect_installed(&new_cat.apps);
+                WorkerMsg::CatalogRefreshed(res) => {
+                    refreshing = false;
+                    match res {
+                        Ok(new_cat) => {
                             state.catalog = new_cat;
                             state.clamp_scroll();
+                            if !matches!(state.status_msg, Some((false, _))) {
+                                state.status_msg = Some((true, format!("Descriptions refreshed ({} apps)", state.catalog.apps.len())));
+                            }
                         }
-                        if refresh_requested {
-                            refresh_requested = false;
-                            state.status_msg = Some((true, format!("Catalog synced ({} apps)", state.catalog.apps.len())));
-                        }
+                        Err(e) => state.status_msg = Some((false, e)),
                     }
-                    Err(e) => {
-                        if refresh_requested {
-                            refresh_requested = false;
-                            state.status_msg = Some((false, e));
-                        }
-                    }
-                },
+                }
             }
         }
 

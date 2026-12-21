@@ -3,7 +3,10 @@ use std::io::Cursor;
 #[cfg(feature = "gfx")]
 mod ui;
 #[cfg(feature = "gfx")]
-pub use ui::{draw_icon_badge, draw_icon_btn, draw_icon_input, draw_icon_label, draw_symbol, draw_symbol_state, Symbol};
+pub use ui::{
+    draw_icon_badge, draw_icon_btn, draw_icon_input, draw_icon_label, draw_symbol,
+    draw_symbol_state, Symbol,
+};
 
 #[derive(Clone)]
 pub struct RgbaIcon {
@@ -14,11 +17,13 @@ pub struct RgbaIcon {
 
 /// Rasterizes an SVG byte slice cleanly centered at `target x target` straight RGBA8888.
 pub fn rasterize_svg(bytes: &[u8], target: u32) -> Option<RgbaIcon> {
-    if target == 0 {
+    if !(1..=4096).contains(&target) || bytes.len() > 16 * 1024 * 1024 {
         return None;
     }
-    let opt = resvg::usvg::Options::default();
-    let tree = resvg::usvg::Tree::from_data(bytes, &opt).ok()?;
+    let mut opt = resvg::usvg::Options::default();
+    // An icon must never initiate filesystem reads through an image href.
+    opt.image_href_resolver.resolve_string = Box::new(|_, _| None);
+    let tree = resvg::usvg::Tree::from_str(std::str::from_utf8(bytes).ok()?, &opt).ok()?;
     let sz = tree.size();
     let w = sz.width().max(1.0);
     let h = sz.height().max(1.0);
@@ -29,7 +34,7 @@ pub fn rasterize_svg(bytes: &[u8], target: u32) -> Option<RgbaIcon> {
     let xf = resvg::tiny_skia::Transform::from_scale(scale, scale).post_translate(dx, dy);
     resvg::render(&tree, xf, &mut pixmap.as_mut());
     let mut data = pixmap.take();
-    for px in data.chunks_exact_mut(4) {
+    for px in data.as_chunks_mut::<4>().0 {
         let a = px[3] as u32;
         if a > 0 && a < 255 {
             px[0] = ((px[0] as u32 * 255 + a / 2) / a).min(255) as u8;
@@ -46,12 +51,16 @@ pub fn rasterize_svg(bytes: &[u8], target: u32) -> Option<RgbaIcon> {
 
 /// Decodes PNG bytes and bilinearly scales to `target x target` RGBA8888.
 pub fn decode_scale_png(bytes: &[u8], target: u32) -> Option<RgbaIcon> {
-    if target == 0 {
+    if !(1..=4096).contains(&target) {
         return None;
     }
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
+    // Icon dimensions are independent of the size of the compressed PNG.
+    if reader.info().width > 4096 || reader.info().height > 4096 {
+        return None;
+    }
     let mut buf = vec![0u8; reader.output_buffer_size()];
     let info = reader.next_frame(&mut buf).ok()?;
     let raw = &buf[..info.buffer_size()];
@@ -62,17 +71,20 @@ pub fn decode_scale_png(bytes: &[u8], target: u32) -> Option<RgbaIcon> {
     }
 
     let rgba: Vec<u8> = match info.color_type {
-        png::ColorType::Rgba => raw.to_vec(),
+        png::ColorType::Rgba => {
+            buf.truncate(info.buffer_size());
+            buf
+        }
         png::ColorType::Rgb => {
             let mut out = Vec::with_capacity((sw * sh * 4) as usize);
-            for c in raw.chunks_exact(3) {
+            for c in raw.as_chunks::<3>().0 {
                 out.extend_from_slice(&[c[0], c[1], c[2], 255]);
             }
             out
         }
         png::ColorType::GrayscaleAlpha => {
             let mut out = Vec::with_capacity((sw * sh * 4) as usize);
-            for c in raw.chunks_exact(2) {
+            for c in raw.as_chunks::<2>().0 {
                 out.extend_from_slice(&[c[0], c[0], c[0], c[1]]);
             }
             out
@@ -115,11 +127,12 @@ pub fn decode_scale_png(bytes: &[u8], target: u32) -> Option<RgbaIcon> {
             let i11 = ((y1 * sw + x1) * 4) as usize;
             let di = ((dy * target + dx) * 4) as usize;
 
-            for c in 0..4 {
-                let top = rgba[i00 + c] as f32 * (1.0 - wx) + rgba[i10 + c] as f32 * wx;
-                let bot = rgba[i01 + c] as f32 * (1.0 - wx) + rgba[i11 + c] as f32 * wx;
-                dst[di + c] = (top * (1.0 - wy) + bot * wy).round().clamp(0.0, 255.0) as u8;
-            }
+            dst[di..di + 4].copy_from_slice(&crate::pixels::bilinear(
+                &rgba,
+                [i00, i10, i01, i11],
+                wx,
+                wy,
+            ));
         }
     }
 

@@ -1,9 +1,9 @@
 use crate::classify::command_exists;
+use crate::decoder::{input, probe, Decoder};
 use crate::pcm_out::PcmSink;
 use serde::Deserialize;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -67,15 +67,12 @@ pub fn fit_letterbox(src_w: u32, src_h: u32, box_w: u32, box_h: u32) -> (i32, i3
     (ox, oy, dw.max(2), dh.max(2))
 }
 
-fn parse_fps_str(s: &str) -> f64 {
-    if let Some((a, b)) = s.split_once('/') {
-        let num: f64 = a.trim().parse().unwrap_or(0.0);
-        let den: f64 = b.trim().parse().unwrap_or(1.0);
-        if den > 0.0 && num > 0.0 {
-            return (num / den).clamp(1.0, 240.0);
-        }
-    }
-    s.trim().parse::<f64>().unwrap_or(30.0).clamp(1.0, 240.0)
+fn parse_fps_str(s: &str) -> Option<f64> {
+    let (a, b) = s.split_once('/').unwrap_or((s, "1"));
+    let num: f64 = a.trim().parse().ok()?;
+    let den: f64 = b.trim().parse().ok()?;
+    let rate = num / den;
+    (num > 0.0 && den > 0.0 && rate.is_finite() && rate > 0.0).then(|| rate.clamp(1.0, 240.0))
 }
 
 pub fn parse_ffprobe_json(json: &str, fallback_title: &str) -> Result<VideoMeta, String> {
@@ -96,8 +93,8 @@ pub fn parse_ffprobe_json(json: &str, fallback_title: &str) -> Result<VideoMeta,
     let fps = vstream
         .avg_frame_rate
         .as_deref()
-        .or(vstream.r_frame_rate.as_deref())
-        .map(parse_fps_str)
+        .and_then(parse_fps_str)
+        .or_else(|| vstream.r_frame_rate.as_deref().and_then(parse_fps_str))
         .unwrap_or(30.0);
     let vcodec = vstream
         .codec_name
@@ -146,27 +143,12 @@ pub fn probe_video(path: &Path) -> Result<VideoMeta, String> {
     if !has_ffmpeg() {
         return Err("FFmpeg is not installed".to_string());
     }
-    let out = Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-        ])
-        .arg(path)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("Failed to run ffprobe: {}", e))?;
-    if !out.status.success() {
-        return Err("ffprobe could not inspect this media file".to_string());
-    }
-    let fallback = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("Video");
-    parse_ffprobe_json(&String::from_utf8_lossy(&out.stdout), fallback)
+    let out = probe(path, &[
+        "-print_format", "json", "-show_entries",
+        "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate:format=duration,bit_rate:format_tags=title",
+    ])?;
+    let fallback = path.file_name().and_then(|s| s.to_str()).unwrap_or("Video");
+    parse_ffprobe_json(&String::from_utf8_lossy(&out), fallback)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -199,7 +181,7 @@ pub struct VideoPlayer {
     looping: Arc<AtomicBool>,
     speed_x100: Arc<AtomicU32>,
     ended: Arc<AtomicBool>,
-    latest_frame: Arc<Mutex<Option<VideoFrame>>>,
+    latest_frame: Arc<Mutex<Option<Arc<VideoFrame>>>>,
     error: Arc<Mutex<Option<String>>>,
     worker: Option<JoinHandle<()>>,
 }
@@ -244,11 +226,15 @@ impl VideoPlayer {
         self.stop_flag.store(false, Ordering::SeqCst);
         self.ended.store(false, Ordering::Release);
         self.pos_ms.store(0, Ordering::Release);
-        self.dur_ms.store((meta.duration_secs * 1000.0).round() as u64, Ordering::Release);
+        self.dur_ms.store(
+            (meta.duration_secs * 1000.0).round() as u64,
+            Ordering::Release,
+        );
         self.seek_req_ms.store(NO_SEEK, Ordering::Release);
         self.resize_req.store(false, Ordering::Release);
         self.step_req.store(false, Ordering::Release);
-        self.state.store(VideoState::Playing as u8, Ordering::Release);
+        self.state
+            .store(VideoState::Playing as u8, Ordering::Release);
         *self.error.lock().unwrap() = None;
         *self.latest_frame.lock().unwrap() = None;
 
@@ -295,29 +281,47 @@ impl VideoPlayer {
 
     pub fn stop(&mut self) {
         self.stop_flag.store(true, Ordering::SeqCst);
-        self.state.store(VideoState::Stopped as u8, Ordering::Release);
+        self.state
+            .store(VideoState::Stopped as u8, Ordering::Release);
         if let Some(h) = self.worker.take() {
             let _ = h.join();
         }
+        self.ended.store(false, Ordering::Release);
+        *self.latest_frame.lock().unwrap() = None;
         self.pos_ms.store(0, Ordering::Release);
     }
 
     pub fn toggle_pause(&self) {
-        match self.state() {
-            VideoState::Playing => self.state.store(VideoState::Paused as u8, Ordering::Release),
-            VideoState::Paused => self.state.store(VideoState::Playing as u8, Ordering::Release),
-            VideoState::Stopped => {}
-        }
+        let _ = self
+            .state
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| match state {
+                1 => Some(VideoState::Paused as u8),
+                2 => Some(VideoState::Playing as u8),
+                _ => None,
+            });
     }
 
     pub fn seek_ms(&self, ms: u64) {
-        self.seek_req_ms.store(ms, Ordering::Release);
+        let dur = self.dur_ms.load(Ordering::Acquire);
+        let ms = ms.min(if dur == 0 {
+            NO_SEEK - 1
+        } else {
+            dur.min(NO_SEEK - 1)
+        });
         self.pos_ms.store(ms, Ordering::Release);
+        self.seek_req_ms.store(ms, Ordering::Release);
     }
 
     pub fn step_frame(&self) {
-        self.state.store(VideoState::Paused as u8, Ordering::Release);
-        self.step_req.store(true, Ordering::Release);
+        if self
+            .state
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                (state != VideoState::Stopped as u8).then_some(VideoState::Paused as u8)
+            })
+            .is_ok()
+        {
+            self.step_req.store(true, Ordering::Release);
+        }
     }
 
     pub fn update_target_fit(&self, src_w: u32, src_h: u32, box_w: u32, box_h: u32) {
@@ -344,7 +348,8 @@ impl VideoPlayer {
     }
 
     pub fn set_speed_x100(&self, sx100: u32) {
-        self.speed_x100.store(sx100.clamp(50, 200), Ordering::Release);
+        self.speed_x100
+            .store(sx100.clamp(50, 200), Ordering::Release);
     }
 
     pub fn state(&self) -> VideoState {
@@ -368,8 +373,12 @@ impl VideoPlayer {
     }
 
     pub fn frame_snapshot(&self) -> Option<(u32, u32, Vec<u8>)> {
-        let guard = self.latest_frame.lock().unwrap();
-        guard.as_ref().map(|f| (f.width, f.height, f.bgra.clone()))
+        self.shared_frame()
+            .map(|f| (f.width, f.height, f.bgra.clone()))
+    }
+
+    pub fn shared_frame(&self) -> Option<Arc<VideoFrame>> {
+        self.latest_frame.lock().unwrap().clone()
     }
 
     pub fn error(&self) -> Option<String> {
@@ -377,70 +386,82 @@ impl VideoPlayer {
     }
 }
 
-fn read_exact_or_stop(r: &mut impl Read, dst: &mut [u8], stop: &AtomicBool) -> bool {
-    let mut off = 0usize;
-    while off < dst.len() {
-        if stop.load(Ordering::Acquire) {
-            return false;
-        }
-        match r.read(&mut dst[off..]) {
-            Ok(0) => return false,
-            Ok(n) => off += n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return false,
+struct AudioPipe {
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Drop for AudioPipe {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
     }
-    true
 }
 
 fn spawn_audio_pipe(
     path: &Path,
     start_ms: u64,
     speed_x100: u32,
-    stop_flag: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     volume: Arc<AtomicU8>,
     muted: Arc<AtomicBool>,
-) -> Option<(Child, JoinHandle<()>)> {
+) -> Option<AudioPipe> {
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-v", "error"]);
     if start_ms > 0 {
         cmd.args(["-ss", &format!("{:.3}", start_ms as f64 / 1000.0)]);
     }
-    cmd.arg("-i").arg(path).args(["-vn", "-sn", "-dn"]);
+    input(&mut cmd, path).ok()?;
+    cmd.args(["-vn", "-sn", "-dn"]);
     if speed_x100 != 100 {
         let sp = (speed_x100 as f64 / 100.0).clamp(0.5, 2.0);
         cmd.args(["-af", &format!("atempo={:.2}", sp)]);
     }
-    let mut child = cmd
-        .args(["-f", "s16le", "-ar", "48000", "-ac", "2", "-"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
-
-    let handle = thread::spawn(move || {
-        let mut sink = PcmSink::open(volume, muted);
-        let mut buf = [0u8; 4096];
-        while !stop_flag.load(Ordering::Acquire) {
-            if paused.load(Ordering::Acquire) {
-                thread::sleep(Duration::from_millis(20));
-                continue;
-            }
-            match stdout.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let aligned = n & !3;
-                    if aligned > 0 && sink.write_raw_s16le(&buf[..aligned]).is_err() {
+    cmd.args(["-f", "s16le", "-ar", "48000", "-ac", "2", "-"]);
+    let mut decoder = Decoder::spawn(&mut cmd).ok()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = stop.clone();
+    let handle = thread::Builder::new()
+        .name("video-audio".into())
+        .spawn(move || {
+            let mut sink = PcmSink::open(volume, muted);
+            let mut buf = [0u8; 4096];
+            let mut samples = Vec::with_capacity(buf.len() / 2);
+            while !stop_flag.load(Ordering::Acquire) {
+                if paused.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+                match decoder.read_aligned(&mut buf, 4, || stop_flag.load(Ordering::Acquire)) {
+                    Ok(0) => {
+                        sink.finish(&stop_flag);
                         break;
+                    }
+                    Err(_) => break,
+                    Ok(n) => {
+                        samples.clear();
+                        samples.extend(
+                            buf[..n]
+                                .as_chunks::<2>()
+                                .0
+                                .iter()
+                                .copied()
+                                .map(i16::from_le_bytes),
+                        );
+                        if sink.write_interruptible(&samples, &stop_flag).is_err() {
+                            break;
+                        }
                     }
                 }
             }
-        }
-    });
-    Some((child, handle))
+        })
+        .ok()?;
+    Some(AudioPipe {
+        stop,
+        worker: Some(handle),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -460,64 +481,65 @@ fn run_video_coordinator(
     looping: &AtomicBool,
     speed_x100: &AtomicU32,
     ended: &AtomicBool,
-    latest_frame: &Mutex<Option<VideoFrame>>,
+    latest_frame: &Mutex<Option<Arc<VideoFrame>>>,
     error: &Mutex<Option<String>>,
     wake: &Arc<dyn Fn() + Send + Sync>,
 ) {
     let mut start_ms = 0u64;
-    let fps = meta.fps.max(1.0);
+    let fps = if meta.fps.is_finite() {
+        meta.fps.clamp(1.0, 240.0)
+    } else {
+        30.0
+    };
 
     'session: while !stop_flag.load(Ordering::Acquire) {
+        resize_req.store(false, Ordering::Release);
         let dw = target_w.load(Ordering::Acquire).max(2) & !1;
         let dh = target_h.load(Ordering::Acquire).max(2) & !1;
+        if u64::from(dw) * u64::from(dh) > 4096 * 2160 * 4 {
+            *error.lock().unwrap() = Some("Video frame too large".into());
+            break;
+        }
         let cur_speed = speed_x100.load(Ordering::Acquire).clamp(50, 200);
-        resize_req.store(false, Ordering::Release);
 
         let mut vcmd = Command::new("ffmpeg");
         vcmd.args(["-v", "error"]);
         if start_ms > 0 {
             vcmd.args(["-ss", &format!("{:.3}", start_ms as f64 / 1000.0)]);
         }
-        let mut vchild = match vcmd
-            .arg("-i")
-            .arg(path)
-            .args([
-                "-an",
-                "-sn",
-                "-dn",
-                "-vf",
-                &format!("scale={}:{}", dw, dh),
-                "-pix_fmt",
-                "bgra",
-                "-f",
-                "rawvideo",
-                "-",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-        {
+        if let Err(err) = input(&mut vcmd, path) {
+            *error.lock().unwrap() = Some(err);
+            break;
+        }
+        vcmd.args([
+            "-map",
+            "0:v:0",
+            "-an",
+            "-sn",
+            "-dn",
+            "-vf",
+            &format!("scale={}:{}", dw, dh),
+            "-pix_fmt",
+            "bgra",
+            "-f",
+            "rawvideo",
+            "-",
+        ]);
+        let mut video = match Decoder::spawn(&mut vcmd) {
             Ok(c) => c,
             Err(e) => {
                 *error.lock().unwrap() = Some(format!("Failed to start FFmpeg: {}", e));
                 break;
             }
         };
-        let Some(mut vout) = vchild.stdout.take() else {
-            let _ = vchild.kill();
-            let _ = vchild.wait();
-            break;
-        };
-
-        let sub_stop = Arc::new(AtomicBool::new(false));
-        let sub_paused = Arc::new(AtomicBool::new(state.load(Ordering::Acquire) == VideoState::Paused as u8));
-        let mut audio_proc = if meta.has_audio {
+        let sub_paused = Arc::new(AtomicBool::new(
+            state.load(Ordering::Acquire) == VideoState::Paused as u8,
+        ));
+        let _audio = if meta.has_audio {
             spawn_audio_pipe(
                 path,
                 start_ms,
                 cur_speed,
-                sub_stop.clone(),
                 sub_paused.clone(),
                 volume.clone(),
                 muted.clone(),
@@ -531,58 +553,59 @@ fn run_video_coordinator(
         let mut clock_anchor = Instant::now();
         let mut clock_base_ms = 0.0f64;
 
-        let cleanup = |vch: &mut Child, ap: &mut Option<(Child, JoinHandle<()>)>, ss: &AtomicBool| {
-            ss.store(true, Ordering::SeqCst);
-            let _ = vch.kill();
-            let _ = vch.wait();
-            if let Some((mut ach, ah)) = ap.take() {
-                let _ = ach.kill();
-                let _ = ach.wait();
-                let _ = ah.join();
-            }
+        let interrupted = || {
+            stop_flag.load(Ordering::Acquire)
+                || seek_req.load(Ordering::Acquire) != NO_SEEK
+                || resize_req.load(Ordering::Acquire)
+                || speed_x100.load(Ordering::Acquire) != cur_speed
         };
 
         loop {
             if stop_flag.load(Ordering::Acquire) {
-                cleanup(&mut vchild, &mut audio_proc, &sub_stop);
                 break 'session;
             }
 
             let sk = seek_req.swap(NO_SEEK, Ordering::AcqRel);
             if sk != NO_SEEK {
                 start_ms = sk;
-                cleanup(&mut vchild, &mut audio_proc, &sub_stop);
                 continue 'session;
             }
 
             if resize_req.swap(false, Ordering::AcqRel) {
                 start_ms = pos_ms.load(Ordering::Acquire);
-                cleanup(&mut vchild, &mut audio_proc, &sub_stop);
                 continue 'session;
             }
 
             let new_speed = speed_x100.load(Ordering::Acquire).clamp(50, 200);
             if new_speed != cur_speed {
                 start_ms = pos_ms.load(Ordering::Acquire);
-                cleanup(&mut vchild, &mut audio_proc, &sub_stop);
                 continue 'session;
             }
 
             let is_paused = state.load(Ordering::Acquire) == VideoState::Paused as u8;
             sub_paused.store(is_paused, Ordering::Release);
-            if is_paused {
-                if !step_req.swap(false, Ordering::AcqRel) {
-                    thread::sleep(Duration::from_millis(20));
-                    clock_anchor = Instant::now();
-                    clock_base_ms = (frame_idx as f64 * 1000.0) / fps;
-                    continue;
-                }
+            if is_paused && !step_req.swap(false, Ordering::AcqRel) && frame_idx != 0 {
+                thread::sleep(Duration::from_millis(20));
+                clock_anchor = Instant::now();
+                clock_base_ms = (frame_idx as f64 * 1000.0) / fps;
+                continue;
             }
 
             let mut bgra = vec![0u8; frame_bytes];
-            if !read_exact_or_stop(&mut vout, &mut bgra, stop_flag) {
-                cleanup(&mut vchild, &mut audio_proc, &sub_stop);
-                if looping.load(Ordering::Acquire) && !stop_flag.load(Ordering::Acquire) {
+            let result = video.read_aligned(&mut bgra, frame_bytes, interrupted);
+            if interrupted() {
+                continue;
+            }
+            if let Err(err) = result {
+                *error.lock().unwrap() = Some(err);
+                break 'session;
+            }
+            if result == Ok(0) {
+                if frame_idx == 0 && start_ms == 0 {
+                    *error.lock().unwrap() = Some("No decodable video frames".into());
+                    break 'session;
+                }
+                if looping.load(Ordering::Acquire) {
                     start_ms = 0;
                     pos_ms.store(0, Ordering::Release);
                     continue 'session;
@@ -591,34 +614,111 @@ fn run_video_coordinator(
             }
 
             let frame_media_ms = (frame_idx as f64 * 1000.0) / fps;
-            let wall_ms = clock_anchor.elapsed().as_secs_f64() * 1000.0 * (cur_speed as f64 / 100.0);
-            let target_rel_ms = frame_media_ms - clock_base_ms;
-            if target_rel_ms > wall_ms + 2.0 && !is_paused {
-                let wait_ms = (target_rel_ms - wall_ms).min(100.0);
-                thread::sleep(Duration::from_secs_f64(wait_ms / 1000.0));
+            if frame_idx == 0 {
+                clock_anchor = Instant::now();
+            }
+            let target = Duration::from_secs_f64(
+                (frame_media_ms - clock_base_ms) / (10.0 * cur_speed as f64),
+            );
+            while !is_paused
+                && !interrupted()
+                && state.load(Ordering::Acquire) == VideoState::Playing as u8
+            {
+                let remaining = target.saturating_sub(clock_anchor.elapsed());
+                if remaining.is_zero() {
+                    break;
+                }
+                thread::sleep(remaining.min(Duration::from_millis(20)));
+            }
+            if interrupted() {
+                continue;
             }
 
-            *latest_frame.lock().unwrap() = Some(VideoFrame {
+            *latest_frame.lock().unwrap() = Some(Arc::new(VideoFrame {
                 width: dw,
                 height: dh,
                 bgra,
-            });
-            pos_ms.store(start_ms + frame_media_ms.round() as u64, Ordering::Release);
+            }));
+            pos_ms.store(
+                start_ms.saturating_add(frame_media_ms.round() as u64),
+                Ordering::Release,
+            );
             wake();
             frame_idx += 1;
         }
     }
 
-    if !stop_flag.load(Ordering::Acquire) {
+    state.store(VideoState::Stopped as u8, Ordering::Release);
+    if !stop_flag.load(Ordering::Acquire) && error.lock().unwrap().is_none() {
         ended.store(true, Ordering::Release);
     }
-    state.store(VideoState::Stopped as u8, Ordering::Release);
     wake();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ffmpeg_local_file_playback_and_release() {
+        if !has_ffmpeg() {
+            eprintln!("Skipping local video test: FFmpeg unavailable");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rustx-playback-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("-test clip.mkv");
+        let created = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=32x16:r=10:d=0.3",
+                "-c:v",
+                "ffv1",
+                "-threads",
+                "1",
+            ])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(created.success());
+        let meta = probe_video(&path).unwrap();
+        assert_eq!((meta.width, meta.height), (32, 16));
+        let mut player = VideoPlayer::new(0, true);
+        player.play(path, meta, 64, 32, || {});
+        player.worker.take().unwrap().join().unwrap();
+        assert_eq!(player.error(), None);
+        assert!(player.take_ended());
+        let frame = player.shared_frame().unwrap();
+        assert_eq!(frame.bgra.len(), 64 * 32 * 4);
+        assert!(frame.bgra[2] > 240);
+        assert!(Arc::ptr_eq(&frame, &player.shared_frame().unwrap()));
+        player.stop();
+        assert!(player.shared_frame().is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_frame_rates_fall_back_and_failed_playback_does_not_loop() {
+        let meta = parse_ffprobe_json(
+            r#"{"streams":[{"codec_type":"video","avg_frame_rate":"0/0","r_frame_rate":"25/1"}]}"#,
+            "bad",
+        )
+        .unwrap();
+        assert_eq!(meta.fps, 25.0);
+        assert_eq!(parse_fps_str("NaN"), None);
+        let mut player = VideoPlayer::new(50, false);
+        player.step_frame();
+        assert!(player.state() == VideoState::Stopped);
+        player.set_looping(true);
+        player.play("/dev/null".into(), meta, 100, 100, || {});
+        player.worker.take().unwrap().join().unwrap();
+        assert!(player.error().is_some());
+        assert!(!player.take_ended());
+    }
 
     #[test]
     fn letterbox_preserves_aspect_and_even_dims() {

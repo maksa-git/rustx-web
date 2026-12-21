@@ -179,7 +179,13 @@ pub fn draw_symbol(sc: &mut ScaledCanvas, symbol: Symbol, cx: i32, cy: i32, size
 
 pub fn draw_symbol_state(sc: &mut ScaledCanvas, symbol: Symbol, active: bool, cx: i32, cy: i32, size: u32, color: u32) {
     let pixels = scale_u32(size, sc.scale).max(1);
+    if pixels > 512 {
+        return;
+    }
     SYMBOLS.with_borrow_mut(|cache| {
+        if cache.len() >= 512 && !cache.contains_key(&(symbol, active, pixels)) {
+            cache.clear();
+        }
         let icon = cache.entry((symbol, active, pixels)).or_insert_with(|| {
             rasterize_svg(svg(symbol, active).as_bytes(), pixels).expect("valid built-in symbol")
         });

@@ -2,6 +2,13 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## Unreleased — Provisioning and packaging
+
+- New Linux service accounts have locked passwords and, by default, receive only scoped passwordless sudo rules for validated Store package operations, `rustx-update --apply` and container reboot. Unrestricted sudo requires `--allow-sudo`. Review [existing installations](SECURITY.md#existing-installations) for legacy credentials and permissions.
+- The Proxmox wizard asks for a browser password and leaves host ZRAM disabled by default. Use `pct enter` for guest administration.
+- Docker builds the source checkout. Compose publishes ports on loopback and persists the configuration and home directory. Back up older container data before recreating containers.
+- Installers and updates share bundle checks and staging. ARM64 downloads require a release checksum manifest. See [building from source](README.md#building-from-source) for local builds on either architecture.
+
 ## v2.3.2 — Pixel-inspired Material 3 Expressive
 
 - Added twilight-indigo surfaces, periwinkle controls, and pastel icon badges to the native desktop and apps, with opaque app canvases and more visible wallpaper blur behind the top bar, dock, calendar, and launcher.

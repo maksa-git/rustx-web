@@ -240,7 +240,12 @@ fn main() {
                 }
                 draw_symbol_state(
                     &mut sc,
-                    [Symbol::Activity, Symbol::Processes, Symbol::Disk, Symbol::System][i],
+                    [
+                        Symbol::Activity,
+                        Symbol::Processes,
+                        Symbol::Disk,
+                        Symbol::System,
+                    ][i],
                     selected,
                     26,
                     r.y + 19,
@@ -327,7 +332,11 @@ fn main() {
                 w,
                 h,
                 STATUS,
-                shell.procs.status.as_deref().unwrap_or(&left),
+                if shell.section == 1 {
+                    shell.procs.status.as_deref().unwrap_or(&left)
+                } else {
+                    &left
+                },
                 &right,
                 a,
             );

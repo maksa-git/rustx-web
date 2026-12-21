@@ -1,6 +1,8 @@
 mod config;
 mod session;
 mod store;
+#[cfg(test)]
+mod tests;
 mod update;
 
 use super::{auth, AppConfig};
@@ -9,7 +11,7 @@ pub(crate) use session::{inherited_listener, run_session};
 use anyhow::{bail, Context, Result};
 use axum::{
     body::Body,
-    extract::{Path as RoutePath, Request, State},
+    extract::{DefaultBodyLimit, Path as RoutePath, Request, State},
     http::{header, HeaderMap, Method, StatusCode, Uri},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
@@ -40,6 +42,7 @@ const CONTROL: &str = "/control";
 const START_LIMIT: Duration = Duration::from_secs(25);
 const RESTART_DELAY: Duration = Duration::from_secs(5);
 const WORKER_HEADER: &str = "x-rustx-worker";
+pub(crate) const PROTECTION_HEADER: &str = "x-rustx-auth-enabled";
 
 type Shared = Arc<Portal>;
 
@@ -68,17 +71,31 @@ struct Supervisor {
 #[derive(Default)]
 struct Instance {
     session: Option<Session>,
+    stopping: Option<JoinHandle<()>>,
     error: Option<String>,
     retry_at: Option<Instant>,
+    failures: u8,
     held: bool,
 }
 
 impl Instance {
+    fn stopping(&self) -> bool {
+        self.stopping
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+    }
+
     fn start(&mut self, app: &App, resolution: &str) {
         if self.session.is_some() {
             return;
         }
         self.held = false;
+        if self.stopping() {
+            self.retry_at = Some(Instant::now());
+            self.error = None;
+            return;
+        }
+        self.stopping = None;
         self.retry_at = None;
         match Session::start(app, resolution) {
             Ok(session) => {
@@ -92,23 +109,43 @@ impl Instance {
     fn failed(&mut self, app: &App, error: String) {
         tracing::warn!("Session {}: {error}", app.id);
         self.error = Some(error);
-        self.retry_at = app.auto_restart.then(|| Instant::now() + RESTART_DELAY);
+        self.failures = self.failures.saturating_add(1);
+        // Do not spin forever on a broken on-demand command after the visitor leaves.
+        let retry = app.auto_restart && (app.run_mode == RunMode::AlwaysOn || self.failures <= 3);
+        let delay = RESTART_DELAY * (1 << (self.failures - 1).min(4));
+        self.retry_at = retry.then(|| Instant::now() + delay);
     }
 
-    async fn stop(&mut self) {
+    // Keep ownership of teardown even if the HTTP requester disconnects.
+    // A replacement can only start after the previous runner has been reaped.
+    fn stop(&mut self) {
         self.retry_at = None;
         if let Some(session) = self.session.take() {
-            session.stop().await;
+            self.stopping = Some(tokio::spawn(session.stop()));
         }
     }
 
-    async fn tick(&mut self, app: &App, resolution: &str) {
+    fn reset(&mut self) {
+        self.stop();
+        self.held = false;
+        self.failures = 0;
+        self.error = None;
+    }
+
+    fn tick(&mut self, app: &App, resolution: &str) {
+        if self.stopping() {
+            return;
+        }
         if let Some(session) = self.session.as_mut() {
             let ready = session.ready();
+            if ready && session.started.elapsed() >= Duration::from_secs(60) {
+                self.failures = 0;
+            }
             if let Some(code) = session.exit_code() {
-                self.stop().await;
+                self.stop();
                 if code == session::KIOSK_CRASH_LOOP {
-                    self.error = Some("App closed repeatedly. Check its command and try again.".into());
+                    self.error =
+                        Some("App closed repeatedly. Check its command and try again.".into());
                 } else if code != 0 || !ready {
                     self.failed(
                         app,
@@ -120,13 +157,13 @@ impl Instance {
                     self.held = true;
                 }
             } else if !ready && session.started.elapsed() >= START_LIMIT {
-                self.stop().await;
+                self.stop();
                 self.failed(app, "Timed out starting the GUI session.".into());
             } else if ready
                 && app.run_mode == RunMode::OnDemand
                 && session.idle(Duration::from_secs(app.idle_timeout_secs))
             {
-                self.stop().await;
+                self.reset();
             }
             return;
         }
@@ -168,7 +205,10 @@ impl Portal {
             .route("/gsflex-regular.ttf", get(super::serve_regular_font))
             .route("/gsflex-semibold.ttf", get(super::serve_semibold_font))
             .route("/api/auth/status", get(auth_status))
-            .route("/api/auth/login", post(auth_login))
+            .route(
+                "/api/auth/login",
+                post(auth_login).layer(DefaultBodyLimit::max(8192)),
+            )
             .route("/api/auth/logout", post(auth_logout));
         if main {
             router = router
@@ -197,11 +237,36 @@ impl Portal {
         router
             .fallback(move |req| proxy(portal.clone(), port, req))
             .layer(middleware::from_fn_with_state(self.clone(), request_guard))
+            .layer(middleware::from_fn(auth::no_store_api))
             .with_state(self.clone())
     }
 
-    async fn tick(&self) {
+    async fn tick(self: &Arc<Self>) {
         let mut state = self.state.lock().await;
+        let Supervisor {
+            instances,
+            settings,
+            mode,
+            ..
+        } = &mut *state;
+        instances.retain(|id, instance| {
+            instance.stopping()
+                || (id == PRIMARY && *mode == Mode::Desktop)
+                || settings.all().any(|app| app.enabled && app.id == *id)
+        });
+        state.listeners.retain(|_, task| !task.is_finished());
+        let missing: Vec<_> = state
+            .settings
+            .all()
+            .filter(|app| app.enabled && !state.listeners.contains_key(&app.port))
+            .map(|app| app.port)
+            .collect();
+        for port in missing {
+            if let Ok(listener) = bind(port).await {
+                state.listeners.insert(port, self.listen(listener, port));
+                tracing::info!("Recovered app listener on port {port}");
+            }
+        }
         if state.mode == Mode::Setup {
             return;
         }
@@ -219,8 +284,7 @@ impl Portal {
                 .instances
                 .entry(app.id.clone())
                 .or_default()
-                .tick(&app, &self.resolution)
-                .await;
+                .tick(&app, &self.resolution);
         }
     }
 
@@ -254,7 +318,6 @@ impl Portal {
         }
         let data = serde_json::to_vec_pretty(&settings).map_err(ApiError::internal)?;
         config::atomic_write(&self.settings_path, &data).map_err(ApiError::internal)?;
-        let mut retired = Vec::new();
         state.listeners.retain(|port, task| {
             let keep = settings.all().any(|app| app.enabled && app.port == *port);
             if !keep {
@@ -262,27 +325,25 @@ impl Portal {
             }
             keep
         });
-        state.instances.retain(|id, instance| {
+        for (id, instance) in &mut state.instances {
+            if id == PRIMARY {
+                continue;
+            }
             let before = state.settings.all().find(|app| app.id == *id);
             let after = settings.all().find(|app| app.id == *id);
-            let keep = id == PRIMARY || before == after;
-            if !keep {
-                retired.push(std::mem::take(instance));
+            if !matches!((before, after), (Some(old), Some(new)) if old.same_runner(new)) {
+                instance.reset();
             }
-            keep
-        });
+        }
         for (port, listener) in new_listeners {
             state.listeners.insert(port, self.listen(listener, port));
         }
         state.settings = settings;
-        for mut instance in retired {
-            instance.stop().await;
-        }
         Ok(())
     }
 }
 
-pub(crate) async fn run(config: AppConfig) -> Result<()> {
+pub(crate) async fn run(config: AppConfig, contents: String) -> Result<()> {
     // Adopt descendants of exited runners so teardown can reap them even when
     // the supervisor was started without an init system.
     if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } == -1 {
@@ -292,33 +353,14 @@ pub(crate) async fn run(config: AppConfig) -> Result<()> {
         );
     }
     let path = super::config_path();
-    let contents = match fs::read_to_string(&path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(error).context("Read rustx-web configuration"),
-    };
     let mode = Mode::read(&contents)?;
-    if config.port == 0 {
-        bail!("HTTP_PORT must be nonzero");
-    }
     let resolution = config::value(&contents, "RESOLUTION")
         .unwrap_or("1920x1080")
         .to_owned();
-    let tls = match (config.tls_cert.is_empty(), config.tls_key.is_empty()) {
-        (true, true) => None,
-        (false, false) => Some(auth::load_tls_acceptor(&config.tls_cert, &config.tls_key)?),
-        _ => bail!("Configure both TLS_CERT and TLS_KEY"),
-    };
+    let tls = auth::tls_acceptor(&config.tls_cert, &config.tls_key)?;
     let settings_path = config::settings_path(&contents);
-    let hostname = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-    let browser_hosts = config::value(&contents, "PORTAL_HOSTS")
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .chain([hostname.trim(), "localhost"])
-        .filter(|host| !host.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect();
+    let browser_hosts = auth::browser_hosts(&config.portal_hosts);
+    drop(contents);
     let settings = match fs::read(&settings_path) {
         Ok(bytes) => serde_json::from_slice::<Settings>(&bytes).context("Parse portal settings")?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Settings::defaults(config.port),
@@ -343,7 +385,7 @@ pub(crate) async fn run(config: AppConfig) -> Result<()> {
         cpu: SyncMutex::new(cpu_ticks()),
         update: Mutex::default(),
         store_job: Mutex::default(),
-        boot_id: auth::random_token(),
+        boot_id: auth::random_token()?,
     });
     let mut main = portal.listen(main_listener, config.port);
     {
@@ -381,11 +423,14 @@ pub(crate) async fn run(config: AppConfig) -> Result<()> {
     for (_, task) in state.listeners.drain() {
         task.abort();
     }
-    let mut stops = tokio::task::JoinSet::new();
-    for (_, mut instance) in state.instances.drain() {
-        stops.spawn(async move { instance.stop().await });
+    for (_, instance) in state.instances.iter_mut() {
+        instance.stop();
     }
-    while stops.join_next().await.is_some() {}
+    for (_, instance) in state.instances.drain() {
+        if let Some(task) = instance.stopping {
+            let _ = task.await;
+        }
+    }
     result
 }
 
@@ -400,7 +445,10 @@ impl ApiError {
 
     fn internal(error: impl std::fmt::Display) -> Self {
         tracing::warn!("{error}");
-        Self(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+        Self(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Operation failed. See the service log.".into(),
+        )
     }
 
     fn missing() -> Self {
@@ -421,50 +469,25 @@ fn authority<'a>(headers: &'a HeaderMap, uri: &'a Uri) -> Option<&'a str> {
 }
 
 async fn request_guard(State(portal): State<Shared>, mut req: Request, next: Next) -> Response {
+    let state = portal.state.lock().await;
+    let auth = state.auth.clone();
+    if let Err(reason) = auth::check_origin(&req, &auth, &portal.browser_hosts) {
+        return (StatusCode::FORBIDDEN, reason).into_response();
+    }
     let path = req.uri().path();
-    let auth = portal.state.lock().await.auth.clone();
-    let host = authority(req.headers(), req.uri());
-    // Without a password, an arbitrary Host would give a rebinding site the
-    // same browser origin as the command management endpoints.
-    if !auth.enabled()
-        && !host.is_some_and(|host| {
-            let Ok(authority) = host.parse::<axum::http::uri::Authority>() else {
-                return false;
-            };
-            let name = authority.host().trim_matches(['[', ']']);
-            name.parse::<std::net::IpAddr>().is_ok()
-                || portal
-                    .browser_hosts
-                    .iter()
-                    .any(|allowed| name.eq_ignore_ascii_case(allowed))
-        })
-    {
-        return (
-            StatusCode::FORBIDDEN,
-            "Use the server IP or configure PORTAL_HOSTS.",
-        )
-            .into_response();
-    }
-    if let Some(origin) = req.headers().get(header::ORIGIN) {
-        let scheme = if auth.tls_active { "https" } else { "http" };
-        let origin = origin
-            .to_str()
-            .ok()
-            .and_then(|origin| origin.parse::<Uri>().ok());
-        if !origin.is_some_and(|origin| {
-            origin.scheme_str() == Some(scheme)
-                && origin.authority().map(|host| host.as_str()) == host
-        }) {
-            return StatusCode::FORBIDDEN.into_response();
-        }
-    }
     if path.starts_with("/api/")
-        && !path.starts_with("/api/auth/")
-        && !auth.is_request_authenticated(req.headers(), req.uri())
+        && !matches!(
+            path,
+            "/api/auth/login" | "/api/auth/logout" | "/api/auth/status"
+        )
     {
-        return ApiError(StatusCode::UNAUTHORIZED, "Authentication required".into())
-            .into_response();
+        let Some(grant) = auth.authorize(req.headers()) else {
+            return ApiError(StatusCode::UNAUTHORIZED, "Authentication required".into())
+                .into_response();
+        };
+        req.extensions_mut().insert(grant);
     }
+    drop(state);
     // Auth handlers use the same manager that checked this request. Management
     // mutations additionally recheck it under the supervisor lock.
     req.extensions_mut().insert(auth);
@@ -474,28 +497,35 @@ async fn request_guard(State(portal): State<Shared>, mut req: Request, next: Nex
 async fn auth_status(
     axum::Extension(auth): axum::Extension<Arc<auth::AuthManager>>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> impl IntoResponse {
-    auth::auth_status(State(auth), headers, uri).await
+    auth::auth_status(State(auth), headers).await
 }
 
 async fn auth_login(
+    State(portal): State<Shared>,
     axum::Extension(auth): axum::Extension<Arc<auth::AuthManager>>,
+    peer: axum::Extension<SocketAddr>,
     body: Json<auth::LoginRequest>,
 ) -> Response {
-    auth::auth_login(State(auth), body).await
+    let response = auth::auth_login(State(auth.clone()), peer, body).await;
+    if Arc::ptr_eq(&portal.state.lock().await.auth, &auth) {
+        response
+    } else {
+        StatusCode::UNAUTHORIZED.into_response()
+    }
 }
 
 async fn auth_logout(
     axum::Extension(auth): axum::Extension<Arc<auth::AuthManager>>,
     headers: HeaderMap,
-    uri: Uri,
 ) -> Response {
-    auth::auth_logout(State(auth), headers, uri).await
+    auth::auth_logout(State(auth), headers).await
 }
 
-fn check_auth(state: &Supervisor, auth: &Arc<auth::AuthManager>) -> ApiResult<()> {
-    if !Arc::ptr_eq(&state.auth, auth) {
+// Require the supervisor lock here: authorisation may change during body
+// extraction, password derivation, or while waiting for another mutation.
+fn check_auth(_state: &Supervisor, grant: &auth::Grant) -> ApiResult<()> {
+    if !grant.valid() {
         return Err(ApiError(
             StatusCode::UNAUTHORIZED,
             "Authentication settings changed".into(),
@@ -528,20 +558,19 @@ struct Password {
     password: String,
 }
 
-fn password_spec(password: &str) -> ApiResult<String> {
+async fn password_spec(password: String) -> ApiResult<String> {
     if password.len() > 1024 {
         return Err(ApiError::invalid("Password is too long"));
     }
-    Ok(if password.is_empty() {
-        String::new()
-    } else {
-        format!("sha256:{}", auth::sha256_hex(password.as_bytes()))
-    })
+    auth::password_job(move || auth::password_spec(&password))
+        .await
+        .map_err(|status| ApiError(status, "Password service busy; try again shortly".into()))?
+        .map_err(ApiError::internal)
 }
 
 async fn complete_setup(
     State(portal): State<Shared>,
-    axum::Extension(auth): axum::Extension<Arc<auth::AuthManager>>,
+    axum::Extension(auth): axum::Extension<auth::Grant>,
     Json(setup): Json<Setup>,
 ) -> ApiResult<Response> {
     set_mode(&portal, &auth, setup.mode, true, setup.password).await
@@ -549,7 +578,7 @@ async fn complete_setup(
 
 async fn change_mode(
     State(portal): State<Shared>,
-    axum::Extension(auth): axum::Extension<Arc<auth::AuthManager>>,
+    axum::Extension(auth): axum::Extension<auth::Grant>,
     Json(body): Json<ChangeMode>,
 ) -> ApiResult<Response> {
     set_mode(&portal, &auth, body.mode, false, None).await
@@ -557,18 +586,21 @@ async fn change_mode(
 
 async fn set_mode(
     portal: &Portal,
-    auth: &Arc<auth::AuthManager>,
+    auth: &auth::Grant,
     mode: Mode,
     setup: bool,
     password: Option<String>,
 ) -> ApiResult<Response> {
+    let password = match password {
+        Some(value) => Some(password_spec(value).await?),
+        None => None,
+    };
     let mut state = portal.state.lock().await;
     check_auth(&state, auth)?;
     state
         .mode
         .transition(mode, setup)
         .map_err(ApiError::invalid)?;
-    let password = password.as_deref().map(password_spec).transpose()?;
     config::persist_mode(&portal.config_path, mode, password.as_deref())
         .map_err(ApiError::internal)?;
     state.mode = mode;
@@ -578,20 +610,20 @@ async fn set_mode(
             .entry(PRIMARY.into())
             .or_default()
             .start(&primary(portal.main_port), &portal.resolution);
-    } else if let Some(mut instance) = state.instances.remove(PRIMARY) {
-        instance.stop().await;
+    } else if let Some(instance) = state.instances.get_mut(PRIMARY) {
+        instance.reset();
     }
     Ok(update_auth(&mut state, password, json!({ "mode": mode })))
 }
 
 async fn change_password(
     State(portal): State<Shared>,
-    axum::Extension(auth): axum::Extension<Arc<auth::AuthManager>>,
+    axum::Extension(auth): axum::Extension<auth::Grant>,
     Json(body): Json<Password>,
 ) -> ApiResult<Response> {
+    let password = password_spec(body.password).await?;
     let mut state = portal.state.lock().await;
     check_auth(&state, &auth)?;
-    let password = password_spec(&body.password)?;
     config::persist_mode(&portal.config_path, state.mode, Some(&password))
         .map_err(ApiError::internal)?;
     Ok(update_auth(
@@ -603,10 +635,9 @@ async fn change_password(
 
 fn update_auth(state: &mut Supervisor, password: Option<String>, body: Value) -> Response {
     if let Some(password) = password {
+        state.auth.revoke_all();
         state.auth = Arc::new(auth::AuthManager::new(&password, state.auth.tls_active));
-        if state.auth.enabled() {
-            return state.auth.session_response(body);
-        }
+        return state.auth.session_response(body);
     }
     Json(body).into_response()
 }
@@ -619,7 +650,12 @@ async fn installed() -> ApiResult<Json<Vec<config::InstalledApp>>> {
 }
 
 async fn next_app_port(State(portal): State<Shared>) -> ApiResult<Json<u16>> {
-    let used: std::collections::HashSet<_> = portal.state.lock().await.settings.all()
+    let used: std::collections::HashSet<_> = portal
+        .state
+        .lock()
+        .await
+        .settings
+        .all()
         .map(|app| app.port)
         .chain(std::iter::once(portal.main_port))
         .collect();
@@ -628,21 +664,34 @@ async fn next_app_port(State(portal): State<Shared>) -> ApiResult<Json<u16>> {
             return Ok(Json(port));
         }
     }
-    Err(ApiError(StatusCode::CONFLICT, "No free app port found".into()))
+    Err(ApiError(
+        StatusCode::CONFLICT,
+        "No free app port found".into(),
+    ))
 }
 
 async fn apps(State(portal): State<Shared>) -> Json<Value> {
-    let state = portal.state.lock().await;
-    let mut rss = BTreeMap::<i32, u64>::new();
-    if state
+    let running = portal
+        .state
+        .lock()
+        .await
         .instances
         .values()
-        .any(|instance| instance.session.is_some())
-    {
-        for process in session::processes() {
-            *rss.entry(process.sid).or_default() += process.rss;
-        }
-    }
+        .any(|instance| instance.session.is_some());
+    let rss = if running {
+        tokio::task::spawn_blocking(|| {
+            let mut rss = BTreeMap::<i32, u64>::new();
+            for process in session::processes() {
+                *rss.entry(process.sid).or_default() += process.rss;
+            }
+            rss
+        })
+        .await
+        .unwrap_or_default()
+    } else {
+        BTreeMap::new()
+    };
+    let state = portal.state.lock().await;
     Json(json!(state.settings.all().map(|app| {
         let instance = state.instances.get(&app.id);
         let session = instance.and_then(|instance| instance.session.as_ref());
@@ -657,6 +706,8 @@ async fn apps(State(portal): State<Shared>) -> Json<Value> {
             Some(_) => "starting",
             None if !app.enabled => "disabled",
             None if error.is_some() => "error",
+            None if instance.is_some_and(|i| i.retry_at.is_some()) => "starting",
+            None if instance.is_some_and(Instance::stopping) => "stopping",
             None => "stopped",
         };
         json!({ "app": app, "status": status, "error": error,
@@ -667,7 +718,7 @@ async fn apps(State(portal): State<Shared>) -> Json<Value> {
 
 async fn create_app(
     State(portal): State<Shared>,
-    axum::Extension(auth): axum::Extension<Arc<auth::AuthManager>>,
+    axum::Extension(auth): axum::Extension<auth::Grant>,
     Json(app): Json<App>,
 ) -> ApiResult<StatusCode> {
     let mut state = portal.state.lock().await;
@@ -680,7 +731,7 @@ async fn create_app(
 
 async fn update_app(
     State(portal): State<Shared>,
-    axum::Extension(auth): axum::Extension<Arc<auth::AuthManager>>,
+    axum::Extension(auth): axum::Extension<auth::Grant>,
     RoutePath(id): RoutePath<String>,
     Json(app): Json<App>,
 ) -> ApiResult<StatusCode> {
@@ -705,7 +756,7 @@ async fn update_app(
 
 async fn delete_app(
     State(portal): State<Shared>,
-    axum::Extension(auth): axum::Extension<Arc<auth::AuthManager>>,
+    axum::Extension(auth): axum::Extension<auth::Grant>,
     RoutePath(id): RoutePath<String>,
 ) -> ApiResult<StatusCode> {
     let mut state = portal.state.lock().await;
@@ -723,7 +774,7 @@ async fn delete_app(
 
 async fn app_action(
     State(portal): State<Shared>,
-    axum::Extension(auth): axum::Extension<Arc<auth::AuthManager>>,
+    axum::Extension(auth): axum::Extension<auth::Grant>,
     RoutePath((id, action)): RoutePath<(String, String)>,
 ) -> ApiResult<StatusCode> {
     let mut state = portal.state.lock().await;
@@ -743,14 +794,14 @@ async fn app_action(
     let instance = state.instances.entry(id).or_default();
     match action.as_str() {
         "stop" => {
-            instance.stop().await;
+            instance.reset();
             instance.held = true;
-            instance.error = None;
         }
         "start" | "restart" => {
             if action == "restart" {
-                instance.stop().await;
+                instance.reset();
             }
+            instance.failures = 0;
             instance.start(&app, &portal.resolution);
             if let Some(error) = &instance.error {
                 return Err(ApiError::internal(error));
@@ -758,7 +809,11 @@ async fn app_action(
         }
         _ => return Err(ApiError::missing()),
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(if instance.stopping() {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::NO_CONTENT
+    })
 }
 
 fn cpu_ticks() -> Option<(u64, u64)> {
@@ -880,7 +935,7 @@ async fn proxy(portal: Shared, port: u16, req: Request) -> Response {
         .headers()
         .get(header::UPGRADE)
         .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"));
-    let (addr, secret, client) = {
+    let (addr, secret, client, protected) = {
         let mut state = portal.state.lock().await;
         let main = port == portal.main_port;
         if main && state.mode != Mode::Desktop {
@@ -902,16 +957,20 @@ async fn proxy(portal: Shared, port: u16, req: Request) -> Response {
             };
             app.clone()
         };
-        if !state
-            .auth
-            .is_request_authenticated(req.headers(), req.uri())
+        if !req
+            .extensions()
+            .get::<Arc<auth::AuthManager>>()
+            .is_some_and(|old| Arc::ptr_eq(old, &state.auth))
         {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        let Some(grant) = state.auth.authorize(req.headers()) else {
             return if root {
-                native_page("open", &app.name)
+                native_page("open", "")
             } else {
                 StatusCode::UNAUTHORIZED.into_response()
             };
-        }
+        };
         if state.mode == Mode::Setup {
             return if root {
                 native_page("setup-pending", &app.name)
@@ -919,9 +978,13 @@ async fn proxy(portal: Shared, port: u16, req: Request) -> Response {
                 StatusCode::SERVICE_UNAVAILABLE.into_response()
             };
         }
+        let protected = state.auth.enabled();
         let instance = state.instances.entry(app.id.clone()).or_default();
         if root && req.method() == Method::GET && instance.session.is_none() {
             let retry = req.uri().query() == Some("retry=1");
+            if retry {
+                instance.failures = 0;
+            }
             if retry || (instance.error.is_none() && instance.retry_at.is_none()) {
                 instance.start(&app, &portal.resolution);
             }
@@ -955,10 +1018,11 @@ async fn proxy(portal: Shared, port: u16, req: Request) -> Response {
         (
             session.addr,
             session.secret.clone(),
-            upgrade.then(|| session.client()),
+            upgrade.then(|| (session.client(req.uri().path() == "/ws"), grant)),
+            protected,
         )
     };
-    match forward(req, addr, secret, client).await {
+    match forward(req, addr, secret, client, protected).await {
         Ok(response) => response,
         Err(error) => {
             tracing::debug!("Stream proxy error: {error:#}");
@@ -1006,7 +1070,8 @@ async fn forward(
     mut req: Request,
     addr: SocketAddr,
     secret: String,
-    client: Option<session::Client>,
+    client: Option<(session::Client, auth::Grant)>,
+    protected: bool,
 ) -> Result<Response> {
     let upgrade = client.is_some();
     let downstream = upgrade.then(|| hyper::upgrade::on(&mut req));
@@ -1016,7 +1081,13 @@ async fn forward(
     req.headers_mut().remove(header::EXPECT);
     req.headers_mut()
         .insert(header::HOST, addr.to_string().parse()?);
-    req.headers_mut().insert(WORKER_HEADER, secret.parse()?);
+    let mut secret = header::HeaderValue::from_str(&secret)?;
+    secret.set_sensitive(true);
+    req.headers_mut().insert(WORKER_HEADER, secret);
+    req.headers_mut().insert(
+        PROTECTION_HEADER,
+        header::HeaderValue::from_static(if protected { "1" } else { "0" }),
+    );
     *req.uri_mut() = req
         .uri()
         .path_and_query()
@@ -1028,10 +1099,14 @@ async fn forward(
     let (mut sender, connection) =
         hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
     tokio::spawn(connection.with_upgrades());
-    let mut response = sender.send_request(req).await?;
+    let mut response = if upgrade {
+        tokio::time::timeout(Duration::from_secs(10), sender.send_request(req)).await??
+    } else {
+        sender.send_request(req).await?
+    };
     let switching = response.status() == StatusCode::SWITCHING_PROTOCOLS;
     if switching {
-        let (Some(downstream), Some(client)) = (downstream, client) else {
+        let (Some(downstream), Some((client, grant))) = (downstream, client) else {
             bail!("Unexpected worker upgrade");
         };
         let upstream = hyper::upgrade::on(&mut response);
@@ -1043,11 +1118,13 @@ async fn forward(
                 })
                 .await
             {
-                let _ = tokio::io::copy_bidirectional(
-                    &mut TokioIo::new(downstream),
-                    &mut TokioIo::new(upstream),
-                )
-                .await;
+                let mut downstream = TokioIo::new(downstream);
+                let mut upstream = TokioIo::new(upstream);
+                tokio::select! {
+                    biased;
+                    _ = grant.revoked() => {}
+                    _ = tokio::io::copy_bidirectional(&mut downstream, &mut upstream) => {}
+                }
             }
         });
     }

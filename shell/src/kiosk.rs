@@ -118,7 +118,7 @@ struct Wm {
     atoms: Atoms,
     windows: Vec<Managed>,
     active: Window,
-    pending_take_focus: Option<Window>,
+    input: crate::focus::Focus,
 }
 
 impl Wm {
@@ -136,8 +136,10 @@ impl Wm {
             ),
         )?
         .check()?;
-        conn.randr_select_input(root, NotifyMask::SCREEN_CHANGE)?
-            .check()?;
+        // Root ConfigureNotify also covers servers without RandR.
+        if let Ok(cookie) = conn.randr_select_input(root, NotifyMask::SCREEN_CHANGE) {
+            let _ = cookie.check();
+        }
         let atoms = Atoms::new(&conn)?.reply()?;
         let support = conn.generate_id()?;
         conn.create_window(
@@ -190,10 +192,10 @@ impl Wm {
             root,
             support,
             screen: size,
+            input: crate::focus::Focus::new(support, atoms.WM_PROTOCOLS, atoms.WM_TAKE_FOCUS, atoms._RUSTX_FOCUS_TIME),
             atoms,
             windows: Vec::new(),
             active: NONE,
-            pending_take_focus: None,
         };
         let existing = wm.conn.query_tree(root)?.reply()?.children;
         for window in existing {
@@ -209,6 +211,10 @@ impl Wm {
             if viewable {
                 wm.map(window)?;
             }
+        }
+        if wm.windows.is_empty() {
+            wm.publish_windows()?;
+            wm.focus(NONE, CURRENT_TIME)?;
         }
         wm.conn.flush()?;
         Ok(wm)
@@ -315,36 +321,12 @@ impl Wm {
     }
 
     fn focus(&mut self, window: Window, time: Timestamp) -> Result<()> {
-        self.pending_take_focus = None;
         if window != NONE {
-            // ICCCM globally-active clients take focus themselves through WM_TAKE_FOCUS.
-            let hints = self.property(window, AtomEnum::WM_HINTS.into(), AtomEnum::WM_HINTS);
-            let accepts_input = hints.len() < 2 || hints[0] & 1 == 0 || hints[1] != 0;
             self.conn.configure_window(
                 window,
                 &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
             )?;
-            if accepts_input {
-                self.conn
-                    .set_input_focus(InputFocus::POINTER_ROOT, window, time)?;
-            }
-            let protocols = self.property(window, self.atoms.WM_PROTOCOLS, AtomEnum::ATOM);
-            if protocols.contains(&self.atoms.WM_TAKE_FOCUS) {
-                if time == CURRENT_TIME {
-                    // Map requests carry no timestamp. Use the server's
-                    // PropertyNotify time for ICCCM clients that require one.
-                    self.pending_take_focus = Some(window);
-                    self.conn.change_property8(
-                        PropMode::REPLACE,
-                        self.support,
-                        self.atoms._RUSTX_FOCUS_TIME,
-                        AtomEnum::STRING,
-                        b"",
-                    )?;
-                } else {
-                    self.send_protocol(window, self.atoms.WM_TAKE_FOCUS, time)?;
-                }
-            }
+            self.input.request(&self.conn, window, time)?;
         } else {
             self.conn
                 .set_input_focus(InputFocus::POINTER_ROOT, self.root, time)?;
@@ -376,6 +358,13 @@ impl Wm {
     }
 
     fn map(&mut self, window: Window) -> Result<()> {
+        let Ok(attrs) = self.conn.get_window_attributes(window)?.reply() else {
+            return Ok(());
+        };
+        if attrs.override_redirect || attrs.class != WindowClass::INPUT_OUTPUT {
+            self.conn.map_window(window)?;
+            return Ok(());
+        }
         let Ok(current) = self.conn.get_geometry(window)?.reply() else {
             return Ok(());
         };
@@ -415,7 +404,12 @@ impl Wm {
                 )?;
             }
             Kind::Dialog => self.focus(window, CURRENT_TIME)?,
-            Kind::Main => self.restore_focus()?,
+            Kind::Main => {
+                // A newly created main window starts above existing dialogs.
+                // Raise it first so that closing the dialog reveals the right app.
+                self.conn.configure_window(window, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
+                self.restore_focus()?;
+            }
         }
         Ok(())
     }
@@ -461,16 +455,22 @@ impl Wm {
             return Ok(());
         };
         let managed = &mut self.windows[index];
+        if event.value_mask.contains(ConfigWindow::WIDTH) {
+            managed.requested.width = event.width.max(1);
+        }
+        if event.value_mask.contains(ConfigWindow::HEIGHT) {
+            managed.requested.height = event.height.max(1);
+        }
+        if event.value_mask.contains(ConfigWindow::X) {
+            managed.requested.x = event.x.into();
+        }
+        if event.value_mask.contains(ConfigWindow::Y) {
+            managed.requested.y = event.y.into();
+        }
         if managed.kind == Kind::Popup {
             let aux = ConfigureWindowAux::from_configure_request(&event).border_width(0);
             self.conn.configure_window(event.window, &aux)?;
         } else {
-            if event.value_mask.contains(ConfigWindow::WIDTH) {
-                managed.requested.width = event.width.max(1);
-            }
-            if event.value_mask.contains(ConfigWindow::HEIGHT) {
-                managed.requested.height = event.height.max(1);
-            }
             self.place(&self.windows[index], true)?;
         }
         Ok(())
@@ -502,40 +502,50 @@ impl Wm {
                 {
                     self.conn
                         .delete_property(event.window, self.atoms.WM_STATE)?;
+                    self.conn.delete_property(event.window, self.atoms._NET_FRAME_EXTENTS)?;
+                    self.conn.change_window_attributes(event.window,
+                        &ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT))?;
                 }
                 self.remove(event.window)?;
             }
             Event::DestroyNotify(event) => self.remove(event.window)?,
-            Event::RandrScreenChangeNotify(event) => self.resize(event.width, event.height)?,
-            Event::ConfigureNotify(event) if event.window == self.root => {
+            Event::RandrScreenChangeNotify(event) if event.response_type & 0x80 == 0 => self.resize(event.width, event.height)?,
+            Event::ConfigureNotify(event) if event.window == self.root && event.response_type & 0x80 == 0 => {
                 self.resize(event.width, event.height)?
             }
             Event::PropertyNotify(event)
                 if event.window == self.support && event.atom == self.atoms._RUSTX_FOCUS_TIME =>
             {
-                if let Some(window) = self.pending_take_focus.take() {
-                    self.send_protocol(window, self.atoms.WM_TAKE_FOCUS, event.time)?;
-                }
+                self.input.property_changed(&self.conn, &event, Some(self.active))?;
             }
             Event::PropertyNotify(event)
                 if event.atom == self.atoms._NET_WM_WINDOW_TYPE
-                    || event.atom == AtomEnum::WM_TRANSIENT_FOR.into() =>
+                    || event.atom == u32::from(AtomEnum::WM_TRANSIENT_FOR) =>
             {
-                let kind = self.kind(event.window);
                 if let Some(index) = self
                     .windows
                     .iter()
                     .position(|managed| managed.window == event.window)
                 {
+                    let kind = self.kind(event.window);
+                    if self.windows[index].kind == kind {
+                        return Ok(());
+                    }
                     self.windows[index].kind = kind;
                     self.place(&self.windows[index], false)?;
                     self.restore_focus()?;
+                    if kind == Kind::Popup {
+                        self.conn.configure_window(event.window,
+                            &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
+                    }
                 }
             }
+            Event::ClientMessage(event) if event.format != 32 => {}
             Event::ClientMessage(event) if event.type_ == self.atoms._NET_REQUEST_FRAME_EXTENTS => {
                 self.frame_extents(event.window)?;
             }
-            Event::ClientMessage(event) if event.type_ == self.atoms._NET_CLOSE_WINDOW => {
+            Event::ClientMessage(event) if event.type_ == self.atoms._NET_CLOSE_WINDOW
+                && self.windows.iter().any(|w| w.window == event.window) => {
                 let protocols =
                     self.property(event.window, self.atoms.WM_PROTOCOLS, AtomEnum::ATOM);
                 if protocols.contains(&self.atoms.WM_DELETE_WINDOW) {
@@ -544,6 +554,8 @@ impl Wm {
                         self.atoms.WM_DELETE_WINDOW,
                         event.data.as_data32()[0],
                     )?;
+                } else {
+                    self.conn.kill_client(event.window)?;
                 }
             }
             Event::ClientMessage(event) if event.type_ == self.atoms._NET_ACTIVE_WINDOW => {
@@ -597,7 +609,9 @@ impl Drop for AppChild {
                 let _ = self.child.try_wait();
                 std::thread::sleep(Duration::from_millis(20));
             }
-            unsafe { libc::kill(-self.group, libc::SIGKILL) };
+            if unsafe { libc::kill(-self.group, 0) } == 0 {
+                unsafe { libc::kill(-self.group, libc::SIGKILL) };
+            }
         }
         let _ = self.child.wait();
     }
@@ -619,7 +633,11 @@ fn reopen_delay(lifetime: Duration, rapid_exits: &mut u8) -> Option<Duration> {
 
 // False signals crash-loop exhaustion to the session supervisor.
 pub(crate) fn run(command: &str, keep_alive: bool) -> Result<bool> {
-    use signal_hook::consts::{SIGCHLD, SIGINT, SIGTERM};
+    use signal_hook::consts::{SIGCHLD, SIGINT, SIGTERM, SIGUSR1, SIGUSR2};
+    // Older desktop tools broadcast these signals to every rustx-shell process.
+    for signal in [SIGUSR1, SIGUSR2] {
+        signal_hook::flag::register(signal, Arc::new(AtomicBool::new(false)))?;
+    }
     let mut wm = Wm::new()?;
     let (mut wake, notify) = UnixStream::pair()?;
     wake.set_nonblocking(true)?;
@@ -669,10 +687,18 @@ pub(crate) fn run(command: &str, keep_alive: bool) -> Result<bool> {
                 reopen_at = Instant::now() + delay;
             }
         }
-        while let Some(event) = wm.conn.poll_for_event()? {
+        let mut drained = false;
+        for _ in 0..256 {
+            let Some(event) = wm.conn.poll_for_event()? else {
+                drained = true;
+                break;
+            };
             wm.event(event)?;
         }
         wm.conn.flush()?;
+        if !drained {
+            continue;
+        }
         let timeout = if app.is_some() {
             -1
         } else {
@@ -683,6 +709,10 @@ pub(crate) fn run(command: &str, keep_alive: bool) -> Result<bool> {
             if error.kind() != io::ErrorKind::Interrupted {
                 return Err(error.into());
             }
+            continue;
+        }
+        if fds.iter().any(|fd| fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0) {
+            return Err("Kiosk event connection closed".into());
         }
         if fds[1].revents & libc::POLLIN != 0 {
             let _ = wake.read(&mut [0; 64]);

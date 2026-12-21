@@ -19,7 +19,7 @@ use rustx_media::image_decode::{
 };
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use rustx_common::worker::LatestWorker;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 
@@ -79,12 +79,12 @@ pub fn discover_gallery_images(path: &Path) -> Vec<PathBuf> {
     let Some(dir) = path.parent() else {
         return vec![path.to_path_buf()];
     };
-    let mut list: Vec<PathBuf> = fs::read_dir(dir)
+    let mut list: Vec<PathBuf> = fs::read_dir(if dir.as_os_str().is_empty() { Path::new(".") } else { dir })
         .ok()
         .into_iter()
         .flatten()
         .flatten()
-        .map(|e| e.path())
+        .map(|e| dir.join(e.file_name()))
         .filter(|p| {
             p.is_file()
                 && p.extension()
@@ -100,7 +100,7 @@ pub fn discover_gallery_images(path: &Path) -> Vec<PathBuf> {
             .to_lowercase()
             .cmp(&b.file_name().and_then(|s| s.to_str()).unwrap_or("").to_lowercase())
     });
-    if list.is_empty() && path.is_file() {
+    if !list.iter().any(|p| p == path) && path.is_file() {
         list.push(path.to_path_buf());
     }
     list
@@ -122,7 +122,10 @@ fn apply_photo_as_wallpaper(
 ) -> Result<(), String> {
     if modified_pixels {
         if let Some(decoded) = img {
-            let wp_out = p.with_file_name("rustx-wallpaper.png");
+            let home = std::env::var_os("HOME").ok_or("No home directory")?;
+            let dir = PathBuf::from(home).join(".local/share/rustx-photo");
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let wp_out = dir.join("wallpaper.png");
             save_rgba_png(&wp_out, decoded)?;
             return write_custom_wallpaper_setting(&wp_out);
         }
@@ -186,18 +189,6 @@ impl PhotoApp {
         }
         HoverZone::None
     }
-}
-
-fn spawn_decode(
-    path: PathBuf,
-    tx: mpsc::Sender<(PathBuf, Result<DecodedImage, String>)>,
-    pipe: SelfPipe,
-) {
-    std::thread::spawn(move || {
-        let res = decode_image_file(&path, 1600);
-        let _ = tx.send((path, res));
-        pipe.wake();
-    });
 }
 
 fn draw_app(
@@ -347,7 +338,7 @@ fn main() {
     let mut canvas = win.init_canvas();
     let mut fonts = FontCache::new();
     let pipe = SelfPipe::new().expect("SelfPipe init failed");
-    let (tx, rx) = mpsc::channel::<(PathBuf, Result<DecodedImage, String>)>();
+    let decoder = LatestWorker::new(pipe.clone(), |path: PathBuf| decode_image_file(&path, 1600));
 
     let (gallery, gallery_idx) = if let Some(ref p) = initial_path {
         let g = discover_gallery_images(p);
@@ -384,7 +375,7 @@ fn main() {
             "{} — RustX Photo",
             p.file_name().and_then(|s| s.to_str()).unwrap_or("Photo")
         ));
-        spawn_decode(p, tx.clone(), pipe.clone());
+        decoder.submit(p);
     }
 
     let mut frame = AppFrame::default();
@@ -395,12 +386,16 @@ fn main() {
             app.gallery_idx = idx;
             app.current_path = Some(p.clone());
             app.loading = true;
+            app.image = None;
+            app.ctx_menu = None;
+            app.dragging_pan = false;
+            app.status_msg = None;
             app.modified_pixels = false;
             win.set_title(&format!(
                 "{} — RustX Photo",
                 p.file_name().and_then(|s| s.to_str()).unwrap_or("Photo")
             ));
-            spawn_decode(p, tx.clone(), pipe.clone());
+            decoder.submit(p);
         }
     };
 
@@ -511,6 +506,7 @@ fn main() {
                         continue;
                     }
 
+                    if app.confirm_delete.is_some() && e.detail != 1 { continue; }
                     if e.detail == 4 || e.detail == 5 {
                         if let Some(ref img) = app.image {
                             let old_zoom = app.zoom;
@@ -607,11 +603,17 @@ fn main() {
                             HoverZone::ModalCancel => app.confirm_delete = None,
                             HoverZone::ModalOk => {
                                 if let Some(p) = app.confirm_delete.take() {
-                                    if trash_move(&p).is_ok() {
+                                    if let Err(err) = trash_move(&p) {
+                                        app.status_msg = Some(err);
+                                    } else {
                                         app.gallery.retain(|x| x != &p);
                                         if app.gallery.is_empty() {
                                             app.image = None;
                                             app.current_path = None;
+                                            app.slideshow = false;
+                                            app.loading = false;
+                                            decoder.cancel();
+                                            win.set_title("RustX Photo");
                                         } else {
                                             let next = app.gallery_idx.min(app.gallery.len() - 1);
                                             open_gallery_idx(&mut app, next, &win);
@@ -685,7 +687,7 @@ fn main() {
                                         DialogPurpose::SaveCopy,
                                     ));
                                 }
-                                Some("Wallpaper") => {
+                                Some("Wallpaper") if app.image.is_some() => {
                                     if let Some(ref p) = app.current_path {
                                         match apply_photo_as_wallpaper(p, app.image.as_ref(), app.modified_pixels) {
                                             Ok(()) => {
@@ -701,7 +703,7 @@ fn main() {
                                     last_slide = std::time::Instant::now();
                                 }
                                 Some("Info") => app.show_info = !app.show_info,
-                                Some("Delete") => {
+                                Some("Delete") if !app.loading => {
                                     if app.current_path.is_some() {
                                         app.confirm_delete = app.current_path.clone();
                                     }
@@ -733,7 +735,10 @@ fn main() {
                                     open_gallery_idx(&mut app, idx, &win);
                                 } else if purpose == DialogPurpose::SaveCopy {
                                     if let Some(ref img) = app.image {
-                                        let _ = save_rgba_png(&path, img);
+                                        app.status_msg = Some(match save_rgba_png(&path, img) {
+                                            Ok(()) => format!("Saved {}", path.display()),
+                                            Err(err) => err,
+                                        });
                                     }
                                 }
                             }
@@ -741,8 +746,8 @@ fn main() {
                         frame.invalidate();
                         continue;
                     }
-                    if app.confirm_delete.is_some() && sym == KEY_ESCAPE {
-                        app.confirm_delete = None;
+                    if app.confirm_delete.is_some() {
+                        if sym == KEY_ESCAPE { app.confirm_delete = None; }
                         frame.invalidate();
                         continue;
                     }
@@ -771,26 +776,26 @@ fn main() {
             }
         }
 
-        while let Ok((p, res)) = rx.try_recv() {
-            if app.current_path.as_ref() == Some(&p) {
-                app.loading = false;
-                match res {
-                    Ok(img) => {
-                        app.image = Some(img);
-                        let (lw, lh) = win.logical_size(&canvas);
-                        app.fit_now(lw, lh);
-                        app.status_msg = None;
-                    }
-                    Err(err) => {
-                        app.image = None;
-                        app.status_msg = Some(err);
-                    }
+        if let Some(res) = decoder.take() {
+            last_slide = std::time::Instant::now();
+            app.loading = false;
+            match res {
+                Ok(img) => {
+                    app.image = Some(img);
+                    let (lw, lh) = win.logical_size(&canvas);
+                    app.fit_now(lw, lh);
+                    app.status_msg = None;
                 }
-                frame.invalidate();
+                Err(err) => {
+                    app.image = None;
+                    app.status_msg = Some(err);
+                }
             }
+            frame.invalidate();
         }
 
-        if app.slideshow && !app.gallery.is_empty() && last_slide.elapsed().as_millis() >= 3000 {
+        if app.slideshow && app.gallery.len() > 1 && !app.loading && app.dialog.is_none()
+            && app.confirm_delete.is_none() && app.ctx_menu.is_none() && last_slide.elapsed().as_millis() >= 3000 {
             last_slide = std::time::Instant::now();
             let next = (app.gallery_idx + 1) % app.gallery.len();
             open_gallery_idx(&mut app, next, &win);

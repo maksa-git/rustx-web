@@ -139,21 +139,39 @@ enum HoverZone {
     Canvas,
 }
 
-#[derive(Clone)]
-struct CaptureItem {
-    label: String,
-    base: DecodedImage,
+struct EditSnapshot {
     annotations: Vec<Annotation>,
-    undo: Vec<Vec<Annotation>>,
-    redo: Vec<Vec<Annotation>>,
     crop: Option<CropRect>,
     beautify: BeautifyOpts,
     step_counter: u32,
 }
 
+struct CaptureItem {
+    label: String,
+    unsaved: bool,
+    base: DecodedImage,
+    annotations: Vec<Annotation>,
+    undo: Vec<EditSnapshot>,
+    redo: Vec<EditSnapshot>,
+    crop: Option<CropRect>,
+    beautify: BeautifyOpts,
+    step_counter: u32,
+}
+
+impl CaptureItem {
+    fn swap_edits(&mut self, mut snapshot: EditSnapshot) -> EditSnapshot {
+        std::mem::swap(&mut self.annotations, &mut snapshot.annotations);
+        std::mem::swap(&mut self.crop, &mut snapshot.crop);
+        std::mem::swap(&mut self.beautify, &mut snapshot.beautify);
+        std::mem::swap(&mut self.step_counter, &mut snapshot.step_counter);
+        snapshot
+    }
+}
+
 struct ShotApp {
     captures: Vec<CaptureItem>,
     active_idx: usize,
+    strip_start: usize,
     composited: Option<DecodedImage>,
     comp_dirty: bool,
 
@@ -189,6 +207,7 @@ impl ShotApp {
         if let Some((lbl, img)) = initial {
             captures.push(CaptureItem {
                 label: lbl,
+                unsaved: false,
                 base: img,
                 annotations: Vec::new(),
                 undo: Vec::new(),
@@ -201,6 +220,7 @@ impl ShotApp {
         Self {
             captures,
             active_idx: 0,
+            strip_start: 0,
             composited: None,
             comp_dirty: true,
             tool: Tool::Arrow,
@@ -244,11 +264,35 @@ impl ShotApp {
         STROKE_SIZES[self.stroke_idx % STROKE_SIZES.len()]
     }
 
-    fn add_capture(&mut self, label: String, img: DecodedImage) {
+    fn strip_limit(&self, width: i32) -> usize {
+        let visible = ((width - RAIL_W - 10) / 132).max(1) as usize;
+        self.captures.len().saturating_sub(visible)
+    }
+
+    fn add_capture(&mut self, label: String, img: DecodedImage, unsaved: bool) -> Result<(), String> {
+        const MAX_BYTES: usize = 256 * 1024 * 1024;
+        // Plan eviction first. A failed open must leave the current session intact.
+        let mut bytes = img.rgba.len();
+        let mut count = 1;
+        for item in self.captures.iter().filter(|item| item.unsaved) {
+            bytes += item.base.rgba.len();
+            count += 1;
+        }
+        if count > 12 || (count > 1 && bytes > MAX_BYTES) {
+            return Err("Session full. Save a capture before adding another.".into());
+        }
+        self.captures.retain(|item| {
+            if item.unsaved { return true; }
+            if count == 12 || bytes + item.base.rgba.len() > MAX_BYTES { return false; }
+            bytes += item.base.rgba.len();
+            count += 1;
+            true
+        });
         self.captures.insert(
             0,
             CaptureItem {
                 label,
+                unsaved,
                 base: img,
                 annotations: Vec::new(),
                 undo: Vec::new(),
@@ -258,19 +302,26 @@ impl ShotApp {
                 step_counter: 1,
             },
         );
-        self.captures.truncate(12);
+        self.strip_start = 0;
         self.active_idx = 0;
         self.fit_mode = true;
         self.pan_x = 0.0;
         self.pan_y = 0.0;
         self.text_edit = None;
         self.comp_dirty = true;
+        Ok(())
     }
 
     fn push_undo(&mut self) {
         if let Some(item) = self.current_mut() {
-            item.undo.push(item.annotations.clone());
-            item.undo.truncate(40);
+            item.unsaved = true;
+            if item.undo.len() == 40 { item.undo.remove(0); }
+            item.undo.push(EditSnapshot {
+                annotations: item.annotations.clone(),
+                crop: item.crop,
+                beautify: item.beautify,
+                step_counter: item.step_counter,
+            });
             item.redo.clear();
         }
     }
@@ -278,8 +329,9 @@ impl ShotApp {
     fn undo(&mut self) {
         if let Some(item) = self.current_mut() {
             if let Some(prev) = item.undo.pop() {
-                item.redo.push(item.annotations.clone());
-                item.annotations = prev;
+                item.unsaved = true;
+                let next = item.swap_edits(prev);
+                item.redo.push(next);
                 self.comp_dirty = true;
             }
         }
@@ -288,11 +340,67 @@ impl ShotApp {
     fn redo(&mut self) {
         if let Some(item) = self.current_mut() {
             if let Some(next) = item.redo.pop() {
-                item.undo.push(item.annotations.clone());
-                item.annotations = next;
+                item.unsaved = true;
+                let prev = item.swap_edits(next);
+                item.undo.push(prev);
                 self.comp_dirty = true;
             }
         }
+    }
+
+    fn confirm_file(&mut self, purpose: DialogPurpose, p: PathBuf, fonts: &mut FontCache) {
+        self.dialog = None;
+        match purpose {
+            DialogPurpose::OpenImage => match decode_image_file(&p, 1600) {
+                Ok(img) => {
+                    let label = p.file_name().and_then(|s| s.to_str()).unwrap_or("Image");
+                    self.status_msg = self.add_capture(label.into(), img, false).err();
+                }
+                Err(err) => self.status_msg = Some(err),
+            },
+            DialogPurpose::SaveAs => {
+                self.ensure_composited(fonts);
+                if let Some(ref img) = self.composited {
+                    self.status_msg = Some(match save_rgba_encoded(&p, img) {
+                        Ok(fmt) => {
+                            self.captures[self.active_idx].unsaved = false;
+                            let msg = format!("Saved {} as {}", p.display(), fmt);
+                            send_toast("RustX Shot", "rustx-shot", "Screenshot Saved", &msg, 2600);
+                            msg
+                        }
+                        Err(err) => err,
+                    });
+                }
+            }
+        }
+    }
+
+    fn quick_save(&mut self, fonts: &mut FontCache) {
+        self.ensure_composited(fonts);
+        let Some(img) = &self.composited else { return };
+        self.status_msg = Some(match quick_save_screenshot(img) {
+            Ok(p) => {
+                self.captures[self.active_idx].unsaved = false;
+                let msg = format!("Saved {}", p.display());
+                send_toast("RustX Shot", "rustx-shot", "Screenshot Saved", &msg, 2600);
+                msg
+            }
+            Err(e) => e,
+        });
+    }
+
+    fn copy_image(&mut self, win: &mut AppWindow, fonts: &mut FontCache) {
+        self.ensure_composited(fonts);
+        let Some(img) = &self.composited else { return };
+        self.status_msg = Some(match encode_rgba_to_png_bytes(img) {
+            Ok(png) => {
+                let size = fmt_bytes(png.len() as u64);
+                win.copy_png_to_clipboard(png, format!("Screenshot {}x{}", img.width, img.height));
+                send_toast("RustX Shot", "rustx-shot", "Copied Image", "image/png ready in clipboard", 2400);
+                format!("Copied PNG ({size}) to X11 clipboard")
+            }
+            Err(err) => err,
+        });
     }
 
     fn ensure_composited(&mut self, fonts: &mut FontCache) {
@@ -447,6 +555,54 @@ impl ShotApp {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_limit_preserves_unsaved_work_and_reuses_saved_slots() {
+        let image = || DecodedImage {
+            width: 1, height: 1, rgba: vec![0; 4], format: "PNG".into(), file_bytes: 0,
+        };
+        let mut app = ShotApp::new(None);
+        for i in 0..12 {
+            app.add_capture(i.to_string(), image(), true).unwrap();
+        }
+        assert!(app.add_capture("full".into(), image(), false).is_err());
+        assert_eq!(app.current().unwrap().label, "11");
+        app.captures[4].unsaved = false;
+        app.add_capture("new".into(), image(), false).unwrap();
+        assert_eq!(app.captures.len(), 12);
+        assert_eq!(app.captures.last().unwrap().label, "0");
+        assert!(!app.captures.iter().any(|i| i.label == "7"));
+        app.push_undo();
+        assert!(app.current().unwrap().unsaved);
+    }
+
+    #[test]
+    fn undo_keeps_recent_edits_and_restores_crop_and_badges() {
+        let image = DecodedImage {
+            width: 1, height: 1, rgba: vec![0; 4], format: "PNG".into(), file_bytes: 0,
+        };
+        let mut app = ShotApp::new(Some(("test".into(), image)));
+        for n in 2..=50 {
+            app.push_undo();
+            app.current_mut().unwrap().step_counter = n;
+        }
+        app.push_undo();
+        let crop = Some(CropRect { x: 0, y: 0, w: 1, h: 1 });
+        app.current_mut().unwrap().crop = crop;
+        app.undo();
+        assert_eq!(app.current().unwrap().crop, None);
+        app.undo();
+        assert_eq!(app.current().unwrap().step_counter, 49);
+        app.redo();
+        app.redo();
+        assert_eq!(app.current().unwrap().crop, crop);
+        assert_eq!(app.current().unwrap().undo.len(), 40);
+    }
+}
+
 fn default_screenshots_dir() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     PathBuf::from(home).join("Pictures/Screenshots")
@@ -457,6 +613,9 @@ fn default_screenshot_filename(ext: &str) -> String {
 }
 
 fn quick_save_screenshot(img: &DecodedImage) -> Result<PathBuf, String> {
+    if !std::env::var_os("HOME").is_some_and(|home| Path::new(&home).is_absolute()) {
+        return Err("No home directory. Use Save As to choose a folder.".into());
+    }
     let dir = default_screenshots_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("Failed creating dir: {}", e))?;
     let p = dir.join(format!("Screenshot_{}.png", Local::now().format("%Y-%m-%d_%H-%M-%S%.9f")));
@@ -528,7 +687,7 @@ fn capture_with_mode(
     }
 }
 
-fn perform_capture_from_studio(win: &AppWindow, app: &mut ShotApp, mode: &str) {
+fn perform_capture_from_studio(win: &mut AppWindow, app: &mut ShotApp, fonts: &mut FontCache, mode: &str) {
     let delay = DELAYS[app.delay_idx % DELAYS.len()];
     let _ = win.conn.unmap_window(win.win);
     let _ = win.conn.flush();
@@ -541,21 +700,15 @@ fn perform_capture_from_studio(win: &AppWindow, app: &mut ShotApp, mode: &str) {
 
     match res {
         Ok(Some((lbl, img, region_out))) => {
-            app.add_capture(lbl, img.clone());
+            let size = format!("Captured {}x{}", img.width, img.height);
+            if let Err(msg) = app.add_capture(lbl, img, true) {
+                app.status_msg = Some(msg);
+                return;
+            }
             match region_out {
-                Some(RegionOutcome::Save(_, _, _, _)) => {
-                    match quick_save_screenshot(&img) {
-                        Ok(p) => {
-                            let msg = format!("Saved {}", p.display());
-                            app.status_msg = Some(msg.clone());
-                            send_toast("RustX Shot", "rustx-shot", "Screenshot Saved", &msg, 2600);
-                        }
-                        Err(e) => app.status_msg = Some(e),
-                    }
-                }
-                _ => {
-                    app.status_msg = Some(format!("Captured {}x{}", img.width, img.height));
-                }
+                Some(RegionOutcome::Save(..)) => app.quick_save(fonts),
+                Some(RegionOutcome::Copy(..)) => app.copy_image(win, fonts),
+                _ => app.status_msg = Some(size),
             }
         }
         Ok(None) => app.status_msg = Some("Capture cancelled".into()),
@@ -639,8 +792,9 @@ fn hit_test_studio(app: &ShotApp, lx: i32, ly: i32, win_w: i32, win_h: i32) -> H
     let strip_y = win_h - STATUS_H - STRIP_H;
     if lx >= RAIL_W && ly >= strip_y && ly < win_h - STATUS_H {
         let mut sx = RAIL_W + 10;
-        for (i, _) in app.captures.iter().enumerate() {
+        for (i, _) in app.captures.iter().enumerate().skip(app.strip_start) {
             let sw = 124;
+            if sx + sw > win_w - 8 { break; }
             if lx >= sx && lx <= sx + sw && ly >= strip_y + 10 && ly <= strip_y + 44 {
                 return HoverZone::StripItem(i);
             }
@@ -871,7 +1025,7 @@ fn draw_studio(
         sc.draw_text(fonts, "Session captures appear here", RAIL_W + 14, strip_y + 32, 11.5, accent.text_muted);
     } else {
         let mut sx = RAIL_W + 10;
-        for (i, item) in app.captures.iter().enumerate() {
+        for (i, item) in app.captures.iter().enumerate().skip(app.strip_start) {
             if sx + 124 > win_w - 8 {
                 break;
             }
@@ -888,7 +1042,8 @@ fn draw_studio(
             );
             let t = sc.truncate_text_w(fonts, &item.label, 10.5, 104, act);
             sc.draw_text_w(fonts, &t, sx + 10, strip_y + 24, 10.5, if act { accent.soft_fg } else { accent.text_primary }, act);
-            let sub = format!("{} × {}", item.base.width, item.base.height);
+            let mark = if item.unsaved { "* " } else { "" };
+            let sub = format!("{mark}{} × {}", item.base.width, item.base.height);
             sc.draw_text(fonts, &sub, sx + 10, strip_y + 37, 10.5, accent.text_secondary);
             sx += 132;
         }
@@ -927,6 +1082,11 @@ fn draw_studio(
     }
 }
 
+fn usage_error(msg: &str) -> ! {
+    eprintln!("rustx-shot: {msg}. See --help for usage.");
+    std::process::exit(2)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut mode: Option<&'static str> = None;
@@ -935,6 +1095,7 @@ fn main() {
     let mut save_path: Option<PathBuf> = None;
     let mut open_path: Option<PathBuf> = None;
     let mut quick_full = false;
+    let mut clipboard = false;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -946,30 +1107,34 @@ fn main() {
             "--cursor" => include_cursor = true,
             "--no-cursor" => include_cursor = false,
             "--delay" => {
-                if let Some(v) = args.get(i + 1) {
-                    delay = v.parse::<u64>().unwrap_or(0).min(60);
-                    i += 1;
-                }
+                delay = args.get(i + 1).and_then(|s| s.parse::<u64>().ok())
+                    .filter(|&v| v <= 60).unwrap_or_else(|| usage_error("Expected delay in seconds (0–60)"));
+                i += 1;
             }
             "--save" | "--output" | "-o" => {
-                if let Some(v) = args.get(i + 1) {
-                    save_path = Some(PathBuf::from(v));
-                    i += 1;
-                }
+                let dest = args.get(i + 1).filter(|s| !s.is_empty() && !s.starts_with('-'))
+                    .unwrap_or_else(|| usage_error("Missing output path"));
+                save_path = Some(PathBuf::from(dest));
+                i += 1;
             }
-            "--clipboard" => {}
+            "--clipboard" => clipboard = true,
             "-h" | "--help" => {
-                println!("Usage: rustx-shot [--full|--region|--window|--quick-full] [--delay SECS] [--cursor|--no-cursor] [--save PATH] [IMAGE]");
+                println!("Usage: rustx-shot [--full|--region|--window|IMAGE] [--delay SECS] [--cursor|--no-cursor] [--save PATH|--clipboard]\n       rustx-shot --quick-full [--delay SECS] [--cursor]\n--clipboard keeps the studio open to serve the X11 clipboard.");
                 return;
             }
-            s if !s.starts_with('-') => open_path = Some(PathBuf::from(s)),
-            _ => {}
+            s if !s.starts_with('-') && open_path.is_none() => open_path = Some(PathBuf::from(s)),
+            _ => usage_error("Unexpected argument"),
         }
         i += 1;
     }
 
+    if quick_full && (mode.is_some() || open_path.is_some() || clipboard || save_path.is_some()) {
+        usage_error("--quick-full cannot be combined with another input or output");
+    }
+    if open_path.is_some() && mode.is_some() { usage_error("Choose a capture mode or an image"); }
+    if clipboard && save_path.is_some() { usage_error("Choose --clipboard or --save"); }
     if quick_full {
-        let result = capture_with_mode("full", 0, include_cursor, rustx_common::theme::load_active_theme(None))
+        let result = capture_with_mode("full", delay, include_cursor, rustx_common::theme::load_active_theme(None))
             .and_then(|capture| {
                 let (_, image, _) = capture.ok_or("Fullscreen capture unavailable")?;
                 quick_save_screenshot(&image)
@@ -986,8 +1151,12 @@ fn main() {
 
     // Headless save shortcut
     if let Some(ref dest) = save_path {
-        let cap_mode = mode.unwrap_or("full");
-        match capture_with_mode(cap_mode, delay, include_cursor, rustx_common::theme::load_active_theme(None)) {
+        let source = if let Some(path) = &open_path {
+            decode_image_file(path, 1600).map(|img| Some((String::new(), img, None)))
+        } else {
+            capture_with_mode(mode.unwrap_or("full"), delay, include_cursor, rustx_common::theme::load_active_theme(None))
+        };
+        match source {
             Ok(Some((_, img, _))) => {
                 if let Some(parent) = dest.parent() {
                     if !parent.as_os_str().is_empty() {
@@ -1011,6 +1180,7 @@ fn main() {
 
     let mut initial_img: Option<(String, DecodedImage)> = None;
     let mut initial_notice: Option<String> = None;
+    let mut unsaved = open_path.is_none();
 
     if let Some(ref p) = open_path {
         match decode_image_file(p, 1600) {
@@ -1020,16 +1190,21 @@ fn main() {
             }
             Err(e) => initial_notice = Some(e),
         }
-    } else if let Some(cap_mode) = mode {
+    } else if let Some(cap_mode) = mode.or(clipboard.then_some("full")) {
         match capture_with_mode(cap_mode, delay, include_cursor, rustx_common::theme::load_active_theme(None)) {
             Ok(Some((lbl, img, Some(RegionOutcome::Save(_, _, _, _))))) => {
                 match quick_save_screenshot(&img) {
                     Ok(p) => {
                         initial_notice = Some(format!("Saved {}", p.display()));
-                        initial_img = Some((lbl, img));
+                        unsaved = false;
                     }
                     Err(e) => initial_notice = Some(e),
                 }
+                initial_img = Some((lbl, img));
+            }
+            Ok(Some((lbl, img, Some(RegionOutcome::Copy(..))))) => {
+                clipboard = true;
+                initial_img = Some((lbl, img));
             }
             Ok(Some((lbl, img, _))) => initial_img = Some((lbl, img)),
             Ok(None) => return,
@@ -1048,19 +1223,22 @@ fn main() {
     let mut fonts = FontCache::new();
     let mut canvas = win.init_canvas();
     let mut app = ShotApp::new(initial_img);
+    if let Some(item) = app.current_mut() { item.unsaved = unsaved; }
     app.include_cursor = include_cursor;
     app.status_msg = initial_notice;
+    if clipboard { app.copy_image(&mut win, &mut fonts); }
 
     let mut frame = AppFrame::with_minimum_size(360, 260);
 
     'app: loop {
         let (lw, lh) = win.logical_size(&canvas);
+        app.strip_start = app.strip_start.min(app.strip_limit(lw));
         frame.present(&win, &mut canvas, |canvas| {
             let mut sc = ScaledCanvas::new(canvas, win.win_scale);
             draw_studio(&mut sc, &mut fonts, &mut app, lw, lh, win.accent);
         });
 
-        if win.wait_for_work(None, 150).is_none() {
+        if win.wait_for_work(None, -1).is_none() {
             break;
         }
         while let Ok(Some(event)) = win.poll_event() {
@@ -1130,29 +1308,7 @@ fn main() {
                                     frame.invalidate();
                                 }
                                 FileDialogOutcome::Confirmed(p) => {
-                                    app.dialog = None;
-                                    match purpose {
-                                        DialogPurpose::OpenImage => match decode_image_file(&p, 1600) {
-                                            Ok(img) => {
-                                                let lbl = p.file_name().and_then(|s| s.to_str()).unwrap_or("Image").to_string();
-                                                app.add_capture(lbl, img);
-                                            }
-                                            Err(err) => app.status_msg = Some(err),
-                                        },
-                                        DialogPurpose::SaveAs => {
-                                            app.ensure_composited(&mut fonts);
-                                            if let Some(ref img) = app.composited {
-                                                match save_rgba_encoded(&p, img) {
-                                                    Ok(fmt) => {
-                                                        let msg = format!("Saved {} as {}", p.display(), fmt);
-                                                        app.status_msg = Some(msg.clone());
-                                                        send_toast("RustX Shot", "rustx-shot", "Screenshot Saved", &msg, 2600);
-                                                    }
-                                                    Err(err) => app.status_msg = Some(err),
-                                                }
-                                            }
-                                        }
-                                    }
+                                    app.confirm_file(purpose, p, &mut fonts);
                                     frame.invalidate();
                                 }
                                 FileDialogOutcome::None => frame.invalidate(),
@@ -1162,7 +1318,15 @@ fn main() {
                     }
 
                     if e.detail == 4 || e.detail == 5 {
-                        if app.hover == HoverZone::Canvas && app.composited.is_some() {
+                        if lx >= RAIL_W && (lh - STATUS_H - STRIP_H..lh - STATUS_H).contains(&ly) {
+                            app.strip_start = if e.detail == 4 {
+                                app.strip_start.saturating_sub(1)
+                            } else {
+                                (app.strip_start + 1).min(app.strip_limit(lw))
+                            };
+                            app.hover = hit_test_studio(&app, lx, ly, lw, lh);
+                            frame.invalidate();
+                        } else if app.hover == HoverZone::Canvas && app.composited.is_some() {
                             let factor = if e.detail == 4 { 1.15 } else { 1.0 / 1.15 };
                             let cur_z = app.image_display_rect(lw, lh).map(|r| r.4).unwrap_or(1.0);
                             app.fit_mode = false;
@@ -1177,9 +1341,7 @@ fn main() {
                         let hit = hit_test_studio(&app, lx, ly, lw, lh);
                         match hit {
                             HoverZone::TopBtn(id) => match id {
-                                0 => perform_capture_from_studio(&win, &mut app, "full"),
-                                1 => perform_capture_from_studio(&win, &mut app, "region"),
-                                2 => perform_capture_from_studio(&win, &mut app, "window"),
+                                0..=2 => perform_capture_from_studio(&mut win, &mut app, &mut fonts, ["full", "region", "window"][id]),
                                 3 => app.delay_idx = (app.delay_idx + 1) % DELAYS.len(),
                                 4 => app.include_cursor = !app.include_cursor,
                                 5 => {
@@ -1195,19 +1357,7 @@ fn main() {
                                         DialogPurpose::OpenImage,
                                     ));
                                 }
-                                6 => {
-                                    app.ensure_composited(&mut fonts);
-                                    if let Some(ref img) = app.composited {
-                                        match quick_save_screenshot(img) {
-                                            Ok(p) => {
-                                                let msg = format!("Saved {}", p.display());
-                                                app.status_msg = Some(msg.clone());
-                                                send_toast("RustX Shot", "rustx-shot", "Screenshot Saved", &msg, 2600);
-                                            }
-                                            Err(e) => app.status_msg = Some(e),
-                                        }
-                                    }
-                                }
+                                6 => app.quick_save(&mut fonts),
                                 7 => {
                                     let dir = default_screenshots_dir();
                                     let _ = fs::create_dir_all(&dir);
@@ -1222,26 +1372,20 @@ fn main() {
                                         DialogPurpose::SaveAs,
                                     ));
                                 }
-                                8 => {
-                                    app.ensure_composited(&mut fonts);
-                                    if let Some(ref img) = app.composited {
-                                        match encode_rgba_to_png_bytes(img) {
-                                            Ok(png) => {
-                                                let sz = png.len();
-                                                win.copy_png_to_clipboard(png, format!("Screenshot {}x{}", img.width, img.height));
-                                                app.status_msg = Some(format!("Copied PNG ({}) to X11 clipboard", fmt_bytes(sz as u64)));
-                                                send_toast("RustX Shot", "rustx-shot", "Copied Image", "image/png ready in clipboard", 2400);
-                                            }
-                                            Err(e) => app.status_msg = Some(e),
-                                        }
-                                    }
-                                }
+                                8 => app.copy_image(&mut win, &mut fonts),
                                 9 => {
                                     app.ensure_composited(&mut fonts);
                                     if let Some(ref img) = app.composited {
-                                        let wp = default_screenshots_dir().join("rustx-shot-wallpaper.png");
+                                        let Some(home) = std::env::var_os("HOME") else {
+                                            app.status_msg = Some("No home directory".into());
+                                            frame.invalidate();
+                                            continue;
+                                        };
+                                        let wp = PathBuf::from(home).join(".local/share/rustx-shot/wallpaper.png");
                                         let _ = fs::create_dir_all(wp.parent().unwrap_or(Path::new("/tmp")));
-                                        if save_rgba_png(&wp, img).and_then(|_| write_custom_wallpaper_setting(&wp)).is_ok() {
+                                        if let Err(err) = save_rgba_png(&wp, img).and_then(|_| write_custom_wallpaper_setting(&wp)) {
+                                            app.status_msg = Some(err);
+                                        } else {
                                             app.status_msg = Some("Wallpaper applied to desktop".into());
                                             send_toast("RustX Shot", "rustx-shot", "Wallpaper Set", "Applied to desktop", 2600);
                                         }
@@ -1250,8 +1394,12 @@ fn main() {
                                 10 => {
                                     app.ensure_composited(&mut fonts);
                                     if let Some(ref img) = app.composited {
-                                        if let Ok(p) = quick_save_screenshot(img) {
-                                            launch_app_with_args("rustx-photo", &[&p]);
+                                        match quick_save_screenshot(img) {
+                                            Ok(p) => {
+                                                app.captures[app.active_idx].unsaved = false;
+                                                launch_app_with_args("rustx-photo", &[&p]);
+                                            }
+                                            Err(err) => app.status_msg = Some(err),
                                         }
                                     }
                                 }
@@ -1270,12 +1418,14 @@ fn main() {
                             HoverZone::StrokeBtn(i) => app.stroke_idx = i,
                             HoverZone::StyleAction(id) => match id {
                                 0 => {
+                                    app.push_undo();
                                     if let Some(item) = app.current_mut() {
                                         item.beautify.enabled = !item.beautify.enabled;
                                         app.comp_dirty = true;
                                     }
                                 }
                                 1 => {
+                                    app.push_undo();
                                     if let Some(item) = app.current_mut() {
                                         item.beautify.enabled = true;
                                         item.beautify.preset = (item.beautify.preset + 1) % BEAUTIFY_PRESETS.len();
@@ -1293,6 +1443,7 @@ fn main() {
                                     }
                                 }
                                 5 => {
+                                    app.push_undo();
                                     if let Some(item) = app.current_mut() {
                                         item.crop = None;
                                         app.comp_dirty = true;
@@ -1310,6 +1461,7 @@ fn main() {
                                     app.pan_y = 0.0;
                                 }
                                 8 => {
+                                    app.push_undo();
                                     if let Some(item) = app.current_mut() {
                                         item.step_counter = 1;
                                         app.status_msg = Some("Step counter reset to #1".into());
@@ -1320,6 +1472,9 @@ fn main() {
                             HoverZone::StripItem(i) => {
                                 if i < app.captures.len() {
                                     app.active_idx = i;
+                                    app.text_edit = None;
+                                    app.drawing = false;
+                                    app.pen_pts.clear();
                                     app.fit_mode = true;
                                     app.pan_x = 0.0;
                                     app.pan_y = 0.0;
@@ -1398,6 +1553,7 @@ fn main() {
                                 let cy = app.drag_start.1.min(app.drag_cur.1).max(0.0) as u32;
                                 let cw = dx.round().max(8.0) as u32;
                                 let ch = dy.round().max(8.0) as u32;
+                                app.push_undo();
                                 if let Some(item) = app.current_mut() {
                                     item.crop = Some(CropRect {
                                         x: cx.min(item.base.width.saturating_sub(1)),
@@ -1428,24 +1584,23 @@ fn main() {
                         match dlg.handle_key(sym, ch) {
                             FileDialogOutcome::Cancelled => app.dialog = None,
                             FileDialogOutcome::Confirmed(p) => {
-                                app.dialog = None;
-                                if purpose == DialogPurpose::OpenImage {
-                                    if let Ok(img) = decode_image_file(&p, 1600) {
-                                        app.add_capture("Opened".into(), img);
-                                    }
-                                } else {
-                                    app.ensure_composited(&mut fonts);
-                                    if let Some(ref img) = app.composited {
-                                        let _ = save_rgba_encoded(&p, img);
-                                    }
-                                }
+                                app.confirm_file(purpose, p, &mut fonts);
                             }
                             FileDialogOutcome::None => {}
                         }
                         frame.invalidate();
                         continue;
                     }
-                    if let Some((bx, by, mut buf)) = app.text_edit.take() {
+                    if e.state.contains(KeyButMask::CONTROL) && app.text_edit.is_none() {
+                        match ch.map(|c| c.to_ascii_lowercase()) {
+                            Some('s') => app.quick_save(&mut fonts),
+                            Some('c') => app.copy_image(&mut win, &mut fonts),
+                            Some('z') if !shift => app.undo(),
+                            Some('y' | 'z') => app.redo(),
+                            _ => continue,
+                        }
+                        frame.invalidate();
+                    } else if let Some((bx, by, mut buf)) = app.text_edit.take() {
                         if sym == KEY_ESCAPE {
                             // cancelled
                         } else if sym == KEY_RETURN || sym == KEY_KP_ENTER {

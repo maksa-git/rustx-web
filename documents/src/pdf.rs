@@ -9,6 +9,7 @@ use hayro::kurbo::{BezPath, Rect};
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 use rustx_media::image_decode::{rotate_90_ccw, rotate_90_cw, DecodedImage};
+#[cfg(test)]
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -23,7 +24,8 @@ pub struct PdfBackend {
 
 impl PdfBackend {
     pub fn open_with_password(path: &Path, password: &str) -> Result<LoadedDoc, PdfOpenError> {
-        let bytes = fs::read(path).map_err(|e| PdfOpenError::Failed(format!("Read PDF failed: {}", e)))?;
+        let bytes = rustx_common::shell_files::read_regular(path, 256 * 1024 * 1024)
+            .map_err(|e| PdfOpenError::Failed(format!("Read PDF failed: {}", e)))?;
         let file_bytes = bytes.len() as u64;
         let pdf = match Pdf::new_with_password(bytes, password) {
             Ok(p) => p,
@@ -132,7 +134,10 @@ impl PdfBackend {
         let pw = pw.max(1.0);
         let ph = ph.max(1.0);
         let max_scale = (3600.0 / pw).min(3600.0 / ph);
-        let scale = zoom.clamp(0.2, 4.0).min(max_scale).max(0.15);
+        let scale = zoom.clamp(0.2, 4.0).min(max_scale);
+        if !scale.is_finite() || scale <= 0.0 || pw.min(ph) * scale < 1.0 {
+            return Err("Invalid PDF page dimensions".into());
+        }
 
         let cache = RenderCache::new();
         let interp = InterpreterSettings::default();

@@ -3,7 +3,8 @@
 # rustx-web — Browser Desktop & App Portal Installer
 # Works on: Debian • Ubuntu • Arch • Fedora • openSUSE • Alpine (x86_64/arm64)
 # ==============================================================================
-set -e
+set -euo pipefail
+export -n AUTH_PASSWORD GITHUB_TOKEN
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -13,11 +14,6 @@ CYAN='\033[0;36m'
 BOLD='\033[1m'
 DIM='\033[2m'
 NC='\033[0m'
-
-if [ "$(id -u)" -ne 0 ]; then
-    echo -e "${RED}[ERROR] Please run as root (or with sudo).${NC}"
-    exit 1
-fi
 
 SCRIPT_DIR=""
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
@@ -30,56 +26,107 @@ GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 
 config_value() {
     if [ -f /etc/rustx-web/config.conf ]; then
-        sed -n "s/^$1=//p" /etc/rustx-web/config.conf | tail -n 1 | sed 's/^"//; s/"$//'
+        # Match the daemon's whitespace and last-assignment rules. Never source
+        # a file writable by the desktop account in a privileged shell.
+        sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" /etc/rustx-web/config.conf |
+            tail -n 1 | sed 's/[[:space:]]*$//; s/^"*//; s/"*$//'
     fi
 }
 
 DESKTOP="rustx-shell"
-RESOLUTION="$(config_value RESOLUTION)"
-HTTP_PORT="${HTTP_PORT:-$(config_value HTTP_PORT)}"
-HTTP_PORT="${HTTP_PORT:-8080}"
-FPS_TARGET="${FPS_TARGET:-$(config_value FPS_TARGET)}"
-FPS_TARGET="${FPS_TARGET:-60}"
-JPEG_QUALITY="${JPEG_QUALITY:-$(config_value JPEG_QUALITY)}"
-JPEG_QUALITY="${JPEG_QUALITY:-78}"
-DESK_USER="${DESK_USER:-desk}"
+RESOLUTION="${RESOLUTION:-}"
+DESK_USER="${DESK_USER:-}"
 AUTH_PASSWORD="${AUTH_PASSWORD:-}"
 MODE=""
 ENABLE_TLS=0
 NON_INTERACTIVE=0
+CLI_ONLY=0
+NO_START=0
+ALLOW_SUDO=0
+
+die() { echo "Error: $*" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --res|--resolution|--mode|--port|--fps|--quality|--user|--password|--password-file)
+            [[ -n "${2:-}" && "$2" != --* ]] || die "$1 requires a value" ;;
+    esac
+    case "$1" in
         --res|--resolution) RESOLUTION="$2"; shift 2 ;;
-        --mode)
-            if [ "$#" -lt 2 ]; then echo "--mode requires setup, portal, or desktop" >&2; exit 1; fi
-            MODE="$2"; shift 2 ;;
+        --mode) MODE="$2"; shift 2 ;;
         --port) HTTP_PORT="$2"; shift 2 ;;
         --fps) FPS_TARGET="$2"; shift 2 ;;
         --quality) JPEG_QUALITY="$2"; shift 2 ;;
         --user) DESK_USER="$2"; shift 2 ;;
         --password) AUTH_PASSWORD="$2"; shift 2 ;;
+        --password-file)
+            AUTH_PASSWORD="$(cat -- "$2")"
+            [[ -n "$AUTH_PASSWORD" ]] || die "Empty password file"
+            shift 2 ;;
+        --allow-sudo) ALLOW_SUDO=1; shift ;;
+        --cli-only) CLI_ONLY=1; shift ;;
+        --no-start) NO_START=1; shift ;;
         --tls) ENABLE_TLS=1; shift ;;
         -y|--yes) NON_INTERACTIVE=1; shift ;;
         -h|--help)
-            echo "Usage: $0 [--mode setup|portal|desktop] [--res WIDTHxHEIGHT] [--port 8080] [--fps 60] [--quality 78] [--user desk] [--password PASS] [--tls] [-y]"
+            echo "Usage: $0 [--mode setup|portal|desktop] [--res WIDTHxHEIGHT] [--port 8080] [--fps 60] [--quality 78] [--user desk] [--password-file PATH | --password PASS] [--tls] [-y]"
+            echo "  --allow-sudo  Grant the desktop unrestricted passwordless root access (trusted guests only)"
+            echo "  --no-start    Provision files without service registration or startup"
+            echo "  --cli-only    Install the on-demand launcher and apps without a service account"
             exit 0
             ;;
         *) echo -e "${RED}[ERROR] Unknown option: $1${NC}"; exit 1 ;;
     esac
 done
 
-prompt_read() {
-    local prompt_text="$1"
-    local var_name="$2"
-    if [ -r /dev/tty ]; then
-        read -r -p "$prompt_text" "$var_name" < /dev/tty
-    else
-        read -r -p "$prompt_text" "$var_name" || true
+(( EUID == 0 )) || die "Run as root (or with sudo)"
+ARCH="$(uname -m)"
+[[ "$ARCH" == x86_64 || "$ARCH" == aarch64 ]] || die "Unsupported architecture: $ARCH"
+if (( CLI_ONLY )); then
+    NON_INTERACTIVE=1
+elif [[ -L /etc/rustx-web/config.conf && ! -f /etc/rustx-web/config.conf ]]; then
+    die "Broken configuration link; restore /var/lib/rustx-web/config.conf before reinstalling"
+elif [[ -f /etc/rustx-web/config.conf ]]; then
+    RESOLUTION="${RESOLUTION:-$(config_value RESOLUTION)}"
+    HTTP_PORT="${HTTP_PORT:-$(config_value HTTP_PORT)}"
+    FPS_TARGET="${FPS_TARGET:-$(config_value FPS_TARGET)}"
+    JPEG_QUALITY="${JPEG_QUALITY:-$(config_value JPEG_QUALITY)}"
+    if [[ -f /etc/rustx-web/service-user ]]; then
+        previous_user="$(cat /etc/rustx-web/service-user)"
+        [[ -z "$DESK_USER" || "$DESK_USER" == "$previous_user" ]] ||
+            die "Service account change requires a manual data migration from $previous_user"
+        DESK_USER="$previous_user"
+    elif [[ -z "$DESK_USER" && -f /etc/systemd/system/rustx-web.service ]]; then
+        # Older installs recorded the custom account only in the unit.
+        DESK_USER="$(sed -n 's/^User=//p' /etc/systemd/system/rustx-web.service | tail -n 1)"
     fi
+fi
+HTTP_PORT="${HTTP_PORT:-8080}"
+FPS_TARGET="${FPS_TARGET:-60}"
+JPEG_QUALITY="${JPEG_QUALITY:-78}"
+if [[ -z "$DESK_USER" ]] && (( ! CLI_ONLY )) && [[ ! -f /etc/rustx-web/config.conf ]] && id -u desk &>/dev/null; then
+    die "Account desk already exists; choose a dedicated account explicitly with --user"
+fi
+DESK_USER="${DESK_USER:-desk}"
+[[ "$DESK_USER" =~ ^[a-z_][a-z0-9_-]{0,30}$ && "$DESK_USER" != root ]] || die "Invalid desktop user"
+if (( ! CLI_ONLY )) && id -u "$DESK_USER" &>/dev/null; then
+    (( $(id -u "$DESK_USER") >= 1000 )) || die "Refusing to use a system account"
+    [[ -f /etc/rustx-web/config.conf || "$ALLOW_SUDO" == 0 ]] || die "Refusing to grant sudo to an existing account on a fresh install"
+fi
+[[ "$HTTP_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && (( HTTP_PORT <= 65535 )) || die "Port must be 1–65535"
+if (( HTTP_PORT < 1024 )); then
+    read -r first_port < /proc/sys/net/ipv4/ip_unprivileged_port_start || first_port=1024
+    (( HTTP_PORT >= first_port )) || die "The desktop account cannot bind a privileged port"
+fi
+[[ "$FPS_TARGET" =~ ^[1-9][0-9]{1,2}$ ]] && (( FPS_TARGET >= 15 && FPS_TARGET <= 120 )) || die "FPS must be 15–120"
+[[ "$JPEG_QUALITY" =~ ^[1-9][0-9]$ ]] && (( JPEG_QUALITY >= 40 && JPEG_QUALITY <= 95 )) || die "Quality must be 40–95"
+if ! ( : < /dev/tty ) 2>/dev/null; then NON_INTERACTIVE=1; fi
+
+prompt_read() {
+    read -r -p "$1" "$2" < /dev/tty
 }
 
-if [ -f /etc/rustx-web/config.conf ]; then
+if (( ! CLI_ONLY )) && [ -f /etc/rustx-web/config.conf ]; then
     [ -n "$MODE" ] || MODE="$(config_value MODE)"
     MODE="${MODE:-desktop}"
     [ -n "$AUTH_PASSWORD" ] || AUTH_PASSWORD="$(config_value AUTH_PASSWORD)"
@@ -92,6 +139,9 @@ elif [ -z "$MODE" ] && [ "$NON_INTERACTIVE" -eq 0 ] && [ -r /dev/tty ]; then
     prompt_read "Initial mode [setup/portal/desktop] (default setup): " MODE
 fi
 MODE="${MODE:-setup}"
+if (( ALLOW_SUDO )) && [[ -z "$AUTH_PASSWORD" ]]; then
+    die "--allow-sudo requires a browser password"
+fi
 case "$MODE" in
     setup|portal|desktop) ;;
     *) echo "Invalid mode '$MODE'; choose setup, portal, or desktop." >&2; exit 1 ;;
@@ -130,7 +180,8 @@ if [ -z "$RESOLUTION" ]; then
     fi
 fi
 
-if ! [[ "$RESOLUTION" =~ ^[0-9]{3,4}x[0-9]{3,4}$ ]]; then
+if ! [[ "$RESOLUTION" =~ ^[1-9][0-9]{2,3}x[1-9][0-9]{2,3}$ ]] ||
+    (( ${RESOLUTION%x*} > 3840 || ${RESOLUTION#*x} > 2160 )); then
     echo -e "${RED}[ERROR] Invalid resolution '${RESOLUTION}'. Expected WIDTHxHEIGHT (e.g. 1920x1080).${NC}"
     exit 1
 fi
@@ -165,182 +216,80 @@ elif command -v rc-service >/dev/null 2>&1; then
     INIT_SYS="openrc"
 fi
 
-ARCH="$(uname -m)"
 echo -e "${CYAN}[*] Plan:${NC} ${BOLD}${MODE}${NC} @ ${BOLD}${RESOLUTION}${NC} on ${BOLD}${DISTRO_ID}/${ARCH}${NC} (${PKG_MGR} / ${INIT_SYS}), port ${BOLD}${HTTP_PORT}${NC}"
 
-# Stop previous session
-echo "[*] Step 1/5: Stopping existing session..."
-if [ "$INIT_SYS" = "systemd" ]; then
-    systemctl stop rustx-web 2>/dev/null || true
-elif [ "$INIT_SYS" = "openrc" ]; then
-    rc-service rustx-web stop 2>/dev/null || true
-fi
-
 # Install minimal runtime packages (Xorg dummy + Xvfb fallback + PulseAudio + X11 utils)
-echo "[*] Step 2/5: Installing minimal display, audio & utility packages..."
+echo "[*] Installing display, audio & utility packages..."
 case "$PKG_MGR" in
     apt)
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -y
         apt-get install -y --no-install-recommends \
             xserver-xorg-core xserver-xorg-video-dummy xvfb pulseaudio \
-            dbus-x11 x11-xserver-utils x11-xkb-utils xdotool curl ca-certificates openssl procps sudo fonts-dejavu-core
-        apt-get install -y --no-install-recommends 7zip unrar-free ffmpeg pulseaudio-utils 2>/dev/null \
-            || apt-get install -y --no-install-recommends p7zip-full ffmpeg pulseaudio-utils 2>/dev/null \
-            || true
-        apt-get clean 2>/dev/null || true
-        rm -rf /var/lib/apt/lists/* 2>/dev/null || true
+            dbus-x11 x11-xserver-utils x11-xkb-utils xdotool curl ca-certificates openssl procps sudo fonts-dejavu-core \
+            ffmpeg pulseaudio-utils util-linux jq
+        apt-get install -y --no-install-recommends 7zip unrar-free \
+            || apt-get install -y --no-install-recommends p7zip-full \
+            || echo "Optional archive tools unavailable" >&2
         ;;
     pacman)
         PACMAN_PKGS=(
             xorg-server xf86-video-dummy xorg-server-xvfb dbus
-            xorg-xrandr xorg-xset xorg-setxkbmap xdotool curl ca-certificates openssl procps-ng sudo ttf-dejavu
+            xorg-xrandr xorg-xset xorg-setxkbmap xdotool curl ca-certificates openssl procps-ng sudo ttf-dejavu jq ffmpeg libpulse
         )
         if ! pacman -Qi pipewire-pulse >/dev/null 2>&1 && ! pacman -Qi pulseaudio >/dev/null 2>&1; then
             PACMAN_PKGS+=(pulseaudio)
         fi
-        pacman -Sy --noconfirm --needed "${PACMAN_PKGS[@]}"
-        pacman -Sy --noconfirm --needed 7zip unrar ffmpeg >/dev/null 2>&1 \
-            || pacman -Sy --noconfirm --needed p7zip unrar ffmpeg >/dev/null 2>&1 \
-            || true
+        pacman -S --noconfirm --needed "${PACMAN_PKGS[@]}"
+        pacman -S --noconfirm --needed 7zip unrar || echo "Optional archive tools unavailable" >&2
         ;;
     dnf)
         dnf install -y --setopt=install_weak_deps=False \
             xorg-x11-server-Xorg xorg-x11-drv-dummy xorg-x11-server-Xvfb pulseaudio \
-            dbus-x11 xrandr xset setxkbmap xdotool curl ca-certificates openssl procps-ng sudo dejavu-sans-mono-fonts dejavu-sans-fonts
-        dnf install -y --setopt=install_weak_deps=False p7zip p7zip-plugins unrar ffmpeg-free pulseaudio-utils >/dev/null 2>&1 || true
-        dnf clean all 2>/dev/null || true
+            dbus-x11 xrandr xset setxkbmap xdotool curl ca-certificates openssl procps-ng sudo dejavu-sans-mono-fonts dejavu-sans-fonts jq ffmpeg-free pulseaudio-utils util-linux tar gzip
+        dnf install -y --setopt=install_weak_deps=False p7zip p7zip-plugins || echo "Optional archive tools unavailable" >&2
         ;;
     zypper)
         zypper --non-interactive refresh
         zypper --non-interactive install --no-recommends \
             xorg-x11-server xf86-video-dummy xorg-x11-server-extra pulseaudio \
-            dbus-1-x11 xrandr xset setxkbmap xdotool curl ca-certificates openssl procps sudo dejavu-fonts
-        zypper --non-interactive install --no-recommends 7zip unrar ffmpeg pulseaudio-utils >/dev/null 2>&1 || true
-        zypper clean --all 2>/dev/null || true
+            dbus-1-x11 xrandr xset setxkbmap xdotool curl ca-certificates openssl procps sudo dejavu-fonts jq util-linux pulseaudio-utils
+        zypper --non-interactive install --no-recommends ffmpeg || echo "FFmpeg unavailable; video playback disabled" >&2
+        zypper --non-interactive install --no-recommends 7zip || echo "Optional archive tools unavailable" >&2
         ;;
     apk)
-        if [ -f /etc/apk/repositories ]; then
-            sed -i 's|^#\(.*community\)|\1|' /etc/apk/repositories 2>/dev/null || true
-        fi
-        apk update
         apk add --no-cache \
-            bash shadow sudo curl ca-certificates openssl procps xorg-server xf86-video-dummy \
-            xvfb pulseaudio xrandr xset setxkbmap dbus dbus-x11 xdotool font-dejavu
-        apk add --no-cache 7zip unrar ffmpeg pulseaudio-utils >/dev/null 2>&1 \
-            || apk add --no-cache p7zip ffmpeg >/dev/null 2>&1 \
-            || true
+            bash shadow sudo curl ca-certificates openssl procps-ng xorg-server xf86-video-dummy \
+            xvfb pulseaudio xrandr xset setxkbmap dbus dbus-x11 xdotool font-dejavu \
+            coreutils tar jq flock ffmpeg pulseaudio-utils
+        apk add --no-cache 7zip || echo "Optional archive tools unavailable" >&2
         ;;
 esac
 
-# Configure user
-echo "[*] Step 3/5: Configuring user '${DESK_USER}'..."
-if ! id -u "${DESK_USER}" &>/dev/null; then
-    useradd -m -s /bin/bash "${DESK_USER}"
-    echo "${DESK_USER}:${DESK_USER}" | chpasswd
-fi
-
-for grp in sudo wheel video audio render input; do
-    if getent group "$grp" >/dev/null; then
-        usermod -aG "$grp" "${DESK_USER}" 2>/dev/null || true
-    fi
-done
-
-mkdir -p /etc/sudoers.d
-echo "${DESK_USER} ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/${DESK_USER}"
-chmod 0440 "/etc/sudoers.d/${DESK_USER}"
-
-USER_HOME="$(getent passwd "${DESK_USER}" | cut -d: -f6)"
-mkdir -p "${USER_HOME}/.config/rustx-shell" "${USER_HOME}/Downloads" "${USER_HOME}/Pictures"
-chown -R "${DESK_USER}:${DESK_USER}" "${USER_HOME}" 2>/dev/null || true
-
-# Install Rust binaries, Xorg dummy config, PulseAudio pipe config, icons & updater
-echo "[*] Step 4/5: Installing rustx-web binaries, icons & configs..."
-AUTH_HEADER=()
-[ -n "$GITHUB_TOKEN" ] && AUTH_HEADER=(-H "Authorization: token ${GITHUB_TOKEN}")
-
-ALL_BINS=(
-    rustx-web-daemon rustx-shell rustx-terminal rustx-store
-    rustx-notepad rustx-files rustx-archive rustx-monitor
-    rustx-video rustx-photo rustx-audio
-    rustx-documents rustx-shot rustx-calc
-)
-if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/bin/rustx-web-daemon" ] && [ "$ARCH" = "x86_64" ]; then
-    for b in "${ALL_BINS[@]}"; do
-        [ -f "${SCRIPT_DIR}/bin/${b}" ] && install -m 755 "${SCRIPT_DIR}/bin/${b}" "/usr/local/bin/${b}"
-    done
-elif [ "$ARCH" = "x86_64" ]; then
-    for b in "${ALL_BINS[@]}"; do
-        curl -fsSL "${AUTH_HEADER[@]}" \
-            "https://raw.githubusercontent.com/${REPO}/${BRANCH}/bin/${b}" \
-            -o "/usr/local/bin/${b}"
-        chmod 755 "/usr/local/bin/${b}"
-    done
-elif [ "$ARCH" = "aarch64" ]; then
-    curl -fsSL "${AUTH_HEADER[@]}" \
-        "https://github.com/${REPO}/releases/latest/download/rustx-web-linux-aarch64-musl.tar.gz" \
-        | tar -xz -C /usr/local/bin
-    for b in "${ALL_BINS[@]}"; do
-        [ -f "/usr/local/bin/${b}" ] && chmod 755 "/usr/local/bin/${b}"
-    done
+echo "[*] Staging and validating the RustX bundle..."
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+if [[ -n "$SCRIPT_DIR" && ( -f "$SCRIPT_DIR/rustx-update" || -f "$SCRIPT_DIR/Cargo.toml" ) ]]; then
+    [[ -f "$SCRIPT_DIR/SHA256SUMS" ]] || die "Missing checkout SHA256SUMS"
+    GITHUB_TOKEN="$GITHUB_TOKEN" bash "$SCRIPT_DIR/rustx-update" --install "$SCRIPT_DIR"
 else
-    echo -e "${RED}[ERROR] Unsupported CPU architecture '${ARCH}'. Supported: x86_64, aarch64.${NC}"
-    exit 1
+    # A piped installer has no sibling scripts. Pin the helper and its payload
+    # to one commit even when the branch moves during a download.
+    download() {
+        local args=(-q -fsSL --proto '=https' --max-time 60)
+        if [[ -n "$GITHUB_TOKEN" ]]; then
+            curl "${args[@]}" -H @- "$@" <<< "Authorization: Bearer $GITHUB_TOKEN"
+        else
+            curl "${args[@]}" "$@"
+        fi
+    }
+    sha="$(download -H 'Accept: application/vnd.github.sha' "https://api.github.com/repos/$REPO/commits/$BRANCH")"
+    [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "Cannot resolve $REPO:$BRANCH"
+    download "https://raw.githubusercontent.com/$REPO/$sha/rustx-update" -o "$WORK/rustx-update"
+    GITHUB_TOKEN="$GITHUB_TOKEN" RUSTX_BRANCH="$sha" bash "$WORK/rustx-update" --install
 fi
-
-for tool in rustx rustx-update; do
-    if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/${tool}" ]; then
-        install -m 755 "${SCRIPT_DIR}/${tool}" "/usr/local/bin/${tool}"
-    else
-        curl -fsSL "${AUTH_HEADER[@]}" \
-            "https://raw.githubusercontent.com/${REPO}/${BRANCH}/${tool}" \
-            -o "/usr/local/bin/${tool}"
-        chmod 755 "/usr/local/bin/${tool}"
-    fi
-done
-
-mkdir -p /usr/local/share/rustx-icons
-if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/icons.tar.gz" ]; then
-    tar -xzf "${SCRIPT_DIR}/icons.tar.gz" -C /usr/local/share/rustx-icons
-else
-    curl -fsSL "${AUTH_HEADER[@]}" \
-        "https://raw.githubusercontent.com/${REPO}/${BRANCH}/icons.tar.gz" \
-        | tar -xz -C /usr/local/share/rustx-icons
-fi
-
-write_desktop_entry() {
-    local id="$1" name="$2" comment="$3" exec_cmd="$4" icon="$5" categories="$6" mime="${7:-}"
-    {
-        printf '[Desktop Entry]\nType=Application\nName=%s\nComment=%s\nExec=%s\nIcon=%s\nTerminal=false\nStartupWMClass=%s\n' \
-            "$name" "$comment" "$exec_cmd" "$icon" "$id"
-        [ -n "$mime" ] && printf 'MimeType=%s\n' "$mime"
-        printf 'Categories=%s\n' "$categories"
-    } > "/usr/share/applications/${id}.desktop"
-}
-
-mkdir -p /usr/share/applications
-write_desktop_entry rustx-terminal  "RustX Terminal"  "Lightweight X11 PTY terminal"                                    "/usr/local/bin/rustx-terminal"     __rustx_terminal__  "System;TerminalEmulator;"
-write_desktop_entry rustx-store     "RustX Store"     "Curated app catalog, bundles, package search & updates"          "/usr/local/bin/rustx-store"        __rustx_store__     "System;PackageManager;"
-write_desktop_entry rustx-notepad   "RustX Notepad"   "Multi-tab text & code editor with syntax highlighting"           "/usr/local/bin/rustx-notepad %F"   __rustx_notepad__   "Utility;TextEditor;"       "text/plain;text/markdown;"
-write_desktop_entry rustx-files     "RustX Files"     "File manager with XDG Trash & integrated archive actions"        "/usr/local/bin/rustx-files %F"     __rustx_files__     "System;FileManager;"       "inode/directory;"
-write_desktop_entry rustx-archive   "RustX Archive"   "Archive manager for ZIP, TAR, GZ, 7Z & RAR"                      "/usr/local/bin/rustx-archive %F"   __rustx_archive__   "Utility;Archiving;"        "application/zip;application/x-tar;application/gzip;application/x-7z-compressed;application/x-rar;"
-write_desktop_entry rustx-monitor   "RustX Monitor"   "Live system telemetry, process & storage monitor"                "/usr/local/bin/rustx-monitor"      __rustx_monitor__   "System;Monitor;"
-write_desktop_entry rustx-video     "RustX Video"     "Video player powered by FFmpeg"                                  "/usr/local/bin/rustx-video %F"     __rustx_video__     "AudioVideo;Video;Player;"  "video/mp4;video/x-matroska;video/webm;video/quicktime;"
-write_desktop_entry rustx-photo     "RustX Photo"     "Fast image viewer with zoom, pan, rotate & slideshow"            "/usr/local/bin/rustx-photo %F"     __rustx_photo__     "Graphics;Viewer;"          "image/png;image/jpeg;image/webp;image/gif;image/svg+xml;"
-write_desktop_entry rustx-audio     "RustX Audio"     "Audio player with 24-band spectrum & playlist queue"             "/usr/local/bin/rustx-audio %F"     __rustx_audio__     "AudioVideo;Audio;Player;"  "audio/mpeg;audio/flac;audio/ogg;audio/wav;audio/aac;"
-write_desktop_entry rustx-documents "RustX Documents" "PDF, Office, spreadsheet, slides & e-book reader"                "/usr/local/bin/rustx-documents %F" __rustx_documents__ "Office;Viewer;"            "application/pdf;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.oasis.opendocument.text;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.openxmlformats-officedocument.presentationml.presentation;application/epub+zip;application/x-cbz;text/markdown;"
-write_desktop_entry rustx-shot      "RustX Shot"      "Screenshot capture & non-destructive annotation studio"          "/usr/local/bin/rustx-shot"         __rustx_shot__      "Graphics;Utility;"
-write_desktop_entry rustx-calc      "RustX Calc"      "Basic & scientific desktop calculator with history"              "/usr/local/bin/rustx-calc"         __rustx_calc__      "Utility;Calculator;"
-
+unset GITHUB_TOKEN
 mkdir -p /etc/X11 /etc/rustx-web
-REMOTE_SHA="$(curl -fsSL --max-time 6 "${AUTH_HEADER[@]}" "https://api.github.com/repos/${REPO}/commits/${BRANCH}" 2>/dev/null \
-    | sed -n 's/^[[:space:]]*"sha":[[:space:]]*"\([0-9a-f]\{7,40\}\)".*/\1/p' | head -n1 || true)"
-[ -n "$REMOTE_SHA" ] && printf '%s\n' "${REMOTE_SHA:0:12}" > /etc/rustx-web/version
-
-cat << 'EOF' > /etc/X11/Xwrapper.config
-allowed_users=anybody
-needs_root_rights=no
-EOF
 
 cat << 'EOF' > /etc/X11/xorg-rustx-dummy.conf
 Section "Module"
@@ -395,12 +344,37 @@ Section "ServerLayout"
 EndSection
 EOF
 
-cat << 'EOF' > /etc/rustx-web/pulse.pa
-load-module module-pipe-sink sink_name=rustx_sink file=/tmp/rustx-audio.fifo rate=48000 channels=2 format=s16le use_system_clock_for_timing=yes
-load-module module-native-protocol-unix auth-anonymous=1
-load-module module-always-sink
-set-default-sink rustx_sink
-EOF
+if (( CLI_ONLY )); then
+    echo "Installed RustX. Run rustx as your regular desktop user."
+    exit 0
+fi
+
+if ! id -u "$DESK_USER" &>/dev/null; then
+    # useradd creates a locked password by default.
+    useradd -m -U -s /bin/bash "$DESK_USER"
+fi
+DESK_GROUP="$(id -gn "$DESK_USER")"
+USER_HOME="$(getent passwd "$DESK_USER" | cut -d: -f6)"
+[[ "$USER_HOME" =~ ^/[a-zA-Z0-9_./-]+$ && "$DESK_GROUP" =~ ^[a-zA-Z0-9_-]+$ ]] || die "Unsupported home or group"
+printf '%s\n' "$DESK_USER" > /etc/rustx-web/service-user
+sudo -u "$DESK_USER" -- mkdir -p "$USER_HOME/.config/rustx-shell" "$USER_HOME/Downloads" "$USER_HOME/Pictures"
+if (( ALLOW_SUDO )); then
+    echo "WARNING: every browser session will have root access." >&2
+    printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$DESK_USER" > "$WORK/sudoers"
+    visudo -cf "$WORK/sudoers"
+    install -D -m 0440 "$WORK/sudoers" /etc/sudoers.d/rustx-web
+elif [[ -e /etc/sudoers.d/rustx-web || -e "/etc/sudoers.d/$DESK_USER" ]]; then
+    echo -e "${YELLOW}Existing sudo rules preserved. Review sudo -l -U $DESK_USER and lock legacy login passwords.${NC}" >&2
+else
+    {
+        printf '# Narrow helpers for browser Store operations and rustx-update --apply.\n'
+        printf '%s ALL=(root) NOPASSWD: /usr/local/bin/rustx-store --privileged\n' "$DESK_USER"
+        printf '%s ALL=(root) NOPASSWD: /usr/local/bin/rustx-update --apply\n' "$DESK_USER"
+        printf '%s ALL=(root) NOPASSWD: /usr/bin/systemctl reboot, /sbin/reboot, /usr/sbin/reboot\n' "$DESK_USER"
+    } > "$WORK/sudoers"
+    visudo -cf "$WORK/sudoers"
+    install -D -m 0440 "$WORK/sudoers" /etc/sudoers.d/rustx-web
+fi
 
 TLS_CERT="${EXISTING_TLS_CERT:-}"
 TLS_KEY="${EXISTING_TLS_KEY:-}"
@@ -408,19 +382,27 @@ if [ "$ENABLE_TLS" -eq 1 ]; then
     if [ ! -f /etc/rustx-web/tls.crt ] || [ ! -f /etc/rustx-web/tls.key ]; then
         openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
             -subj "/CN=rustx-web" \
-            -keyout /etc/rustx-web/tls.key \
-            -out /etc/rustx-web/tls.crt >/dev/null 2>&1
-        chown "${DESK_USER}:${DESK_USER}" /etc/rustx-web/tls.key /etc/rustx-web/tls.crt 2>/dev/null || true
-        chmod 600 /etc/rustx-web/tls.key 2>/dev/null || true
+            -keyout "$WORK/tls.key" -out "$WORK/tls.crt" >/dev/null 2>&1
+        install -m 0600 "$WORK/tls.key" /etc/rustx-web/tls.key
+        install -m 0644 "$WORK/tls.crt" /etc/rustx-web/tls.crt
     fi
     TLS_CERT="/etc/rustx-web/tls.crt"
     TLS_KEY="/etc/rustx-web/tls.key"
 fi
+if [[ -n "$TLS_KEY" || -n "$TLS_CERT" ]]; then
+    if [[ "$TLS_KEY" == /etc/rustx-web/tls.key ]]; then
+        chmod 0600 "$TLS_KEY"
+        chown "$DESK_USER:$DESK_GROUP" "$TLS_KEY"
+    fi
+    sudo -u "$DESK_USER" -- test -r "$TLS_KEY" && sudo -u "$DESK_USER" -- test -r "$TLS_CERT" ||
+        die "Both TLS_KEY and TLS_CERT must be readable by $DESK_USER"
+fi
 
 # The service can atomically update this file without writing to /etc.
-install -d -m 0700 -o "$DESK_USER" -g "$DESK_USER" /var/lib/rustx-web
+install -d -m 0700 -o "$DESK_USER" -g "$DESK_GROUP" /var/lib/rustx-web
 CONFIG_TEMP="$(mktemp /var/lib/rustx-web-config.XXXXXX)"
-if [ -n "$AUTH_PASSWORD" ] && ! [[ "$AUTH_PASSWORD" =~ ^sha256:[[:xdigit:]]{64}$ ]]; then
+trap 'rm -rf "$WORK"; rm -f "$CONFIG_TEMP"' EXIT
+if [ -n "$AUTH_PASSWORD" ] && ! [[ "$AUTH_PASSWORD" =~ ^sha256:[[:xdigit:]]{64}$ || "$AUTH_PASSWORD" =~ ^pbkdf2-sha256:[0-9]+:[[:xdigit:]]{32}:[[:xdigit:]]{64}$ ]]; then
     PASSWORD_HASH="$(printf '%s' "$AUTH_PASSWORD" | sha256sum)"
     AUTH_PASSWORD="sha256:${PASSWORD_HASH%% *}"
 fi
@@ -436,13 +418,12 @@ JPEG_QUALITY=${JPEG_QUALITY}
 AUTH_PASSWORD="${AUTH_PASSWORD}"
 TLS_CERT="${TLS_CERT}"
 TLS_KEY="${TLS_KEY}"
-AUDIO_FIFO="/tmp/rustx-audio.fifo"
 FILES_ROOT="${FILES_ROOT:-}"
 PORTAL_CONFIG="${PORTAL_CONFIG:-}"
 # Additional allowed hostnames for passwordless access (comma-separated).
 PORTAL_HOSTS="${PORTAL_HOSTS:-}"
 EOF
-chown "${DESK_USER}:${DESK_USER}" "$CONFIG_TEMP"
+chown "${DESK_USER}:${DESK_GROUP}" "$CONFIG_TEMP"
 mv -fT "$CONFIG_TEMP" /var/lib/rustx-web/config.conf
 ln -sfn /var/lib/rustx-web/config.conf /etc/rustx-web/config.conf
 
@@ -451,7 +432,7 @@ cat << 'EOF' > /usr/local/bin/rustx-web-session
 set -e
 
 if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
-    export XDG_RUNTIME_DIR="/tmp/runtime-${USER:-desk}"
+    export XDG_RUNTIME_DIR="/var/lib/rustx-web/runtime"
     mkdir -p "$XDG_RUNTIME_DIR"
     chmod 0700 "$XDG_RUNTIME_DIR"
 fi
@@ -474,18 +455,13 @@ EOF
 chmod 755 /usr/local/bin/rustx-web-session
 
 # Install & start service
-echo "[*] Step 5/5: Registering rustx-web service (${INIT_SYS})..."
-mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
+if (( NO_START )); then
+    echo "Provisioned rustx-web without starting a service."
+    exit 0
+fi
+echo "[*] Registering rustx-web service (${INIT_SYS})..."
 
 if [ "$INIT_SYS" = "systemd" ]; then
-    mkdir -p /etc/systemd/journald.conf.d
-    cat << 'JEOF' > /etc/systemd/journald.conf.d/99-rustx-lowmem.conf
-[Journal]
-RuntimeMaxUse=4M
-SystemMaxUse=8M
-JEOF
-    systemctl restart systemd-journald 2>/dev/null || true
-    systemctl disable --now postfix 2>/dev/null || true
     cat << EOF > /etc/systemd/system/rustx-web.service
 [Unit]
 Description=rustx-web Control Panel and GUI sessions
@@ -494,14 +470,18 @@ After=network.target
 [Service]
 Type=simple
 User=${DESK_USER}
-Group=${DESK_USER}
+Group=${DESK_GROUP}
+RuntimeDirectory=rustx-web
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/rustx-web
+PrivateTmp=yes
 WorkingDirectory=${USER_HOME}
 Environment=HOME=${USER_HOME}
 Environment=USER=${DESK_USER}
 Environment=LOGNAME=${DESK_USER}
 Environment=LANG=C.UTF-8
 Nice=-5
-ExecStartPre=+/bin/sh -c 'mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix'
+ExecStartPre=!/usr/bin/install -d -m 1777 /tmp/.X11-unix
 ExecStart=/usr/local/bin/rustx-web-session
 KillMode=mixed
 Restart=always
@@ -525,7 +505,7 @@ elif [ "$INIT_SYS" = "openrc" ]; then
 name="rustx-web"
 description="rustx-web Control Panel and GUI sessions"
 command="/usr/local/bin/rustx-web-session"
-command_user="${DESK_USER}:${DESK_USER}"
+command_user="${DESK_USER}:${DESK_GROUP}"
 command_background=true
 pidfile="/run/rustx-web.pid"
 output_log="/var/log/rustx-web.log"
@@ -540,32 +520,38 @@ depend() {
 }
 
 start_pre() {
-    mkdir -p /tmp/.X11-unix
-    chmod 1777 /tmp/.X11-unix
+    test ! -L /tmp/.X11-unix || return 1
+    install -d -m 1777 /tmp/.X11-unix
     touch /var/log/rustx-web.log
-    chown "${DESK_USER}:${DESK_USER}" /var/log/rustx-web.log
+    chown "${DESK_USER}:${DESK_GROUP}" /var/log/rustx-web.log
 }
 EOF
     chmod 755 /etc/init.d/rustx-web
-    rc-update add rustx-web default 2>/dev/null || true
+    rc-update add rustx-web default
     rc-service rustx-web restart
     MANAGE_STATUS="rc-service rustx-web status"
     MANAGE_RESTART="rc-service rustx-web restart"
     MANAGE_LOGS="tail -f /var/log/rustx-web.log"
 else
+    [[ ! -L /tmp/.X11-unix ]] || die "Unsafe X11 socket directory"
+    install -d -m 1777 /tmp/.X11-unix
     touch /var/log/rustx-web.log
-    chown "${DESK_USER}:${DESK_USER}" /var/log/rustx-web.log
+    chown "${DESK_USER}:${DESK_GROUP}" /var/log/rustx-web.log
     su - "${DESK_USER}" -c "nohup /usr/local/bin/rustx-web-session >/var/log/rustx-web.log 2>&1 &"
     MANAGE_STATUS="pgrep -af rustx-web"
     MANAGE_RESTART="Stop the supervisor with SIGTERM, then run /usr/local/bin/rustx-web-session as ${DESK_USER}"
     MANAGE_LOGS="tail -f /var/log/rustx-web.log"
 fi
 
-IP=$(ip -4 -o addr show scope global 2>/dev/null | awk '{split($4,a,"/"); print a[1]; exit}')
-[ -z "$IP" ] && IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+IP=$(ip -4 -o addr show scope global 2>/dev/null | awk 'NR==1 {split($4,a,"/"); print a[1]}' || true)
+[ -z "$IP" ] && IP=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
 [ -z "$IP" ] && IP="<CONTAINER_IP>"
 PROTO="http"
 [ -n "$TLS_CERT" ] && [ -n "$TLS_KEY" ] && PROTO="https"
+if ! curl -q --noproxy '*' -kfsS --retry 6 --retry-delay 1 --retry-connrefused \
+    --max-time 5 -o /dev/null "$PROTO://127.0.0.1:$HTTP_PORT/control"; then
+    die "Control Panel did not respond. Check: $MANAGE_LOGS"
+fi
 
 echo ""
 echo -e "${GREEN}==============================================================${NC}"
@@ -573,10 +559,13 @@ echo -e "${BOLD}${GREEN}  rustx-web is ready!${NC}"
 echo -e "${GREEN}==============================================================${NC}"
 echo -e "  ${BOLD}URL:${NC}         ${CYAN}${PROTO}://${IP}:${HTTP_PORT}${NC}"
 echo -e "  ${BOLD}Panel:${NC}       ${CYAN}${PROTO}://${IP}:${HTTP_PORT}/control${NC} (${MODE})"
-echo -e "  ${BOLD}Bundle:${NC}      14 static binaries (daemon, shell, and 12 built-in apps)"
+echo -e "  ${BOLD}Bundle:${NC}      14 binaries (daemon, shell, and 12 built-in apps)"
 echo -e "  ${BOLD}Display:${NC}     ${RESOLUTION} @ ${FPS_TARGET} FPS (live XRandR + PulseAudio stream)"
-echo -e "  ${BOLD}Login:${NC}       ${DESK_USER} / ${DESK_USER} ${DIM}(passwordless sudo)${NC}"
-echo -e "  ${BOLD}Updater:${NC}     rustx-update"
+echo -e "  ${BOLD}Service user:${NC} ${DESK_USER}"
+if [[ -z "$AUTH_PASSWORD" ]]; then
+    echo -e "${YELLOW}  No browser password set. Restrict network access before connecting.${NC}"
+fi
+echo -e "  ${BOLD}Updater:${NC}     rustx-update --check | sudo rustx-update --apply"
 echo -e "  ${BOLD}Config:${NC}      /etc/rustx-web/config.conf"
 echo -e "${GREEN}--------------------------------------------------------------${NC}"
 echo -e "  ${BOLD}Manage:${NC}      ${MANAGE_STATUS}"

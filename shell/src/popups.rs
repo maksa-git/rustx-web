@@ -14,6 +14,39 @@ pub const SW_W: i32 = 344;
 pub const SW_ROW_H: i32 = 42;
 pub const SW_HEAD_H: i32 = 38;
 pub const SW_FOOT_H: i32 = 44;
+pub const SW_ROWS: usize = 8;
+
+pub fn switcher_page_button(x: i32, y: i32) -> Option<bool> {
+    if !(6..32).contains(&y) {
+        return None;
+    }
+    if (SW_W - 68..SW_W - 42).contains(&x) {
+        Some(false)
+    } else if (SW_W - 38..SW_W - 12).contains(&x) {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+pub fn switcher_row(y: i32, offset: usize, count: usize) -> Option<usize> {
+    let y = y - SW_HEAD_H - 4;
+    if !(0..SW_ROW_H * SW_ROWS as i32).contains(&y) {
+        return None;
+    }
+    let index = offset + (y / SW_ROW_H) as usize;
+    (index < count).then_some(index)
+}
+
+#[test]
+fn switcher_hit_test_only_selects_visible_entries() {
+    let start = SW_HEAD_H + 4;
+    assert_eq!(switcher_row(start - 1, 0, 12), None);
+    assert_eq!(switcher_row(start, 4, 12), Some(4));
+    assert_eq!(switcher_row(start + 7 * SW_ROW_H, 4, 12), Some(11));
+    assert_eq!(switcher_row(start + 8 * SW_ROW_H, 0, 12), None);
+    assert_eq!(switcher_row(start, 0, 0), None);
+}
 pub const POW_W: i32 = 212;
 pub const POW_ROW_H: i32 = 34;
 pub const KBD_POPUP_W: i32 = 232;
@@ -36,6 +69,7 @@ pub enum TopPopup {
     },
     Switcher {
         entries: Vec<SwitcherEntry>,
+        offset: usize,
         hover_row: Option<usize>,
         hover_close: Option<usize>,
         hover_launcher: bool,
@@ -106,11 +140,11 @@ pub fn popup_logical_size(popup: &TopPopup) -> (i32, i32) {
         TopPopup::Clipboard => (crate::clipboard::WIDTH, crate::clipboard::HEIGHT),
         TopPopup::Calendar { .. } => (CAL_W, CAL_H),
         TopPopup::Switcher { entries, .. } => {
-            let rows = entries.len().clamp(1, 8) as i32;
+            let rows = entries.len().clamp(1, SW_ROWS) as i32;
             (SW_W, SW_HEAD_H + rows * SW_ROW_H + SW_FOOT_H + 8)
         }
         TopPopup::Keyboard { layouts, .. } => {
-            let rows = layouts.len().clamp(1, 10) as i32;
+            let rows = layouts.len().max(1) as i32;
             (KBD_POPUP_W, KBD_HEAD_H + rows * KBD_ROW_H + KBD_FOOT_H + 8)
         }
         TopPopup::Power { .. } => (POW_W, 14 + (POWER_ITEMS.len() as i32) * POW_ROW_H),
@@ -267,22 +301,37 @@ pub fn draw_popup(
         }
         TopPopup::Switcher {
             entries,
+            offset,
             hover_row,
             hover_close,
             hover_launcher,
         } => {
             sc.draw_text_bold(fonts, "Open Windows", 16, 24, 13.0, accent.text_primary);
-            let cnt = format!("{}", entries.len());
-            let cw = sc.measure_text_bold(fonts, &cnt, 11.0);
-            sc.fill_rounded_rect(lw - 38, 10, 24, 18, 9, accent.soft_bg, 255);
-            sc.draw_text_bold(fonts, &cnt, lw - 38 + (24 - cw) / 2, 23, 11.0, accent.soft_fg);
+            if entries.len() > SW_ROWS {
+                let end = (*offset + SW_ROWS).min(entries.len());
+                let range = format!("{}–{} of {}", offset + 1, end, entries.len());
+                let cw = sc.measure_text(fonts, &range, 11.0);
+                sc.draw_text(fonts, &range, lw - 76 - cw, 23, 11.0, accent.text_secondary);
+                for (x, icon, enabled) in [
+                    (lw - 55, Symbol::Back, *offset != 0),
+                    (lw - 25, Symbol::Forward, end < entries.len()),
+                ] {
+                    sc.fill_circle(x, 19, 12.0, accent.soft_bg, 255);
+                    draw_symbol(&mut sc, icon, x, 19, 14, if enabled { accent.soft_fg } else { accent.text_muted });
+                }
+            } else {
+                let cnt = entries.len().to_string();
+                let cw = sc.measure_text_bold(fonts, &cnt, 11.0);
+                sc.fill_rounded_rect(lw - 38, 10, 24, 18, 9, accent.soft_bg, 255);
+                sc.draw_text_bold(fonts, &cnt, lw - 38 + (24 - cw) / 2, 23, 11.0, accent.soft_fg);
+            }
             sc.fill_rect(12, SW_HEAD_H - 1, lw - 24, 1, accent.border_hairline, 180);
 
             if entries.is_empty() {
                 sc.draw_text(fonts, "No open windows across workspaces", 18, SW_HEAD_H + 26, 12.0, accent.text_muted);
             } else {
-                for (i, ent) in entries.iter().take(8).enumerate() {
-                    let ry = SW_HEAD_H + 4 + (i as i32) * SW_ROW_H;
+                for (i, ent) in entries.iter().enumerate().skip(*offset).take(SW_ROWS) {
+                    let ry = SW_HEAD_H + 4 + ((i - offset) as i32) * SW_ROW_H;
                     let is_hov = *hover_row == Some(i);
                     if ent.active || is_hov {
                         let bg = if is_hov { accent.surface_active } else { accent.soft_bg };
@@ -344,7 +393,7 @@ pub fn draw_popup(
             sc.draw_text_bold(fonts, "Keyboard Layout", 16, 22, 12.5, accent.text_primary);
             sc.fill_rect(12, KBD_HEAD_H - 1, lw - 24, 1, accent.border_hairline, 180);
 
-            for (i, code) in layouts.iter().take(10).enumerate() {
+            for (i, code) in layouts.iter().enumerate() {
                 let ry = KBD_HEAD_H + 4 + (i as i32) * KBD_ROW_H;
                 let is_active = active.eq_ignore_ascii_case(code);
                 let is_hov = *hover == Some(i);

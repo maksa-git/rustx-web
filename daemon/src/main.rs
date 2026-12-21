@@ -7,7 +7,7 @@ mod input;
 mod portal;
 mod turbo;
 
-use anyhow::Result;
+use anyhow::{bail, Context, Result};
 use auth::AuthManager;
 use axum::{
     extract::{
@@ -25,7 +25,7 @@ use clipboard::ClipboardManager;
 use futures_util::{SinkExt, StreamExt};
 use hyper::body::Incoming;
 use hyper::Request as HyperRequest;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder as ServerBuilder;
 use input::InputManager;
 use serde::{Deserialize, Serialize};
@@ -41,14 +41,13 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::io::unix::AsyncFd;
 use tokio::sync::{broadcast, Notify};
 use tower::Service;
-use tower_http::cors::CorsLayer;
 use tracing::{info, warn};
 use turbo::{
     should_use_lossless_png, EncoderPool, RectInput, FLAG_KEYFRAME, FLAG_MOTION, FRAME_MAGIC_HI,
     FRAME_MAGIC_LO, TJSAMP_420, TJSAMP_444,
 };
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 pub struct AppConfig {
     pub display: String,
     pub port: u16,
@@ -59,6 +58,7 @@ pub struct AppConfig {
     pub tls_key: String,
     pub audio_fifo: String,
     pub files_root: String,
+    pub portal_hosts: String,
 }
 
 impl Default for AppConfig {
@@ -74,6 +74,7 @@ impl Default for AppConfig {
             tls_key: String::new(),
             audio_fifo: "/tmp/rustx-audio.fifo".to_string(),
             files_root: home,
+            portal_hosts: String::new(),
         }
     }
 }
@@ -193,7 +194,10 @@ fn spawn_theme_watcher(
             })
             .to_string();
             let _ = st.cursor_tx.send(payload);
-            info!("Live portal theme synced: #{:06x} -> #{:06x}", old_seed, new_seed);
+            info!(
+                "Live portal theme synced: #{:06x} -> #{:06x}",
+                old_seed, new_seed
+            );
         }
     };
 
@@ -211,7 +215,9 @@ fn spawn_theme_watcher(
                             };
                             let mut matched = false;
                             loop {
-                                match guard.try_io(|inner| read_inotify_once(inner.as_raw_fd(), &mut buf)) {
+                                match guard
+                                    .try_io(|inner| read_inotify_once(inner.as_raw_fd(), &mut buf))
+                                {
                                     Ok(Ok(0)) => break,
                                     Ok(Ok(n)) => {
                                         if inotify_buf_matches(&buf[..n], &target_name) {
@@ -266,7 +272,10 @@ fn inotify_buf_matches(buf: &[u8], target_name: &[u8]) -> bool {
         }
         if len > 0 {
             let raw_name = &buf[name_start..next_off];
-            let end = raw_name.iter().position(|&b| b == 0).unwrap_or(raw_name.len());
+            let end = raw_name
+                .iter()
+                .position(|&b| b == 0)
+                .unwrap_or(raw_name.len());
             if &raw_name[..end] == target_name {
                 return true;
             }
@@ -324,16 +333,16 @@ where
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
-    let target_name = watch_path
-        .file_name()
-        .map(|name| name.as_bytes().to_vec());
+    let target_name = watch_path.file_name().map(|name| name.as_bytes().to_vec());
 
     tokio::spawn(async move {
         if let Some(target_name) = target_name {
             if let Ok(owned_fd) = open_parent_inotify(&parent) {
                 // SAFETY: `owned_fd` owns a valid non-blocking inotify fd and stays owned by `AsyncFd`.
                 if let Ok(async_fd) = unsafe { AsyncFd::register(owned_fd) } {
-                    if let Some((old_q, new_q)) = reload_quality_from_path(&watch_path, &base_quality) {
+                    if let Some((old_q, new_q)) =
+                        reload_quality_from_path(&watch_path, &base_quality)
+                    {
                         info!("Live JPEG_QUALITY updated: {} -> {}", old_q, new_q);
                         on_update(new_q);
                     }
@@ -344,7 +353,9 @@ where
                         };
                         let mut matched = false;
                         loop {
-                            match guard.try_io(|inner| read_inotify_once(inner.as_raw_fd(), &mut buf)) {
+                            match guard
+                                .try_io(|inner| read_inotify_once(inner.as_raw_fd(), &mut buf))
+                            {
                                 Ok(Ok(0)) => break,
                                 Ok(Ok(n)) => {
                                     if inotify_buf_matches(&buf[..n], &target_name) {
@@ -392,54 +403,71 @@ where
     })
 }
 
-fn load_config() -> AppConfig {
+fn load_config(portal: bool) -> Result<(AppConfig, String)> {
+    let path = config_path();
+    let contents = match fs::read_to_string(&path) {
+        Ok(contents) => contents,
+        Err(err)
+            if err.kind() == std::io::ErrorKind::NotFound
+                && !portal
+                && std::env::var_os("RUSTX_CONFIG").is_none() =>
+        {
+            String::new()
+        }
+        Err(err) => {
+            return Err(err).with_context(|| format!("Read configuration {}", path.display()))
+        }
+    };
+    Ok((parse_config(&contents)?, contents))
+}
+
+fn parse_config(contents: &str) -> Result<AppConfig> {
     let mut config = AppConfig::default();
-    let cfg_path = config_path();
-    if let Ok(contents) = fs::read_to_string(&cfg_path) {
-        for line in contents.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some((k, v)) = line.split_once('=') {
-                let key = k.trim();
-                let val = v.trim().trim_matches('"');
-                match key {
-                    "DISPLAY_NUM" => config.display = val.to_string(),
-                    "HTTP_PORT" => {
-                        if let Ok(p) = val.parse() {
-                            config.port = p;
-                        }
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let key = k.trim();
+            let val = v.trim().trim_matches('"');
+            match key {
+                "DISPLAY_NUM" => config.display = val.to_string(),
+                "HTTP_PORT" => {
+                    config.port = val.parse().context("Invalid HTTP_PORT")?;
+                    if config.port == 0 {
+                        bail!("HTTP_PORT must be nonzero");
                     }
-                    "FPS_TARGET" => {
-                        if let Ok(f) = val.parse::<u64>() {
-                            config.fps = f.clamp(15, 120);
-                        }
-                    }
-                    "JPEG_QUALITY" => {
-                        if let Ok(q) = val.parse::<u32>() {
-                            config.quality = q.clamp(40, 95) as u8;
-                        }
-                    }
-                    "AUTH_PASSWORD" => config.auth_password = val.to_string(),
-                    "TLS_CERT" => config.tls_cert = val.to_string(),
-                    "TLS_KEY" => config.tls_key = val.to_string(),
-                    "AUDIO_FIFO" => {
-                        if !val.is_empty() {
-                            config.audio_fifo = val.to_string();
-                        }
-                    }
-                    "FILES_ROOT" => {
-                        if !val.is_empty() {
-                            config.files_root = val.to_string();
-                        }
-                    }
-                    _ => {}
                 }
+                "FPS_TARGET" => {
+                    if let Ok(f) = val.parse::<u64>() {
+                        config.fps = f.clamp(15, 120);
+                    }
+                }
+                "JPEG_QUALITY" => {
+                    if let Ok(q) = val.parse::<u32>() {
+                        config.quality = q.clamp(40, 95) as u8;
+                    }
+                }
+                "AUTH_PASSWORD" => config.auth_password = val.to_string(),
+                "PORTAL_HOSTS" => config.portal_hosts = val.to_string(),
+                "TLS_CERT" => config.tls_cert = val.to_string(),
+                "TLS_KEY" => config.tls_key = val.to_string(),
+                "AUDIO_FIFO" => {
+                    if !val.is_empty() {
+                        config.audio_fifo = val.to_string();
+                    }
+                }
+                "FILES_ROOT" => {
+                    if !val.is_empty() {
+                        config.files_root = val.to_string();
+                    }
+                }
+                _ => {}
             }
         }
     }
-    config
+    Ok(config)
 }
 
 struct WakePipe {
@@ -448,17 +476,15 @@ struct WakePipe {
 }
 
 impl WakePipe {
-    fn new() -> Self {
+    fn new() -> std::io::Result<Self> {
         let mut fds = [-1i32; 2];
-        unsafe {
-            if libc::pipe(fds.as_mut_ptr()) == 0 {
-                for fd in fds {
-                    let fl = libc::fcntl(fd, libc::F_GETFL);
-                    libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK | libc::O_CLOEXEC);
-                }
-            }
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } == -1 {
+            return Err(std::io::Error::last_os_error());
         }
-        Self { rd: fds[0], wr: fds[1] }
+        Ok(Self {
+            rd: fds[0],
+            wr: fds[1],
+        })
     }
 
     fn wake(&self) {
@@ -476,7 +502,8 @@ impl WakePipe {
         }
         let mut buf = [0u8; 64];
         loop {
-            let n = unsafe { libc::read(self.rd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+            let n =
+                unsafe { libc::read(self.rd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
             if n <= 0 {
                 break;
             }
@@ -501,7 +528,6 @@ pub struct AppState {
     pub config: AppConfig,
     pub input: Arc<InputManager>,
     pub clipboard: Arc<ClipboardManager>,
-    pub auth: Arc<AuthManager>,
     pub files_root: PathBuf,
     pub frame_tx: broadcast::Sender<Bytes>,
     pub cursor_tx: broadcast::Sender<String>,
@@ -556,11 +582,36 @@ fn preset_name(idx: u8) -> &'static str {
 }
 
 fn main() -> Result<()> {
+    if std::env::args_os().len() == 2
+        && std::env::args_os().nth(1).as_deref() == Some("--hash-password".as_ref())
+    {
+        use std::io::Read;
+        let mut password = String::new();
+        std::io::stdin().take(1025).read_to_string(&mut password)?;
+        if password.is_empty() || password.len() > 1024 {
+            bail!("Expected 1 to 1024 bytes of password input on stdin");
+        }
+        println!("{}", auth::password_spec(&password)?);
+        return Ok(());
+    }
     tracing_subscriber::fmt()
         .with_env_filter("info,rustx_web_daemon=debug")
         .init();
 
     let mode = std::env::args().nth(1);
+    // Consume private environment values before starting threads or helpers.
+    let worker_secret = std::env::var("RUSTX_WORKER_SECRET");
+    for key in ["RUSTX_WORKER_SECRET", "AUTH_PASSWORD", "RUSTX_PASSWORD"] {
+        std::env::remove_var(key);
+    }
+    if std::env::args_os().len() > 2
+        || !matches!(
+            mode.as_deref(),
+            None | Some("--portal" | "--session" | "--stream")
+        )
+    {
+        bail!("Usage: rustx-web-daemon [--portal]. Set TLS_CERT and TLS_KEY in the configuration file.");
+    }
     let current_thread = matches!(mode.as_deref(), Some("--portal" | "--session"));
     let mut runtime = if current_thread {
         tokio::runtime::Builder::new_current_thread()
@@ -572,20 +623,25 @@ fn main() -> Result<()> {
     }
     runtime.enable_all().build()?.block_on(async {
         match mode.as_deref() {
-            Some("--portal") => portal::run(load_config()).await,
+            Some("--portal") => {
+                let (config, contents) = load_config(true)?;
+                portal::run(config, contents).await
+            }
             Some("--session") => {
-                let code = portal::run_session().await?;
+                let code = portal::run_session(worker_secret?).await?;
                 if code != 0 {
                     std::process::exit(code);
                 }
                 Ok(())
             }
-            mode => run_stream(load_config(), mode == Some("--stream")).await,
+            Some("--stream") => run_stream(load_config(false)?.0, Some(worker_secret?)).await,
+            _ => run_stream(load_config(false)?.0, None).await,
         }
     })
 }
 
-async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
+async fn run_stream(mut config: AppConfig, worker_secret: Option<String>) -> Result<()> {
+    let internal = worker_secret.is_some();
     let listener = if internal {
         let listener = tokio::net::TcpListener::from_std(portal::inherited_listener()?)?;
         config.display = std::env::var("DISPLAY")?;
@@ -600,11 +656,7 @@ async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
     };
     info!("Starting rustx-web streaming daemon (Zero-Copy TurboJPEG + Audio + Files)...");
 
-    let tls_acceptor = if !config.tls_cert.is_empty() && !config.tls_key.is_empty() {
-        Some(auth::load_tls_acceptor(&config.tls_cert, &config.tls_key)?)
-    } else {
-        None
-    };
+    let tls_acceptor = auth::tls_acceptor(&config.tls_cert, &config.tls_key)?;
 
     let (frame_tx, _) = broadcast::channel::<Bytes>(16);
     let (cursor_tx, _) = broadcast::channel::<String>(16);
@@ -621,8 +673,9 @@ async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
         &config.auth_password,
         tls_acceptor.is_some(),
     ));
-    let files_root = fs::canonicalize(&config.files_root)
-        .unwrap_or_else(|_| PathBuf::from(&config.files_root));
+    config.auth_password.clear();
+    let files_root =
+        fs::canonicalize(&config.files_root).unwrap_or_else(|_| PathBuf::from(&config.files_root));
     let settings_path = files_root.join(".config/rustx-shell/settings.conf");
     let init_theme_seed = read_theme_seed_from_settings(&settings_path);
 
@@ -630,7 +683,6 @@ async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
         config: config.clone(),
         input,
         clipboard,
-        auth: auth.clone(),
         files_root,
         frame_tx: frame_tx.clone(),
         cursor_tx: cursor_tx.clone(),
@@ -646,7 +698,7 @@ async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
         base_quality: Arc::new(AtomicU8::new(config.quality.clamp(40, 95))),
         stream_preset: AtomicU8::new(1),
         theme_seed: AtomicU32::new(init_theme_seed),
-        wake_pipe: WakePipe::new(),
+        wake_pipe: WakePipe::new()?,
     });
 
     let state_for_cfg = state.clone();
@@ -664,12 +716,17 @@ async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
     let refine_hold = Duration::from_millis(180);
     let idle_keepalive = Duration::from_millis(1000);
 
+    let (capture_ready, ready) = tokio::sync::oneshot::channel();
+    let mut capture_ready = Some(capture_ready);
     std::thread::spawn(move || loop {
         info!("Connecting to X11 on {}...", target_display);
         let mut capture = match ScreenCapture::new(&target_display) {
             Ok(c) => c,
             Err(e) => {
-                warn!("Waiting for X11 on {} ({}). Retrying in 1s...", target_display, e);
+                warn!(
+                    "Waiting for X11 on {} ({}). Retrying in 1s...",
+                    target_display, e
+                );
                 std::thread::sleep(Duration::from_secs(1));
                 continue;
             }
@@ -680,6 +737,9 @@ async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
 
         state_clone.width.store(capture.width, Ordering::Relaxed);
         state_clone.height.store(capture.height, Ordering::Relaxed);
+        if let Some(ready) = capture_ready.take() {
+            let _ = ready.send(());
+        }
         info!(
             "Screen capture ACTIVE on {} at {}x{} ({} FPS active, <1ms poll wake, quality {})",
             target_display,
@@ -720,7 +780,9 @@ async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
                 motion_streak = 0;
                 ewma_cpu_us = 0;
                 state_clone.has_acked_any.store(false, Ordering::Release);
-                state_clone.last_acked_seq.store(frame_seq, Ordering::Release);
+                state_clone
+                    .last_acked_seq
+                    .store(frame_seq, Ordering::Release);
                 last_lag_seen = state_clone.lag_events.load(Ordering::Relaxed);
                 let idle_start = *no_client_since.get_or_insert_with(Instant::now);
                 if idle_start.elapsed() >= Duration::from_secs(3)
@@ -743,7 +805,10 @@ async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
                 match EncoderPool::new(capture.width, capture.height) {
                     Ok(p) => pool = Some(p),
                     Err(e) => {
-                        warn!("Failed to initialize EncoderPool ({}). Retrying in 1s...", e);
+                        warn!(
+                            "Failed to initialize EncoderPool ({}). Retrying in 1s...",
+                            e
+                        );
                         std::thread::sleep(Duration::from_secs(1));
                         continue;
                     }
@@ -790,7 +855,6 @@ async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
                     "height": nh,
                     "fps": fps,
                     "preset": preset_name(preset),
-                    "auth_enabled": state_clone.auth.enabled(),
                 })
                 .to_string();
                 let _ = state_clone.cursor_tx.send(msg);
@@ -817,7 +881,11 @@ async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
                     state_clone
                         .last_acked_seq
                         .store(frame_seq.saturating_sub(1), Ordering::Release);
-                    (crisp_q, if allow_444 { TJSAMP_444 } else { TJSAMP_420 }, allow_444)
+                    (
+                        crisp_q,
+                        if allow_444 { TJSAMP_444 } else { TJSAMP_420 },
+                        allow_444,
+                    )
                 } else {
                     refine_dirty = Some(full_rect);
                     (motion_q, TJSAMP_420, false)
@@ -862,7 +930,9 @@ async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
                 Ok(mut rects) if !rects.is_empty() => {
                     if state_clone.active_clients.load(Ordering::Relaxed) == 1
                         && state_clone.has_acked_any.load(Ordering::Acquire)
-                        && frame_seq.wrapping_sub(state_clone.last_acked_seq.load(Ordering::Acquire)) >= 2
+                        && frame_seq
+                            .wrapping_sub(state_clone.last_acked_seq.load(Ordering::Acquire))
+                            >= 2
                         && last_damage_at.elapsed() < Duration::from_millis(200)
                     {
                         capture.wait_for_x11_or_wake(state_clone.wake_pipe.rd, 16);
@@ -898,9 +968,17 @@ async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
                     let enc_t0 = Instant::now();
                     let pkt_res = if rects.len() == 1 {
                         let r = rects[0];
-                        let is_large = total_pixels > 0 && (r.area() as u64) * 100 > total_pixels * 35;
-                        let is_small = total_pixels > 0 && (r.area() as u64) * 100 <= total_pixels * 12;
-                        let try_png = should_use_lossless_png(r.w, r.h, preset, no_png_motion, quality_penalty);
+                        let is_large =
+                            total_pixels > 0 && (r.area() as u64) * 100 > total_pixels * 35;
+                        let is_small =
+                            total_pixels > 0 && (r.area() as u64) * 100 <= total_pixels * 12;
+                        let try_png = should_use_lossless_png(
+                            r.w,
+                            r.h,
+                            preset,
+                            no_png_motion,
+                            quality_penalty,
+                        );
                         let (q, subsamp, acc_dct) = if try_png {
                             (crisp_q, TJSAMP_444, true)
                         } else if is_large || is_motion {
@@ -945,9 +1023,17 @@ async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
                                 grab_ok = Err(e);
                                 break;
                             }
-                            let is_large = total_pixels > 0 && (r.area() as u64) * 100 > total_pixels * 35;
-                            let is_small = total_pixels > 0 && (r.area() as u64) * 100 <= total_pixels * 12;
-                            let try_png = should_use_lossless_png(r.w, r.h, preset, no_png_motion, quality_penalty);
+                            let is_large =
+                                total_pixels > 0 && (r.area() as u64) * 100 > total_pixels * 35;
+                            let is_small =
+                                total_pixels > 0 && (r.area() as u64) * 100 <= total_pixels * 12;
+                            let try_png = should_use_lossless_png(
+                                r.w,
+                                r.h,
+                                preset,
+                                no_png_motion,
+                                quality_penalty,
+                            );
                             let (q, subsamp, acc_dct) = if try_png {
                                 (crisp_q, TJSAMP_444, true)
                             } else if is_large || is_motion {
@@ -1004,7 +1090,8 @@ async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
                         }
                     }
 
-                    let workers_used = pool.as_ref().map(|p| p.last_workers_used()).unwrap_or(1) as u64;
+                    let workers_used =
+                        pool.as_ref().map(|p| p.last_workers_used()).unwrap_or(1) as u64;
                     let cpu_us = enc_us.saturating_mul(workers_used);
                     if is_motion {
                         ewma_cpu_us = if ewma_cpu_us == 0 {
@@ -1107,13 +1194,19 @@ async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
 
     let auth_routes = Router::new()
         .route("/api/auth/status", get(auth::auth_status))
-        .route("/api/auth/login", post(auth::auth_login))
+        .route(
+            "/api/auth/login",
+            post(auth::auth_login).layer(DefaultBodyLimit::max(8192)),
+        )
         .route("/api/auth/logout", post(auth::auth_logout))
         .with_state(auth.clone());
 
     let kiosk = internal && std::env::var_os("RUSTX_KIOSK").is_some();
     let app = Router::new()
-        .route("/", get(move || async move { serve_index(kiosk, internal) }))
+        .route(
+            "/",
+            get(move || async move { serve_index(kiosk, internal) }),
+        )
         .route("/favicon.svg", get(serve_favicon))
         .route("/player.js", get(serve_js))
         .route("/style.css", get(serve_css))
@@ -1122,7 +1215,10 @@ async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
         .route("/gsflex-semibold.ttf", get(serve_semibold_font))
         .route("/ui-version", get(serve_ui_version))
         .route("/api/status", get(api_status))
-        .route("/api/files", get(files::list_files).delete(files::delete_file))
+        .route(
+            "/api/files",
+            get(files::list_files).delete(files::delete_file),
+        )
         .route(
             "/api/files/upload",
             post(files::upload_file).layer(DefaultBodyLimit::max(512 * 1024 * 1024)),
@@ -1132,23 +1228,56 @@ async fn run_stream(mut config: AppConfig, internal: bool) -> Result<()> {
         .route("/ws/audio", get(ws_audio_handler))
         .with_state(state.clone())
         .merge(auth_routes)
-        .layer(middleware::from_fn_with_state(auth, auth::require_auth));
-    let app = if internal {
-        let secret = std::env::var("RUSTX_WORKER_SECRET")?;
-        let app = app.layer(middleware::from_fn(move |req: axum::extract::Request, next: middleware::Next| {
-            let allowed = req.headers().get("x-rustx-worker").is_some_and(|value| value == secret.as_str());
-            async move {
-                if allowed {
-                    next.run(req).await
-                } else {
-                    axum::http::StatusCode::FORBIDDEN.into_response()
+        .layer(middleware::from_fn_with_state(
+            auth.clone(),
+            auth::require_auth,
+        ));
+    let app = if let Some(secret) = worker_secret {
+        if secret.is_empty() {
+            bail!("Missing worker secret");
+        }
+        let app = app.layer(middleware::from_fn(
+            move |mut req: axum::extract::Request, next: middleware::Next| {
+                let allowed = req
+                    .headers()
+                    .get("x-rustx-worker")
+                    .is_some_and(|value| value == secret.as_str());
+                async move {
+                    if allowed {
+                        let enabled = req
+                            .headers()
+                            .get(portal::PROTECTION_HEADER)
+                            .is_some_and(|v| v == "1");
+                        req.extensions_mut().insert(Protection(enabled));
+                        next.run(req).await
+                    } else {
+                        axum::http::StatusCode::FORBIDDEN.into_response()
+                    }
                 }
-            }
-        }));
+            },
+        ));
+        ready
+            .await
+            .context("Capture thread stopped during startup")?;
         fs::write(std::env::var("RUSTX_READY_FILE")?, "")?;
         app
     } else {
-        app.layer(CorsLayer::permissive())
+        let hosts = auth::browser_hosts(&config.portal_hosts);
+        app.layer(axum::Extension(Protection(auth.enabled())))
+            .layer(middleware::from_fn(
+                move |req: axum::extract::Request, next: middleware::Next| {
+                    let check = auth::check_origin(&req, &auth, &hosts);
+                    async move {
+                        match check {
+                            Ok(()) => next.run(req).await,
+                            Err(reason) => {
+                                (axum::http::StatusCode::FORBIDDEN, reason).into_response()
+                            }
+                        }
+                    }
+                },
+            ))
+            .layer(middleware::from_fn(auth::no_store_api))
     };
     info!("rustx-web listening on {}", listener.local_addr()?);
     serve(listener, app, tls_acceptor).await
@@ -1159,22 +1288,34 @@ async fn serve(
     app: Router,
     tls_acceptor: Option<tokio_rustls::TlsAcceptor>,
 ) -> Result<()> {
-    async fn serve_io<I>(io: TokioIo<I>, svc: Router)
+    async fn serve_io<I>(io: TokioIo<I>, svc: Router, peer: SocketAddr)
     where
         I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
-        let hyper_svc = hyper::service::service_fn(move |req: HyperRequest<Incoming>| {
+        let hyper_svc = hyper::service::service_fn(move |mut req: HyperRequest<Incoming>| {
+            req.extensions_mut().insert(peer);
             let mut svc = svc.clone();
             async move { svc.call(req).await }
         });
-        let builder = ServerBuilder::new(TokioExecutor::new());
+        let mut builder = ServerBuilder::new(TokioExecutor::new());
+        builder
+            .http1()
+            .timer(TokioTimer::new())
+            .header_read_timeout(Duration::from_secs(15));
         let _ = builder.serve_connection_with_upgrades(io, hyper_svc).await;
     }
 
     let mut connections = tokio::task::JoinSet::new();
     loop {
-        let (tcp_stream, _) = tokio::select! {
-            result = listener.accept() => result?,
+        let (tcp_stream, peer) = tokio::select! {
+            result = listener.accept() => match result {
+                Ok(connection) => connection,
+                Err(err) => {
+                    warn!("Accept failed on {:?}: {err}; retrying", listener.local_addr());
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    continue;
+                }
+            },
             Some(_) = connections.join_next() => continue,
         };
         let _ = tcp_stream.set_nodelay(true);
@@ -1182,13 +1323,15 @@ async fn serve(
         if let Some(ref acceptor) = tls_acceptor {
             let tls = acceptor.clone();
             connections.spawn(async move {
-                if let Ok(Ok(tls_stream)) = tokio::time::timeout(Duration::from_secs(10), tls.accept(tcp_stream)).await {
-                    serve_io(TokioIo::new(tls_stream), svc).await;
+                if let Ok(Ok(tls_stream)) =
+                    tokio::time::timeout(Duration::from_secs(10), tls.accept(tcp_stream)).await
+                {
+                    serve_io(TokioIo::new(tls_stream), svc, peer).await;
                 }
             });
         } else {
             connections.spawn(async move {
-                serve_io(TokioIo::new(tcp_stream), svc).await;
+                serve_io(TokioIo::new(tcp_stream), svc, peer).await;
             });
         }
     }
@@ -1199,13 +1342,24 @@ const UI_VERSION: &str = env!("RUSTX_UI_VERSION");
 fn serve_index(kiosk: bool, supervised: bool) -> impl IntoResponse {
     let mut html = include_str!("../../web-client/index.html").to_owned();
     for asset in ["m3e-tokens.css", "style.css", "player.js", "favicon.svg"] {
-        html = html.replace(&format!("/{asset}\""), &format!("/{asset}?v={UI_VERSION}\""));
+        html = html.replace(
+            &format!("/{asset}\""),
+            &format!("/{asset}?v={UI_VERSION}\""),
+        );
     }
     (
-        [("cache-control", "no-store")],
-        Html(html.replace("__UI_VERSION__", UI_VERSION)
-            .replace("__STREAM_MODE__", if kiosk { "kiosk" } else { "desktop" })
-            .replace("__PORTAL_LINK__", if supervised { "" } else { " hidden" })),
+        [
+            ("cache-control", "no-store"),
+            (
+                "content-security-policy",
+                "frame-ancestors 'none'; form-action 'self'",
+            ),
+        ],
+        Html(
+            html.replace("__UI_VERSION__", UI_VERSION)
+                .replace("__STREAM_MODE__", if kiosk { "kiosk" } else { "desktop" })
+                .replace("__PORTAL_LINK__", if supervised { "" } else { " hidden" }),
+        ),
     )
 }
 
@@ -1244,7 +1398,10 @@ async fn serve_favicon() -> Response {
 
 async fn serve_js() -> Response {
     (
-        [("content-type", "application/javascript"), ("cache-control", "no-cache")],
+        [
+            ("content-type", "application/javascript"),
+            ("cache-control", "no-cache"),
+        ],
         include_str!("../../web-client/player.js"),
     )
         .into_response()
@@ -1270,7 +1427,13 @@ struct StatusResponse {
     preset: &'static str,
 }
 
-async fn api_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> {
+#[derive(Clone, Copy)]
+struct Protection(bool);
+
+async fn api_status(
+    State(state): State<Arc<AppState>>,
+    axum::Extension(protection): axum::Extension<Protection>,
+) -> Json<StatusResponse> {
     Json(StatusResponse {
         status: "running",
         width: state.width.load(Ordering::Relaxed),
@@ -1278,7 +1441,7 @@ async fn api_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> 
         fps: state.config.fps,
         quality: state.base_quality.load(Ordering::Relaxed),
         display: state.config.display.clone(),
-        auth_enabled: state.auth.enabled(),
+        auth_enabled: protection.0,
         preset: preset_name(state.stream_preset.load(Ordering::Relaxed)),
     })
 }
@@ -1286,22 +1449,32 @@ async fn api_status(State(state): State<Arc<AppState>>) -> Json<StatusResponse> 
 async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
+    axum::Extension(grant): axum::Extension<auth::Grant>,
+    axum::Extension(protection): axum::Extension<Protection>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(|socket| handle_ws(socket, state))
+    ws.max_message_size(4 * 1024 * 1024)
+        .on_upgrade(move |socket| handle_ws(socket, state, grant, protection))
 }
 
 async fn ws_audio_handler(
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
+    axum::Extension(grant): axum::Extension<auth::Grant>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(|socket| handle_audio_ws(socket, state))
+    ws.max_message_size(1024)
+        .on_upgrade(move |socket| async move {
+            tokio::select! {
+                _ = grant.revoked() => {}
+                _ = handle_audio_ws(socket, state) => {}
+            }
+        })
 }
 
 async fn handle_audio_ws(socket: WebSocket, state: Arc<AppState>) {
     let (mut sender, mut receiver) = socket.split();
     let mut rx = state.audio_tx.subscribe();
 
-    let mut send_task = tokio::spawn(async move {
+    let send = async move {
         loop {
             match rx.recv().await {
                 Ok(pkt) => {
@@ -1313,19 +1486,19 @@ async fn handle_audio_ws(socket: WebSocket, state: Arc<AppState>) {
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }
-    });
+    };
 
-    let mut recv_task = tokio::spawn(async move {
+    let recv = async move {
         while let Some(Ok(msg)) = receiver.next().await {
             if matches!(msg, Message::Close(_)) {
                 break;
             }
         }
-    });
+    };
 
     tokio::select! {
-        _ = (&mut send_task) => recv_task.abort(),
-        _ = (&mut recv_task) => send_task.abort(),
+        _ = send => {}
+        _ = recv => {}
     };
 }
 
@@ -1356,9 +1529,17 @@ impl Drop for ClientGuard {
     }
 }
 
-async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
+async fn handle_ws(
+    socket: WebSocket,
+    state: Arc<AppState>,
+    grant: auth::Grant,
+    protection: Protection,
+) {
     info!("New browser client connected to stream");
     let _client_guard = ClientGuard::new(state.clone());
+    // Subscribe before waking the encoder so we cannot miss the initial keyframe.
+    let mut frame_rx = state.frame_tx.subscribe();
+    let mut cursor_rx = state.cursor_tx.subscribe();
     state.input.reset_state();
     state.need_keyframe.store(true, Ordering::SeqCst);
     state.wake_capture();
@@ -1371,7 +1552,7 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
         "height": state.height.load(Ordering::Relaxed),
         "fps": state.config.fps,
         "preset": preset_name(state.stream_preset.load(Ordering::Relaxed)),
-        "auth_enabled": state.auth.enabled(),
+        "auth_enabled": protection.0,
         "theme_seed": format!("#{:06x}", state.theme_seed.load(Ordering::Relaxed)),
     });
     if let Ok(msg_str) = serde_json::to_string(&init_msg) {
@@ -1382,14 +1563,12 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
     let has_acked = Arc::new(AtomicBool::new(false));
     let ack_notify = Arc::new(Notify::new());
 
-    let mut frame_rx = state.frame_tx.subscribe();
-    let mut cursor_rx = state.cursor_tx.subscribe();
     let state_for_send = state.clone();
     let acked_send = acked_id.clone();
     let has_acked_send = has_acked.clone();
     let ack_notify_send = ack_notify.clone();
 
-    let mut send_task = tokio::spawn(async move {
+    let send = async move {
         let mut last_sent_id: u32 = 0;
         let mut sent_any = false;
 
@@ -1446,12 +1625,12 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
                 }
             }
         }
-    });
+    };
 
     let input = state.input.clone();
     let clipboard = state.clipboard.clone();
     let state_for_recv = state.clone();
-    let mut recv_task = tokio::spawn(async move {
+    let recv = async move {
         while let Some(Ok(msg)) = receiver.next().await {
             match msg {
                 Message::Binary(data) => {
@@ -1506,9 +1685,14 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
                                 let disp = state_for_recv.config.display.clone();
                                 tokio::task::spawn_blocking(move || {
                                     if let Err(e) = apply_xrandr_resize(&disp, width, height) {
-                                        warn!("Live XRandR resize {}x{} skipped: {}", width, height, e);
+                                        warn!(
+                                            "Live XRandR resize {}x{} skipped: {}",
+                                            width, height, e
+                                        );
                                     }
-                                });
+                                })
+                                .await
+                                .ok();
                             }
                             ClientInputMessage::SetQuality { preset } => {
                                 let code = match preset.as_str() {
@@ -1526,11 +1710,12 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
                 _ => {}
             }
         }
-    });
+    };
 
     tokio::select! {
-        _ = (&mut send_task) => recv_task.abort(),
-        _ = (&mut recv_task) => send_task.abort(),
+        _ = grant.revoked() => {}
+        _ = send => {}
+        _ = recv => {}
     };
 
     state.input.reset_state();
@@ -1540,6 +1725,35 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_port_errors_and_auth_settings() {
+        assert!(parse_config("HTTP_PORT=65536").is_err());
+        assert!(parse_config("HTTP_PORT=0").is_err());
+        let config =
+            parse_config("HTTP_PORT=8081\nAUTH_PASSWORD=\" secret \"\nPORTAL_HOSTS=desk.test")
+                .unwrap();
+        assert_eq!(config.port, 8081);
+        assert_eq!(config.auth_password, " secret ");
+        assert_eq!(config.portal_hosts, "desk.test");
+    }
+
+    #[test]
+    fn wake_pipe_ends_are_nonblocking_and_close_on_exec() {
+        let pipe = WakePipe::new().unwrap();
+        for fd in [pipe.rd, pipe.wr] {
+            assert_ne!(
+                unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC,
+                0
+            );
+            assert_ne!(
+                unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK,
+                0
+            );
+        }
+        pipe.wake();
+        pipe.drain();
+    }
 
     #[test]
     fn quality_tiers_crisp_respects_full_slider_range() {
@@ -1581,7 +1795,11 @@ mod tests {
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let dir = PathBuf::from(format!("/tmp/rustx-cfg-test-{}-{}", std::process::id(), nanos));
+        let dir = PathBuf::from(format!(
+            "/tmp/rustx-cfg-test-{}-{}",
+            std::process::id(),
+            nanos
+        ));
         fs::create_dir_all(&dir).unwrap();
         let cfg_path = dir.join("config.conf");
         fs::write(&cfg_path, "JPEG_QUALITY=78\n").unwrap();
@@ -1599,7 +1817,10 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(1);
         while base_quality.load(Ordering::Relaxed) != 55 {
             let rem = deadline.saturating_duration_since(Instant::now());
-            assert!(!rem.is_zero(), "timed out waiting for in-place quality update");
+            assert!(
+                !rem.is_zero(),
+                "timed out waiting for in-place quality update"
+            );
             let _ = tokio::time::timeout(rem, notify.notified()).await;
         }
 
@@ -1609,7 +1830,10 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(1);
         while base_quality.load(Ordering::Relaxed) != 91 {
             let rem = deadline.saturating_duration_since(Instant::now());
-            assert!(!rem.is_zero(), "timed out waiting for atomic rename quality update");
+            assert!(
+                !rem.is_zero(),
+                "timed out waiting for atomic rename quality update"
+            );
             let _ = tokio::time::timeout(rem, notify.notified()).await;
         }
 

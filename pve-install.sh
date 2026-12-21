@@ -70,9 +70,8 @@ RUSTX_MODE="setup"
 UNPRIVILEGED=1
 FPS_TARGET="60"
 JPEG_QUALITY="78"
-CT_PASSWORD="rustx"
-CT_PASSWORD_IS_DEFAULT=1
-ENABLE_ZRAM="${ENABLE_ZRAM:-1}"
+CT_PASSWORD=""
+ENABLE_ZRAM="${ENABLE_ZRAM:-0}"
 
 wt() {
     whiptail --backtitle "rustx-web · Browser Desktop & App Portal · Proxmox VE Installer" "$@" 3>&1 1>&2 2>&3 < /dev/tty
@@ -118,8 +117,11 @@ on_error() {
                 12 68; then
                 echo -e "${YELLOW}[*] Cleaning up CT ${CTID}...${NC}"
                 pct stop "$CTID" >/dev/null 2>&1 || true
-                pct destroy "$CTID" --purge >/dev/null 2>&1 || true
-                echo -e "${GREEN}[✓] CT ${CTID} removed cleanly.${NC}"
+                if pct destroy "$CTID" --purge; then
+                    echo -e "${GREEN}[✓] CT ${CTID} removed cleanly.${NC}"
+                else
+                    echo "Cleanup failed. Inspect CT ${CTID} manually." >&2
+                fi
             fi
         fi
     fi
@@ -138,7 +140,7 @@ check_preflight() {
             exit 1
         fi
     done
-    if [ ! -r /dev/tty ]; then
+    if ! ( : < /dev/tty ) 2>/dev/null; then
         echo -e "${RED}[ERROR] Interactive TTY required for whiptail TUI.${NC}" >&2
         exit 1
     fi
@@ -185,6 +187,11 @@ is_valid_hostname() {
     [[ "$h" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$ ]]
 }
 
+valid_ipv4() {
+    [[ "$1" =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] &&
+        (( BASH_REMATCH[1] <= 255 && BASH_REMATCH[2] <= 255 && BASH_REMATCH[3] <= 255 && BASH_REMATCH[4] <= 255 ))
+}
+
 choose_storage_menu() {
     local title="$1"
     local prompt="$2"
@@ -201,7 +208,7 @@ choose_storage_menu() {
     fi
 
     if [ "${#lines[@]}" -eq 1 ] && [ "$mode" = "auto" ]; then
-        printf '%s' "${lines[0]%%$'\t'*}"
+        SELECTED_STORAGE="${lines[0]%%$'\t'*}"
         return 0
     fi
 
@@ -216,7 +223,7 @@ choose_storage_menu() {
     if ! chosen=$(wt --title "$title" --menu "$prompt" 16 66 6 "${menu_args[@]}"); then
         abort_cancel
     fi
-    printf '%s' "$chosen"
+    SELECTED_STORAGE="$chosen"
 }
 
 choose_resolution_menu() {
@@ -239,12 +246,13 @@ choose_resolution_menu() {
                 "Enter WIDTHxHEIGHT (3-4 digits each, e.g. 1600x900):" 10 58 "1600x900"); then
                 abort_cancel
             fi
-            if [[ "$custom_res" =~ ^[0-9]{3,4}x[0-9]{3,4}$ ]]; then
+            if [[ "$custom_res" =~ ^[1-9][0-9]{2,3}x[1-9][0-9]{2,3}$ ]] &&
+                (( ${custom_res%x*} <= 3840 && ${custom_res#*x} <= 2160 )); then
                 RESOLUTION="$custom_res"
                 break
             fi
             wt_box --title "Invalid Resolution" --msgbox \
-                "Expected WIDTHxHEIGHT using 3-4 digit numbers (e.g. 1600x900)." 9 60 || true
+                "Expected WIDTHxHEIGHT up to 3840x2160 (e.g. 1600x900)." 9 60 || true
         done
     else
         RESOLUTION="$choice"
@@ -290,14 +298,16 @@ run_wizard() {
         UNPRIVILEGED=0
     fi
 
-    CTID=$(pvesh get /cluster/nextid 2>/dev/null | tr -cd '0-9' || true)
-    [ -z "$CTID" ] && CTID="100"
+    CTID=$(pvesh get /cluster/nextid)
+    is_ctid_valid_and_free "$CTID" || { echo "No free cluster ID" >&2; return 1; }
 
     if [ "$setup_mode" = "default" ]; then
-        ROOTFS_STORAGE=$(choose_storage_menu "[1/2] Target Disk Pool" \
-            "Choose Proxmox storage pool for CT root disk (rootfs):" "rootdir" "auto")
-        TMPL_STORAGE=$(choose_storage_menu "Template Storage Pool" \
-            "Choose Proxmox storage pool for Debian LXC template:" "vztmpl" "auto")
+        choose_storage_menu "[1/2] Target Disk Pool" \
+            "Choose Proxmox storage pool for CT root disk (rootfs):" "rootdir" "auto"
+        ROOTFS_STORAGE="$SELECTED_STORAGE"
+        choose_storage_menu "Template Storage Pool" \
+            "Choose Proxmox storage pool for Debian LXC template:" "vztmpl" "auto"
+        TMPL_STORAGE="$SELECTED_STORAGE"
 
         local bridges=()
         while IFS= read -r b; do
@@ -338,10 +348,12 @@ run_wizard() {
         done
 
         # 3. Rootfs Storage + Template Storage
-        ROOTFS_STORAGE=$(choose_storage_menu "[3/10] Target Disk Pool" \
-            "Choose Proxmox storage pool for container root disk (rootfs):" "rootdir" "menu")
-        TMPL_STORAGE=$(choose_storage_menu "Template Cache Pool" \
-            "Choose Proxmox storage pool for cached/downloaded Debian template:" "vztmpl" "auto")
+        choose_storage_menu "[3/10] Target Disk Pool" \
+            "Choose Proxmox storage pool for container root disk (rootfs):" "rootdir" "menu"
+        ROOTFS_STORAGE="$SELECTED_STORAGE"
+        choose_storage_menu "Template Cache Pool" \
+            "Choose Proxmox storage pool for cached/downloaded Debian template:" "vztmpl" "auto"
+        TMPL_STORAGE="$SELECTED_STORAGE"
 
         # 4. Disk Size (GB)
         while true; do
@@ -390,11 +402,10 @@ run_wizard() {
                 "Please enter an integer >= 512 MB." 9 52 || true
         done
 
-        # 6b. Host ZRAM Compression Toggle (default ON)
-        if ! ENABLE_ZRAM=$(wt --title "[6/10] Host ZRAM RAM Compression" --menu \
-            "Enable compressed ZRAM swap on the Proxmox host (~2.5-3x container capacity, pairs with rustx-cram)?" 12 68 2 \
-            "1" "Enabled (Recommended - lz4 on <=2 cores, zstd on 4+)" \
-            "0" "Disabled (Standard LXC 512 MB swap)"); then
+        if ! ENABLE_ZRAM=$(wt --title "[6/10] Host ZRAM RAM Compression" --default-item "$ENABLE_ZRAM" --menu \
+            "Install a persistent compressed swap service on the Proxmox HOST? It remains after deleting the CT." 12 68 2 \
+            "0" "Disabled (standard LXC 512 MB swap)" \
+            "1" "Enabled (host change, 1024 MB CT swap)"); then
             abort_cancel
         fi
 
@@ -432,7 +443,7 @@ run_wizard() {
                     "Enter IPv4 CIDR (e.g. 192.168.1.90/24):" 10 60 ""); then
                     abort_cancel
                 fi
-                if [[ "$STATIC_CIDR" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]]; then
+                if [[ "$STATIC_CIDR" =~ /(0|[1-9]|[12][0-9]|3[0-2])$ ]] && valid_ipv4 "${STATIC_CIDR%/*}"; then
                     break
                 fi
                 wt_box --title "Invalid IPv4 CIDR" --msgbox "Expected format like 192.168.1.90/24." 9 56 || true
@@ -442,20 +453,19 @@ run_wizard() {
                     "Enter IPv4 gateway (e.g. 192.168.1.1):" 10 60 ""); then
                     abort_cancel
                 fi
-                if [[ "$GATEWAY_IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+                if valid_ipv4 "$GATEWAY_IP"; then
                     break
                 fi
                 wt_box --title "Invalid Gateway" --msgbox "Expected IPv4 address like 192.168.1.1." 9 56 || true
             done
         fi
 
-        if ! VLAN_TAG=$(wt --title "[8/10] VLAN Tag (Optional)" --inputbox \
-            "Enter VLAN tag (leave blank for untagged):" 10 58 ""); then
-            abort_cancel
-        fi
-        if [ -n "$VLAN_TAG" ] && ! [[ "$VLAN_TAG" =~ ^[0-9]+$ ]]; then
-            VLAN_TAG=""
-        fi
+        while true; do
+            VLAN_TAG=$(wt --title "[8/10] VLAN Tag (Optional)" --inputbox \
+                "Enter VLAN tag 1–4094 (leave blank for untagged):" 10 58 "") || abort_cancel
+            [[ -z "$VLAN_TAG" ]] && break
+            if [[ "$VLAN_TAG" =~ ^[1-9][0-9]{0,3}$ ]] && (( VLAN_TAG <= 4094 )); then break; fi
+        done
 
         # 9. HTTP Port
         while true; do
@@ -464,33 +474,20 @@ run_wizard() {
                 "Enter HTTP port for rustx-web portal:" 10 58 "$HTTP_PORT"); then
                 abort_cancel
             fi
-            if [[ "$input_port" =~ ^[0-9]+$ ]] && [ "$input_port" -ge 1 ] && [ "$input_port" -le 65535 ]; then
+            if [[ "$input_port" =~ ^[1-9][0-9]{3,4}$ ]] && (( input_port >= 1024 && input_port <= 65535 )); then
                 HTTP_PORT="$input_port"
                 break
             fi
-            wt_box --title "Invalid Port" --msgbox "Enter a port number between 1 and 65535." 9 56 || true
+            wt_box --title "Invalid Port" --msgbox "Enter a port number between 1024 and 65535." 9 56 || true
         done
 
-        # 10. Password (Proxmox requires >= 5 chars)
-        while true; do
-            local input_pw=""
-            if ! input_pw=$(wt --title "[10/10] Login Password" --passwordbox \
-                "Set root & 'desk' password (>= 5 chars).\nLeave blank to use default 'rustx':" 11 64); then
-                abort_cancel
-            fi
-            if [ -z "$input_pw" ]; then
-                CT_PASSWORD="rustx"
-                CT_PASSWORD_IS_DEFAULT=1
-                break
-            elif [ "${#input_pw}" -ge 5 ]; then
-                CT_PASSWORD="$input_pw"
-                CT_PASSWORD_IS_DEFAULT=0
-                break
-            fi
-            wt_box --title "Password Too Short" --msgbox \
-                "Proxmox VE requires passwords to be at least 5 characters long.\nLeave blank for default 'rustx', or enter 5+ characters." 10 66 || true
-        done
     fi
+    while true; do
+        CT_PASSWORD=$(wt --title "Browser Login" --passwordbox \
+            "Set a browser password (12+ characters). Use pct enter for CT administration. HTTP requires a trusted network." 11 68) || abort_cancel
+        (( ${#CT_PASSWORD} >= 12 )) && break
+        wt_box --title "Password Too Short" --msgbox "Enter at least 12 characters." 9 56 || true
+    done
 
     local ip_label="DHCP"
     if [ "$NET_MODE" = "static" ]; then
@@ -498,10 +495,6 @@ run_wizard() {
     fi
     if [ -n "$VLAN_TAG" ]; then
         ip_label="${ip_label} (VLAN ${VLAN_TAG})"
-    fi
-    local pw_label="default ('rustx')"
-    if [ "$CT_PASSWORD_IS_DEFAULT" -eq 0 ]; then
-        pw_label="custom (hidden)"
     fi
     local zram_label="Disabled (512 MB CT swap)"
     if [ "$ENABLE_ZRAM" = "1" ]; then
@@ -511,7 +504,7 @@ run_wizard() {
     local isolation_label="Unprivileged"
     [ "$UNPRIVILEGED" -eq 1 ] || isolation_label="Hardware / Privileged"
     if ! wt_box --title "Confirm Container Provisioning" --yesno \
-        "Review configuration before creating CT ${CTID}:\n\n┌────────────────────────────────────────────────────────────┐\n│  CT ID / Hostname : ${CTID} / ${HOSTNAME}\n│  Root Disk        : ${ROOTFS_STORAGE} (${DISK_GB} GB)\n│  Template Pool    : ${TMPL_STORAGE} (Debian 13/12)\n│  CPU / Memory     : ${CORES} cores / ${RAM_MB} MB RAM\n│  Host ZRAM / Swap : ${zram_label}\n│  Network          : ${BRIDGE} · ${ip_label}\n│  Resolution       : ${RESOLUTION} @ ${FPS_TARGET} FPS\n│  Web Port / Mode  : ${HTTP_PORT} / ${RUSTX_MODE}\n│  Login (root/desk): ${pw_label}\n│  LXC Isolation    : ${isolation_label} + nesting=1\n└────────────────────────────────────────────────────────────┘\n\nCreate container and install rustx-web now?" 22 70; then
+        "Review configuration before creating CT ${CTID}:\n\n┌────────────────────────────────────────────────────────────┐\n│  CT ID / Hostname : ${CTID} / ${HOSTNAME}\n│  Root Disk        : ${ROOTFS_STORAGE} (${DISK_GB} GB)\n│  Template Pool    : ${TMPL_STORAGE} (Debian 13/12)\n│  CPU / Memory     : ${CORES} cores / ${RAM_MB} MB RAM\n│  Host ZRAM / Swap : ${zram_label}\n│  Network          : ${BRIDGE} · ${ip_label}\n│  Resolution       : ${RESOLUTION} @ ${FPS_TARGET} FPS\n│  Web Port / Mode  : ${HTTP_PORT} / ${RUSTX_MODE}\n│  Browser password : configured\n│  LXC Isolation    : ${isolation_label} + nesting=1\n└────────────────────────────────────────────────────────────┘\n\nCreate container and install rustx-web now?" 22 70; then
         abort_cancel
     fi
 }
@@ -592,11 +585,10 @@ setup_host_zram() {
 set -e
 grep -q 'zram' /proc/swaps 2>/dev/null && exit 0
 modprobe zram
-DEV="/dev/zram0"
-if [ ! -b "$DEV" ] && [ -f /sys/class/zram-control/hot_add ]; then
-    IDX=$(cat /sys/class/zram-control/hot_add)
-    DEV="/dev/zram${IDX}"
-fi
+# Never format an existing device; another host service may own it.
+IDX=$(cat /sys/class/zram-control/hot_add)
+DEV="/dev/zram${IDX}"
+udevadm settle
 ZNAME="${DEV##*/}"
 MEM_KB=$(awk '/MemTotal:/{print $2}' /proc/meminfo)
 SIZE_MB=$(( MEM_KB / 4096 ))
@@ -625,9 +617,9 @@ ExecStart=/usr/local/sbin/rustx-zram-setup
 [Install]
 WantedBy=multi-user.target
 SEOF
-    systemctl daemon-reload >/dev/null 2>&1 || true
-    systemctl enable --now rustx-zram.service >/dev/null 2>&1 || /usr/local/sbin/rustx-zram-setup || true
-    echo -e "  ${GREEN}[✓] Host ZRAM active:${NC} $(awk '/zram/{print $1}' /proc/swaps | head -n1 || echo 'configured')"
+    systemctl daemon-reload
+    systemctl enable --now rustx-zram.service
+    echo -e "  ${GREEN}[✓] Host ZRAM active:${NC} $(awk '/zram/{print $1}' /proc/swaps)"
 }
 
 create_and_provision_ct() {
@@ -651,8 +643,7 @@ create_and_provision_ct() {
         --unprivileged "$UNPRIVILEGED" \
         --features nesting=1 \
         --onboot 1 \
-        --start 0 \
-        --password "$CT_PASSWORD"
+        --start 0
     CT_CREATED=1
 
     CURRENT_STEP="Starting CT ${CTID}"
@@ -672,43 +663,42 @@ create_and_provision_ct() {
     done
     echo ""
     if [ -z "$ct_ip" ]; then
-        ct_ip="<CT_IP>"
-        echo -e "  ${YELLOW}[!] No IPv4 lease detected after 35s; continuing setup...${NC}"
+        echo "No IPv4 address detected after 35s." >&2
+        return 1
     else
         echo -e "  ${GREEN}[✓] CT ${CTID} IPv4:${NC} ${ct_ip}"
     fi
 
     CURRENT_STEP="Installing rustx-web inside CT ${CTID}"
     step_banner 4 5 "Installing rustx-web inside CT ${CTID} (${RUSTX_MODE} mode)"
-    pct exec "$CTID" -- env \
-        REPO="$REPO" \
-        BRANCH="$BRANCH" \
+    printf '%s' "$CT_PASSWORD" | pct exec "$CTID" -- env \
+        RUSTX_REPO="$REPO" \
+        RUSTX_BRANCH="$BRANCH" \
         RESOLUTION="$RESOLUTION" \
         HTTP_PORT="$HTTP_PORT" \
         RUSTX_MODE="$RUSTX_MODE" \
         FPS_TARGET="$FPS_TARGET" \
         JPEG_QUALITY="$JPEG_QUALITY" \
         bash -euc '
-            if ! command -v curl >/dev/null 2>&1; then
+            if ! command -v curl >/dev/null 2>&1 || ! test -s /etc/ssl/certs/ca-certificates.crt; then
                 export DEBIAN_FRONTEND=noninteractive
-                apt-get update -y
-                apt-get install -y --no-install-recommends curl ca-certificates
+                apt-get update -y </dev/null
+                apt-get install -y --no-install-recommends curl ca-certificates </dev/null
             fi
-            curl -fsSL "https://raw.githubusercontent.com/${REPO}/${BRANCH}/install.sh" \
-                | bash -s -- -y --mode "${RUSTX_MODE}" --res "${RESOLUTION}" --port "${HTTP_PORT}" --fps "${FPS_TARGET}" --quality "${JPEG_QUALITY}" --user "desk"
+            work=$(mktemp -d)
+            installer="$work/install.sh"
+            trap "rm -rf $work" EXIT
+            curl -q -fsSL --proto "=https" --max-time 60 "https://raw.githubusercontent.com/${RUSTX_REPO}/${RUSTX_BRANCH}/install.sh" \
+                -o "$installer" </dev/null
+            bash "$installer" -y --mode "$RUSTX_MODE" --res "$RESOLUTION" --port "$HTTP_PORT" --fps "$FPS_TARGET" --quality "$JPEG_QUALITY" --user desk --password-file /dev/stdin
         '
+    unset CT_PASSWORD
 
     CURRENT_STEP="Configuring Proxmox CT Notes & verifying service"
-    step_banner 5 5 "Syncing user password, CT Notes, and verifying rustx-web.service"
-    printf 'desk:%s\n' "$CT_PASSWORD" | pct exec "$CTID" -- chpasswd
-
-    local svc_status="starting"
-    if svc_status=$(pct exec "$CTID" -- systemctl is-active rustx-web 2>/dev/null | tr -d '[:space:]'); then
-        [ -z "$svc_status" ] && svc_status="active"
-    else
-        svc_status="starting"
-    fi
-    SVC_STATUS="$svc_status"
+    step_banner 5 5 "Verifying rustx-web.service and writing CT Notes"
+    pct exec "$CTID" -- curl -sS --retry 8 --retry-delay 1 --retry-connrefused \
+        --max-time 5 -o /dev/null "http://127.0.0.1:${HTTP_PORT}/control"
+    pct exec "$CTID" -- systemctl is-active --quiet rustx-web
 
     local notes
     notes=$(cat << EOF
@@ -716,9 +706,9 @@ create_and_provision_ct() {
 - **Control Panel:** http://${ct_ip}:${HTTP_PORT}/control
 - **Initial Mode:** ${RUSTX_MODE}
 - **Bundle:** 14 static binaries (daemon, shell, and 12 built-in apps)
-- **Updater:** \`rustx-update\` (or Control Panel → Check Updates)
+- **Updater:** \`pct exec $CTID -- rustx-update\` on the host
 - **Resolution:** ${RESOLUTION} @ ${FPS_TARGET} FPS
-- **Desktop User:** \`desk\` (passwordless sudo)
+- **Desktop User:** \`desk\`
 EOF
 )
     pct set "$CTID" --description "$notes" >/dev/null 2>&1 || true
@@ -731,6 +721,8 @@ main() {
         case "$1" in
             --zram) ENABLE_ZRAM="1" ;;
             --no-zram) ENABLE_ZRAM="0" ;;
+            --help|-h) echo "Usage: pve-install.sh [--zram | --no-zram]"; return 0 ;;
+            *) echo "Unknown option: $1" >&2; return 1 ;;
         esac
         shift || true
     done
@@ -749,10 +741,7 @@ main() {
 
     trap - ERR
 
-    local cred_msg="desk / rustx (passwordless sudo)"
-    if [ "$CT_PASSWORD_IS_DEFAULT" -eq 0 ]; then
-        cred_msg="desk / <custom password> (passwordless sudo)"
-    fi
+    local cred_msg="Browser password set; administer via pct enter ${CTID}"
 
     if [ -r /dev/tty ]; then
         wt_box --title "rustx-web CT ${CTID} Ready" --msgbox \

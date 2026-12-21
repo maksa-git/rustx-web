@@ -28,20 +28,19 @@ const PAD_X: i32 = 12;
 const PAD_Y: i32 = 10;
 const SCROLLBAR_W: i32 = 4;
 
-#[repr(C)]
-struct PollFd {
-    fd: i32,
-    events: i16,
-    revents: i16,
-}
-
-const POLLIN: i16 = 0x0001;
-const POLLERR: i16 = 0x0008;
-const POLLHUP: i16 = 0x0010;
-const POLLNVAL: i16 = 0x0020;
-
-extern "C" {
-    fn poll(fds: *mut PollFd, nfds: usize, timeout: i32) -> i32;
+fn paste_input(text: &str, bracketed: bool) -> Vec<u8> {
+    let mut input = Vec::with_capacity(text.len() + 12);
+    if bracketed {
+        input.extend_from_slice(b"\x1b[200~");
+    }
+    // Keep text and whitespace, never inject terminal escapes or control keys.
+    for ch in text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t')) {
+        input.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+    }
+    if bracketed {
+        input.extend_from_slice(b"\x1b[201~");
+    }
+    input
 }
 
 struct FontAtlas {
@@ -51,7 +50,7 @@ struct FontAtlas {
     cell_w: i32,
     cell_h: i32,
     baseline: i32,
-    glyphs: HashMap<(char, bool), (fontdue::Metrics, Vec<u8>)>,
+    glyphs: HashMap<(u16, bool), (fontdue::Metrics, Vec<u8>)>,
 }
 
 impl FontAtlas {
@@ -90,7 +89,9 @@ impl FontAtlas {
     fn get(&mut self, ch: char, bold: bool) -> &(fontdue::Metrics, Vec<u8>) {
         let px = self.px;
         let font = if bold { &self.bold } else { &self.reg };
-        self.glyphs.entry((ch, bold)).or_insert_with(|| font.rasterize(ch, px))
+        // Unsupported code points share the font's missing-glyph bitmap.
+        let index = font.lookup_glyph_index(ch);
+        self.glyphs.entry((index, bold)).or_insert_with(|| font.rasterize_indexed(index, px))
     }
 }
 
@@ -921,7 +922,7 @@ impl TermRenderer {
             grid.dirty_rows[r] = false;
             Self::fill_strip(&mut self.row_buf, w, 0, w, 0, ch, accent.bg_deep);
 
-            let Some(row_cells) = grid.visible_row(r).map(|s| s.to_vec()) else {
+            let Some(row_cells) = grid.visible_row(r) else {
                 continue;
             };
 
@@ -1173,19 +1174,17 @@ fn encode_mouse(btn_code: u8, col: usize, row: usize, press: bool, sgr: bool) ->
     }
 }
 
-fn wait_fds(x11_fd: i32, pty_fd: i32, timeout_ms: i32) -> (bool, bool, bool) {
+fn wait_fds(x11_fd: i32, pty: &Pty, timeout_ms: i32) -> bool {
     let mut fds = [
-        PollFd { fd: x11_fd, events: POLLIN, revents: 0 },
-        PollFd { fd: pty_fd, events: POLLIN, revents: 0 },
+        libc::pollfd { fd: x11_fd, events: libc::POLLIN, revents: 0 },
+        pty.poll_fd(),
     ];
-    let rc = unsafe { poll(fds.as_mut_ptr(), 2, timeout_ms) };
-    if rc <= 0 {
-        return (false, false, false);
+    let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout_ms) };
+    if rc < 0 {
+        return std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted;
     }
-    let x_err = (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
-    let x_in = (fds[0].revents & POLLIN) != 0;
-    let p_in = (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0;
-    (x_in, p_in, x_err)
+    fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) == 0
+        && fds[1].revents & libc::POLLNVAL == 0
 }
 
 fn load_term_accent(conn: &RustConnection, root: Window) -> AccentPalette {
@@ -1217,21 +1216,24 @@ fn pixel_to_cell(px: i16, py: i16, atlas: &FontAtlas, grid: &TermGrid) -> (usize
 }
 
 fn main() {
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let raw_args: Vec<_> = std::env::args_os().skip(1).collect();
     let mut custom_title: Option<String> = None;
-    let mut exec_args: Option<Vec<String>> = None;
+    let mut exec_args = None;
     let mut i = 0;
     while i < raw_args.len() {
-        match raw_args[i].as_str() {
-            "-e" | "--" => {
+        match raw_args[i].to_str() {
+            Some("-e" | "--") => {
                 if i + 1 < raw_args.len() {
-                    exec_args = Some(raw_args[i + 1..].to_vec());
+                    exec_args = Some(&raw_args[i + 1..]);
+                } else if raw_args[i] == "-e" {
+                    eprintln!("rustx-terminal: -e requires a command");
+                    std::process::exit(2);
                 }
                 break;
             }
-            "-T" | "--title" => {
+            Some("-T" | "--title") => {
                 if i + 1 < raw_args.len() {
-                    custom_title = Some(raw_args[i + 1].clone());
+                    custom_title = Some(raw_args[i + 1].to_string_lossy().into_owned());
                     i += 2;
                     continue;
                 }
@@ -1268,7 +1270,7 @@ fn main() {
     let mut atlas = FontAtlas::new(14.5 * ui_scale);
     let (init_cols, init_rows) = calc_dims(init_w, init_h, &atlas);
 
-    let pty = match Pty::spawn(init_cols as u16, init_rows as u16, exec_args.as_deref()) {
+    let mut pty = match Pty::spawn(init_cols as u16, init_rows as u16, exec_args) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("rustx-terminal: PTY spawn failed: {}", e);
@@ -1361,7 +1363,7 @@ fn main() {
     let mut menu_dirty = false;
     let mut close_dialog: Option<CloseConfirmDialog> = None;
     let mut dialog_dirty = false;
-    let mut paste_fallback_pending = false;
+    let mut paste_selection = None;
     let mut pty_buf = [0u8; 65536];
     let mut carry_over: Option<Event> = None;
     let mut expose_bg_rects: Vec<Rectangle> = Vec::new();
@@ -1370,7 +1372,7 @@ fn main() {
         // 1. Drain X11 events
         let mut x11_broken = false;
         let mut should_exit = false;
-        loop {
+        for _ in 0..256 {
             let ev = if let Some(c) = carry_over.take() {
                 Some(c)
             } else {
@@ -1481,7 +1483,6 @@ fn main() {
                                 ));
                                 dialog_dirty = true;
                             } else {
-                                pty.terminate_all();
                                 should_exit = true;
                                 break;
                             }
@@ -1516,21 +1517,25 @@ fn main() {
                     should_exit = true;
                     break;
                 }
-                Event::SelectionRequest(e) => {
+                Event::SelectionRequest(e) if e.owner == win
+                    && (e.selection == clipboard_atom || e.selection == AtomEnum::PRIMARY.into()) => {
+                    let property = if e.property == x11rb::NONE { e.target } else { e.property };
                     let mut prop = x11rb::NONE;
                     if e.target == targets_atom {
                         let targets = [targets_atom, utf8_string, AtomEnum::STRING.into()];
-                        let _ = conn.change_property32(PropMode::REPLACE, e.requestor, e.property, AtomEnum::ATOM, &targets);
-                        prop = e.property;
+                        if conn.change_property32(PropMode::REPLACE, e.requestor, property, AtomEnum::ATOM, &targets).is_ok() {
+                            prop = property;
+                        }
                     } else if e.target == utf8_string || e.target == AtomEnum::STRING.into() {
-                        let _ = conn.change_property8(
+                        if conn.change_property8(
                             PropMode::REPLACE,
                             e.requestor,
-                            e.property,
+                            property,
                             e.target,
                             clipboard_text.as_bytes(),
-                        );
-                        prop = e.property;
+                        ).is_ok() {
+                            prop = property;
+                        }
                     }
                     let ev = SelectionNotifyEvent {
                         response_type: SELECTION_NOTIFY_EVENT,
@@ -1543,24 +1548,27 @@ fn main() {
                     };
                     let _ = conn.send_event(false, e.requestor, EventMask::NO_EVENT, ev);
                 }
-                Event::SelectionNotify(e) => {
-                    if e.property != x11rb::NONE {
-                        paste_fallback_pending = false;
-                        if let Ok(c) = conn.get_property(true, win, e.property, AtomEnum::ANY, 0, 1024 * 64) {
+                Event::SelectionNotify(e) if e.requestor == win && e.target == utf8_string
+                    && paste_selection == Some(e.selection) => {
+                    paste_selection = None;
+                    if e.property == rx_sel_prop {
+                        if let Ok(c) = conn.get_property(true, win, rx_sel_prop, utf8_string, 0, 1024 * 64) {
                             if let Ok(rep) = c.reply() {
-                                if !rep.value.is_empty() {
-                                    if grid.bracketed_paste {
-                                        pty.write_all(b"\x1b[200~");
+                                if rep.type_ == utf8_string && rep.format == 8 && rep.bytes_after == 0 && !rep.value.is_empty() {
+                                    if let Ok(text) = std::str::from_utf8(&rep.value) {
+                                        if grid.scroll_offset != 0 {
+                                            grid.scroll_offset = 0;
+                                            grid.mark_all_dirty();
+                                        }
+                                        pty.queue(&paste_input(text, grid.bracketed_paste));
                                     }
-                                    pty.write_all(&rep.value);
-                                    if grid.bracketed_paste {
-                                        pty.write_all(b"\x1b[201~");
-                                    }
+                                } else {
+                                    let _ = conn.delete_property(win, rx_sel_prop);
                                 }
                             }
                         }
-                    } else if paste_fallback_pending && e.selection == clipboard_atom {
-                        paste_fallback_pending = false;
+                    } else if e.property == x11rb::NONE && e.selection == clipboard_atom {
+                        paste_selection = Some(AtomEnum::PRIMARY.into());
                         let _ = conn.convert_selection(win, AtomEnum::PRIMARY.into(), utf8_string, rx_sel_prop, e.time);
                     }
                 }
@@ -1574,7 +1582,6 @@ fn main() {
                                     grid.mark_all_dirty();
                                 }
                                 Some(1) => {
-                                    pty.terminate_all();
                                     should_exit = true;
                                     break;
                                 }
@@ -1603,7 +1610,7 @@ fn main() {
                                         }
                                     }
                                     TermMenuAction::Paste => {
-                                        paste_fallback_pending = true;
+                                        paste_selection = Some(clipboard_atom);
                                         let _ = conn.convert_selection(win, clipboard_atom, utf8_string, rx_sel_prop, e.time);
                                     }
                                     TermMenuAction::ZoomIn => {
@@ -1627,7 +1634,7 @@ fn main() {
                                     TermMenuAction::Clear => {
                                         grid.clear_scrollback();
                                         grid.scroll_offset = 0;
-                                        pty.write_all(b"\x0c");
+                                        pty.queue(b"\x0c");
                                     }
                                 }
                                 grid.mark_all_dirty();
@@ -1661,7 +1668,7 @@ fn main() {
                             }
                             let seq = encode_mouse(cb, pos.1, pos.0, true, grid.mouse_sgr);
                             if !seq.is_empty() {
-                                pty.write_all(&seq);
+                                pty.queue(&seq);
                             }
                             if e.detail <= 3 {
                                 mouse_btn_down = Some(cb & 3);
@@ -1691,7 +1698,7 @@ fn main() {
                             grid.mark_all_dirty();
                         }
                     } else if e.detail == 2 {
-                        paste_fallback_pending = true;
+                        paste_selection = Some(clipboard_atom);
                         let _ = conn.convert_selection(win, clipboard_atom, utf8_string, rx_sel_prop, e.time);
                     } else if e.detail == 3 {
                         term_menu = Some(TermMenu::open(
@@ -1704,7 +1711,7 @@ fn main() {
                         menu_dirty = true;
                     } else if e.detail == 4 {
                         if grid.using_alt {
-                            pty.write_all(b"\x1b[A\x1b[A\x1b[A");
+                            pty.queue(b"\x1b[A\x1b[A\x1b[A");
                         } else {
                             let max_off = grid.total_scrollback_len();
                             let next = (grid.scroll_offset + 3).min(max_off);
@@ -1715,7 +1722,7 @@ fn main() {
                         }
                     } else if e.detail == 5 {
                         if grid.using_alt {
-                            pty.write_all(b"\x1b[B\x1b[B\x1b[B");
+                            pty.queue(b"\x1b[B\x1b[B\x1b[B");
                         } else if grid.scroll_offset > 0 {
                             grid.scroll_offset = grid.scroll_offset.saturating_sub(3);
                             grid.mark_all_dirty();
@@ -1750,7 +1757,7 @@ fn main() {
                             let base = mouse_btn_down.unwrap_or(3);
                             let seq = encode_mouse(base + 32, pos.1, pos.0, true, grid.mouse_sgr);
                             if !seq.is_empty() {
-                                pty.write_all(&seq);
+                                pty.queue(&seq);
                             }
                         }
                     }
@@ -1762,7 +1769,7 @@ fn main() {
                         last_mouse_cell = None;
                         let seq = encode_mouse(btn, pos.1, pos.0, false, grid.mouse_sgr);
                         if !seq.is_empty() {
-                            pty.write_all(&seq);
+                            pty.queue(&seq);
                         }
                     } else if e.detail == 1 && sel_active {
                         sel_active = false;
@@ -1790,7 +1797,6 @@ fn main() {
                             dialog_dirty = false;
                             grid.mark_all_dirty();
                         } else if sym == 0xFF0D || sym == 0xFF8D {
-                            pty.terminate_all();
                             should_exit = true;
                             break;
                         }
@@ -1803,13 +1809,13 @@ fn main() {
 
                     let bytes = encode_key(sym, state, grid.app_cursor_keys);
                     if !bytes.is_empty() {
-                        if sel_start.is_some() {
+                        if sel_start.is_some() || grid.scroll_offset != 0 {
                             sel_start = None;
                             sel_end = None;
                             grid.mark_all_dirty();
                         }
                         grid.scroll_offset = 0;
-                        pty.write_all(&bytes);
+                        pty.queue(&bytes);
                     }
                 }
                 _ => {}
@@ -1823,21 +1829,20 @@ fn main() {
         let mut pty_closed = false;
         for _ in 0..8 {
             match pty.read_nonblock(&mut pty_buf) {
-                Ok(n) => {
-                    parser.advance(&mut grid, &pty_buf[..n]);
-                }
-                Err(true) => {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Ok(0) | Err(_) => {
                     pty_closed = true;
                     break;
                 }
-                Err(false) => break,
+                Ok(n) => parser.advance(&mut grid, &pty_buf[..n]),
             }
         }
         if !grid.pending_reply.is_empty() {
             let reply = std::mem::take(&mut grid.pending_reply);
-            pty.write_all(&reply);
+            pty.queue(&reply);
         }
-        if pty_closed {
+        if pty_closed || pty.flush_pending().is_err() {
             break;
         }
 
@@ -1921,10 +1926,15 @@ fn main() {
             Err(_) => break,
         }
 
-        let poll_timeout = if grid.sync_output { 20 } else { -1 };
-        let (_, _, x_err) = wait_fds(x11_fd, pty.master_fd, poll_timeout);
-        if x_err {
+        let poll_timeout = if !should_render { 20 } else { -1 };
+        if !wait_fds(x11_fd, &pty, poll_timeout) {
             break;
         }
     }
+}
+
+#[test]
+fn pasted_controls_cannot_end_bracketed_paste() {
+    assert_eq!(paste_input("a\x1b[201~\x03\nβ", true), "\x1b[200~a[201~\nβ\x1b[201~".as_bytes());
+    assert_eq!(paste_input("a\tb\0", false), b"a\tb");
 }

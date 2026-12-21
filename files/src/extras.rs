@@ -544,7 +544,7 @@ pub struct Gesture {
     pub from: (i32, i32),
     pub to: (i32, i32),
     pub paths: Vec<PathBuf>,
-    pub collapse: Option<usize>,
+    pub collapse: Option<PathBuf>,
     pub activate: Option<PathBuf>,
 }
 

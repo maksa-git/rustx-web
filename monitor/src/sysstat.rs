@@ -4,6 +4,8 @@ pub use io::{Device, Kind};
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::fs;
+use std::io::Read;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Instant;
@@ -65,7 +67,7 @@ pub struct ProcEntry {
     pub ppid: i32,
     pub user: String,
     pub name: String,
-    pub cmdline: String,
+    pub cmdline: std::sync::Arc<str>,
     pub state: char,
     pub cpu_pct: f32,
     pub rss_kb: u64,
@@ -73,6 +75,81 @@ pub struct ProcEntry {
     pub start: u64,
     pub sampled_cpu: bool,
     pub has_rss: bool,
+}
+
+impl ProcEntry {
+    pub fn can_signal(&self) -> bool {
+        self.pid > 1 && self.pid != std::process::id() as i32
+    }
+
+    pub fn is_current(&self) -> bool {
+        fs::read(format!("/proc/{}/stat", self.pid))
+            .ok()
+            .and_then(|raw| process_start(&String::from_utf8_lossy(&raw)))
+            == Some(self.start)
+    }
+}
+
+// Keep process snapshots small and avoid echoing common credential options
+// into search results or the details dialog. Treat argv as arbitrary bytes.
+const CMDLINE_LIMIT: usize = 4096;
+
+fn command_preview(input: impl Read) -> std::io::Result<String> {
+    let mut bytes = Vec::new();
+    input
+        .take(CMDLINE_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    let truncated = bytes.len() > CMDLINE_LIMIT;
+    bytes.truncate(CMDLINE_LIMIT);
+    let mut text = String::new();
+    let mut redact_next = false;
+    for arg in String::from_utf8_lossy(&bytes)
+        .trim_end_matches('\0')
+        .split('\0')
+    {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        if redact_next {
+            text.push_str("[hidden]");
+            redact_next = false;
+            continue;
+        }
+        let (key, value) = arg
+            .split_once('=')
+            .map_or((arg, None), |(k, v)| (k, Some(v)));
+        let option = key
+            .trim_start_matches('-')
+            .to_ascii_lowercase()
+            .replace('_', "-");
+        if (key.starts_with('-') || value.is_some())
+            && matches!(
+                option.as_str(),
+                "password"
+                    | "passwd"
+                    | "auth-password"
+                    | "token"
+                    | "access-token"
+                    | "api-key"
+                    | "secret"
+                    | "client-secret"
+                    | "authorization"
+            )
+        {
+            text.push_str(key);
+            if value.is_some() {
+                text.push_str("=[hidden]");
+            } else {
+                redact_next = true;
+            }
+        } else {
+            text.extend(arg.chars().map(|c| if c.is_control() { ' ' } else { c }));
+        }
+    }
+    if truncated {
+        text.push('…');
+    }
+    Ok(text)
 }
 
 #[derive(Clone)]
@@ -110,7 +187,7 @@ pub fn parse_proc_stat_line(line: &str) -> Option<(String, CpuTimes)> {
     if vals.len() < 4 {
         return None;
     }
-    let total: u64 = vals.iter().sum();
+    let total = vals.iter().try_fold(0u64, |sum, v| sum.checked_add(*v))?;
     let idle = vals[3].saturating_add(vals.get(4).copied().unwrap_or(0));
     Some((label.to_string(), CpuTimes { total, idle }))
 }
@@ -445,39 +522,32 @@ fn process_start(raw: &str) -> Option<u64> {
         .ok()
 }
 
-pub fn send_signal(pid: i32, start: u64, sig: i32) -> Result<(), String> {
-    if pid <= 1 {
-        return Err("Refusing to signal system PID <= 1".to_string());
+pub fn send_signal(process: &ProcEntry, sig: i32) -> Result<(), String> {
+    if !process.can_signal() {
+        return Err("Cannot signal the system or Monitor itself".to_string());
     }
-    // Pin the process identity when the kernel supports pidfds.
+    let pid = process.pid;
+    // Fail closed if the kernel cannot pin the selected process. A plain
+    // kill(pid, ...) could reach a replacement after the identity check.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-    let identity = fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|raw| process_start(&raw));
-    let rc = if identity != Some(start) {
-        if fd >= 0 {
-            unsafe { libc::close(fd as i32) };
-        }
+    if fd < 0 {
+        return Err(format!(
+            "Cannot open PID {pid}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+    if !process.is_current() {
         return Err(format!("PID {pid} has exited or changed"));
-    } else if fd >= 0 {
-        let rc = unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                fd,
-                sig,
-                std::ptr::null::<libc::siginfo_t>(),
-                0,
-            )
-        };
-        let error = std::io::Error::last_os_error();
-        unsafe { libc::close(fd as i32) };
-        return if rc == 0 {
-            Ok(())
-        } else {
-            Err(format!("Signal failed: {error}"))
-        };
-    } else {
-        unsafe { libc::kill(pid, sig) }
+    }
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            fd.as_raw_fd(),
+            sig,
+            std::ptr::null::<libc::siginfo_t>(),
+            0,
+        )
     };
     if rc == 0 {
         Ok(())
@@ -646,12 +716,16 @@ impl SysMonitorState {
                 self.cpu_pct = pct;
                 sample(&mut self.cpu_hist, now, [pct, 0.]);
             }
+        } else {
+            self.prev_total_cpu = None;
+            self.prev_events = [None; 2];
+            self.event_rates = [None; 2];
+            self.cores.clear();
         }
 
-        if let Ok(mem_raw) = fs::read_to_string("/proc/meminfo") {
-            self.mem = parse_meminfo(&mem_raw);
-        }
-
+        self.mem = fs::read_to_string("/proc/meminfo")
+            .map(|raw| parse_meminfo(&raw))
+            .unwrap_or_default();
         if self.mem.total_kb > 0 && self.mem.has_available {
             sample(&mut self.mem_hist, now, [self.mem.used_pct(), 0.]);
         }
@@ -665,9 +739,10 @@ impl SysMonitorState {
                 let Some(s) = fname.to_str() else { continue };
                 let Ok(pid) = s.parse::<i32>() else { continue };
                 let pdir = ent.path();
-                let Ok(stat_raw) = fs::read_to_string(pdir.join("stat")) else {
+                let Ok(stat_bytes) = fs::read(pdir.join("stat")) else {
                     continue;
                 };
+                let stat_raw = String::from_utf8_lossy(&stat_bytes);
                 let Some((name, state, ppid, jiff)) = parse_pid_stat(&stat_raw) else {
                     continue;
                 };
@@ -678,8 +753,8 @@ impl SysMonitorState {
                 let Some(start) = process_start(&stat_raw) else {
                     continue;
                 };
-                if let Ok(status_raw) = fs::read_to_string(pdir.join("status")) {
-                    for l in status_raw.lines() {
+                if let Ok(status_raw) = fs::read(pdir.join("status")) {
+                    for l in String::from_utf8_lossy(&status_raw).lines() {
                         if l.starts_with("VmRSS:") {
                             if let Some(value) =
                                 l.split_whitespace().nth(1).and_then(|v| v.parse().ok())
@@ -698,14 +773,10 @@ impl SysMonitorState {
                         }
                     }
                 }
-                let cmdline = fs::read(pdir.join("cmdline"))
-                    .map(|b| {
-                        String::from_utf8_lossy(&b)
-                            .replace('\0', " ")
-                            .trim()
-                            .to_string()
-                    })
-                    .unwrap_or_default();
+                let cmdline = fs::File::open(pdir.join("cmdline"))
+                    .and_then(command_preview)
+                    .unwrap_or_default()
+                    .into();
                 let delta = self
                     .prev_proc_jiffies
                     .get(&pid)
@@ -787,6 +858,37 @@ impl SysMonitorState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_preview_masks_credentials_and_bounds_reads() {
+        let raw = b"tool\0--password\0abc\0--api-key=xyz\0AUTH_PASSWORD=q\0more\ntext\0";
+        assert_eq!(
+            command_preview(&raw[..]).unwrap(),
+            "tool --password [hidden] --api-key=[hidden] AUTH_PASSWORD=[hidden] more text"
+        );
+        let mut long = std::io::repeat(b'x');
+        assert_eq!(
+            command_preview(&mut long).unwrap().chars().count(),
+            CMDLINE_LIMIT + 1
+        );
+    }
+
+    #[test]
+    fn process_identity_guards_monitor_and_stale_selections() {
+        let st = SysMonitorState::new();
+        let mut me = st
+            .procs
+            .iter()
+            .find(|p| p.pid == std::process::id() as i32)
+            .unwrap()
+            .clone();
+        assert!(me.is_current());
+        assert!(send_signal(&me, 0).is_err());
+        me.start = me.start.wrapping_add(1);
+        assert!(!me.is_current());
+        me.pid = 1;
+        assert!(!me.can_signal());
+    }
 
     #[test]
     fn parses_proc_stat_and_comm_with_spaces() {

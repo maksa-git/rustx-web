@@ -723,10 +723,7 @@ pub(crate) fn draw_app(
                 if targets.len() == 1 {
                     format!(
                         "Delete \"{}\" permanently? (Cannot be undone)",
-                        targets[0]
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("item")
+                        targets[0].name
                     )
                 } else {
                     format!("Delete {} selected items permanently?", targets.len())
@@ -745,16 +742,12 @@ pub(crate) fn draw_app(
                 },
                 "Erase",
             ),
-            ConfirmAction::EmptyTrash => (
+            ConfirmAction::EmptyTrash(entries) => (
                 "Empty Trash?",
                 format!(
                     "Permanently erase all {} item{} in Trash?",
-                    app.trash_entries.len(),
-                    if app.trash_entries.len() == 1 {
-                        ""
-                    } else {
-                        "s"
-                    }
+                    entries.len(),
+                    if entries.len() == 1 { "" } else { "s" }
                 ),
                 "Empty",
             ),

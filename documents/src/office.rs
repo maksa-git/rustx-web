@@ -1,7 +1,7 @@
 use crate::model::{
     append_span, count_blocks_words, decode_image_bytes, natural_cmp, normalize_ws,
     spans_plain_text, DocBlock, DocContent, DocMetadata, InlineSpan, JumpTarget, LoadedDoc,
-    SheetData, Slide, TocItem,
+    SheetData, Slide, TocItem, read_zip_bytes, read_zip_string, read_text, MAX_PART,
 };
 use calamine::{open_workbook_auto, Data, Reader as CalamineReader, Sheets};
 use quick_xml::events::{BytesRef, BytesStart, Event};
@@ -51,20 +51,6 @@ pub fn attr_local(e: &BytesStart<'_>, target_local: &str) -> Option<String> {
         }
     }
     None
-}
-
-fn read_zip_string<R: Read + std::io::Seek>(zip: &mut ZipArchive<R>, name: &str) -> Option<String> {
-    let mut entry = zip.by_name(name).ok()?;
-    let mut bytes = Vec::new();
-    entry.read_to_end(&mut bytes).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-fn read_zip_bytes<R: Read + std::io::Seek>(zip: &mut ZipArchive<R>, name: &str) -> Option<Vec<u8>> {
-    let mut entry = zip.by_name(name).ok()?;
-    let mut bytes = Vec::new();
-    entry.read_to_end(&mut bytes).ok()?;
-    Some(bytes)
 }
 
 pub fn resolve_zip_rel(base_dir: &str, target: &str) -> String {
@@ -176,20 +162,9 @@ pub fn load_docx(path: &Path) -> Result<LoadedDoc, String> {
     let doc_xml =
         read_zip_string(&mut zip, "word/document.xml").ok_or("Missing word/document.xml")?;
 
-    let mut embedded_imgs: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut seen_paths = HashSet::new();
-    for target in rels.values() {
-        if target.starts_with("word/media/") && seen_paths.insert(target.clone()) {
-            if let Some(bytes) = read_zip_bytes(&mut zip, target) {
-                embedded_imgs.push((target.clone(), bytes));
-            }
-        }
-    }
-    let img_lookup: HashMap<String, usize> = embedded_imgs
-        .iter()
-        .enumerate()
-        .map(|(i, (p, _))| (p.clone(), i))
-        .collect();
+    // Decode only referenced parts. Keep a budget for all retained RGBA blocks,
+    // including multiple references to the same picture.
+    let mut image_budget = 128 * 1024 * 1024usize;
 
     let mut blocks: Vec<DocBlock> = Vec::new();
     let mut toc: Vec<TocItem> = Vec::new();
@@ -363,8 +338,12 @@ pub fn load_docx(path: &Path) -> Result<LoadedDoc, String> {
                             }
                         }
                         for img_path in pending_imgs.drain(..) {
-                            if let Some(&idx) = img_lookup.get(&img_path) {
-                                if let Some(dec) = decode_image_bytes(&embedded_imgs[idx].1, 820) {
+                            if img_path.starts_with("word/media/") {
+                                if let Some(dec) = read_zip_bytes(&mut zip, &img_path)
+                                    .and_then(|bytes| decode_image_bytes(&bytes, 820))
+                                {
+                                    image_budget = image_budget.checked_sub(dec.rgba.len())
+                                        .ok_or("DOCX embedded images exceed 128 MiB")?;
                                     let cap = Path::new(&img_path)
                                         .file_name()
                                         .and_then(|s| s.to_str())
@@ -1100,7 +1079,7 @@ pub fn load_odp(path: &Path) -> Result<LoadedDoc, String> {
 
 pub fn load_rtf(path: &Path) -> Result<LoadedDoc, String> {
     let file_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let raw = fs::read(path).map_err(|e| format!("Read RTF failed: {}", e))?;
+    let raw = rustx_common::shell_files::read_regular(path, MAX_PART).map_err(|e| format!("Read RTF failed: {}", e))?;
     let blocks = parse_rtf_bytes(&raw);
     let words = count_blocks_words(&blocks);
     let title = path
@@ -1442,7 +1421,8 @@ pub fn load_spreadsheet(path: &Path) -> Result<LoadedDoc, String> {
 
 pub fn load_csv(path: &Path) -> Result<LoadedDoc, String> {
     let file_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let raw = fs::read_to_string(path).map_err(|e| format!("Failed reading CSV: {}", e))?;
+    let raw = read_text(path).map_err(|e| format!("Failed reading CSV: {}", e))?;
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -1461,7 +1441,7 @@ pub fn load_csv(path: &Path) -> Result<LoadedDoc, String> {
         }
     };
 
-    let rows = parse_csv_rows(&raw, delim);
+    let rows = parse_csv_rows(raw, delim)?;
     let col_count = rows.iter().map(|r| r.len()).max().unwrap_or(0);
     let sheet = SheetData {
         name: path
@@ -1496,20 +1476,23 @@ pub fn load_csv(path: &Path) -> Result<LoadedDoc, String> {
     })
 }
 
-fn parse_csv_rows(input: &str, delim: char) -> Vec<Vec<String>> {
+fn parse_csv_rows(input: &str, delim: char) -> Result<Vec<Vec<String>>, String> {
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut row: Vec<String> = Vec::new();
     let mut field = String::new();
     let mut in_quotes = false;
-    let chars: Vec<char> = input.chars().collect();
-    let mut i = 0usize;
-    while i < chars.len() {
-        let c = chars[i];
+    let mut chars = input.chars().peekable();
+    let mut cells = 0;
+    let mut started = false;
+    while let Some(c) = chars.next() {
+        if rows.len() >= 25_000 || row.len() >= 200 || cells >= 2_000_000 {
+            return Err("CSV exceeds 25,000 rows, 200 columns or 2 million cells".into());
+        }
+        started = true;
         if in_quotes {
             if c == '"' {
-                if i + 1 < chars.len() && chars[i + 1] == '"' {
+                if chars.next_if_eq(&'"').is_some() {
                     field.push('"');
-                    i += 1;
                 } else {
                     in_quotes = false;
                 }
@@ -1520,30 +1503,39 @@ fn parse_csv_rows(input: &str, delim: char) -> Vec<Vec<String>> {
             in_quotes = true;
         } else if c == delim {
             row.push(std::mem::take(&mut field));
-        } else if c == '\r' {
-            if i + 1 < chars.len() && chars[i + 1] == '\n' {
-                i += 1;
-            }
+            cells += 1;
+        } else if matches!(c, '\r' | '\n') {
+            if c == '\r' { chars.next_if_eq(&'\n'); }
             row.push(std::mem::take(&mut field));
             rows.push(std::mem::take(&mut row));
-        } else if c == '\n' {
-            row.push(std::mem::take(&mut field));
-            rows.push(std::mem::take(&mut row));
+            cells += 1;
+            started = false;
         } else {
             field.push(c);
         }
-        i += 1;
     }
-    if !field.is_empty() || !row.is_empty() {
+    if in_quotes { return Err("Unclosed quoted CSV field".into()); }
+    if started {
+        if row.len() >= 200 || cells >= 2_000_000 { return Err("CSV cell limit exceeded".into()); }
         row.push(field);
         rows.push(row);
     }
-    rows
+    Ok(rows)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn csv_handles_multiline_quotes_empty_end_and_limits() {
+        let rows = parse_csv_rows("\"a\r\nb\",\"x\"\"y\"\r\n\"\"", ',').unwrap();
+        assert_eq!(rows[0], ["a\r\nb", "x\"y"]);
+        assert_eq!(rows[1], [""]);
+        assert!(parse_csv_rows("\"unfinished", ',').is_err());
+        assert!(parse_csv_rows(&",".repeat(200), ',').is_err());
+        assert!(parse_csv_rows(&",".repeat(199), ',').is_ok());
+    }
     use crate::model::TempSessionDir;
     use std::io::Write;
     use zip::write::SimpleFileOptions;

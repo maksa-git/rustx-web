@@ -17,7 +17,7 @@ use rustx_common::ui::{
     draw_toolbar_background, draw_vscrollbar, toolbar_hit, ButtonStyle, ContextMenu, FileDialog,
     FileDialogMode, FileDialogOutcome, Rect, ToolbarButton, ToolbarLayout,
 };
-use rustx_media::classify::{open_file_in_rustx, spawn_pkg_install};
+use rustx_media::classify::{classify_path, is_likely_text, open_file_in_rustx, spawn_pkg_install, FileKind};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -49,6 +49,7 @@ enum DialogPurpose {
     OpenArchive,
     ExtractTo(bool), // true = selected only
     AddFiles,
+    NewArchive,
     CreatePickDest,
 }
 
@@ -68,7 +69,9 @@ enum HoverZone {
 }
 
 enum WorkerMsg {
-    Loaded(Result<(ArchiveStats, Vec<ArchiveEntry>), String>),
+    Loaded(PathBuf, Result<(ArchiveStats, Vec<ArchiveEntry>), String>),
+    Preview(Result<(backend::ScratchDir, PathBuf), String>),
+    Changed(Result<PathBuf, String>),
     Progress(usize, usize, String),
     OpDone(Result<String, String>),
     ToolsInstalled(Result<(), String>),
@@ -103,7 +106,79 @@ struct ArchiveApp {
 }
 
 impl ArchiveApp {
+    fn confirm_dialog(&mut self, purpose: DialogPurpose, path: PathBuf, tx: mpsc::Sender<WorkerMsg>, pipe: SelfPipe) {
+        match purpose {
+            DialogPurpose::OpenArchive => {
+                self.busy = Some(("Reading archive...".into(), 0.25));
+                spawn_load_archive(path, tx, pipe);
+            }
+            DialogPurpose::ExtractTo(selected) => {
+                let Some(arc) = self.archive_path.clone() else { return };
+                let sel = selected.then(|| self.selected.iter()
+                    .filter_map(|&r| self.rows.get(r))
+                    .filter(|row| !row.is_up)
+                    .map(|row| row.full_path.clone()).collect());
+                self.busy = Some(("Extracting...".into(), 0.1));
+                spawn_extract(arc, path, sel, tx, pipe);
+            }
+            DialogPurpose::AddFiles => {
+                let Some(arc) = self.archive_path.clone() else { return };
+                self.busy = Some(("Adding file...".into(), 0.1));
+                std::thread::spawn(move || {
+                    let res = add_files_to_archive(&arc, &[path]).map(|()| arc);
+                    let _ = tx.send(WorkerMsg::Changed(res));
+                    pipe.wake();
+                });
+            }
+            DialogPurpose::NewArchive => {
+                let dest_dir = path.parent().unwrap_or_else(|| std::path::Path::new(".")).to_owned();
+                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("archive");
+                self.create_modal = Some(CreateModal {
+                    name: format!("{stem}.zip"), dest_dir, sources: vec![path], format: CreateFormat::Zip,
+                });
+            }
+            DialogPurpose::CreatePickDest => {
+                if let Some(cm) = &mut self.create_modal { cm.dest_dir = path; }
+            }
+        }
+    }
+
+    fn create(&mut self, tx: mpsc::Sender<WorkerMsg>, pipe: SelfPipe) {
+        let Some(cm) = self.create_modal.take() else { return };
+        let name = cm.name.trim();
+        if matches!(name, "" | "." | "..") || name.contains('/') {
+            self.status_msg = Some("Enter a valid archive name".into());
+            self.create_modal = Some(cm);
+            return;
+        }
+        let dest = cm.dest_dir.join(name);
+        self.busy = Some(("Compressing...".into(), 0.1));
+        spawn_create(dest, cm.sources, cm.format, tx, pipe);
+    }
+
+    fn preview(&mut self, row: usize, tx: mpsc::Sender<WorkerMsg>, pipe: SelfPipe) {
+        let (Some(arc), Some(row)) = (self.archive_path.clone(), self.rows.get(row)) else { return };
+        if row.is_dir || row.is_up { return; }
+        let name = row.full_path.clone();
+        self.busy = Some(("Preparing preview...".into(), 0.1));
+        std::thread::spawn(move || {
+            let result = (|| {
+                let dir = backend::ScratchDir::create(&std::env::temp_dir())?;
+                let path = backend::safe_extract_path(&dir.0, &name)?;
+                extract_archive(&arc, &dir.0, Some(&[name]), &mut |_, _, _| {})?;
+                if !path.is_file() || matches!(classify_path(&path), FileKind::Executable)
+                    || (classify_path(&path) == FileKind::Other && !is_likely_text(&path)) {
+                    return Err("No built-in preview available for this file".into());
+                }
+                Ok((dir, path))
+            })();
+            let _ = tx.send(WorkerMsg::Preview(result));
+            pipe.wake();
+        });
+    }
+
     fn rebuild_rows(&mut self) {
+        self.last_click = None;
         self.rows.clear();
         let q = self.filter.trim().to_lowercase();
         if self.flat_view || !q.is_empty() {
@@ -277,7 +352,8 @@ impl ArchiveApp {
 
 fn spawn_load_archive(path: PathBuf, tx: mpsc::Sender<WorkerMsg>, pipe: SelfPipe) {
     std::thread::spawn(move || {
-        let _ = tx.send(WorkerMsg::Loaded(list_archive(&path)));
+        let result = list_archive(&path);
+        let _ = tx.send(WorkerMsg::Loaded(path, result));
         pipe.wake();
     });
 }
@@ -290,7 +366,10 @@ fn spawn_extract(
     pipe: SelfPipe,
 ) {
     std::thread::spawn(move || {
+        let mut last = std::time::Instant::now();
         let mut cb = |done: usize, total: usize, name: &str| {
+            if last.elapsed().as_millis() < 50 { return; }
+            last = std::time::Instant::now();
             let _ = tx.send(WorkerMsg::Progress(done, total, name.to_string()));
             pipe.wake();
         };
@@ -312,7 +391,10 @@ fn spawn_create(
     pipe: SelfPipe,
 ) {
     std::thread::spawn(move || {
+        let mut last = std::time::Instant::now();
         let mut cb = |done: usize, total: usize, name: &str| {
+            if last.elapsed().as_millis() < 50 { return; }
+            last = std::time::Instant::now();
             let _ = tx.send(WorkerMsg::Progress(done, total, name.to_string()));
             pipe.wake();
         };
@@ -321,7 +403,7 @@ fn spawn_create(
         if let Ok(ref msg) = res {
             send_toast("RustX Archive", "rustx-archive", "Archive Created", msg, 3000);
         }
-        let _ = tx.send(WorkerMsg::OpDone(res));
+        let _ = tx.send(WorkerMsg::Changed(res.map(|_| dest_archive)));
         pipe.wake();
     });
 }
@@ -583,7 +665,7 @@ fn main() {
     };
 
     let mut app = ArchiveApp {
-        archive_path: initial_archive.clone(),
+        archive_path: None,
         stats: None,
         entries: Vec::new(),
         inner_dir: String::new(),
@@ -612,6 +694,8 @@ fn main() {
     }
 
     let mut frame = AppFrame::default();
+    let mut previews = Vec::new();
+    let mut closing = false;
 
     loop {
         let mut x11_broken = false;
@@ -626,6 +710,10 @@ fn main() {
             };
             let Some(event) = ev else { break };
             match frame.handle_event(&mut win, &mut canvas, &event) {
+                WindowEvent::CloseRequested if app.busy.is_some() => {
+                    closing = true;
+                    continue;
+                }
                 WindowEvent::CloseRequested | WindowEvent::Destroyed => {
                     should_exit = true;
                     break;
@@ -633,6 +721,7 @@ fn main() {
                 WindowEvent::Unhandled => {}
                 _ => continue,
             }
+            if app.busy.is_some() { continue; }
             match event {
                 Event::MotionNotify(e) => {
                     let (lx, ly) = win.to_logical(e.event_x, e.event_y);
@@ -677,61 +766,7 @@ fn main() {
                                     app.dialog = Some((dlg, purpose));
                                 }
                                 FileDialogOutcome::Cancelled => {}
-                                FileDialogOutcome::Confirmed(path) => match purpose {
-                                    DialogPurpose::OpenArchive => {
-                                        app.archive_path = Some(path.clone());
-                                        app.inner_dir.clear();
-                                        app.busy = Some(("Reading archive...".into(), 0.25));
-                                        win.set_title(&format!(
-                                            "{} — RustX Archive",
-                                            path.file_name().and_then(|s| s.to_str()).unwrap_or("Archive")
-                                        ));
-                                        spawn_load_archive(path, tx.clone(), pipe.clone());
-                                    }
-                                    DialogPurpose::ExtractTo(sel_only) => {
-                                        if let Some(ref arc) = app.archive_path {
-                                            let sel = if sel_only {
-                                                Some(
-                                                    app.selected
-                                                        .iter()
-                                                        .filter_map(|&r| app.rows.get(r))
-                                                        .filter(|row| !row.is_up)
-                                                        .map(|row| row.full_path.clone())
-                                                        .collect::<Vec<_>>(),
-                                                )
-                                            } else {
-                                                None
-                                            };
-                                            app.busy = Some(("Extracting...".into(), 0.1));
-                                            spawn_extract(arc.clone(), path, sel, tx.clone(), pipe.clone());
-                                        }
-                                    }
-                                    DialogPurpose::AddFiles => {
-                                        if let Some(ref arc) = app.archive_path {
-                                            if let Err(err) = add_files_to_archive(arc, &[path]) {
-                                                app.status_msg = Some(err);
-                                            } else {
-                                                app.status_msg = Some("Added file to archive".into());
-                                                spawn_load_archive(arc.clone(), tx.clone(), pipe.clone());
-                                            }
-                                        } else {
-                                            let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("/tmp"));
-                                            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("archive");
-                                            let name = format!("{}.zip", stem);
-                                            app.create_modal = Some(CreateModal {
-                                                sources: vec![path],
-                                                dest_dir: dir,
-                                                name,
-                                                format: CreateFormat::Zip,
-                                            });
-                                        }
-                                    }
-                                    DialogPurpose::CreatePickDest => {
-                                        if let Some(ref mut cm) = app.create_modal {
-                                            cm.dest_dir = path;
-                                        }
-                                    }
-                                },
+                                FileDialogOutcome::Confirmed(path) => app.confirm_dialog(purpose, path, tx.clone(), pipe.clone()),
                             }
                             frame.invalidate();
                         } else {
@@ -766,15 +801,8 @@ fn main() {
                                     ));
                                 }
                                 2 => {
-                                    if let (Some(arc), Some(row)) = (
-                                        app.archive_path.as_ref(),
-                                        app.selected.iter().next().and_then(|&r| app.rows.get(r)),
-                                    ) {
-                                        let tmp = PathBuf::from(format!("/tmp/rustx-arc-preview-{}", std::process::id()));
-                                        let sel = vec![row.full_path.clone()];
-                                        if extract_archive(arc, &tmp, Some(&sel), &mut |_, _, _| {}).is_ok() {
-                                            open_file_in_rustx(&tmp.join(&row.full_path));
-                                        }
+                                    if let Some(&idx) = app.selected.iter().next() {
+                                        app.preview(idx, tx.clone(), pipe.clone());
                                     }
                                 }
                                 _ => {}
@@ -794,7 +822,7 @@ fn main() {
                                 app.selected.clear();
                                 app.selected.insert(r);
                             }
-                            let is_file = app.rows.get(r).is_some_and(|row| !row.is_dir);
+                            let is_file = app.selected.len() == 1 && app.rows.get(r).is_some_and(|row| !row.is_dir);
                             app.ctx_menu = Some(ContextMenu::open(
                                 vec![
                                     ("Extract Selected...".into(), 1, true),
@@ -833,18 +861,7 @@ fn main() {
                                     ));
                                 }
                             }
-                            HoverZone::ModalOk => {
-                                if let Some(cm) = app.create_modal.take() {
-                                    let dest = cm.dest_dir.join(cm.name.trim());
-                                    app.archive_path = Some(dest.clone());
-                                    app.busy = Some(("Compressing...".into(), 0.1));
-                                    spawn_create(dest.clone(), cm.sources, cm.format, tx.clone(), pipe.clone());
-                                    win.set_title(&format!(
-                                        "{} — RustX Archive",
-                                        dest.file_name().and_then(|s| s.to_str()).unwrap_or("Archive")
-                                    ));
-                                }
-                            }
+                            HoverZone::ModalOk => app.create(tx.clone(), pipe.clone()),
                             HoverZone::ToolBtn(0) => {
                                 let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/tmp"));
                                 app.dialog = Some((
@@ -856,9 +873,8 @@ fn main() {
                                 let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/tmp"));
                                 app.dialog = Some((
                                     FileDialog::open(FileDialogMode::OpenFile, "Pick File to Compress", &home, "", &[]),
-                                    DialogPurpose::AddFiles,
+                                    DialogPurpose::NewArchive,
                                 ));
-                                app.archive_path = None;
                             }
                             HoverZone::ToolBtn(2) => {
                                 if app.archive_path.is_some() {
@@ -898,11 +914,13 @@ fn main() {
                                 }
                             }
                             HoverZone::ToolBtn(5) => {
-                                if let Some(ref arc) = app.archive_path {
-                                    match test_archive(arc) {
-                                        Ok(ok) => app.status_msg = Some(ok),
-                                        Err(err) => app.status_msg = Some(err),
-                                    }
+                                if let Some(arc) = app.archive_path.clone() {
+                                    app.busy = Some(("Checking integrity...".into(), 0.1));
+                                    let (sender, wake) = (tx.clone(), pipe.clone());
+                                    std::thread::spawn(move || {
+                                        let _ = sender.send(WorkerMsg::OpDone(test_archive(&arc)));
+                                        wake.wake();
+                                    });
                                 }
                             }
                             HoverZone::InstallTools => {
@@ -954,12 +972,8 @@ fn main() {
                                             } else if row.is_dir {
                                                 app.inner_dir = row.full_path;
                                                 app.rebuild_rows();
-                                            } else if let Some(ref arc) = app.archive_path {
-                                                let tmp = PathBuf::from(format!("/tmp/rustx-arc-preview-{}", std::process::id()));
-                                                let sel = vec![row.full_path.clone()];
-                                                if extract_archive(arc, &tmp, Some(&sel), &mut |_, _, _| {}).is_ok() {
-                                                    open_file_in_rustx(&tmp.join(&row.full_path));
-                                                }
+                                            } else {
+                                                app.preview(r, tx.clone(), pipe.clone());
                                             }
                                         }
                                     }
@@ -979,15 +993,7 @@ fn main() {
                             FileDialogOutcome::Cancelled => app.dialog = None,
                             FileDialogOutcome::Confirmed(path) => {
                                 app.dialog = None;
-                                if purpose == DialogPurpose::OpenArchive {
-                                    app.archive_path = Some(path.clone());
-                                    app.busy = Some(("Reading archive...".into(), 0.25));
-                                    spawn_load_archive(path, tx.clone(), pipe.clone());
-                                } else if purpose == DialogPurpose::CreatePickDest {
-                                    if let Some(ref mut cm) = app.create_modal {
-                                        cm.dest_dir = path;
-                                    }
-                                }
+                                app.confirm_dialog(purpose, path, tx.clone(), pipe.clone());
                             }
                         }
                         frame.invalidate();
@@ -997,11 +1003,7 @@ fn main() {
                         if sym == KEY_ESCAPE {
                             app.create_modal = None;
                         } else if sym == KEY_RETURN || sym == KEY_KP_ENTER {
-                            let cm_done = app.create_modal.take().unwrap();
-                            let dest = cm_done.dest_dir.join(cm_done.name.trim());
-                            app.archive_path = Some(dest.clone());
-                            app.busy = Some(("Compressing...".into(), 0.1));
-                            spawn_create(dest, cm_done.sources, cm_done.format, tx.clone(), pipe.clone());
+                            app.create(tx.clone(), pipe.clone());
                         } else if sym == KEY_BACKSPACE {
                             cm.name.pop();
                         } else if let Some(c) = ch {
@@ -1035,14 +1037,29 @@ fn main() {
 
         while let Ok(msg) = rx.try_recv() {
             match msg {
-                WorkerMsg::Loaded(Ok((st, entries))) => {
+                WorkerMsg::Loaded(path, Ok((st, entries))) => {
+                    win.set_title(&format!("{} — RustX Archive", path.file_name().unwrap_or_default().to_string_lossy()));
+                    app.archive_path = Some(path);
+                    app.inner_dir.clear();
+                    app.filter.clear();
                     app.busy = None;
                     app.stats = Some(st);
                     app.entries = entries;
                     app.status_msg = None;
                     app.rebuild_rows();
                 }
-                WorkerMsg::Loaded(Err(err)) => {
+                WorkerMsg::Preview(Ok((dir, path))) => {
+                    app.busy = None;
+                    if !closing {
+                        open_file_in_rustx(&path);
+                        previews.push(dir);
+                    }
+                }
+                WorkerMsg::Changed(Ok(path)) => {
+                    app.busy = Some(("Reading archive...".into(), 0.2));
+                    spawn_load_archive(path, tx.clone(), pipe.clone());
+                }
+                WorkerMsg::Loaded(_, Err(err)) | WorkerMsg::Changed(Err(err)) | WorkerMsg::Preview(Err(err)) => {
                     app.busy = None;
                     app.status_msg = Some(err);
                 }
@@ -1053,11 +1070,6 @@ fn main() {
                 WorkerMsg::OpDone(Ok(msg)) => {
                     app.busy = None;
                     app.status_msg = Some(msg);
-                    if let Some(ref p) = app.archive_path {
-                        if p.is_file() {
-                            spawn_load_archive(p.clone(), tx.clone(), pipe.clone());
-                        }
-                    }
                 }
                 WorkerMsg::OpDone(Err(err)) => {
                     app.busy = None;
@@ -1075,7 +1087,7 @@ fn main() {
             frame.invalidate();
         }
 
-        if x11_broken || should_exit {
+        if x11_broken || should_exit || (closing && app.busy.is_none()) {
             break;
         }
         frame.present(&win, &mut canvas, |canvas| {

@@ -2,7 +2,9 @@ use crate::{
     scroll_index,
     sysstat::{send_signal, ProcEntry, ProcSort, SysMonitorState},
 };
-use rustx_common::icons::{draw_icon_badge, draw_icon_btn, draw_icon_label, draw_symbol_state, Symbol};
+use rustx_common::icons::{
+    draw_icon_badge, draw_icon_btn, draw_icon_label, draw_symbol_state, Symbol,
+};
 use rustx_common::{
     app::*,
     gfx::{FontCache, ScaledCanvas},
@@ -61,6 +63,9 @@ fn tree(list: &[ProcEntry], collapsed: &HashSet<Identity>) -> Vec<Row> {
     let mut visited = HashSet::new();
     // The final pass handles races in /proc snapshots that leave a cycle without a root.
     for root in roots.into_iter().chain(0..list.len()) {
+        if visited.contains(&root) {
+            continue;
+        }
         let mut stack = vec![(root, 0, false)];
         while let Some((index, depth, hidden)) = stack.pop() {
             if !visited.insert(index) {
@@ -132,13 +137,13 @@ impl Layout {
     }
 
     fn visible(&self) -> usize {
-        (self.list.height / ROW) as usize
+        (self.list.height.max(0) / ROW) as usize
     }
 }
 
 struct Details {
     fields: Vec<(&'static str, String)>,
-    command: String,
+    command: std::sync::Arc<str>,
     scroll: usize,
 }
 
@@ -231,8 +236,10 @@ impl Processes {
             })
             .then_with(|| a.pid.cmp(&b.pid))
         });
-        self.collapsed
-            .retain(|id| st.procs.iter().any(|p| Identity::from(p) == *id));
+        if !self.collapsed.is_empty() {
+            let live: HashSet<_> = st.procs.iter().map(Identity::from).collect();
+            self.collapsed.retain(|id| live.contains(id));
+        }
         self.rows = if self.tree {
             tree(&self.list, &self.collapsed)
         } else {
@@ -246,6 +253,7 @@ impl Processes {
         };
         if self.selected_index().is_none() {
             self.selected = None;
+            self.menu = None;
         }
     }
 
@@ -293,7 +301,7 @@ impl Processes {
                 || layout.column_at(pointer).is_some()
                 || self.row_at(&layout, pointer).is_some()
                 || (layout.actions.iter().any(|r| r.contains(x, y))
-                    && self.selected().is_some_and(|p| p.pid > 1))
+                    && self.selected().is_some_and(ProcEntry::can_signal))
         };
         if clickable {
             AppCursor::Pointer
@@ -310,7 +318,7 @@ impl Processes {
     }
 
     fn signal(&mut self, p: &ProcEntry, signal: i32) {
-        self.status = Some(match send_signal(p.pid, p.start, signal) {
+        self.status = Some(match send_signal(p, signal) {
             Ok(()) => format!("Signaled {} (PID {})", p.name, p.pid),
             Err(error) => error,
         });
@@ -321,7 +329,7 @@ impl Processes {
             return;
         };
         match action {
-            1 | 2 if p.pid > 1 => {
+            1 | 2 if p.can_signal() => {
                 self.confirm = Some((
                     p,
                     if action == 1 {
@@ -331,8 +339,15 @@ impl Processes {
                     },
                 ))
             }
-            3 => self.details = Some(process_details(st, &p)),
-            4 if p.pid > 1 => self.signal(
+            3 => {
+                let details = process_details(st, &p);
+                if p.is_current() {
+                    self.details = Some(details);
+                } else {
+                    self.status = Some(format!("PID {} has exited or changed", p.pid));
+                }
+            }
+            4 if p.can_signal() => self.signal(
                 &p,
                 if matches!(p.state, 'T' | 't') {
                     libc::SIGCONT
@@ -429,8 +444,8 @@ impl Processes {
             let paused = matches!(p.state, 'T' | 't');
             self.menu = Some(ContextMenu::open(
                 vec![
-                    ("End Process (SIGTERM)".into(), 1, p.pid > 1),
-                    ("Force Kill (SIGKILL)".into(), 2, p.pid > 1),
+                    ("End Process (SIGTERM)".into(), 1, p.can_signal()),
+                    ("Force Kill (SIGKILL)".into(), 2, p.can_signal()),
                     (
                         if paused {
                             "Resume Process (SIGCONT)".into()
@@ -438,7 +453,7 @@ impl Processes {
                             "Pause Process (SIGSTOP)".into()
                         },
                         4,
-                        p.pid > 1,
+                        p.can_signal(),
                     ),
                     ("Process Details".into(), 3, true),
                 ],
@@ -625,7 +640,7 @@ impl Processes {
                 fg,
             );
         }
-        let enabled = self.selected().is_some_and(|p| p.pid > 1);
+        let enabled = self.selected().is_some_and(ProcEntry::can_signal);
         for (i, (r, label)) in layout
             .actions
             .into_iter()
@@ -655,16 +670,7 @@ impl Processes {
                     rustx_common::theme::DANGER_TEXT,
                 );
             } else {
-                draw_icon_btn(
-                    sc,
-                    fonts,
-                    r,
-                    label,
-                    Symbol::Stop,
-                    hovered(r),
-                    false,
-                    a,
-                );
+                draw_icon_btn(sc, fonts, r, label, Symbol::Stop, hovered(r), false, a);
             }
         }
         let cpu = if st.cpu_hist.is_empty() {
@@ -702,7 +708,11 @@ impl Processes {
             if active {
                 draw_symbol_state(
                     sc,
-                    if self.ascending { Symbol::ChevronUp } else { Symbol::ChevronDown },
+                    if self.ascending {
+                        Symbol::ChevronUp
+                    } else {
+                        Symbol::ChevronDown
+                    },
                     false,
                     r.x + r.width - 7,
                     r.y + r.height / 2,
@@ -826,7 +836,7 @@ impl Processes {
     }
 
     pub fn draw_overlay(
-        &self,
+        &mut self,
         sc: &mut ScaledCanvas,
         fonts: &mut FontCache,
         size: (i32, i32),
@@ -880,19 +890,11 @@ impl Processes {
                 "Confirm",
                 hover(ok),
             );
-        } else if let Some(details) = &self.details {
+        } else if let Some(details) = &mut self.details {
             let r = modal(size, true);
             draw_modal_surface(sc, size, r, a);
             sc.fill_rounded_rect(r.x + 16, r.y + 7, 32, 32, 10, a.soft_bg, 255);
-            draw_symbol_state(
-                sc,
-                Symbol::Info,
-                true,
-                r.x + 32,
-                r.y + 23,
-                18,
-                a.primary,
-            );
+            draw_symbol_state(sc, Symbol::Info, true, r.x + 32, r.y + 23, 18, a.primary);
             sc.draw_text_bold(
                 fonts,
                 "Process Details",
@@ -917,6 +919,7 @@ impl Processes {
             }
             let visible = ((r.height - 83) / 17).max(0) as usize;
             let scroll = details.scroll.min(lines.len().saturating_sub(visible));
+            details.scroll = scroll;
             for (i, (label, value)) in lines.iter().skip(scroll).take(visible).enumerate() {
                 let y = r.y + 49 + i as i32 * 17;
                 if let Some(label) = label {
@@ -1054,7 +1057,7 @@ mod tests {
             start: 1,
             name: String::new(),
             user: String::new(),
-            cmdline: String::new(),
+            cmdline: "".into(),
             state: 'S',
             cpu_pct: 0.,
             rss_kb: 0,

@@ -1,14 +1,15 @@
 use crate::apps::IconCache;
 use crate::glass::BackdropBlur;
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
-pub use rustx_common::notify::NOTIFY_SOCK_PATH;
+use rustx_common::notify::{notification_path, MAX_NOTIFICATION};
 use rustx_common::theme::AccentPalette;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::io::AsRawFd;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::{UnixDatagram, UnixStream};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::{Duration, Instant};
 
 pub const TOAST_W: i32 = 340;
@@ -27,6 +28,7 @@ pub struct ToastEvent {
 
 pub struct LiveToast {
     pub id: u32,
+    pub scale: f32,
     pub win: u32,
     pub x: i32,
     pub y: i32,
@@ -39,60 +41,79 @@ pub struct LiveToast {
 }
 
 pub struct NotifyServer {
-    pub rx: Receiver<ToastEvent>,
-    pub pipe_rd: i32,
+    rx: Receiver<ToastEvent>,
+    wake: UnixDatagram,
+    local: Option<(UnixDatagram, PathBuf)>,
 }
 
 impl NotifyServer {
-    pub fn start() -> Self {
-        let (tx, rx) = mpsc::channel::<ToastEvent>();
-        let mut fds = [0i32; 2];
-        unsafe {
-            if libc::pipe(fds.as_mut_ptr()) == 0 {
-                for fd in fds {
-                    let fl = libc::fcntl(fd, libc::F_GETFL);
-                    libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK | libc::O_CLOEXEC);
+    pub fn start() -> io::Result<Self> {
+        let (tx, rx) = mpsc::sync_channel(32);
+        let (wake, writer) = UnixDatagram::pair()?;
+        wake.set_nonblocking(true)?;
+        writer.set_nonblocking(true)?;
+        for signal in [libc::SIGCHLD, libc::SIGUSR1, libc::SIGUSR2, libc::SIGTERM, libc::SIGINT] {
+            signal_hook::low_level::pipe::register(signal, writer.try_clone()?)?;
+        }
+        // The desktop already owns SubstructureRedirect on this display.
+        let local = match bind_local() {
+            Ok(local) => Some(local),
+            Err(error) => {
+                eprintln!("Local desktop notifications unavailable: {error}");
+                None
+            }
+        };
+        std::thread::Builder::new()
+            .name("rustx-notify-dbus".to_string())
+            .spawn(move || run_dbus_server(tx, writer))?;
+        Ok(Self { rx, wake, local })
+    }
+
+    pub fn fds(&self) -> [i32; 2] {
+        [self.wake.as_raw_fd(), self.local.as_ref().map_or(-1, |(socket, _)| socket.as_raw_fd())]
+    }
+
+    pub fn drain(&self) -> (bool, Vec<ToastEvent>) {
+        for _ in 0..32 {
+            if self.wake.recv(&mut [0]).is_err() { break; }
+        }
+        let mut events: Vec<_> = self.rx.try_iter().take(32).collect();
+        let mut reload = false;
+        if let Some((socket, _)) = &self.local {
+            let mut bytes = [0; MAX_NOTIFICATION + 1];
+            for _ in 0..16 {
+                let Ok(n) = socket.recv(&mut bytes) else { break };
+                if n > MAX_NOTIFICATION { continue; }
+                if &bytes[..n] == b"reload" {
+                    reload = true;
+                } else if let Ok(line) = std::str::from_utf8(&bytes[..n]) {
+                    if let Some(event) = parse_toast(line) {
+                        events.push(event);
+                    }
                 }
             }
         }
-        let pipe_rd = fds[0];
-        let pipe_wr = fds[1];
-
-        let tx_sock = tx.clone();
-        std::thread::Builder::new()
-            .name("rustx-notify-sock".to_string())
-            .spawn(move || run_sock_server(tx_sock, pipe_wr))
-            .expect("Failed to spawn notify socket thread");
-
-        std::thread::Builder::new()
-            .name("rustx-notify-dbus".to_string())
-            .spawn(move || run_dbus_server(tx, pipe_wr))
-            .expect("Failed to spawn notify dbus thread");
-
-        Self { rx, pipe_rd }
+        (reload, events)
     }
+}
 
-    pub fn drain_pipe(&self) {
-        if self.pipe_rd < 0 {
-            return;
-        }
-        let mut buf = [0u8; 64];
-        loop {
-            let n = unsafe { libc::read(self.pipe_rd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
-            if n <= 0 {
-                break;
-            }
+impl Drop for NotifyServer {
+    fn drop(&mut self) {
+        if let Some((_, path)) = &self.local {
+            let _ = fs::remove_file(path);
         }
     }
 }
 
-fn wake_pipe(pipe_wr: i32) {
-    if pipe_wr >= 0 {
-        let b = [1u8; 1];
-        unsafe {
-            libc::write(pipe_wr, b.as_ptr() as *const libc::c_void, 1);
-        }
+fn bind_local() -> io::Result<(UnixDatagram, PathBuf)> {
+    use std::os::unix::fs::FileTypeExt;
+    let path = notification_path()?;
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) {
+        fs::remove_file(&path)?;
     }
+    let socket = UnixDatagram::bind(&path)?;
+    socket.set_nonblocking(true)?;
+    Ok((socket, path))
 }
 
 static NEXT_TOAST_ID: AtomicU32 = AtomicU32::new(1);
@@ -101,91 +122,16 @@ fn next_id() -> u32 {
     NEXT_TOAST_ID.fetch_add(1, Ordering::Relaxed)
 }
 
-fn unescape_json_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.next() {
-                Some('n') => out.push(' '),
-                Some('r') => {}
-                Some('t') => out.push(' '),
-                Some('"') => out.push('"'),
-                Some('\\') => out.push('\\'),
-                Some('/') => out.push('/'),
-                Some(o) => out.push(o),
-                None => break,
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-fn json_extract_str(line: &str, key: &str) -> Option<String> {
-    let pat = format!("\"{}\"", key);
-    let pos = line.find(&pat)?;
-    let rest = line[pos + pat.len()..].trim_start();
-    let rest = rest.strip_prefix(':')?.trim_start();
-    let rest = rest.strip_prefix('"')?;
-    let mut end = 0usize;
-    let bytes = rest.as_bytes();
-    while end < bytes.len() {
-        if bytes[end] == b'\\' {
-            end += 2;
-            continue;
-        }
-        if bytes[end] == b'"' {
-            return Some(unescape_json_str(&rest[..end]));
-        }
-        end += 1;
-    }
-    None
-}
-
-fn json_extract_u64(line: &str, key: &str) -> Option<u64> {
-    let pat = format!("\"{}\"", key);
-    let pos = line.find(&pat)?;
-    let rest = line[pos + pat.len()..].trim_start();
-    let rest = rest.strip_prefix(':')?.trim_start();
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse::<u64>().ok()
-}
-
-fn run_sock_server(tx: Sender<ToastEvent>, pipe_wr: i32) {
-    let _ = fs::remove_file(NOTIFY_SOCK_PATH);
-    let Ok(listener) = UnixListener::bind(NOTIFY_SOCK_PATH) else {
-        return;
-    };
-    let c_path = std::ffi::CString::new(NOTIFY_SOCK_PATH).unwrap();
-    unsafe {
-        libc::chmod(c_path.as_ptr(), 0o666);
-    }
-
-    for stream in listener.incoming().flatten() {
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        while reader.read_line(&mut line).unwrap_or(0) > 0 {
-            let trimmed = line.trim();
-            if !trimmed.is_empty() {
-                let summary = json_extract_str(trimmed, "summary").unwrap_or_else(|| "Notification".to_string());
-                let body = json_extract_str(trimmed, "body").unwrap_or_default();
-                let icon = json_extract_str(trimmed, "icon").unwrap_or_else(|| "rustx-logo".to_string());
-                let timeout_ms = json_extract_u64(trimmed, "timeout_ms").unwrap_or(4500).clamp(1500, 15000);
-                let _ = tx.send(ToastEvent {
-                    id: next_id(),
-                    close_only: false,
-                    icon_name: icon,
-                    summary,
-                    body,
-                    timeout_ms,
-                });
-                wake_pipe(pipe_wr);
-            }
-            line.clear();
-        }
-    }
+fn parse_toast(line: &str) -> Option<ToastEvent> {
+    let json: serde_json::Value = serde_json::from_str(line).ok()?;
+    Some(ToastEvent {
+        id: next_id(),
+        close_only: false,
+        icon_name: json["icon"].as_str().unwrap_or("rustx-logo").chars().take(512).collect(),
+        summary: json["summary"].as_str()?.replace(['\n', '\r', '\t'], " "),
+        body: json["body"].as_str().unwrap_or_default().replace(['\n', '\r', '\t'], " "),
+        timeout_ms: json["timeout_ms"].as_u64().unwrap_or(4500).clamp(1500, 15000),
+    })
 }
 
 fn connect_dbus_session() -> Option<UnixStream> {
@@ -483,15 +429,15 @@ fn read_dbus_msg(stream: &mut UnixStream) -> Option<(DbusHeader, Vec<u8>)> {
     ))
 }
 
-fn run_dbus_server(tx: Sender<ToastEvent>, pipe_wr: i32) {
-    for _ in 0..20 {
-        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(200));
+fn run_dbus_server(tx: SyncSender<ToastEvent>, wake: UnixDatagram) {
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+        return;
     }
-
-    let Some(mut stream) = connect_dbus_session() else {
+    // The session runner starts dbus-daemon concurrently with the shell.
+    let Some(mut stream) = (0..20).find_map(|attempt| {
+        if attempt != 0 { std::thread::sleep(Duration::from_millis(200)); }
+        connect_dbus_session()
+    }) else {
         return;
     };
     if !dbus_sasl_auth(&mut stream) {
@@ -531,7 +477,6 @@ fn run_dbus_server(tx: Sender<ToastEvent>, pipe_wr: i32) {
     serial += 1;
     let _ = stream.write_all(&req_name);
 
-    let _ = stream.as_raw_fd();
     while let Some((hdr, body)) = read_dbus_msg(&mut stream) {
         if hdr.msg_type != 1 {
             continue;
@@ -609,15 +554,15 @@ fn run_dbus_server(tx: Sender<ToastEvent>, pipe_wr: i32) {
                 } else {
                     "rustx-logo".to_string()
                 };
-                let _ = tx.send(ToastEvent {
+                let _ = tx.try_send(ToastEvent {
                     id,
                     close_only: false,
-                    icon_name,
-                    summary,
-                    body: nbody,
+                    icon_name: icon_name.chars().take(512).collect(),
+                    summary: summary.chars().take(512).collect(),
+                    body: nbody.chars().take(2048).collect(),
                     timeout_ms,
                 });
-                wake_pipe(pipe_wr);
+                let _ = wake.send(&[1]);
 
                 let rb = id.to_le_bytes();
                 let rep = build_dbus_message(
@@ -638,7 +583,7 @@ fn run_dbus_server(tx: Sender<ToastEvent>, pipe_wr: i32) {
                 let mut off = 0usize;
                 let id = read_dbus_u32_at(&body, &mut off).unwrap_or(0);
                 if id != 0 {
-                    let _ = tx.send(ToastEvent {
+                    let _ = tx.try_send(ToastEvent {
                         id,
                         close_only: true,
                         icon_name: String::new(),
@@ -646,7 +591,7 @@ fn run_dbus_server(tx: Sender<ToastEvent>, pipe_wr: i32) {
                         body: String::new(),
                         timeout_ms: 0,
                     });
-                    wake_pipe(pipe_wr);
+                    let _ = wake.send(&[1]);
                 }
                 let rep = build_dbus_message(
                     2,
@@ -672,9 +617,9 @@ pub fn draw_toast(
     fonts: &mut FontCache,
     icons: &mut IconCache,
     backdrop: &BackdropBlur,
-    scale: f32,
     accent: AccentPalette,
 ) {
+    let scale = toast.scale;
     backdrop.fill_frosted_panel(
         &mut toast.canvas,
         toast.x,

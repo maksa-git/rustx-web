@@ -13,6 +13,12 @@ pub const TOP_BAR_BOT: u32 = th::BG_DEEP;
 pub const SURFACE_BOT: u32 = th::BG_SIDEBAR;
 
 pub const TOP_BAR_H: u32 = 38;
+
+/// Keep workspaces, restore, clock and the right-hand controls separately clickable.
+pub fn bar_scale(width: u32, requested: f32) -> f32 {
+    requested.min(width as f32 / 840.0).max(0.25)
+}
+
 pub const TOP_POW_W: i32 = 32;
 pub const TOP_APPS_W: i32 = 34;
 pub const TOP_KBD_W: i32 = 48;
@@ -446,14 +452,14 @@ pub fn top_bar_hit(
     let ws_end = ws_x0 + 102;
     if min_count > 0 {
         let lbl = format!("Restore ({})", min_count);
-        let rw = ((fonts.measure_text(&lbl, 12.0 * scale) as f32) / scale).round() as i32 + 18;
-        if (ws_end + 6..ws_end + 6 + rw).contains(&lx) {
+        let rw = ((fonts.measure_text_bold(&lbl, 12.0 * scale) as f32) / scale).round() as i32 + 20;
+        if (ws_end + 8..ws_end + 8 + rw).contains(&lx) {
             return BarHit::Restore;
         }
     }
 
     let cw = ((fonts.measure_text_bold(clock_str, 13.0 * scale) as f32) / scale).round() as i32;
-    let clock_pill_w = cw + 26;
+    let clock_pill_w = cw + 28;
     let clock_pill_x = (log_sw - clock_pill_w) / 2;
     if (clock_pill_x..clock_pill_x + clock_pill_w).contains(&lx) {
         return BarHit::Clock;
@@ -572,7 +578,7 @@ pub fn draw_top_bar(
     let mut left_x = ws_x0 + ws_group_w + 8;
     if minimized_count > 0 {
         let label = format!("Restore ({})", minimized_count);
-        let bw = sc.measure_text(fonts, &label, 12.0) + 20;
+        let bw = sc.measure_text_bold(fonts, &label, 12.0) + 20;
         let bg = if hover == BarHit::Restore { accent.hover } else { accent.soft_bg };
         let fg = if hover == BarHit::Restore { accent.on_primary } else { accent.soft_fg };
         sc.fill_rounded_rect(left_x, py, bw, ph, prad, bg, 245);

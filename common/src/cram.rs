@@ -2,6 +2,7 @@
 //! Linux `process_madvise(MADV_PAGEOUT / MADV_COLD)` cold-page reclamation.
 
 use std::fs;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const MADV_COLD: libc::c_int = 20;
@@ -18,7 +19,7 @@ pub struct CramBlob {
 impl CramBlob {
     /// Compresses `raw` using LZ4, keeping raw bytes only if compression does not shrink them.
     pub fn compress(raw: &[u8]) -> Self {
-        if raw.len() < 64 {
+        if raw.len() < 64 || raw.len() > u32::MAX as usize {
             return Self {
                 raw_len: raw.len(),
                 compressed: false,
@@ -66,6 +67,13 @@ pub fn reclaim_pid_cold(pid: u32) -> usize {
         return 0;
     }
 
+    // Pin the target before reading its map so a recycled PID cannot receive
+    // advice about its predecessor's mappings. Close it on every early return.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::c_int, 0 as libc::c_uint) };
+    if fd < 0 {
+        return 0;
+    }
+    let pidfd = unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) };
     let Ok(maps) = fs::read_to_string(format!("/proc/{}/maps", pid)) else {
         return 0;
     };
@@ -77,9 +85,13 @@ pub fn reclaim_pid_cold(pid: u32) -> usize {
 
     for line in maps.lines() {
         let mut cols = line.split_whitespace();
-        let (Some(range), Some(perms), _off, _dev, _inode) =
-            (cols.next(), cols.next(), cols.next(), cols.next(), cols.next())
-        else {
+        let (Some(range), Some(perms), _off, _dev, _inode) = (
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next(),
+        ) else {
             continue;
         };
         if !perms.starts_with("rw-p") {
@@ -92,11 +104,13 @@ pub fn reclaim_pid_cold(pid: u32) -> usize {
         let Some((s_hex, e_hex)) = range.split_once('-') else {
             continue;
         };
-        let (Ok(start), Ok(end)) = (usize::from_str_radix(s_hex, 16), usize::from_str_radix(e_hex, 16))
-        else {
+        let (Ok(start), Ok(end)) = (
+            usize::from_str_radix(s_hex, 16),
+            usize::from_str_radix(e_hex, 16),
+        ) else {
             continue;
         };
-        let len = end.saturating_sub(start);
+        let len = end.saturating_sub(start).min(MAX_PASS_BYTES - total_bytes);
         if len < MIN_REGION {
             continue;
         }
@@ -115,13 +129,9 @@ pub fn reclaim_pid_cold(pid: u32) -> usize {
     }
 
     unsafe {
-        let pidfd = libc::syscall(libc::SYS_pidfd_open, pid as libc::c_int, 0 as libc::c_uint);
-        if pidfd < 0 {
-            return 0;
-        }
         let mut rc = libc::syscall(
             libc::SYS_process_madvise,
-            pidfd as libc::c_int,
+            pidfd.as_raw_fd(),
             regions.as_ptr(),
             regions.len() as libc::size_t,
             MADV_PAGEOUT,
@@ -130,14 +140,13 @@ pub fn reclaim_pid_cold(pid: u32) -> usize {
         if rc < 0 {
             rc = libc::syscall(
                 libc::SYS_process_madvise,
-                pidfd as libc::c_int,
+                pidfd.as_raw_fd(),
                 regions.as_ptr(),
                 regions.len() as libc::size_t,
                 MADV_COLD,
                 0 as libc::c_uint,
             );
         }
-        libc::close(pidfd as libc::c_int);
         if rc > 0 {
             rc as usize
         } else {
@@ -159,12 +168,18 @@ pub fn spawn_reclaim_pids(pids: Vec<u32>) {
     {
         return;
     }
-    std::thread::spawn(move || {
-        for pid in pids {
-            let _ = reclaim_pid_cold(pid);
-        }
+    if std::thread::Builder::new()
+        .name("memory-reclaim".into())
+        .spawn(move || {
+            for pid in pids {
+                let _ = reclaim_pid_cold(pid);
+            }
+            RECLAIM_BUSY.store(false, Ordering::Release);
+        })
+        .is_err()
+    {
         RECLAIM_BUSY.store(false, Ordering::Release);
-    });
+    }
 }
 
 #[cfg(test)]

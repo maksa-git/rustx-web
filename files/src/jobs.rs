@@ -44,16 +44,23 @@ pub fn run_batch<T>(
 ) -> (Vec<T>, Vec<String>) {
     let mut completed = Vec::new();
     let mut errors = Vec::new();
+    let mut omitted = 0;
     for item in items {
         if progress.cancelled() {
             break;
         }
         match work(&item) {
             Ok(()) => completed.push(item),
-            Err(error) if !progress.cancelled() => errors.push(error),
-            Err(_) => break,
+            Err(error) if progress.cancelled() && error == "Cancelled" => break,
+            // Cancellation can race a real error, including failure to
+            // clean up the source after a cross-device move was published.
+            Err(error) if errors.len() < 5 => errors.push(error),
+            Err(_) => omitted += 1,
         }
         progress.advance(pipe);
+    }
+    if omitted > 0 {
+        errors.push(format!("{omitted} more errors"));
     }
     (completed, errors)
 }
@@ -72,5 +79,18 @@ mod tests {
         assert_eq!(finished, [1]);
         assert_eq!(progress.count(), 1);
         assert!(errors.is_empty());
+    }
+
+    #[test]
+    fn cancellation_does_not_hide_cleanup_errors() {
+        let progress = Progress::new("Moving", 2);
+        let (finished, errors) =
+            run_batch(vec![1, 2], &progress, &SelfPipe::new().unwrap(), |_| {
+                progress.cancel();
+                Err("Source cleanup failed".into())
+            });
+        assert!(finished.is_empty());
+        assert_eq!(errors, ["Source cleanup failed"]);
+        assert_eq!(progress.count(), 1);
     }
 }

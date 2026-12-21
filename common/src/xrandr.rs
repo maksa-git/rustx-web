@@ -2,6 +2,7 @@ use std::process::Command;
 
 fn xrandr_cmd(display: Option<&str>) -> Command {
     let mut cmd = Command::new("xrandr");
+    cmd.env("LC_ALL", "C");
     if let Some(d) = display {
         cmd.env("DISPLAY", d);
     }
@@ -55,7 +56,48 @@ pub fn cvt_rb_timings(w: u32, h: u32) -> (u32, u32, u32, u32, u32, u32, f64) {
     } else {
         pclk_60
     };
-    (h_sync_start, h_sync_end, h_total, v_sync_start, v_sync_end, v_total, pclk_mhz)
+    (
+        h_sync_start,
+        h_sync_end,
+        h_total,
+        v_sync_start,
+        v_sync_end,
+        v_total,
+        pclk_mhz,
+    )
+}
+
+// A mode listed under a secondary or disconnected output need not be usable
+// on the primary output.
+fn output_mode<'a>(
+    query: &'a str,
+    standard: &str,
+    custom: &str,
+) -> Option<(&'a str, Option<&'a str>)> {
+    let mut selected = None;
+    let mut active = false;
+    for line in query.lines() {
+        if line.starts_with(char::is_whitespace) {
+            if active {
+                if let Some(mode) = line.split_whitespace().next() {
+                    if mode == standard || mode == custom {
+                        if let Some((_, exact)) = &mut selected {
+                            *exact = Some(mode);
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        let mut words = line.split_whitespace();
+        let name = words.next();
+        active = words.next() == Some("connected")
+            && (selected.is_none() || words.next() == Some("primary"));
+        if active {
+            selected = Some((name?, None));
+        }
+    }
+    selected
 }
 
 /// Switches XRandR mode live, creating a CVT-RB modeline when no matching preset exists.
@@ -72,25 +114,11 @@ pub fn apply_mode(display: Option<&str>, req_w: u32, req_h: u32) -> Result<(), S
     }
 
     let stdout = String::from_utf8_lossy(&query.stdout);
-    let mut output_name: Option<String> = None;
-    let mut exact_mode: Option<String> = None;
     let wanted_std = format!("{}x{}", w, h);
     let wanted_custom = format!("rustx_{}x{}", w, h);
 
-    for line in stdout.lines() {
-        if let Some((name, rest)) = line.split_once(" connected") {
-            if output_name.is_none() || rest.contains("primary") {
-                output_name = Some(name.trim().to_string());
-            }
-        } else if line.starts_with("   ") {
-            let mode = line.split_whitespace().next().unwrap_or("");
-            if mode == wanted_std || mode == wanted_custom {
-                exact_mode = Some(mode.to_string());
-            }
-        }
-    }
-
-    let out = output_name.unwrap_or_else(|| "default".to_string());
+    let (out, exact_mode) =
+        output_mode(&stdout, &wanted_std, &wanted_custom).ok_or("No connected XRandR output")?;
     let mode_to_set = if let Some(m) = exact_mode {
         m
     } else {
@@ -122,23 +150,28 @@ pub fn apply_mode(display: Option<&str>, req_w: u32, req_h: u32) -> Result<(), S
             }
         }
         let addmode = xrandr_cmd(display)
-            .args(["--addmode", &out, &wanted_custom])
+            .args(["--addmode", out, &wanted_custom])
             .output()
             .map_err(|e| format!("xrandr addmode failed: {}", e))?;
         if !addmode.status.success() {
             let err = String::from_utf8_lossy(&addmode.stderr);
             return Err(format!("xrandr --addmode failed: {}", err.trim()));
         }
-        wanted_custom
+        &wanted_custom
     };
 
     let set = xrandr_cmd(display)
-        .args(["--output", &out, "--mode", &mode_to_set])
+        .args(["--output", out, "--mode", mode_to_set])
         .output()
         .map_err(|e| format!("xrandr set failed: {}", e))?;
     if !set.status.success() {
         let err = String::from_utf8_lossy(&set.stderr);
-        return Err(format!("xrandr --output {} --mode {} failed: {}", out, mode_to_set, err.trim()));
+        return Err(format!(
+            "xrandr --output {} --mode {} failed: {}",
+            out,
+            mode_to_set,
+            err.trim()
+        ));
     }
     Ok(())
 }
@@ -146,6 +179,23 @@ pub fn apply_mode(display: Option<&str>, req_w: u32, req_h: u32) -> Result<(), S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modes_belong_to_the_selected_output() {
+        let query = "HDMI connected\n   800x600 60\nDP connected primary\n   rustx_1024x768 60\nVGA disconnected\n   800x600 60";
+        assert_eq!(
+            output_mode(query, "800x600", "rustx_800x600"),
+            Some(("DP", None))
+        );
+        assert_eq!(
+            output_mode(query, "1024x768", "rustx_1024x768"),
+            Some(("DP", Some("rustx_1024x768")))
+        );
+        assert_eq!(
+            output_mode("DP disconnected", "800x600", "rustx_800x600"),
+            None
+        );
+    }
 
     #[test]
     fn cvt_rb_modelines_valid_and_within_dummy_cap() {

@@ -1,5 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
+use std::io::Read;
 use std::path::PathBuf;
 
 use rustx_common::cram::CramBlob;
@@ -9,6 +10,8 @@ use rustx_common::icons::{decode_scale_png, rasterize_svg};
 include!(concat!(env!("OUT_DIR"), "/embedded_icons.rs"));
 
 const HOT_ICON_CAP: usize = 48;
+const COLD_ICON_CAP: usize = 256;
+const MAX_ICON_BYTES: u64 = 4 * 1024 * 1024;
 
 struct CramIcon {
     width: u32,
@@ -20,6 +23,7 @@ pub struct IconCache {
     hot: HashMap<(String, u32), RgbaIcon>,
     hot_order: Vec<(String, u32)>,
     cold: HashMap<(String, u32), Option<CramIcon>>,
+    cold_order: VecDeque<(String, u32)>,
 }
 
 impl IconCache {
@@ -28,26 +32,43 @@ impl IconCache {
             hot: HashMap::new(),
             hot_order: Vec::new(),
             cold: HashMap::new(),
+            cold_order: VecDeque::new(),
         }
     }
 
+    // Package searches introduce an arbitrary number of names, mostly misses.
+    fn remember_cold(&mut self, key: (String, u32), value: Option<CramIcon>) {
+        if self.cold.len() >= COLD_ICON_CAP {
+            if let Some(oldest) = self.cold_order.pop_front() {
+                self.cold.remove(&oldest);
+            }
+        }
+        self.cold_order.push_back(key.clone());
+        self.cold.insert(key, value);
+    }
+
     pub fn get(&mut self, name: &str, size: u32) -> Option<&RgbaIcon> {
-        if name.is_empty() || size == 0 {
+        if name.is_empty() || name.contains('/') || size == 0 {
             return None;
         }
         let key = (name.to_string(), size);
         if !self.hot.contains_key(&key) {
-            let loaded = match self.cold.remove(&key) {
-                Some(Some(cram)) => Some(RgbaIcon {
-                    width: cram.width,
-                    height: cram.height,
-                    data: cram.blob.decompress(),
-                }),
-                Some(None) => None,
+            let loaded = match self.cold.get(&key) {
+                Some(Some(cram)) => {
+                    let image = RgbaIcon {
+                        width: cram.width,
+                        height: cram.height,
+                        data: cram.blob.decompress(),
+                    };
+                    self.cold.remove(&key);
+                    self.cold_order.retain(|old| old != &key);
+                    Some(image)
+                }
+                Some(None) => return None,
                 None => load_icon_scaled(name, size),
             };
             let Some(ico) = loaded else {
-                self.cold.insert(key, None);
+                self.remember_cold(key, None);
                 return None;
             };
             if self.hot_order.len() >= HOT_ICON_CAP {
@@ -58,7 +79,7 @@ impl IconCache {
                         height: evicted.height,
                         blob: CramBlob::compress(&evicted.data),
                     };
-                    self.cold.insert(evict_key, Some(cram));
+                    self.remember_cold(evict_key, Some(cram));
                 }
             }
             self.hot_order.push(key.clone());
@@ -79,10 +100,20 @@ fn decode_bytes(is_svg: bool, bytes: &[u8], target: u32) -> Option<RgbaIcon> {
 fn load_from_dir(dir: &str, stem: &str, target: u32) -> Option<RgbaIcon> {
     for ext in ["svg", "png"] {
         let p = PathBuf::from(format!("{}/{}.{}", dir, stem, ext));
-        if p.is_file() {
-            if let Ok(bytes) = fs::read(&p) {
-                return decode_bytes(ext == "svg", &bytes, target);
-            }
+        if !p.is_file() {
+            continue;
+        }
+        let Ok(file) = fs::File::open(p) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        if file
+            .take(MAX_ICON_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .is_ok()
+            && bytes.len() as u64 <= MAX_ICON_BYTES
+        {
+            return decode_bytes(ext == "svg", &bytes, target);
         }
     }
     None
@@ -118,4 +149,16 @@ fn load_icon_scaled(name: &str, target: u32) -> Option<RgbaIcon> {
     }
 
     load_from_dir("/usr/share/pixmaps", stem, target)
+}
+
+#[test]
+fn missing_package_icons_are_bounded() {
+    let mut cache = IconCache::new();
+    for i in 0..=COLD_ICON_CAP {
+        cache.remember_cold((format!("missing-{i}"), 32), None);
+    }
+    assert!(!cache.cold.contains_key(&("missing-0".into(), 32)));
+    assert!(cache.get("missing-1", 32).is_none());
+    assert_eq!(cache.cold.len(), COLD_ICON_CAP);
+    assert_eq!(cache.cold_order.len(), COLD_ICON_CAP);
 }

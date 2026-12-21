@@ -1,5 +1,5 @@
 use rustx_common::gfx::Canvas;
-use std::fs;
+use std::io::Cursor;
 use std::path::Path;
 
 #[inline]
@@ -154,12 +154,6 @@ fn resample_and_sharpen_bgra(
     let sw_max = (src_w - 1) as i32;
     let sh_max = (src_h - 1) as i32;
 
-    let sy_first = off_y + (0.5 / dh_f) * crop_h - 0.5;
-    let sy_last = off_y + ((dh_f - 0.5) / dh_f) * crop_h - 0.5;
-    let y_start = (sy_first.floor() as i32 - 1).clamp(0, sh_max);
-    let y_end = (sy_last.floor() as i32 + 2).clamp(0, sh_max);
-    let band_h = (y_end - y_start + 1) as usize;
-
     let mut x_taps = Vec::with_capacity(dst_w as usize);
     for dx in 0..dst_w {
         let sx = off_x + ((dx as f32 + 0.5) / dw_f) * crop_w - 0.5;
@@ -174,39 +168,45 @@ fn resample_and_sharpen_bgra(
         x_taps.push((idx, catmull_rom_weights(fx)));
     }
 
-    // Pass 1: horizontal Catmull-Rom over the active source row band into RGB f32.
-    let mut horiz = vec![0.0f32; band_h * dst_w as usize * 3];
-    for (by, sy) in (y_start..=y_end).enumerate() {
-        let src_row = (sy as u32 * src_w) as usize;
-        let dst_row = by * dst_w as usize * 3;
+    // Four consecutive source rows feed Catmull-Rom, three output rows feed the
+    // unsharp mask. Cache only those rows, even when the wallpaper is 4K or larger.
+    let row_stride = dst_w as usize * 3;
+    let mut horiz = vec![0.0f32; 4 * row_stride];
+    let mut cached = [usize::MAX; 4];
+    let mut scaled = vec![0.0f32; 3 * row_stride];
+    let horizontal = |sy: usize, row: &mut [f32]| {
+        let src_row = sy * src_w as usize;
         for (dx, &(ix, wx)) in x_taps.iter().enumerate() {
             let p0 = (src_row + ix[0]) * 4;
             let p1 = (src_row + ix[1]) * 4;
             let p2 = (src_row + ix[2]) * 4;
             let p3 = (src_row + ix[3]) * 4;
-            let out = dst_row + dx * 3;
+            let out = dx * 3;
             for c in 0..3 {
-                horiz[out + c] = rgba[p0 + c] as f32 * wx[0]
+                row[out + c] = rgba[p0 + c] as f32 * wx[0]
                     + rgba[p1 + c] as f32 * wx[1]
                     + rgba[p2 + c] as f32 * wx[2]
                     + rgba[p3 + c] as f32 * wx[3];
             }
         }
-    }
+    };
 
-    // Pass 2: vertical Catmull-Rom into destination-sized RGB f32 buffer.
-    let row_stride = dst_w as usize * 3;
-    let mut scaled = vec![0.0f32; dst_h as usize * row_stride];
-    for dy in 0..dst_h {
+    let mut scale_row = |dy: usize, scaled: &mut [f32]| {
         let sy = off_y + ((dy as f32 + 0.5) / dh_f) * crop_h - 0.5;
         let yi = sy.floor() as i32;
         let fy = (sy - yi as f32).clamp(0.0, 1.0);
         let wy = catmull_rom_weights(fy);
-        let r0 = ((yi - 1).clamp(y_start, y_end) - y_start) as usize * row_stride;
-        let r1 = (yi.clamp(y_start, y_end) - y_start) as usize * row_stride;
-        let r2 = ((yi + 1).clamp(y_start, y_end) - y_start) as usize * row_stride;
-        let r3 = ((yi + 2).clamp(y_start, y_end) - y_start) as usize * row_stride;
-        let out_row = dy as usize * row_stride;
+        let [r0, r1, r2, r3] = [yi - 1, yi, yi + 1, yi + 2].map(|y| {
+            let y = y.clamp(0, sh_max) as usize;
+            let slot = y % 4;
+            let offset = slot * row_stride;
+            if cached[slot] != y {
+                horizontal(y, &mut horiz[offset..offset + row_stride]);
+                cached[slot] = y;
+            }
+            offset
+        });
+        let out_row = (dy % 3) * row_stride;
         for x in 0..row_stride {
             scaled[out_row + x] = (horiz[r0 + x] * wy[0]
                 + horiz[r1 + x] * wy[1]
@@ -214,7 +214,7 @@ fn resample_and_sharpen_bgra(
                 + horiz[r3 + x] * wy[3])
                 .clamp(0.0, 255.0);
         }
-    }
+    };
 
     // Pass 3: soft-thresholded 3x3 unsharp mask + ordered dithering -> BGRA.
     const SHARPEN_AMOUNT: f32 = 0.28;
@@ -222,9 +222,14 @@ fn resample_and_sharpen_bgra(
     let dw_usize = dst_w as usize;
     let dh_usize = dst_h as usize;
 
+    scale_row(0, &mut scaled);
     for dy in 0..dh_usize {
-        let ym = dy.saturating_sub(1);
-        let yp = (dy + 1).min(dh_usize - 1);
+        if dy + 1 < dh_usize {
+            scale_row(dy + 1, &mut scaled);
+        }
+        let ym = dy.saturating_sub(1) % 3;
+        let yc = dy % 3;
+        let yp = (dy + 1).min(dh_usize - 1) % 3;
         for dx in 0..dw_usize {
             let xm = dx.saturating_sub(1);
             let xp = (dx + 1).min(dw_usize - 1);
@@ -232,9 +237,9 @@ fn resample_and_sharpen_bgra(
             let i_tl = (ym * dw_usize + xm) * 3;
             let i_t = (ym * dw_usize + dx) * 3;
             let i_tr = (ym * dw_usize + xp) * 3;
-            let i_l = (dy * dw_usize + xm) * 3;
-            let i_c = (dy * dw_usize + dx) * 3;
-            let i_r = (dy * dw_usize + xp) * 3;
+            let i_l = (yc * dw_usize + xm) * 3;
+            let i_c = (yc * dw_usize + dx) * 3;
+            let i_r = (yc * dw_usize + xp) * 3;
             let i_bl = (yp * dw_usize + xm) * 3;
             let i_b = (yp * dw_usize + dx) * 3;
             let i_br = (yp * dw_usize + xp) * 3;
@@ -273,14 +278,25 @@ fn resample_and_sharpen_bgra(
 /// Decodes a local PNG, JPEG, WEBP, BMP or GIF image and aspect-fills it into `canvas`
 /// using separable Catmull-Rom scaling, soft-thresholded unsharp masking, and ordered dithering.
 pub fn draw_custom(canvas: &mut Canvas, path: &Path) -> Result<(), String> {
-    let bytes = fs::read(path).map_err(|e| format!("Failed reading image: {}", e))?;
+    const MAX_FILE: u64 = 64 * 1024 * 1024;
+    let bytes = rustx_common::shell_files::read_regular(path, MAX_FILE).map_err(|e| e.to_string())?;
     draw_image(canvas, &bytes)
 }
 
 fn draw_image(canvas: &mut Canvas, bytes: &[u8]) -> Result<(), String> {
-    let img = image::load_from_memory(bytes)
-        .map_err(|e| format!("Image decode error: {}", e))?
-        .to_rgba8();
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format().map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader.decode().map_err(|e| format!("Image decode error: {e}"))?;
+    // Conversion to RGBA can be larger than the decoder's allocation (e.g. grayscale).
+    if u64::from(img.width()) * u64::from(img.height()) > 64 * 1024 * 1024 {
+        return Err("Wallpaper exceeds 64 megapixels".into());
+    }
+    let img = img.into_rgba8();
     let (src_w, src_h) = img.dimensions();
     let rgba = img.into_raw();
 
@@ -302,6 +318,18 @@ fn draw_image(canvas: &mut Canvas, bytes: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_resampler_preserves_vertical_rows_and_single_pixels() {
+        for (w, h) in [(1, 1), (1, 19), (11, 1), (3, 17)] {
+            let rgba: Vec<u8> = (0..w * h).flat_map(|i| [i as u8, 30, 20, 255]).collect();
+            let mut out = vec![0; rgba.len()];
+            resample_and_sharpen_bgra(&rgba, w, h, w, h, &mut out);
+            for (i, pixel) in out.chunks_exact(4).enumerate() {
+                assert_eq!(pixel, &[20, 30, i as u8, 255]);
+            }
+        }
+    }
 
     #[test]
     fn catmull_rom_weights_sum_to_one() {
