@@ -119,25 +119,28 @@ pub struct CalcApp {
     pub copied_until: Option<Instant>,
 }
 
-fn history_path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    PathBuf::from(home).join(".config/rustx-calc/history.json")
+fn history_path() -> Option<PathBuf> {
+    if cfg!(test) { return None; }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    home.is_absolute().then(|| home.join(".config/rustx-calc/history.json"))
 }
 
 pub fn load_history() -> Vec<HistoryEntry> {
-    fs::read_to_string(history_path())
+    let Some(path) = history_path() else { return Vec::new() };
+    rustx_common::shell_files::read_config(&path)
         .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
+        .and_then(|s| serde_json::from_str::<Vec<HistoryEntry>>(&s).ok())
+        .map(|mut items| { items.truncate(MAX_HISTORY); items })
         .unwrap_or_default()
 }
 
 pub fn save_history(items: &[HistoryEntry]) {
-    let p = history_path();
+    let Some(p) = history_path() else { return };
     if let Some(dir) = p.parent() {
         let _ = fs::create_dir_all(dir);
     }
     if let Ok(json) = serde_json::to_string_pretty(items) {
-        let _ = fs::write(p, json);
+        let _ = rustx_common::shell_files::write_config(&p, &json);
     }
 }
 

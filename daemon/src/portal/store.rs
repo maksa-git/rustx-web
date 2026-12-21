@@ -14,11 +14,10 @@ use std::{
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader},
     process::Command,
 };
 
@@ -119,7 +118,7 @@ pub(super) struct Remove {
 
 pub(super) async fn install(
     State(portal): State<Shared>,
-    Extension(auth): Extension<Arc<auth::AuthManager>>,
+    Extension(auth): Extension<auth::Grant>,
     Json(body): Json<Install>,
 ) -> ApiResult<StatusCode> {
     start_job(portal, auth, "install", body.ids).await
@@ -127,7 +126,7 @@ pub(super) async fn install(
 
 pub(super) async fn remove(
     State(portal): State<Shared>,
-    Extension(auth): Extension<Arc<auth::AuthManager>>,
+    Extension(auth): Extension<auth::Grant>,
     Json(body): Json<Remove>,
 ) -> ApiResult<StatusCode> {
     start_job(portal, auth, "remove", vec![body.id]).await
@@ -139,7 +138,7 @@ pub(super) async fn job(State(portal): State<Shared>) -> Json<Job> {
 
 async fn start_job(
     portal: Shared,
-    auth: Arc<auth::AuthManager>,
+    auth: auth::Grant,
     operation: &'static str,
     targets: Vec<String>,
 ) -> ApiResult<StatusCode> {
@@ -162,6 +161,7 @@ async fn start_job(
     if job.running() {
         return Err(ApiError(StatusCode::CONFLICT, "A Store job is already running".into()));
     }
+    let job_id = auth::random_token().map_err(ApiError::internal)?;
     let mut child = command(if operation == "install" { "--cli-install" } else { "--cli-remove" })
         .arg(targets.join(","))
         .stdout(Stdio::piped())
@@ -170,7 +170,7 @@ async fn start_job(
         .map_err(ApiError::internal)?;
     *job = Job {
         status: Phase::Running,
-        id: Some(auth::random_token()),
+        id: Some(job_id),
         operation,
         targets,
         lines: VecDeque::new(),
@@ -203,7 +203,9 @@ async fn start_job(
 async fn stream_log(portal: &Shared, source: impl AsyncRead + Unpin) -> io::Result<()> {
     let mut reader = BufReader::new(source);
     let mut line = Vec::new();
-    while reader.read_until(b'\n', &mut line).await? != 0 {
+    // Some package managers emit progress updates without a newline. Limit
+    // each read before allocating, even if the child never terminates a line.
+    while (&mut reader).take(4096).read_until(b'\n', &mut line).await? != 0 {
         portal.store_job.lock().await.log(&String::from_utf8_lossy(&line));
         line.clear();
     }

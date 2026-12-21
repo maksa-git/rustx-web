@@ -203,7 +203,7 @@ impl Clipboard {
     }
 
     fn make_item(&self, target: Atom, bytes: Vec<u8>) -> Option<Item> {
-        if bytes.is_empty() {
+        if bytes.is_empty() || bytes.len() > MAX_ITEM {
             return None;
         }
         let preview = if target == self.png || target == self.jpeg {
@@ -239,15 +239,24 @@ impl Clipboard {
         let Some(item) = self.make_item(self.png, bytes) else {
             return false;
         };
-        self.own(conn, item.clone(), x11rb::CURRENT_TIME);
+        if !self.own(conn, item.clone(), x11rb::CURRENT_TIME) {
+            return false;
+        }
         self.remember(item);
         true
     }
 
-    fn own(&mut self, conn: &RustConnection, item: Item, time: Timestamp) {
-        self.active = Some(item);
+    fn own(&mut self, conn: &RustConnection, item: Item, time: Timestamp) -> bool {
+        // X silently ignores stale selection timestamps. Don't paste another owner's data.
+        if conn.set_selection_owner(self.window, self.selection, time).is_err()
+            || !conn.get_selection_owner(self.selection).ok().and_then(|c| c.reply().ok())
+                .is_some_and(|r| r.owner == self.window)
+        {
+            return false;
+        }
         self.cancel_incoming(conn);
-        let _ = conn.set_selection_owner(self.window, self.selection, time);
+        self.active = Some(item);
+        true
     }
 
     fn property(&self, conn: &RustConnection, window: Window) -> Option<GetPropertyReply> {
@@ -360,6 +369,10 @@ impl Clipboard {
             {
                 self.serve(conn, e);
             }
+            Event::DestroyNotify(e) => {
+                self.outgoing.retain(|t| t.requestor != e.window);
+                self.requestor_masks.remove(&e.window);
+            }
             Event::PropertyNotify(e) if e.state == Property::DELETE => {
                 if let Some(index) = self
                     .outgoing
@@ -440,14 +453,14 @@ impl Clipboard {
                 else {
                     return false;
                 };
-                self.requestor_masks
-                    .entry(e.requestor)
-                    .or_insert(attrs.your_event_mask);
-                let _ = conn.change_window_attributes(
-                    e.requestor,
-                    &ChangeWindowAttributesAux::new()
-                        .event_mask(attrs.your_event_mask | EventMask::PROPERTY_CHANGE),
-                );
+                let needed = EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY;
+                if !attrs.your_event_mask.contains(needed) {
+                    self.requestor_masks.entry(e.requestor).or_insert(attrs.your_event_mask);
+                    let _ = conn.change_window_attributes(
+                        e.requestor,
+                        &ChangeWindowAttributesAux::new().event_mask(attrs.your_event_mask | needed),
+                    );
+                }
                 let _ = conn.change_property32(
                     PropMode::REPLACE,
                     e.requestor,
@@ -493,6 +506,12 @@ impl Clipboard {
                 );
             }
         }
+    }
+
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.incoming.iter().map(|i| i.deadline)
+            .chain(self.outgoing.iter().map(|t| t.deadline))
+            .min()
     }
 
     pub fn expire(&mut self, conn: &RustConnection) {
@@ -548,7 +567,10 @@ impl Clipboard {
             5 => {
                 self.scroll = (self.scroll + 1).min(self.filtered().count().saturating_sub(VISIBLE))
             }
-            1 if (264..328).contains(&x) && (12..46).contains(&y) => self.history.clear(),
+            1 if (264..328).contains(&x) && (12..46).contains(&y) => {
+                self.cancel_incoming(conn);
+                self.history.clear();
+            }
             1 if (12..328).contains(&x)
                 && (ROW_TOP..ROW_TOP + VISIBLE as i32 * ROW_STEP).contains(&y)
                 && (y - ROW_TOP) % ROW_STEP < ROW_STEP - 3 =>
@@ -560,7 +582,9 @@ impl Clipboard {
                         self.history.remove(index);
                     } else {
                         let item = self.history[index].clone();
-                        self.own(conn, item.clone(), time);
+                        if !self.own(conn, item.clone(), time) {
+                            return Click::Stay;
+                        }
                         self.remember(item);
                         return Click::Paste;
                     }
@@ -614,6 +638,20 @@ pub fn paste(
     focus: Window,
     client: Window,
 ) {
+    // The focused widget may have been destroyed or reparented while the menu was open.
+    let mut ancestor = focus;
+    for _ in 0..32 {
+        if ancestor == client || ancestor == root {
+            break;
+        }
+        let Some(tree) = conn.query_tree(ancestor).ok().and_then(|c| c.reply().ok()) else {
+            return;
+        };
+        ancestor = tree.parent;
+    }
+    if ancestor != client {
+        return;
+    }
     let class_of = |window| {
         conn.get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)
             .ok()
@@ -664,18 +702,17 @@ pub fn paste(
     } else {
         None
     };
-    let down = conn
-        .query_keymap()
-        .ok()
-        .and_then(|cookie| cookie.reply().ok());
+    let Some(down) = conn.query_keymap().ok().and_then(|cookie| cookie.reply().ok()) else {
+        return;
+    };
+    let pressed = |code: u8| down.keys[usize::from(code / 8)] & (1 << (code % 8)) != 0;
+    if pressed(v) {
+        return;
+    }
     let modifiers: Vec<_> = [Some(ctrl), shift]
         .into_iter()
         .flatten()
-        .filter(|&code| {
-            !down
-                .as_ref()
-                .is_some_and(|r| r.keys[usize::from(code / 8)] & (1 << (code % 8)) != 0)
-        })
+        .filter(|&code| !pressed(code))
         .collect();
     let fake = |kind, code| {
         let _ = conn.xtest_fake_input(kind, code, 0, root, 0, 0, 0);

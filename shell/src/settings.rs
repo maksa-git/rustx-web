@@ -34,11 +34,16 @@ pub fn scale_from_frac(f: f32) -> f32 {
 // Slider geometry (logical px, shared by hit-testing and drawing).
 const SLIDER_X: i32 = SIDEBAR_W + 24 + 16;
 const SLIDER_W: i32 = SETTINGS_W as i32 - SIDEBAR_W - 48 - 32;
-const KEYBOARD_ROW_H: i32 = 44;
+const MAX_LAYOUTS: usize = 12;
 const KEYBOARD_ROW_Y: i32 = 84;
 const SEGMENT_GAP: i32 = 3;
 const GROUP_GAP: i32 = 14;
 pub const SCALE_SLIDER_Y: i32 = 150;
+
+fn keyboard_row_height(count: usize) -> i32 {
+    let available = SETTINGS_H as i32 - KEYBOARD_ROW_Y - 12;
+    (available / count.clamp(1, MAX_LAYOUTS) as i32 - SEGMENT_GAP).min(44)
+}
 
 /// Converts a physical pointer x into a 0..1 slider fraction.
 pub fn slider_frac(phys_x: i32, scale: f32) -> f32 {
@@ -110,7 +115,7 @@ pub fn normalize_keyboard_state(layouts: &mut Vec<String>, active: &mut String) 
         let c = code.trim().to_ascii_lowercase();
         if !c.is_empty() && c.chars().all(|ch| ch.is_ascii_alphanumeric()) && !clean.contains(&c) {
             clean.push(c);
-            if clean.len() >= 12 {
+            if clean.len() >= MAX_LAYOUTS {
                 break;
             }
         }
@@ -136,7 +141,7 @@ pub fn add_keyboard_layout(layouts: &mut Vec<String>, active: &mut String, code:
     if clean.is_empty()
         || !clean.chars().all(|ch| ch.is_ascii_alphanumeric())
         || layouts.iter().any(|c| c == &clean)
-        || layouts.len() >= 12
+        || layouts.len() >= MAX_LAYOUTS
     {
         return false;
     }
@@ -332,7 +337,7 @@ pub fn load_shell_settings_from(path: &Path) -> ShellSettings {
         theme_seed: None,
         transparency: true,
     };
-    if let Ok(content) = fs::read_to_string(path) {
+    if let Ok(content) = rustx_common::shell_files::read_config(path) {
         for line in content.lines() {
             let line = line.trim();
             if let Some(v) = line.strip_prefix("WALLPAPER=") {
@@ -417,20 +422,22 @@ pub fn save_shell_settings_to(path: &Path, cfg: &ShellSettings) {
         text.push_str(&format!("THEME_SEED={:06X}\n", seed & 0xFFFFFF));
     }
     text.push_str(&format!("TRANSPARENCY={}\n", u8::from(cfg.transparency)));
-    if let Some(custom) = &cfg.custom_wallpaper {
+    if let Some(custom) = cfg.custom_wallpaper.as_ref().filter(|p| !p.contains(['\r', '\n', '|'])) {
         text.push_str(&format!("CUSTOM_WALLPAPER={}\n", custom));
     }
     let clean_wps: Vec<&str> = cfg
         .custom_wallpapers
         .iter()
         .map(String::as_str)
-        .filter(|p| !p.is_empty() && Path::new(p).is_file())
+        .filter(|p| !p.is_empty() && !p.contains(['\r', '\n', '|']) && Path::new(p).is_file())
         .take(6)
         .collect();
     if !clean_wps.is_empty() {
         text.push_str(&format!("CUSTOM_WALLPAPERS={}\n", clean_wps.join("|")));
     }
-    let _ = fs::write(path, text);
+    if let Err(e) = rustx_common::shell_files::write_config(path, &text) {
+        eprintln!("Failed to save desktop settings: {e}");
+    }
 }
 
 pub fn apply_keyboard_layout(code: &str) {
@@ -680,7 +687,7 @@ pub fn hit_test(
         }
         SettingsTab::Keyboard => {
             let add_btn_x = content_x + content_w - 130;
-            if x >= add_btn_x && x <= add_btn_x + 130 && y >= 26 && y <= 54 {
+            if kbd_layouts.len() < MAX_LAYOUTS && x >= add_btn_x && x <= add_btn_x + 130 && (26..=54).contains(&y) {
                 return SettingsHit::AddKeyboardBtn;
             }
             if kbd_add_open {
@@ -700,19 +707,20 @@ pub fn hit_test(
                 return SettingsHit::None;
             }
 
-            let row_h = KEYBOARD_ROW_H;
-            for i in 0..kbd_layouts.len().min(8) {
+            let row_h = keyboard_row_height(kbd_layouts.len());
+            for i in 0..kbd_layouts.len() {
                 let ry = KEYBOARD_ROW_Y + (i as i32) * (row_h + SEGMENT_GAP);
+                let cy = ry + row_h / 2;
                 if y >= ry && y <= ry + row_h && x >= content_x && x <= content_x + content_w {
                     if kbd_layouts.len() > 1 {
                         let rx = content_x + content_w - 34;
-                        if x >= rx && x <= rx + 24 && y >= ry + 10 && y <= ry + row_h - 10 {
+                        if x >= rx && x <= rx + 24 && (y - cy).abs() <= 12 {
                             return SettingsHit::RemoveKeyboard(i);
                         }
                     }
                     if i > 0 {
                         let sp_x = content_x + content_w - if kbd_layouts.len() > 1 { 126 } else { 98 };
-                        if x >= sp_x && x <= sp_x + 84 && y >= ry + 10 && y <= ry + row_h - 10 {
+                        if x >= sp_x && x <= sp_x + 84 && (y - cy).abs() <= 11 {
                             return SettingsHit::SetPrimaryKeyboard(i);
                         }
                     }
@@ -1105,21 +1113,20 @@ pub fn draw_settings(
 
             let avail = available_keyboard_additions(kbd_layouts);
             let add_btn_x = content_x + content_w - 130;
-            draw_primary_btn(
-                &mut sc,
-                fonts,
-                add_btn_x,
-                26,
-                130,
-                28,
-                if kbd_add_open { "Close Menu" } else { "+ Add Language" },
-                hover == SettingsHit::AddKeyboardBtn,
-                accent,
-            );
+            if kbd_layouts.len() < MAX_LAYOUTS {
+                draw_primary_btn(
+                    &mut sc, fonts, add_btn_x, 26, 130, 28,
+                    if kbd_add_open { "Close Menu" } else { "+ Add Language" },
+                    hover == SettingsHit::AddKeyboardBtn, accent,
+                );
+            } else {
+                sc.draw_text(fonts, "Layout limit reached", add_btn_x, 43, 12.0, accent.text_muted);
+            }
 
-            let row_h = KEYBOARD_ROW_H;
-            for (i, code) in kbd_layouts.iter().take(8).enumerate() {
+            let row_h = keyboard_row_height(kbd_layouts.len());
+            for (i, code) in kbd_layouts.iter().enumerate() {
                 let ry = KEYBOARD_ROW_Y + (i as i32) * (row_h + SEGMENT_GAP);
+                let cy = ry + row_h / 2;
                 let is_active = active_kbd.eq_ignore_ascii_case(code);
                 let is_row_hov = hover == SettingsHit::SelectKeyboard(i);
                 let is_sp_hov = hover == SettingsHit::SetPrimaryKeyboard(i);
@@ -1133,12 +1140,12 @@ pub fn draw_settings(
                     accent.surface_elevated
                 };
                 let top = if i == 0 { 20 } else { 4 };
-                let bottom = if i + 1 == kbd_layouts.len().min(8) { 20 } else { 4 };
+                let bottom = if i + 1 == kbd_layouts.len() { 20 } else { 4 };
                 sc.fill_rounded_rect_corners(content_x, ry, content_w, row_h, top, top, bottom, bottom, bg, 255);
 
                 // Code badge
                 let bx = content_x + 12;
-                let by = ry + 9;
+                let by = cy - 13;
                 sc.fill_rounded_rect(bx, by, 42, 26, 13, accent.bg_sidebar, 255);
                 let short = keyboard_short_code(code);
                 let sw_t = sc.measure_text_bold(fonts, &short, 12.0);
@@ -1147,13 +1154,13 @@ pub fn draw_settings(
                 let label = keyboard_layout_label(code);
                 let lx = content_x + 66;
                 if is_active {
-                    sc.fill_circle(lx + 4, ry + 22, 3.2, accent.success, 255);
+                    sc.fill_circle(lx + 4, cy, 3.2, accent.success, 255);
                 }
                 sc.draw_text_w(
                     fonts,
                     label,
                     lx + if is_active { 14 } else { 0 },
-                    ry + 27,
+                    cy + 5,
                     13.0,
                     if is_active { accent.soft_fg } else { accent.text_primary },
                     is_active,
@@ -1162,17 +1169,17 @@ pub fn draw_settings(
                 let can_remove = kbd_layouts.len() > 1;
                 if i == 0 {
                     let px = content_x + content_w - if can_remove { 112 } else { 84 };
-                    sc.fill_rounded_rect(px, ry + 11, 70, 22, 11, accent.primary, 255);
+                    sc.fill_rounded_rect(px, cy - 11, 70, 22, 11, accent.primary, 255);
                     let pw_t = sc.measure_text_bold(fonts, "Primary", 10.5);
-                    sc.draw_text_bold(fonts, "Primary", px + (70 - pw_t) / 2, ry + 26, 10.5, accent.on_primary);
+                    sc.draw_text_bold(fonts, "Primary", px + (70 - pw_t) / 2, cy + 4, 10.5, accent.on_primary);
                 } else {
                     let sp_x = content_x + content_w - if can_remove { 126 } else { 98 };
-                    draw_btn(&mut sc, fonts, sp_x, ry + 11, 84, 22, "Set Primary", is_sp_hov, false, accent);
+                    draw_btn(&mut sc, fonts, sp_x, cy - 11, 84, 22, "Set Primary", is_sp_hov, false, accent);
                 }
 
                 if can_remove {
                     let rx = content_x + content_w - 34;
-                    let ry_b = ry + 10;
+                    let ry_b = cy - 12;
                     sc.fill_rounded_rect(
                         rx,
                         ry_b,
@@ -1344,6 +1351,20 @@ fn draw_sidebar_tab(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn all_configured_keyboard_rows_are_reachable() {
+        let layouts: Vec<_> = AVAILABLE_KEYBOARD_LAYOUTS.iter().take(MAX_LAYOUTS)
+            .map(|(code, _)| code.to_string()).collect();
+        let height = keyboard_row_height(layouts.len());
+        for i in 0..layouts.len() {
+            let y = KEYBOARD_ROW_Y + i as i32 * (height + SEGMENT_GAP) + height / 2;
+            assert!(y + height / 2 <= SETTINGS_H as i32);
+            let hit = |x| hit_test(SettingsTab::Keyboard, x, y, 1.0, &[], &layouts, false, 0);
+            assert!(hit(320) == SettingsHit::SelectKeyboard(i));
+            assert!(hit(685) == SettingsHit::RemoveKeyboard(i));
+        }
+    }
 
     #[test]
     fn keyboard_add_remove_primary_and_persistence_work() {

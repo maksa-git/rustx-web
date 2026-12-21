@@ -1,11 +1,54 @@
+use crate::shell_files::{read_config, write_config};
 use std::fs;
-use std::io::Write;
-use std::os::unix::net::UnixStream;
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::Duration;
 
-pub const NOTIFY_SOCK_PATH: &str = "/tmp/rustx-notify.sock";
+pub const MAX_NOTIFICATION: usize = 16 * 1024;
+
+// Both the stream worker and desktop apps inherit DISPLAY. Never route a message
+// without one to whichever desktop happened to start last.
+pub fn notification_path() -> io::Result<PathBuf> {
+    let display = std::env::var("DISPLAY").unwrap_or_default();
+    notification_path_for_display(&display)
+}
+
+pub fn notification_path_for_display(display: &str) -> io::Result<PathBuf> {
+    let uid = unsafe { libc::geteuid() };
+    let dir = PathBuf::from(format!("/tmp/rustx-notify-{uid}"));
+    let path = display_path(&dir, display)?;
+    match fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    let meta = fs::symlink_metadata(&dir)?;
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "unsafe notification directory",
+        ));
+    }
+    Ok(path)
+}
+
+fn display_path(dir: &Path, display: &str) -> io::Result<PathBuf> {
+    if display.is_empty() || display.len() > 36 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid DISPLAY",
+        ));
+    }
+    let name: String = display.bytes().map(|b| format!("{b:02x}")).collect();
+    Ok(dir.join(name))
+}
+
+fn send(message: &[u8]) -> io::Result<()> {
+    let socket = UnixDatagram::unbound()?;
+    socket.set_nonblocking(true)?;
+    socket.send_to(message, notification_path()?)?;
+    Ok(())
+}
 
 fn escape_json(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -25,29 +68,20 @@ fn escape_json(s: &str) -> String {
 
 /// Sends a best-effort notification toast to the active `rustx-shell` socket listener.
 pub fn send_toast(app: &str, icon: &str, summary: &str, body: &str, timeout_ms: u64) {
-    let Ok(mut stream) = UnixStream::connect(NOTIFY_SOCK_PATH) else {
-        return;
-    };
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-    let _ = writeln!(
-        stream,
+    let message = format!(
         "{{\"app\":\"{}\",\"icon\":\"{}\",\"summary\":\"{}\",\"body\":\"{}\",\"timeout_ms\":{}}}",
-        escape_json(app),
-        escape_json(icon),
-        escape_json(summary),
-        escape_json(body),
+        escape_json(&app.chars().take(128).collect::<String>()),
+        escape_json(&icon.chars().take(512).collect::<String>()),
+        escape_json(&summary.chars().take(512).collect::<String>()),
+        escape_json(&body.chars().take(2048).collect::<String>()),
         timeout_ms
     );
+    let _ = send(message.as_bytes());
 }
 
-/// Signals any running `rustx-shell` instance (`SIGUSR2`) to reload trash badge & custom wallpaper.
+/// Reload the trash badge and wallpaper on this display only.
 pub fn notify_shell_reload() {
-    let _ = Command::new("pkill")
-        .args(["-USR2", "-x", "rustx-shell"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let _ = send(b"reload");
 }
 
 pub fn write_custom_wallpaper_to_conf(conf_path: &Path, img_path: &Path) -> Result<(), String> {
@@ -56,49 +90,49 @@ pub fn write_custom_wallpaper_to_conf(conf_path: &Path, img_path: &Path) -> Resu
         return Err(format!("Image file not found: {}", abs.display()));
     }
     let abs_str = abs.to_string_lossy().into_owned();
+    if abs_str.contains(['\r', '\n', '|']) || abs.to_str().is_none() {
+        return Err("Wallpaper path cannot be represented in settings.conf".into());
+    }
     if let Some(parent) = conf_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
 
     let mut lines = Vec::new();
     let mut saved: Vec<String> = vec![abs_str.clone()];
-    if let Ok(raw) = fs::read_to_string(conf_path) {
-        for line in raw.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("CUSTOM_WALLPAPER=") {
-                continue;
-            }
-            if let Some(rest) = trimmed.strip_prefix("CUSTOM_WALLPAPERS=") {
-                for item in rest.split('|') {
-                    let s = item.trim();
-                    if !s.is_empty()
-                        && s != abs_str
-                        && Path::new(s).is_file()
-                        && !saved.iter().any(|existing| existing == s)
-                        && saved.len() < 6
-                    {
-                        saved.push(s.to_string());
-                    }
+    let raw = match read_config(conf_path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("Failed reading wallpaper config: {e}")),
+    };
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("CUSTOM_WALLPAPER=") {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("CUSTOM_WALLPAPERS=") {
+            for item in rest.split('|') {
+                let s = item.trim();
+                if !s.is_empty()
+                    && s != abs_str
+                    && Path::new(s).is_file()
+                    && !saved.iter().any(|existing| existing == s)
+                    && saved.len() < 6
+                {
+                    saved.push(s.to_string());
                 }
-                continue;
             }
-            if !trimmed.is_empty() {
-                lines.push(line.to_string());
-            }
+            continue;
+        }
+        if !trimmed.is_empty() {
+            lines.push(line.to_string());
         }
     }
-
     lines.push(format!("CUSTOM_WALLPAPER={}", abs_str));
     lines.push(format!("CUSTOM_WALLPAPERS={}", saved.join("|")));
 
     let mut out = lines.join("\n");
     out.push('\n');
-    let tmp = conf_path.with_extension("conf.tmp");
-    if fs::write(&tmp, &out).is_ok() && fs::rename(&tmp, conf_path).is_ok() {
-        return Ok(());
-    }
-    let _ = fs::remove_file(&tmp);
-    fs::write(conf_path, out).map_err(|e| format!("Failed saving wallpaper config: {}", e))
+    write_config(conf_path, &out).map_err(|e| format!("Failed saving wallpaper config: {}", e))
 }
 
 /// Persists `CUSTOM_WALLPAPER` + `CUSTOM_WALLPAPERS` in `~/.config/rustx-shell/settings.conf`
@@ -118,6 +152,17 @@ pub fn write_custom_wallpaper_setting(path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::time::UNIX_EPOCH;
+
+    #[test]
+    fn notifications_are_display_scoped() {
+        let dir = Path::new("/tmp/test");
+        assert!(display_path(dir, "").is_err());
+        assert_ne!(
+            display_path(dir, ":1").unwrap(),
+            display_path(dir, ":2").unwrap()
+        );
+        assert_eq!(display_path(dir, "unix/:0").unwrap().parent(), Some(dir));
+    }
 
     #[test]
     fn write_custom_wallpaper_preserves_other_keys_and_dedups() {
@@ -148,7 +193,10 @@ mod tests {
         assert!(txt.contains("SCALE=1.25\n"));
         assert!(txt.contains("KEYBOARD_LAYOUT=de\n"));
         assert!(txt.contains("KEYBOARD_LAYOUTS=de,us\n"));
-        assert!(txt.contains(&format!("CUSTOM_WALLPAPER={}\n", fs::canonicalize(&img2).unwrap().display())));
+        assert!(txt.contains(&format!(
+            "CUSTOM_WALLPAPER={}\n",
+            fs::canonicalize(&img2).unwrap().display()
+        )));
         let expected_list = format!(
             "CUSTOM_WALLPAPERS={}|{}\n",
             fs::canonicalize(&img2).unwrap().display(),

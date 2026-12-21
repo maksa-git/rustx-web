@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const EMBEDDED_CATALOG: &str = include_str!("../../catalog.json");
@@ -123,51 +123,106 @@ pub struct InstalledPkgMeta {
     pub size_kb: u64,
 }
 
-pub fn cache_catalog_path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".cache/rustx-store/catalog.json")
+const MAX_CATALOG: u64 = 2 * 1024 * 1024;
+
+fn cache_catalog_path() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    home.is_absolute()
+        .then(|| home.join(".cache/rustx-store/catalog.json"))
+}
+
+pub(crate) fn embedded_catalog() -> Catalog {
+    serde_json::from_str(EMBEDDED_CATALOG).expect("Embedded catalog.json invalid")
+}
+
+// A cache file and a network response are both untrusted. Start with the
+// compiled catalog so new fields cannot silently become executable input.
+fn refreshed_catalog(raw: &[u8]) -> Result<Catalog, String> {
+    if raw.len() as u64 > MAX_CATALOG {
+        return Err("Catalog exceeds 2 MiB".into());
+    }
+    let remote: Catalog =
+        serde_json::from_slice(raw).map_err(|e| format!("Invalid catalog: {e}"))?;
+    let mut base = embedded_catalog();
+    if remote.version < base.version || remote.apps.is_empty() {
+        return Err("Empty or outdated catalog".into());
+    }
+    let mut descriptions = HashMap::new();
+    for app in remote.apps {
+        if app.desc.len() > 1024
+            || app.desc.chars().any(char::is_control)
+            || descriptions.insert(app.id, app.desc).is_some()
+        {
+            return Err("Invalid description or duplicate app ID".into());
+        }
+    }
+    for app in &mut base.apps {
+        if let Some(desc) = descriptions.remove(&app.id) {
+            app.desc = desc;
+        }
+    }
+    Ok(base)
 }
 
 pub fn load_initial_catalog() -> Catalog {
-    let embedded: Catalog =
-        serde_json::from_str(EMBEDDED_CATALOG).expect("Embedded catalog.json invalid");
-    let path = cache_catalog_path();
-    if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(cached) = serde_json::from_str::<Catalog>(&raw) {
-            if cached.version >= embedded.version && !cached.apps.is_empty() {
-                return cached;
+    cache_catalog_path()
+        .and_then(|path| {
+            if !fs::symlink_metadata(&path).ok()?.is_file() {
+                return None;
             }
-        }
-    }
-    embedded
+            let mut bytes = Vec::new();
+            fs::File::open(path)
+                .ok()?
+                .take(MAX_CATALOG + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            refreshed_catalog(&bytes).ok()
+        })
+        .unwrap_or_else(embedded_catalog)
 }
 
 pub fn fetch_remote_catalog() -> Result<Catalog, String> {
-    let out = Command::new("curl")
-        .args(["-fsSL", "--max-time", "8", REMOTE_CATALOG_URL])
-        .output()
+    let mut child = Command::new("curl")
+        .args([
+            "-q",
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--max-time",
+            "8",
+            REMOTE_CATALOG_URL,
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("curl failed: {}", e))?;
-    if !out.status.success() {
+    let mut raw = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .unwrap()
+        .take(MAX_CATALOG + 1)
+        .read_to_end(&mut raw);
+    let status = child.wait().map_err(|e| format!("curl failed: {e}"))?;
+    read.map_err(|e| format!("Catalog read failed: {e}"))?;
+    if !status.success() {
         return Err("Could not reach catalog on GitHub".to_string());
     }
-    let raw = String::from_utf8(out.stdout).map_err(|_| "Invalid UTF-8 catalog".to_string())?;
-    let parsed: Catalog =
-        serde_json::from_str(&raw).map_err(|e| format!("Invalid catalog JSON: {}", e))?;
-    let embedded: Catalog =
-        serde_json::from_str(EMBEDDED_CATALOG).expect("Embedded catalog.json invalid");
-    if parsed.apps.is_empty() || parsed.version < embedded.version {
-        return Ok(load_initial_catalog());
-    }
+    let parsed = refreshed_catalog(&raw)?;
     static REFRESH_ID: AtomicUsize = AtomicUsize::new(0);
-    let path = cache_catalog_path();
+    let Some(path) = cache_catalog_path() else {
+        return Ok(parsed);
+    };
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Could not create catalog cache: {e}"))?;
     }
     let suffix = REFRESH_ID.fetch_add(1, Ordering::Relaxed);
     let temp = path.with_extension(format!("{}.{}.tmp", std::process::id(), suffix));
-    let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&temp)
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&temp)
         .map_err(|e| format!("Could not open catalog cache: {e}"))?;
-    if let Err(error) = file.write_all(raw.as_bytes()).and_then(|()| fs::rename(&temp, &path)) {
+    if let Err(error) = file.write_all(&raw).and_then(|()| fs::rename(&temp, &path)) {
         let _ = fs::remove_file(&temp);
         return Err(format!("Could not cache catalog: {error}"));
     }
@@ -177,7 +232,10 @@ pub fn fetch_remote_catalog() -> Result<Catalog, String> {
 pub fn installed_dpkg_meta() -> HashMap<String, InstalledPkgMeta> {
     let mut pkgs = HashMap::new();
     let Ok(out) = Command::new("dpkg-query")
-        .args(["-W", "-f=${Package}\t${db:Status-Abbrev}\t${Version}\t${Installed-Size}\n"])
+        .args([
+            "-W",
+            "-f=${Package}\t${db:Status-Abbrev}\t${Version}\t${Installed-Size}\n",
+        ])
         .output()
     else {
         return pkgs;
@@ -187,9 +245,12 @@ pub fn installed_dpkg_meta() -> HashMap<String, InstalledPkgMeta> {
     }
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         let mut cols = line.split('\t');
-        let (Some(name), Some(status), Some(ver), size_s) =
-            (cols.next(), cols.next(), cols.next(), cols.next().unwrap_or("0"))
-        else {
+        let (Some(name), Some(status), Some(ver), size_s) = (
+            cols.next(),
+            cols.next(),
+            cols.next(),
+            cols.next().unwrap_or("0"),
+        ) else {
             continue;
         };
         if status.starts_with("ii") {
@@ -242,11 +303,6 @@ pub fn command_exists(cmd: &str) -> bool {
     false
 }
 
-pub fn detect_installed(apps: &[StoreApp]) -> HashSet<String> {
-    let pkgs = installed_dpkg_set();
-    installed_apps(apps, |app| pkgs.contains(&app.check_pkg))
-}
-
 pub fn installed_apps(
     apps: &[StoreApp],
     has_package: impl Fn(&StoreApp) -> bool,
@@ -254,8 +310,7 @@ pub fn installed_apps(
     let mut installed = HashSet::new();
     for app in apps {
         let by_pkg = has_package(app);
-        let by_bin = !app.check_bin.is_empty()
-            && app.check_bin.iter().any(|b| command_exists(b));
+        let by_bin = !app.check_bin.is_empty() && app.check_bin.iter().any(|b| command_exists(b));
         if by_pkg || by_bin {
             installed.insert(app.id.clone());
         }
@@ -266,4 +321,32 @@ pub fn installed_apps(
 #[inline]
 pub fn parse_hex_color(s: &str) -> u32 {
     u32::from_str_radix(s.trim().trim_start_matches('#'), 16).unwrap_or(0x3B82F6)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_only_changes_descriptions() {
+        let mut raw: serde_json::Value = serde_json::from_str(EMBEDDED_CATALOG).unwrap();
+        let original = embedded_catalog();
+        raw["apps"][0]["launch"] = "changed".into();
+        raw["apps"][0]["upstream_cmd"] = "changed".into();
+        raw["apps"][0]["apt"] = serde_json::json!(["other"]);
+        raw["apps"][0]["desc"] = "New description".into();
+        raw["bundles"][0]["apps"] = serde_json::json!([]);
+        let refreshed = refreshed_catalog(&serde_json::to_vec(&raw).unwrap()).unwrap();
+        assert_eq!(refreshed.apps[0].desc, "New description");
+        assert_eq!(refreshed.apps[0].launch, original.apps[0].launch);
+        assert_eq!(
+            refreshed.apps[0].upstream_cmd,
+            original.apps[0].upstream_cmd
+        );
+        assert_eq!(refreshed.apps[0].apt, original.apps[0].apt);
+        assert_eq!(refreshed.bundles[0].apps, original.bundles[0].apps);
+        raw["apps"][1]["id"] = raw["apps"][0]["id"].clone();
+        assert!(refreshed_catalog(&serde_json::to_vec(&raw).unwrap()).is_err());
+        assert!(refreshed_catalog(&vec![0; MAX_CATALOG as usize + 1]).is_err());
+    }
 }

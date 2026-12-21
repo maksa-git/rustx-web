@@ -1,11 +1,13 @@
 use crate::pdf::PdfBackendHandle;
+use rustx_common::shell_files::{read_config, read_regular, save_document, write_config};
 use rustx_media::classify::command_exists;
 use rustx_media::image_decode::{decode_image_file, DecodedImage};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -100,7 +102,7 @@ pub struct SheetData {
 
 #[derive(Clone)]
 pub enum RasterPageSource {
-    Bytes(Vec<u8>),
+    Bytes(Arc<Vec<u8>>),
     File(PathBuf),
 }
 
@@ -126,7 +128,8 @@ impl TempSessionDir {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let dir = std::env::temp_dir().join(format!("{}-{}-{}", prefix, std::process::id(), nanos));
-        fs::create_dir_all(&dir).map_err(|e| format!("Failed creating temp dir: {}", e))?;
+        fs::DirBuilder::new().mode(0o700).create(&dir)
+            .map_err(|e| format!("Failed creating temp dir: {}", e))?;
         Ok(Arc::new(Self { path: dir }))
     }
 }
@@ -254,6 +257,30 @@ pub fn normalize_ws(raw: &str) -> String {
     out
 }
 
+pub const MAX_PART: u64 = 32 * 1024 * 1024;
+
+pub fn read_text(path: &Path) -> Result<String, String> {
+    let data = read_regular(path, MAX_PART).map_err(|e| e.to_string())?;
+    String::from_utf8(data).map_err(|e| e.to_string())
+}
+
+pub fn read_part(reader: impl Read, limit: u64) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
+pub fn read_zip_bytes<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name: &str) -> Option<Vec<u8>> {
+    let entry = zip.by_name(name).ok()?;
+    if entry.size() > MAX_PART { return None; }
+    read_part(entry, MAX_PART)
+}
+
+pub fn read_zip_string<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name: &str) -> Option<String> {
+    let bytes = read_zip_bytes(zip, name)?;
+    Some(String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
+
 pub fn decode_image_bytes(bytes: &[u8], max_dim: u32) -> Option<DecodedImage> {
     if bytes.is_empty() {
         return None;
@@ -265,21 +292,32 @@ pub fn decode_image_bytes(bytes: &[u8], max_dim: u32) -> Option<DecodedImage> {
         fs::write(&p, bytes).ok()?;
         return decode_image_file(&p, max_dim).ok();
     }
-    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
     let fmt = reader
         .format()
         .map(|f| format!("{:?}", f).to_uppercase())
         .unwrap_or_else(|| "IMG".to_string());
-    let dyn_img = reader.decode().ok()?;
+    use image::ImageDecoder;
+    let decoder = reader.into_decoder().ok()?;
+    let (w, h) = decoder.dimensions();
+    if u64::from(w) * u64::from(h) > 64 * 1024 * 1024 || decoder.total_bytes() > 256 * 1024 * 1024 {
+        return None;
+    }
+    let dyn_img = image::DynamicImage::from_decoder(decoder).ok()?;
     let (w, h) = (dyn_img.width(), dyn_img.height());
     let scaled = if max_dim > 0 && (w > max_dim || h > max_dim) {
         dyn_img.resize(max_dim, max_dim, image::imageops::FilterType::Triangle)
     } else {
         dyn_img
     };
-    let rgba = scaled.to_rgba8();
+    let rgba = scaled.into_rgba8();
     let (rw, rh) = rgba.dimensions();
     Some(DecodedImage {
         width: rw,
@@ -396,23 +434,26 @@ pub fn slides_to_plain_text(slides: &[Slide]) -> String {
 }
 
 pub fn export_sheet_csv(sheet: &SheetData, dest: &Path) -> Result<(), String> {
-    let file = fs::File::create(dest).map_err(|e| format!("Failed creating CSV: {}", e))?;
+    save_document(dest, |file| write_csv(sheet, file)).map_err(|e| format!("CSV export failed: {e}"))
+}
+
+fn write_csv(sheet: &SheetData, file: &mut fs::File) -> std::io::Result<()> {
     let mut w = BufWriter::new(file);
     for row in &sheet.rows {
         for (i, cell) in row.iter().enumerate() {
             if i > 0 {
-                w.write_all(b",").map_err(|e| e.to_string())?;
+                w.write_all(b",")?;
             }
             if cell.contains([',', '"', '\n', '\r']) {
                 let escaped = cell.replace('"', "\"\"");
-                write!(w, "\"{}\"", escaped).map_err(|e| e.to_string())?;
+                write!(w, "\"{}\"", escaped)?;
             } else {
-                w.write_all(cell.as_bytes()).map_err(|e| e.to_string())?;
+                w.write_all(cell.as_bytes())?;
             }
         }
-        w.write_all(b"\n").map_err(|e| e.to_string())?;
+        w.write_all(b"\n")?;
     }
-    w.flush().map_err(|e| e.to_string())
+    w.flush()
 }
 
 pub fn first_available_cmd(cmds: &[&str]) -> Option<String> {
@@ -424,9 +465,9 @@ pub fn first_available_cmd(cmds: &[&str]) -> Option<String> {
     None
 }
 
-fn config_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".config/rustx-documents")
+fn config_dir() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    home.is_absolute().then(|| home.join(".config/rustx-documents"))
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -440,8 +481,8 @@ struct BookmarkStore {
 }
 
 pub fn load_recent_docs() -> Vec<String> {
-    let p = config_dir().join("recent.json");
-    fs::read_to_string(p)
+    let Some(dir) = config_dir() else { return Vec::new() };
+    read_config(&dir.join("recent.json"))
         .ok()
         .and_then(|s| serde_json::from_str::<RecentStore>(&s).ok())
         .map(|r| r.paths.into_iter().filter(|x| Path::new(x).is_file()).collect())
@@ -451,14 +492,14 @@ pub fn load_recent_docs() -> Vec<String> {
 pub fn record_recent_doc(path: &Path) {
     let abs = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let key = abs.to_string_lossy().into_owned();
-    let dir = config_dir();
+    let Some(dir) = config_dir() else { return };
     let _ = fs::create_dir_all(&dir);
     let mut items = load_recent_docs();
     items.retain(|x| x != &key);
     items.insert(0, key);
     items.truncate(16);
     if let Ok(json) = serde_json::to_string_pretty(&RecentStore { paths: items }) {
-        let _ = fs::write(dir.join("recent.json"), json);
+        let _ = write_config(&dir.join("recent.json"), &json);
     }
 }
 
@@ -467,8 +508,8 @@ pub fn load_bookmarks(path: &Path) -> Vec<usize> {
         .unwrap_or_else(|_| path.to_path_buf())
         .to_string_lossy()
         .into_owned();
-    let p = config_dir().join("bookmarks.json");
-    let store = fs::read_to_string(p)
+    let Some(dir) = config_dir() else { return Vec::new() };
+    let store = read_config(&dir.join("bookmarks.json"))
         .ok()
         .and_then(|s| serde_json::from_str::<BookmarkStore>(&s).ok())
         .unwrap_or_default();
@@ -480,10 +521,10 @@ pub fn toggle_bookmark(path: &Path, target: usize) -> Vec<usize> {
         .unwrap_or_else(|_| path.to_path_buf())
         .to_string_lossy()
         .into_owned();
-    let dir = config_dir();
+    let Some(dir) = config_dir() else { return Vec::new() };
     let _ = fs::create_dir_all(&dir);
     let p = dir.join("bookmarks.json");
-    let mut store = fs::read_to_string(&p)
+    let mut store = read_config(&p)
         .ok()
         .and_then(|s| serde_json::from_str::<BookmarkStore>(&s).ok())
         .unwrap_or_default();
@@ -502,7 +543,7 @@ pub fn toggle_bookmark(path: &Path, target: usize) -> Vec<usize> {
         store.items.insert(abs, updated.clone());
     }
     if let Ok(json) = serde_json::to_string_pretty(&store) {
-        let _ = fs::write(&p, json);
+        let _ = write_config(&p, &json);
     }
     updated
 }
@@ -510,6 +551,18 @@ pub fn toggle_bookmark(path: &Path, target: usize) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_documents_are_private_and_parts_are_bounded() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempSessionDir::create("rustx-private-test").unwrap();
+        assert_eq!(fs::metadata(&dir.path).unwrap().permissions().mode() & 0o077, 0);
+        let path = dir.path.clone();
+        drop(dir);
+        assert!(!path.exists());
+        assert_eq!(read_part(&b"123"[..], 3), Some(b"123".to_vec()));
+        assert!(read_part(&b"1234"[..], 3).is_none());
+    }
 
     #[test]
     fn natural_order_sorts_numbers_properly() {

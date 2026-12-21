@@ -1,7 +1,8 @@
 use crate::model::{
     append_span, count_blocks_words, decode_image_bytes, first_available_cmd, natural_cmp,
     normalize_ws, spans_plain_text, DocBlock, DocContent, DocMetadata, InlineSpan, JumpTarget,
-    LoadedDoc, RasterPageSource, TempSessionDir, TocItem,
+    LoadedDoc, RasterPageSource, TempSessionDir, TocItem, read_zip_bytes, read_zip_string,
+    read_part, read_text, MAX_PART,
 };
 use crate::office::{
     attr_local, decode_general_ref, load_csv, load_docx, load_odp, load_odt, load_pptx, load_rtf,
@@ -13,7 +14,7 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{BufReader, Read};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use zip::ZipArchive;
@@ -25,6 +26,11 @@ pub enum DocOpenResult {
 }
 
 pub fn open_document(path: &Path, password: &str) -> DocOpenResult {
+    let absolute = match std::path::absolute(path) {
+        Ok(path) => path,
+        Err(err) => return DocOpenResult::Error(err.to_string()),
+    };
+    let path = absolute.as_path();
     if !path.is_file() {
         return DocOpenResult::Error(format!("File not found: {}", path.display()));
     }
@@ -67,20 +73,9 @@ pub fn open_document(path: &Path, password: &str) -> DocOpenResult {
     }
 }
 
-fn read_zip_bytes<R: Read + std::io::Seek>(zip: &mut ZipArchive<R>, name: &str) -> Option<Vec<u8>> {
-    let mut entry = zip.by_name(name).ok()?;
-    let mut bytes = Vec::new();
-    entry.read_to_end(&mut bytes).ok()?;
-    Some(bytes)
-}
-
-fn read_zip_string<R: Read + std::io::Seek>(zip: &mut ZipArchive<R>, name: &str) -> Option<String> {
-    read_zip_bytes(zip, name).map(|b| String::from_utf8_lossy(&b).into_owned())
-}
-
 pub fn load_markdown(path: &Path) -> Result<LoadedDoc, String> {
     let file_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let src = fs::read_to_string(path).map_err(|e| format!("Read Markdown failed: {}", e))?;
+    let src = read_text(path).map_err(|e| format!("Read Markdown failed: {}", e))?;
     let (blocks, toc) = parse_markdown_text(&src);
     let words = count_blocks_words(&blocks);
     let title = toc
@@ -349,7 +344,7 @@ pub fn parse_markdown_text(src: &str) -> (Vec<DocBlock>, Vec<TocItem>) {
 
 pub fn load_html(path: &Path) -> Result<LoadedDoc, String> {
     let file_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let xml = fs::read_to_string(path).map_err(|e| format!("Read HTML failed: {}", e))?;
+    let xml = read_text(path).map_err(|e| format!("Read HTML failed: {}", e))?;
     let (doc_title, blocks, toc) = parse_html_fragment(&xml, None, "");
     let title = if doc_title.is_empty() {
         path.file_name()
@@ -898,7 +893,7 @@ pub fn load_epub(path: &Path) -> Result<LoadedDoc, String> {
 
 pub fn load_fb2(path: &Path) -> Result<LoadedDoc, String> {
     let file_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let xml = fs::read_to_string(path).map_err(|e| format!("Read FB2 failed: {}", e))?;
+    let xml = read_text(path).map_err(|e| format!("Read FB2 failed: {}", e))?;
     let mut r = Reader::from_str(&xml);
     let mut buf = Vec::new();
 
@@ -1059,16 +1054,19 @@ fn is_comic_image_name(name: &str) -> bool {
             .any(|ext| low.ends_with(ext))
 }
 
+const COMIC_BUDGET: u64 = 256 * 1024 * 1024;
+const MAX_PAGES: usize = 10_000;
+
 pub fn load_cbz(path: &Path) -> Result<LoadedDoc, String> {
     let file_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let f = File::open(path).map_err(|e| format!("Open CBZ failed: {}", e))?;
     let mut zip = ZipArchive::new(BufReader::new(f)).map_err(|e| format!("Invalid CBZ: {}", e))?;
     let mut names = Vec::new();
     for i in 0..zip.len() {
-        if let Ok(entry) = zip.by_index(i) {
-            if !entry.is_dir() && is_comic_image_name(entry.name()) {
-                names.push(entry.name().to_string());
-            }
+        let entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        if !entry.is_dir() && is_comic_image_name(entry.name()) {
+            if names.len() >= MAX_PAGES { return Err("Too many comic pages".into()); }
+            names.push(entry.name().to_string());
         }
     }
     names.sort_by(|a, b| natural_cmp(a, b));
@@ -1078,8 +1076,10 @@ pub fn load_cbz(path: &Path) -> Result<LoadedDoc, String> {
     let mut pages = Vec::with_capacity(names.len());
     let mut labels = Vec::with_capacity(names.len());
     let mut toc = Vec::with_capacity(names.len().min(120));
+    let mut remaining = COMIC_BUDGET;
     for (i, n) in names.iter().enumerate() {
         if let Some(data) = read_zip_bytes(&mut zip, n) {
+            remaining = remaining.checked_sub(data.len() as u64).ok_or("Comic exceeds 256 MiB")?;
             let lbl = Path::new(n)
                 .file_name()
                 .and_then(|s| s.to_str())
@@ -1093,7 +1093,9 @@ pub fn load_cbz(path: &Path) -> Result<LoadedDoc, String> {
                 });
             }
             labels.push(lbl);
-            pages.push(RasterPageSource::Bytes(data));
+            pages.push(RasterPageSource::Bytes(data.into()));
+        } else {
+            return Err(format!("Failed to read comic page {n} (32 MiB limit)"));
         }
     }
     let title = path
@@ -1127,14 +1129,16 @@ fn load_cbt(path: &Path) -> Result<LoadedDoc, String> {
     let f = File::open(path).map_err(|e| format!("Open CBT failed: {}", e))?;
     let mut ar = tar::Archive::new(BufReader::new(f));
     let mut raw_pages: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut remaining = COMIC_BUDGET;
     for entry in ar.entries().map_err(|e| format!("Invalid CBT tar: {}", e))? {
-        let mut entry = entry.map_err(|e| e.to_string())?;
+        let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         if entry.header().entry_type().is_file() && is_comic_image_name(&name) {
-            let mut data = Vec::new();
-            if entry.read_to_end(&mut data).is_ok() {
-                raw_pages.push((name, data));
-            }
+            if raw_pages.len() >= MAX_PAGES { return Err("Too many comic pages".into()); }
+            let data = read_part(entry, remaining.min(MAX_PART))
+                .ok_or("Unreadable comic or size limit exceeded (32 MiB/page, 256 MiB total)")?;
+            remaining -= data.len() as u64;
+            raw_pages.push((name, data));
         }
     }
     raw_pages.sort_by(|a, b| natural_cmp(&a.0, &b.0));
@@ -1154,7 +1158,7 @@ fn load_cbt(path: &Path) -> Result<LoadedDoc, String> {
             });
         }
         labels.push(lbl);
-        pages.push(RasterPageSource::Bytes(data));
+        pages.push(RasterPageSource::Bytes(data.into()));
     }
     let title = path.file_name().and_then(|s| s.to_str()).unwrap_or("Comic.cbt").to_string();
     Ok(LoadedDoc {
@@ -1178,37 +1182,40 @@ fn load_cbt(path: &Path) -> Result<LoadedDoc, String> {
     })
 }
 
+// LatestWorker joins on shutdown. A converter that waits for stdin or never
+// exits must not hold the document window and its private directory forever.
+fn convert(cmd: &mut Command) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    let tool = cmd.get_program().to_string_lossy().into_owned();
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().map_err(|e| format!("Could not start {tool}: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let error = loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("{tool} failed ({status})")),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) => break format!("{tool} timed out"),
+            Err(e) => break format!("Could not wait for {tool}: {e}"),
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(error)
+}
+
 fn load_cbr(path: &Path) -> Result<LoadedDoc, String> {
     let file_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let title = path.file_name().and_then(|s| s.to_str()).unwrap_or("Comic.cbr").to_string();
     let temp = TempSessionDir::create("rustx-cbr")?;
-    let ok = if let Some(cmd) = first_available_cmd(&["unrar", "bsdtar", "7z"]) {
-        if cmd == "unrar" {
-            Command::new("unrar")
-                .args(["x", "-inul", "-y"])
-                .arg(path)
-                .arg(&temp.path)
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-        } else if cmd == "7z" {
-            Command::new("7z")
-                .args(["x", "-y", &format!("-o{}", temp.path.display())])
-                .arg(path)
-                .stdout(Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-        } else {
-            Command::new("bsdtar")
-                .args(["-xf"])
-                .arg(path)
-                .args(["-C"])
-                .arg(&temp.path)
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-        }
+    if let Some(cmd) = first_available_cmd(&["unrar", "bsdtar", "7z"]) {
+        let mut extractor = Command::new(&cmd);
+        match cmd.as_str() {
+            "unrar" => extractor.args(["x", "-inul", "-y"]),
+            "7z" => extractor.args(["x", "-y", "--"]),
+            _ => extractor.arg("-xf"),
+        };
+        convert(extractor.current_dir(&temp.path).arg(path))?;
     } else {
         return Ok(LoadedDoc {
             path: path.to_path_buf(),
@@ -1233,9 +1240,6 @@ fn load_cbr(path: &Path) -> Result<LoadedDoc, String> {
             },
         });
     };
-    if !ok {
-        return Err("Failed extracting CBR archive".into());
-    }
     collect_temp_pages(path, title, "CBR", file_bytes, temp)
 }
 
@@ -1293,9 +1297,10 @@ fn collect_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for entry in rd.flatten() {
         let p = entry.path();
-        if p.is_dir() {
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
             collect_files_recursive(&p, out);
-        } else if p.is_file() {
+        } else if kind.is_file() {
             out.push(p);
         }
     }
@@ -1389,14 +1394,11 @@ fn load_legacy_djvu(path: &Path) -> Result<LoadedDoc, String> {
     if let Some(cmd) = first_available_cmd(&["ddjvu"]) {
         let temp = TempSessionDir::create("rustx-djvu")?;
         let out_pat = temp.path.join("page-%04d.ppm");
-        let st = Command::new(cmd)
+        convert(Command::new(cmd)
             .args(["-format=ppm", "-eachpage"])
             .arg(path)
-            .arg(&out_pat)
-            .status();
-        if st.map(|s| s.success()).unwrap_or(false) {
-            return collect_temp_pages(path, title, "DJVU", file_bytes, temp);
-        }
+            .arg(&out_pat))?;
+        return collect_temp_pages(path, title, "DJVU", file_bytes, temp);
     }
     Ok(LoadedDoc {
         path: path.to_path_buf(),
@@ -1428,18 +1430,16 @@ fn load_legacy_ps(path: &Path) -> Result<LoadedDoc, String> {
     if let Some(cmd) = first_available_cmd(&["gs"]) {
         let temp = TempSessionDir::create("rustx-gs")?;
         let pdf_out = temp.path.join("converted.pdf");
-        let st = Command::new(cmd)
+        convert(Command::new(cmd)
             .args([
                 "-dBATCH",
+                "-dSAFER",
                 "-dNOPAUSE",
                 "-sDEVICE=pdfwrite",
                 &format!("-sOutputFile={}", pdf_out.display()),
             ])
-            .arg(path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        if st.map(|s| s.success()).unwrap_or(false) && pdf_out.is_file() {
+            .arg(path))?;
+        if pdf_out.is_file() {
             if let Ok(mut d) = PdfBackend::open_with_password(&pdf_out, "") {
                 d.path = path.to_path_buf();
                 d.meta.title = title;
@@ -1448,6 +1448,7 @@ fn load_legacy_ps(path: &Path) -> Result<LoadedDoc, String> {
                 return Ok(d);
             }
         }
+        return Err("Ghostscript did not produce a readable PDF".into());
     }
     Ok(LoadedDoc {
         path: path.to_path_buf(),
@@ -1478,28 +1479,22 @@ fn load_legacy_office(path: &Path, ext: &str) -> Result<LoadedDoc, String> {
     let title = path.file_name().and_then(|s| s.to_str()).unwrap_or("Document").to_string();
     if let Some(cmd) = first_available_cmd(&["soffice", "libreoffice"]) {
         let temp = TempSessionDir::create("rustx-lo")?;
-        let st = Command::new(cmd)
+        convert(Command::new(cmd)
             .args(["--headless", "--convert-to", "pdf", "--outdir"])
             .arg(&temp.path)
-            .arg(path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        if st.map(|s| s.success()).unwrap_or(false) {
-            if let Ok(rd) = fs::read_dir(&temp.path) {
-                if let Some(pdf_p) = rd.flatten().map(|e| e.path()).find(|p| {
-                    p.extension().and_then(|e| e.to_str()) == Some("pdf")
-                }) {
-                    if let Ok(mut d) = PdfBackend::open_with_password(&pdf_p, "") {
-                        d.path = path.to_path_buf();
-                        d.meta.title = title;
-                        d.meta.format = ext.to_ascii_uppercase();
-                        d.meta.file_bytes = file_bytes;
-                        return Ok(d);
-                    }
-                }
+            .arg(path))?;
+        let entries = fs::read_dir(&temp.path).map_err(|e| e.to_string())?;
+        for pdf_p in entries.flatten().map(|e| e.path()) {
+            if pdf_p.extension().and_then(|e| e.to_str()) != Some("pdf") { continue; }
+            if let Ok(mut d) = PdfBackend::open_with_password(&pdf_p, "") {
+                d.path = path.to_path_buf();
+                d.meta.title = title;
+                d.meta.format = ext.to_ascii_uppercase();
+                d.meta.file_bytes = file_bytes;
+                return Ok(d);
             }
         }
+        return Err("LibreOffice did not produce a readable PDF".into());
     }
     Ok(LoadedDoc {
         path: path.to_path_buf(),
@@ -1530,7 +1525,7 @@ fn load_legacy_office(path: &Path, ext: &str) -> Result<LoadedDoc, String> {
 
 fn load_plain_text(path: &Path, ext: &str) -> Result<LoadedDoc, String> {
     let file_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let txt = fs::read_to_string(path).map_err(|e| format!("Read text failed: {}", e))?;
+    let txt = read_text(path).map_err(|e| format!("Read text failed: {}", e))?;
     let mut blocks = Vec::new();
     if matches!(ext, "xml" | "json" | "toml" | "yaml" | "yml" | "rs" | "sh") {
         blocks.push(DocBlock::CodeBlock {

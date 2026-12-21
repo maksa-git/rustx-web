@@ -43,8 +43,7 @@ pub struct ListFilesResponse {
 
 fn clean_rel_parts(rel: &str) -> Result<Vec<String>, StatusCode> {
     let mut parts = Vec::new();
-    for seg in rel.replace('\\', "/").split('/') {
-        let s = seg.trim();
+    for s in rel.split('/') {
         if s.is_empty() || s == "." {
             continue;
         }
@@ -57,7 +56,7 @@ fn clean_rel_parts(rel: &str) -> Result<Vec<String>, StatusCode> {
 }
 
 fn resolve_dir(root: &Path, raw_dir: Option<&str>) -> Result<(String, PathBuf), StatusCode> {
-    let rel = raw_dir.unwrap_or("Downloads").trim();
+    let rel = raw_dir.unwrap_or("Downloads");
     let parts = clean_rel_parts(rel)?;
     let mut target = root.to_path_buf();
     for p in &parts {
@@ -77,7 +76,7 @@ fn resolve_dir(root: &Path, raw_dir: Option<&str>) -> Result<(String, PathBuf), 
     Ok((norm, canon_dir))
 }
 
-fn resolve_file(root: &Path, raw_path: &str) -> Result<PathBuf, StatusCode> {
+fn resolve_file(root: &Path, raw_path: &str, deleting: bool) -> Result<PathBuf, StatusCode> {
     let parts = clean_rel_parts(raw_path)?;
     if parts.is_empty() {
         return Err(StatusCode::BAD_REQUEST);
@@ -87,6 +86,24 @@ fn resolve_file(root: &Path, raw_path: &str) -> Result<PathBuf, StatusCode> {
         target.push(p);
     }
     let canon_root = std::fs::canonicalize(root).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if deleting {
+        // Delete the directory entry selected in the file browser, never the
+        // file to which a selected link points.
+        let parent = target
+            .parent()
+            .ok_or(StatusCode::BAD_REQUEST)?
+            .canonicalize()
+            .map_err(|_| StatusCode::NOT_FOUND)?;
+        if !parent.starts_with(&canon_root) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let path = parent.join(target.file_name().ok_or(StatusCode::BAD_REQUEST)?);
+        let meta = path.symlink_metadata().map_err(|_| StatusCode::NOT_FOUND)?;
+        if !meta.is_file() && !meta.is_symlink() {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        return Ok(path);
+    }
     let canon_file = std::fs::canonicalize(&target).map_err(|_| StatusCode::NOT_FOUND)?;
     if !canon_file.starts_with(&canon_root) || !canon_file.is_file() {
         return Err(StatusCode::FORBIDDEN);
@@ -131,25 +148,52 @@ fn sanitize_filename(raw: &str) -> String {
     cleaned
 }
 
-fn unique_dest_path(dir: &Path, filename: &str) -> (String, PathBuf) {
-    let candidate = dir.join(filename);
-    if !candidate.exists() {
-        return (filename.to_string(), candidate);
+struct PendingUpload {
+    file: tokio::fs::File,
+    path: PathBuf,
+    name: String,
+    committed: bool,
+}
+
+impl Drop for PendingUpload {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
+}
+
+fn create_upload(dir: &Path, filename: &str) -> std::io::Result<PendingUpload> {
+    use std::os::unix::fs::OpenOptionsExt;
     let p = Path::new(filename);
     let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(filename);
     let ext = p.extension().and_then(|s| s.to_str());
-    for i in 1..1000u32 {
+    for i in 0..1000u32 {
         let name = match ext {
+            _ if i == 0 => filename.to_owned(),
             Some(e) if !e.is_empty() => format!("{} ({}).{}", stem, i, e),
             _ => format!("{} ({})", stem, i),
         };
         let path = dir.join(&name);
-        if !path.exists() {
-            return (name, path);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(file) => {
+                return Ok(PendingUpload {
+                    file: tokio::fs::File::from_std(file),
+                    path,
+                    name,
+                    committed: false,
+                })
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
         }
     }
-    (filename.to_string(), candidate)
+    Err(std::io::ErrorKind::AlreadyExists.into())
 }
 
 fn send_upload_toast(filename: &str, dir_rel: &str) {
@@ -253,18 +297,18 @@ pub async fn upload_file(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("upload.bin");
     let clean_name = sanitize_filename(raw_name);
-    let (final_name, dest_path) = unique_dest_path(&dir_path, &clean_name);
-
-    let mut file = match tokio::fs::File::create(&dest_path).await {
-        Ok(f) => f,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
-            )
-                .into_response()
-        }
-    };
+    let mut upload =
+        match tokio::task::spawn_blocking(move || create_upload(&dir_path, &clean_name)).await {
+            Ok(Ok(upload)) => upload,
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({"ok":false,"error":"No unused filename available"})),
+                )
+                    .into_response()
+            }
+            _ => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
 
     let mut written: u64 = 0;
     let mut stream = body.into_data_stream();
@@ -272,7 +316,6 @@ pub async fn upload_file(
         let chunk = match chunk_res {
             Ok(c) => c,
             Err(e) => {
-                let _ = tokio::fs::remove_file(&dest_path).await;
                 return (
                     StatusCode::BAD_REQUEST,
                     Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
@@ -282,15 +325,13 @@ pub async fn upload_file(
         };
         written = written.saturating_add(chunk.len() as u64);
         if written > MAX_UPLOAD_BYTES {
-            let _ = tokio::fs::remove_file(&dest_path).await;
             return (
                 StatusCode::PAYLOAD_TOO_LARGE,
                 Json(serde_json::json!({ "ok": false, "error": "Upload exceeded 512 MB" })),
             )
                 .into_response();
         }
-        if let Err(e) = file.write_all(&chunk).await {
-            let _ = tokio::fs::remove_file(&dest_path).await;
+        if let Err(e) = upload.file.write_all(&chunk).await {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
@@ -299,12 +340,15 @@ pub async fn upload_file(
         }
     }
 
-    let _ = file.flush().await;
-    send_upload_toast(&final_name, &norm_dir);
+    if upload.file.flush().await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    upload.committed = true;
+    send_upload_toast(&upload.name, &norm_dir);
 
     Json(serde_json::json!({
         "ok": true,
-        "name": final_name,
+        "name": upload.name,
         "dir": norm_dir,
         "size": written,
     }))
@@ -315,7 +359,7 @@ pub async fn download_file(
     Query(q): Query<PathQuery>,
     State(state): State<Arc<AppState>>,
 ) -> Response {
-    let file_path = match resolve_file(&state.files_root, &q.path) {
+    let file_path = match resolve_file(&state.files_root, &q.path, false) {
         Ok(p) => p,
         Err(code) => return code.into_response(),
     };
@@ -358,7 +402,7 @@ pub async fn delete_file(
     Query(q): Query<PathQuery>,
     State(state): State<Arc<AppState>>,
 ) -> Response {
-    let file_path = match resolve_file(&state.files_root, &q.path) {
+    let file_path = match resolve_file(&state.files_root, &q.path, true) {
         Ok(p) => p,
         Err(code) => return code.into_response(),
     };
@@ -369,5 +413,42 @@ pub async fn delete_file(
             Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[tokio::test]
+    async fn uploads_claim_names_exclusively_and_clean_up_on_cancellation() {
+        let dir = std::env::temp_dir().join(crate::auth::random_token().unwrap());
+        fs::create_dir(&dir).unwrap();
+        let original = dir.join("note.txt");
+        symlink("missing", &original).unwrap();
+        let mut first = create_upload(&dir, "note.txt").unwrap();
+        let other = create_upload(&dir, "note.txt").unwrap();
+        assert_eq!(first.name, "note (1).txt");
+        assert_eq!(other.name, "note (2).txt");
+        first.committed = true;
+        drop(first);
+        drop(other);
+        assert!(dir.join("note (1).txt").is_file());
+        assert!(!dir.join("note (2).txt").exists());
+        assert!(!dir.join("missing").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn deleting_a_link_preserves_the_original_file() {
+        let dir = std::env::temp_dir().join(crate::auth::random_token().unwrap());
+        fs::create_dir(&dir).unwrap();
+        let original = dir.join("file");
+        fs::write(&original, "original").unwrap();
+        symlink("file", dir.join("link")).unwrap();
+        fs::remove_file(resolve_file(&dir, "link", true).unwrap()).unwrap();
+        assert!(original.is_file());
+        fs::remove_dir_all(dir).unwrap();
     }
 }

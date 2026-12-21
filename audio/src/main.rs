@@ -85,7 +85,7 @@ pub fn next_track_index(
     shuffle: bool,
     step: usize,
 ) -> Option<usize> {
-    if len == 0 {
+    if len == 0 || cur >= len {
         return None;
     }
     if repeat == RepeatMode::One {
@@ -146,13 +146,29 @@ struct AudioApp {
     dragging_vol: bool,
     status_msg: Option<String>,
     hover: HoverZone,
-    ctx_menu: Option<ContextMenu>,
+    ctx_menu: Option<(ContextMenu, usize)>,
     dialog: Option<(FileDialog, DialogPurpose)>,
     last_click: Option<(usize, std::time::Instant)>,
 }
 
 impl AudioApp {
+    fn play_pause(&mut self, pipe: &SelfPipe, win: &AppWindow) {
+        match self.player.state() {
+            PlaybackState::Playing | PlaybackState::Paused => self.player.toggle_pause(),
+            PlaybackState::Stopped => self.play_idx(self.active_idx.unwrap_or(0), pipe, win),
+        }
+    }
+
+    fn clear_queue(&mut self, win: &AppWindow) {
+        self.player.stop();
+        self.queue.clear();
+        self.active_idx = None;
+        self.rebuild_filter();
+        win.set_title("RustX Audio");
+    }
+
     fn rebuild_filter(&mut self) {
+        self.last_click = None;
         let q = self.filter.trim().to_lowercase();
         self.filtered = self
             .queue
@@ -464,7 +480,7 @@ fn draw_app(
     let right = format!("{} tracks  ·  Vol {}%", app.queue.len(), app.volume);
     draw_status_bar(&mut sc, fonts, win_w, win_h, STATUS_H, left, &right, accent);
 
-    if let Some(ref menu) = app.ctx_menu {
+    if let Some((ref menu, _)) = app.ctx_menu {
         menu.draw(&mut sc, fonts, accent);
     }
     if let Some((ref dlg, _)) = app.dialog {
@@ -559,7 +575,7 @@ fn main() {
                         }
                         continue;
                     }
-                    if let Some(ref mut menu) = app.ctx_menu {
+                    if let Some((ref mut menu, _)) = app.ctx_menu {
                         if menu.set_hover(lx, ly) {
                             frame.invalidate();
                         }
@@ -646,29 +662,20 @@ fn main() {
                         continue;
                     }
 
-                    if let Some(menu) = app.ctx_menu.take() {
+                    if let Some((menu, idx)) = app.ctx_menu.take() {
                         if let Some(act) = menu.hit(lx, ly) {
                             match act {
-                                1 => {
-                                    if let Some(idx) = app.active_idx {
-                                        app.play_idx(idx, &pipe, &win);
+                                1 => app.play_idx(idx, &pipe, &win),
+                                2 if idx < app.queue.len() => {
+                                    if app.active_idx == Some(idx) {
+                                        app.player.stop();
+                                        win.set_title("RustX Audio");
                                     }
-                                }
-                                2 => {
-                                    if let Some(idx) = app.active_idx {
-                                        if idx < app.queue.len() {
-                                            app.queue.remove(idx);
-                                            app.active_idx = None;
-                                            app.rebuild_filter();
-                                        }
-                                    }
-                                }
-                                3 => {
-                                    app.player.stop();
-                                    app.queue.clear();
-                                    app.active_idx = None;
+                                    app.active_idx = active_after_removal(app.active_idx, idx);
+                                    app.queue.remove(idx);
                                     app.rebuild_filter();
                                 }
+                                3 => app.clear_queue(&win),
                                 _ => {}
                             }
                             frame.invalidate();
@@ -683,8 +690,7 @@ fn main() {
                     if e.detail == 3 && ly >= CARD_H + QUEUE_BAR_H {
                         if let HoverZone::QueueRow(r) = app.hit_test(lx, ly, lw, lh) {
                             if let Some(&q_idx) = app.filtered.get(r) {
-                                app.active_idx = Some(q_idx);
-                                app.ctx_menu = Some(ContextMenu::open(
+                                app.ctx_menu = Some((ContextMenu::open(
                                     vec![
                                         ("Play Track".into(), 1, true),
                                         ("Remove from Queue".into(), 2, true),
@@ -694,7 +700,7 @@ fn main() {
                                     ly,
                                     lw,
                                     lh,
-                                ));
+                                ), q_idx));
                                 frame.invalidate();
                             }
                         }
@@ -711,15 +717,7 @@ fn main() {
                         let seek_w = (mute_x - 56 - seek_x).max(60);
 
                         match hit {
-                            HoverZone::PlayBtn => match app.player.state() {
-                                PlaybackState::Playing | PlaybackState::Paused => app.player.toggle_pause(),
-                                PlaybackState::Stopped => {
-                                    let idx = app.active_idx.unwrap_or(0);
-                                    if !app.queue.is_empty() {
-                                        app.play_idx(idx, &pipe, &win);
-                                    }
-                                }
-                            },
+                            HoverZone::PlayBtn => app.play_pause(&pipe, &win),
                             HoverZone::StopBtn => app.player.stop(),
                             HoverZone::PrevBtn if !app.queue.is_empty() => {
                                 let cur = app.active_idx.unwrap_or(0);
@@ -771,12 +769,7 @@ fn main() {
                                     DialogPurpose::AddFolder,
                                 ));
                             }
-                            HoverZone::ClearBtn => {
-                                app.player.stop();
-                                app.queue.clear();
-                                app.active_idx = None;
-                                app.rebuild_filter();
-                            }
+                            HoverZone::ClearBtn => app.clear_queue(&win),
                             HoverZone::QueueRow(r) => {
                                 let now = std::time::Instant::now();
                                 let dbl = app
@@ -815,7 +808,9 @@ fn main() {
                         frame.invalidate();
                         continue;
                     }
-                    if app.filter_focused {
+                    if sym == KEY_ESCAPE && app.ctx_menu.take().is_some() {
+                        frame.invalidate();
+                    } else if app.filter_focused {
                         if sym == KEY_ESCAPE {
                             app.filter.clear();
                             app.filter_focused = false;
@@ -831,7 +826,7 @@ fn main() {
                         }
                         frame.invalidate();
                     } else if sym == KEY_SPACE {
-                        app.player.toggle_pause();
+                        app.play_pause(&pipe, &win);
                         frame.invalidate();
                     }
                 }
@@ -839,6 +834,7 @@ fn main() {
             }
         }
 
+        if x11_broken || should_exit { break; }
         if app.player.take_ended() {
             if let Some(cur) = app.active_idx {
                 app.shuffle_step += 1;
@@ -849,9 +845,6 @@ fn main() {
             frame.invalidate();
         }
 
-        if x11_broken || should_exit {
-            break;
-        }
         frame.present(&win, &mut canvas, |canvas| {
             let (lw, lh) = win.logical_size(canvas);
             draw_app(canvas, &mut fonts, &app, lw, lh, win.win_scale, win.accent);
@@ -871,9 +864,21 @@ fn main() {
     }
 }
 
+fn active_after_removal(active: Option<usize>, removed: usize) -> Option<usize> {
+    active.filter(|&i| i != removed).map(|i| if i > removed { i - 1 } else { i })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_edits_keep_the_same_track_or_stop() {
+        assert_eq!(active_after_removal(Some(2), 0), Some(1));
+        assert_eq!(active_after_removal(Some(2), 2), None);
+        assert_eq!(active_after_removal(Some(2), 3), Some(2));
+        assert_eq!(active_after_removal(None, 0), None);
+    }
 
     #[test]
     fn next_track_respects_repeat_modes_and_shuffle() {

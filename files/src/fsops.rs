@@ -1,9 +1,10 @@
+pub use rustx_common::transfer::{delete_recursive, rename_no_replace, transfer};
 use rustx_media::classify::{classify_path, FileKind};
 use std::ffi::CString;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -47,9 +48,27 @@ pub struct FileItem {
     pub is_hidden: bool,
     pub mode: u32,
     pub is_symlink: bool,
+    pub identity: Option<FileIdentity>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FileIdentity(u64, u64, i64, i64);
+
+impl From<&fs::Metadata> for FileIdentity {
+    fn from(meta: &fs::Metadata) -> Self {
+        Self(meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+    }
 }
 
 impl FileItem {
+    pub fn delete_if_unchanged(&self) -> Result<(), String> {
+        let meta = fs::symlink_metadata(&self.path).map_err(|e| format!("{}: {e}", self.name))?;
+        if self.identity != Some(FileIdentity::from(&meta)) {
+            return Err(format!("{} changed; review before deleting", self.name));
+        }
+        delete_recursive(&self.path)
+    }
+
     pub fn type_label(&self) -> &'static str {
         if self.is_symlink {
             return "Symlink";
@@ -127,14 +146,15 @@ pub fn scan_dir(
             continue;
         }
         let path = entry.path();
-        let is_symlink = fs::symlink_metadata(&path)
-            .map(|m| m.file_type().is_symlink())
-            .unwrap_or(false);
-        let meta = fs::metadata(&path).ok();
-        let is_dir = meta
-            .as_ref()
-            .map(|m| m.is_dir())
-            .unwrap_or_else(|| path.is_dir());
+        let entry_meta = fs::symlink_metadata(&path).ok();
+        let identity = entry_meta.as_ref().map(FileIdentity::from);
+        let is_symlink = entry_meta.as_ref().is_some_and(fs::Metadata::is_symlink);
+        let meta = if is_symlink {
+            fs::metadata(&path).ok()
+        } else {
+            entry_meta
+        };
+        let is_dir = meta.as_ref().is_some_and(fs::Metadata::is_dir);
         let kind = if is_dir {
             FileKind::Directory
         } else {
@@ -165,6 +185,7 @@ pub fn scan_dir(
             is_hidden,
             mode,
             is_symlink,
+            identity,
         });
     }
 
@@ -211,19 +232,41 @@ pub fn disk_usage(path: &Path) -> Option<(u64, u64)> {
     Some((avail, total))
 }
 
+fn mount_path(field: &[u8]) -> PathBuf {
+    let mut decoded = Vec::with_capacity(field.len());
+    let mut rest = field;
+    while let Some((&byte, tail)) = rest.split_first() {
+        match rest.get(..4) {
+            Some(b"\\040") => decoded.push(b' '),
+            Some(b"\\011") => decoded.push(b'\t'),
+            Some(b"\\012") => decoded.push(b'\n'),
+            Some(b"\\134") => decoded.push(b'\\'),
+            _ => {
+                decoded.push(byte);
+                rest = tail;
+                continue;
+            }
+        }
+        rest = &rest[4..];
+    }
+    PathBuf::from(std::ffi::OsStr::from_bytes(&decoded))
+}
+
 pub fn discover_mounts() -> Vec<(String, PathBuf)> {
-    let Ok(raw) = fs::read_to_string("/proc/mounts") else {
+    let Ok(raw) = fs::read("/proc/mounts") else {
         return Vec::new();
     };
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for line in raw.lines() {
-        let mut cols = line.split_whitespace();
+    for line in raw.split(|&b| b == b'\n') {
+        let mut cols = line
+            .split(|b| b.is_ascii_whitespace())
+            .filter(|s| !s.is_empty());
         let (Some(_dev), Some(mp), Some(fstype)) = (cols.next(), cols.next(), cols.next()) else {
             continue;
         };
         if matches!(
-            fstype,
+            std::str::from_utf8(fstype).unwrap_or_default(),
             "proc"
                 | "sysfs"
                 | "tmpfs"
@@ -242,16 +285,20 @@ pub fn discover_mounts() -> Vec<(String, PathBuf)> {
         ) {
             continue;
         }
-        if mp == "/" || mp.starts_with("/mnt/") || mp.starts_with("/media/") {
-            let p = PathBuf::from(mp);
+        if mp == b"/"
+            || mp.starts_with(b"/mnt/")
+            || mp.starts_with(b"/media/")
+            || mp.starts_with(b"/run/media/")
+        {
+            let p = mount_path(mp);
             if p.is_dir() && seen.insert(p.clone()) {
-                let lbl = if mp == "/" {
+                let lbl = if mp == b"/" {
                     "Root /".to_string()
                 } else {
                     p.file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or(mp)
-                        .to_string()
+                        .unwrap_or(p.as_os_str())
+                        .to_string_lossy()
+                        .into_owned()
                 };
                 out.push((lbl, p));
             }
@@ -262,166 +309,12 @@ pub fn discover_mounts() -> Vec<(String, PathBuf)> {
 
 #[cfg(test)]
 pub fn copy_recursive(src: &Path, dst: &Path) -> Result<(), String> {
-    copy_checked(src, dst, &|| false)
-}
-
-fn copy_checked(src: &Path, dst: &Path, cancelled: &impl Fn() -> bool) -> Result<(), String> {
-    if cancelled() {
-        return Err("Cancelled".into());
-    }
-    let meta =
-        fs::symlink_metadata(src).map_err(|e| format!("Cannot read {}: {}", src.display(), e))?;
-    if meta.file_type().is_symlink() {
-        let target = fs::read_link(src).map_err(|e| e.to_string())?;
-        std::os::unix::fs::symlink(target, dst)
-            .map_err(|e| format!("Copy symlink failed: {}", e))?;
-    } else if meta.is_dir() {
-        let source = fs::canonicalize(src).map_err(|e| e.to_string())?;
-        let parent = dst.parent().ok_or("Invalid destination")?;
-        let dest_parent = fs::canonicalize(parent).map_err(|e| e.to_string())?;
-        if dest_parent.starts_with(&source) {
-            return Err("Cannot copy a folder into itself".to_string());
-        }
-        fs::create_dir(dst).map_err(|e| format!("mkdir {} failed: {}", dst.display(), e))?;
-        for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            let child_src = entry.path();
-            let child_dst = dst.join(entry.file_name());
-            copy_checked(&child_src, &child_dst, cancelled)?;
-        }
-        fs::set_permissions(dst, meta.permissions()).map_err(|e| e.to_string())?;
-    } else if meta.is_file() {
-        let mut source = fs::File::open(src).map_err(|e| format!("Copy failed: {}", e))?;
-        let mut target = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(dst)
-            .map_err(|e| format!("Copy failed: {}", e))?;
-        let mut buffer = [0; 64 * 1024];
-        loop {
-            if cancelled() {
-                return Err("Cancelled".into());
-            }
-            let count = source.read(&mut buffer).map_err(|e| e.to_string())?;
-            if count == 0 {
-                break;
-            }
-            target
-                .write_all(&buffer[..count])
-                .map_err(|e| e.to_string())?;
-        }
-        fs::set_permissions(dst, meta.permissions())
-            .map_err(|e| format!("Copy permissions failed: {}", e))?;
-    } else {
-        return Err(format!("Unsupported file type: {}", src.display()));
-    }
-    Ok(())
-}
-
-pub fn delete_recursive(path: &Path) -> Result<(), String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if meta.is_dir() {
-        fs::remove_dir_all(path).map_err(|e| format!("Delete folder failed: {}", e))
-    } else {
-        fs::remove_file(path).map_err(|e| format!("Delete file failed: {}", e))
-    }
+    transfer(src, dst, false, &|| false)
 }
 
 #[cfg(test)]
 pub fn move_item(src: &Path, dst: &Path) -> Result<(), String> {
     transfer(src, dst, true, &|| false)
-}
-
-pub fn transfer(
-    src: &Path,
-    dst: &Path,
-    cut: bool,
-    cancelled: &impl Fn() -> bool,
-) -> Result<(), String> {
-    use std::os::unix::fs::DirBuilderExt;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    if cancelled() {
-        return Err("Cancelled".into());
-    }
-    if cut {
-        match rename_no_replace(src, dst) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {}
-            Err(e) => return Err(format!("Move failed: {e}")),
-        }
-    }
-    let parent = dst.parent().ok_or("Invalid destination")?;
-    let staging = loop {
-        let path = parent.join(format!(
-            ".rustx-copy-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        match fs::DirBuilder::new().mode(0o700).create(&path) {
-            Ok(()) => break path,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.to_string()),
-        }
-    };
-    let item = staging.join("item");
-    let result = copy_checked(src, &item, cancelled).and_then(|()| {
-        if cancelled() {
-            return Err("Cancelled".into());
-        }
-        rename_no_replace(&item, dst).map_err(|e| e.to_string())?;
-        if cut {
-            delete_recursive(src)?;
-        }
-        Ok(())
-    });
-    if result.is_err() {
-        // A completed child folder can already carry the source's read-only
-        // permissions even if its parent copy was cancelled.
-        make_staging_removable(&staging);
-    }
-    let _ = fs::remove_dir_all(staging);
-    result
-}
-
-fn make_staging_removable(path: &Path) {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return;
-    };
-    if !meta.is_dir() {
-        return;
-    }
-    let mut mode = meta.permissions();
-    mode.set_mode(mode.mode() | 0o700);
-    let _ = fs::set_permissions(path, mode);
-    if let Ok(entries) = fs::read_dir(path) {
-        for child in entries.flatten() {
-            make_staging_removable(&child.path());
-        }
-    }
-}
-
-/// Atomically refuse to overwrite existing destinations, including dangling symlinks.
-pub fn rename_no_replace(src: &Path, dst: &Path) -> io::Result<()> {
-    let src = CString::new(src.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid source"))?;
-    let dst = CString::new(dst.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid destination"))?;
-    let result = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            libc::AT_FDCWD,
-            src.as_ptr(),
-            libc::AT_FDCWD,
-            dst.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
 }
 
 pub fn unique_copy_name(dir: &Path, orig_name: impl AsRef<std::ffi::OsStr>) -> PathBuf {
@@ -439,12 +332,22 @@ pub fn unique_copy_name(dir: &Path, orig_name: impl AsRef<std::ffi::OsStr>) -> P
         } else {
             format!("copy {}", i)
         };
-        let mut cand_name = if ext.is_some() { stem } else { orig_name }.to_os_string();
-        cand_name.push(format!(" ({suffix})"));
-        if let Some(ext) = ext {
-            cand_name.push(".");
-            cand_name.push(ext);
+        let mut tail = std::ffi::OsString::from(format!(" ({suffix})"));
+        let mut prefix = orig_name;
+        if let Some(ext) = ext.filter(|ext| tail.len() + ext.len() + 1 < 255) {
+            prefix = stem;
+            tail.push(".");
+            tail.push(ext);
         }
+        // Keep the suffix visible even for Linux NAME_MAX-length originals.
+        let mut end = prefix.len().min(255 - tail.len());
+        if let Some(text) = prefix.to_str() {
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+        }
+        let mut cand_name = std::ffi::OsStr::from_bytes(&prefix.as_bytes()[..end]).to_os_string();
+        cand_name.push(tail);
         let cand = dir.join(cand_name);
         if fs::symlink_metadata(&cand).is_err() {
             return cand;
@@ -521,6 +424,42 @@ pub fn format_timestamp(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decodes_mounts_once_without_losing_non_utf8_paths() {
+        assert_eq!(
+            mount_path(b"/mnt/a\\040b\\134040\xff")
+                .as_os_str()
+                .as_bytes(),
+            b"/mnt/a b\\040\xff"
+        );
+    }
+
+    #[test]
+    fn copy_suffix_fits_long_unicode_names() {
+        let dir = std::env::temp_dir().join(format!("rustx-long-name-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let name = format!("{}.md", "é".repeat(126));
+        fs::write(dir.join(&name), b"source").unwrap();
+        let copy = unique_copy_name(&dir, &name);
+        assert!(copy.to_str().unwrap().ends_with(" (copy).md"));
+        fs::write(copy, b"copy").unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn stale_permanent_delete_spares_replacement() {
+        let dir = std::env::temp_dir().join(format!("rustx-stale-delete-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("item");
+        fs::write(&path, b"before").unwrap();
+        let selected = scan_dir(&dir, true, SortKey::Name, true).unwrap().remove(0);
+        fs::rename(&path, dir.join("old")).unwrap();
+        fs::write(&path, b"replacement").unwrap();
+        assert!(selected.delete_if_unchanged().is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"replacement");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn cancel_during_copy_keeps_source_and_removes_staging() {

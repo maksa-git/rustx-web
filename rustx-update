@@ -7,11 +7,22 @@ set -euo pipefail
 REPO="${RUSTX_REPO:-maksa-git/rustx-web}"
 BRANCH="${RUSTX_BRANCH:-master}"
 VER_FILE="/etc/rustx-web/version"
-MODE="apply"
+BINS=(
+    rustx-web-daemon rustx-shell rustx-terminal rustx-store
+    rustx-notepad rustx-files rustx-archive rustx-monitor
+    rustx-video rustx-photo rustx-audio
+    rustx-documents rustx-shot rustx-calc
+)
+die() { echo "rustx-update: $*" >&2; exit 1; }
+export -n GITHUB_TOKEN
+MODE=apply
+LOCAL_DIR=""
 
 case "${1:-}" in
     --check|-c) MODE="check" ;;
     --apply|-a|"") MODE="apply" ;;
+    --install|--verify) MODE="${1#--}"; LOCAL_DIR="${2:-}" ;;
+    --list) printf '%s\n' "${BINS[@]}"; exit 0 ;;
     -h|--help)
         echo "Usage: rustx-update [--check | --apply]"
         exit 0
@@ -22,116 +33,138 @@ case "${1:-}" in
         ;;
 esac
 
-fetch_remote_sha() {
-    local sha=""
-    sha=$(curl -fsSL --max-time 8 "https://api.github.com/repos/${REPO}/commits/$1" 2>/dev/null \
-        | sed -n 's/^[[:space:]]*"sha":[[:space:]]*"\([0-9a-f]\{7,40\}\)".*/\1/p' | head -n1 || true)
-    if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-        echo "$sha"
+if [[ "$MODE" == apply && $EUID != 0 ]]; then
+    self="$0"
+    if [[ "$self" != /* ]]; then
+        self="$(command -v -- "$self" || printf '%s' "$self")"
+    fi
+    exec sudo -n "$self" --apply
+fi
+if [[ "$MODE" == apply || "$MODE" == install ]]; then
+    (( EUID == 0 )) || die "Run as root"
+    mkdir -p /etc/rustx-web
+    exec 9>/etc/rustx-web/update.lock
+    flock -n 9 || die "Another installer or update is running"
+fi
+
+fetch() {
+    local args=(-q -fsSL --proto '=https' --connect-timeout 8)
+    if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+        curl "${args[@]}" -H @- "$@" <<< "Authorization: Bearer $GITHUB_TOKEN"
+    else
+        curl "${args[@]}" "$@"
     fi
 }
 
 ARCH="$(uname -m)"
-UPDATE_REF="$BRANCH"
-if [ "$ARCH" = "aarch64" ]; then
-    UPDATE_REF="$(curl -fsSL --max-time 8 "https://api.github.com/repos/${REPO}/releases/latest" \
-        | sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([A-Za-z0-9._-][A-Za-z0-9._-]*\)".*/\1/p' || true)"
-    if [ -z "$UPDATE_REF" ]; then
-        echo "Could not find the latest ARM64 release (${REPO})" >&2
-        exit 2
-    fi
-fi
+case "$ARCH" in
+    x86_64) machine=3e00 ;;
+    aarch64) machine=b700 ;;
+    *) die "Unsupported architecture: $ARCH" ;;
+esac
 
-LOCAL_VER="$(cat "$VER_FILE" 2>/dev/null | tr -d '[:space:]' || true)"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+mkdir "$TMP_DIR/bin" "$TMP_DIR/icons"
+verify_sum() {
+    local name="$1" expected actual
+    expected="$(awk -v name="$name" '$2 == name {print $1}' "$TMP_DIR/SHA256SUMS")"
+    actual="$(sha256sum "$TMP_DIR/$name")"
+    [[ "$expected" == "${actual%% *}" ]] || die "Missing or incorrect checksum: $name"
+}
 
-if [ "$MODE" = "check" ]; then
-    REMOTE_SHA="$(fetch_remote_sha "$UPDATE_REF")"
-    if [ -z "$REMOTE_SHA" ]; then
-        echo "Could not check GitHub (${REPO})" >&2
-        exit 2
+# Accept a flat set of ordinary files only. Never unpack remote metadata into
+# /usr/local. The archive root in older bundles was owned by the build user.
+unpack() {
+    local archive="$1" dest="$2"
+    LC_ALL=C tar -tzvf "$archive" | awk '
+        /^d/ && $NF == "./" {next}
+        !/^-/ || $NF !~ /^(\.\/)?[a-zA-Z0-9_-]+(\.(svg|png|md))?$/ {exit 1}
+    ' || die "Invalid archive: ${archive##*/}"
+    tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$dest"
+}
+
+if [[ -n "$LOCAL_DIR" && ( "$ARCH" == x86_64 || -n "${RUSTX_BIN_DIR:-}" ) ]]; then
+    version=local
+    cp "$LOCAL_DIR"/{rustx,rustx-update,icons.tar.gz,SHA256SUMS} "$TMP_DIR/"
+    for b in "${BINS[@]}"; do
+        cp "${RUSTX_BIN_DIR:-$LOCAL_DIR/bin}/$b" "$TMP_DIR/bin/"
+        if [[ -z "${RUSTX_BIN_DIR:-}" ]]; then verify_sum "bin/$b"; fi
+    done
+    verify_sum icons.tar.gz
+else
+    api="https://api.github.com/repos/$REPO"
+    ref="$BRANCH"
+    if [[ "$ARCH" == aarch64 ]]; then
+        ref="$(fetch --max-time 10 "$api/releases/latest" |
+            jq -er 'select(any(.assets[]; .name == "SHA256SUMS")) | .tag_name')" || {
+            echo "No checksummed ARM64 release available. See README.md to install a local RUSTX_BIN_DIR build." >&2
+            exit 2
+        }
+        [[ "$ref" =~ ^[A-Za-z0-9._-]+$ ]] || die "Invalid release tag"
     fi
-    REMOTE_SHA="${REMOTE_SHA:0:12}"
-    if [ -n "$LOCAL_VER" ] && [ "$LOCAL_VER" = "$REMOTE_SHA" ]; then
-        echo "Up to date (${REMOTE_SHA})"
-        exit 0
-    else
-        echo "Update available (${LOCAL_VER:-installed} -> ${REMOTE_SHA})"
+    sha="$ref"
+    if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+        sha="$(fetch --max-time 10 -H 'Accept: application/vnd.github.sha' "$api/commits/$ref")" || exit 2
+    fi
+    [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "Cannot resolve $REPO:$ref" >&2; exit 2; }
+    version="${sha:0:12}"
+    if [[ "$MODE" == check ]]; then
+        local_ver="$(cat "$VER_FILE" 2>/dev/null || true)"
+        if [[ "$local_ver" == "$version" ]]; then
+            echo "Up to date ($version)"
+            exit 0
+        fi
+        echo "Update available (${local_ver:-installed} -> $version)"
         exit 10
     fi
-fi
-
-# Apply mode requires root or passwordless sudo
-if [ "$(id -u)" -ne 0 ]; then
-    exec sudo -n "$0" --apply
-fi
-
-REMOTE_SHA="$(fetch_remote_sha "$UPDATE_REF")"
-if [ -z "$REMOTE_SHA" ]; then
-    echo "Could not resolve GitHub revision (${REPO}:${UPDATE_REF})" >&2
-    exit 2
-fi
-RAW_BASE="https://raw.githubusercontent.com/${REPO}/${REMOTE_SHA}"
-TMP_DIR="$(mktemp -d /tmp/rustx-update.XXXXXX)"
-trap 'rm -rf "$TMP_DIR"' EXIT
-
-BINS=(
-    rustx-web-daemon rustx-shell rustx-terminal rustx-store
-    rustx-notepad rustx-files rustx-archive rustx-monitor
-    rustx-video rustx-photo rustx-audio
-    rustx-documents rustx-shot rustx-calc
-)
-CORE_BINS=(rustx-web-daemon rustx-shell rustx-terminal rustx-store)
-INSTALL_BINS=()
-
-if [ "$ARCH" = "x86_64" ]; then
-    for b in "${BINS[@]}"; do
-        curl -fsSL "${RAW_BASE}/bin/${b}" -o "${TMP_DIR}/${b}"
+    raw="https://raw.githubusercontent.com/$REPO/$sha"
+    for tool in rustx rustx-update; do
+        fetch --max-time 60 "$raw/$tool" -o "$TMP_DIR/$tool"
     done
-    INSTALL_BINS=("${BINS[@]}")
-elif [ "$ARCH" = "aarch64" ]; then
-    curl -fsSL "https://github.com/${REPO}/releases/download/${UPDATE_REF}/rustx-web-linux-aarch64-musl.tar.gz" \
-        | tar -xz -C "${TMP_DIR}"
-    for b in "${CORE_BINS[@]}"; do
-        if [ ! -s "${TMP_DIR}/${b}" ]; then
-            echo "Missing required binary in release archive: ${b}" >&2
-            exit 1
-        fi
-    done
-    for b in "${BINS[@]}"; do
-        [ -s "${TMP_DIR}/${b}" ] && INSTALL_BINS+=("${b}")
-    done
-else
-    echo "Unsupported architecture: ${ARCH}" >&2
-    exit 1
-fi
-
-for b in "${INSTALL_BINS[@]}"; do
-    if [ ! -s "${TMP_DIR}/${b}" ]; then
-        echo "Downloaded empty binary: ${b}" >&2
-        exit 1
+    if [[ "$ARCH" == x86_64 ]]; then
+        fetch --max-time 60 "$raw/SHA256SUMS" -o "$TMP_DIR/SHA256SUMS"
+        for b in "${BINS[@]}"; do
+            fetch --max-time 180 "$raw/bin/$b" -o "$TMP_DIR/bin/$b"
+            verify_sum "bin/$b"
+        done
+        fetch --max-time 60 "$raw/icons.tar.gz" -o "$TMP_DIR/icons.tar.gz"
+    else
+        release="https://github.com/$REPO/releases/download/$ref"
+        archive=rustx-web-linux-aarch64-musl.tar.gz
+        for asset in SHA256SUMS "$archive" icons.tar.gz; do
+            fetch --max-time 300 "$release/$asset" -o "$TMP_DIR/$asset"
+        done
+        verify_sum "$archive"
+        unpack "$TMP_DIR/$archive" "$TMP_DIR/bin"
     fi
-    MAGIC="$(head -c 4 "${TMP_DIR}/${b}" | od -An -tx1 | tr -d ' \n')"
-    if [ "$MAGIC" != "7f454c46" ]; then
-        echo "Invalid ELF binary downloaded for ${b}" >&2
-        exit 1
-    fi
-done
-
-curl -fsSL "${RAW_BASE}/icons.tar.gz" -o "${TMP_DIR}/icons.tar.gz"
-curl -fsSL "${RAW_BASE}/rustx-update" -o "${TMP_DIR}/rustx-update" || true
-curl -fsSL "${RAW_BASE}/rustx" -o "${TMP_DIR}/rustx" || true
-
-mkdir -p /usr/local/bin /usr/local/share/rustx-icons /etc/rustx-web /usr/share/applications
-for b in "${INSTALL_BINS[@]}"; do
-    install -m 755 "${TMP_DIR}/${b}" "/usr/local/bin/${b}"
-done
-if [ -s "${TMP_DIR}/rustx-update" ]; then
-    install -m 755 "${TMP_DIR}/rustx-update" /usr/local/bin/rustx-update
+    verify_sum icons.tar.gz
 fi
-if [ -s "${TMP_DIR}/rustx" ]; then
-    install -m 755 "${TMP_DIR}/rustx" /usr/local/bin/rustx
-fi
-tar -xzf "${TMP_DIR}/icons.tar.gz" -C /usr/local/share/rustx-icons
+
+for b in "${BINS[@]}"; do
+    # ELF64, little endian, executable or PIE, native e_machine.
+    header="$(od -An -N20 -tx1 "$TMP_DIR/bin/$b" | tr -d ' \n')"
+    [[ "${header:0:12}" == 7f454c460201 && "${header:32}" == 0[23]00"$machine" ]] ||
+        die "Invalid $ARCH ELF: $b"
+done
+for tool in rustx rustx-update; do
+    [[ "$(head -n 1 "$TMP_DIR/$tool")" == '#!/usr/bin/env bash' ]] || die "Invalid $tool"
+    bash -n "$TMP_DIR/$tool"
+done
+unpack "$TMP_DIR/icons.tar.gz" "$TMP_DIR/icons"
+[[ -s "$TMP_DIR/icons/rustx-logo.svg" ]] || die "Incomplete icon archive"
+if [[ "$MODE" == verify ]]; then exit 0; fi
+
+# Stage on the destination filesystem. Each rename replaces the complete file,
+# including this updater, without truncating a running executable.
+mkdir -p /usr/local/bin /usr/share/applications
+dest="$(mktemp -d /usr/local/bin/.rustx.XXXXXX)"
+trap 'rm -rf "$TMP_DIR" "$dest"' EXIT
+install -m 755 "$TMP_DIR"/{rustx,rustx-update} "$dest/"
+for b in "${BINS[@]}"; do install -m 755 "$TMP_DIR/bin/$b" "$dest/"; done
+install -d -o root -g root -m 755 /usr/local/share/rustx-icons
+install -m 644 "$TMP_DIR"/icons/* /usr/local/share/rustx-icons/
+for b in "${BINS[@]}" rustx rustx-update; do mv -fT "$dest/$b" "/usr/local/bin/$b"; done
 
 write_desktop_entry() {
     local id="$1" name="$2" comment="$3" exec_cmd="$4" icon="$5" categories="$6" mime="${7:-}"
@@ -156,7 +189,8 @@ write_desktop_entry rustx-documents "RustX Documents" "PDF, Office, spreadsheet,
 write_desktop_entry rustx-shot      "RustX Shot"      "Screenshot capture & non-destructive annotation studio"          "/usr/local/bin/rustx-shot"         __rustx_shot__      "Graphics;Utility;"
 write_desktop_entry rustx-calc      "RustX Calc"      "Basic & scientific desktop calculator with history"              "/usr/local/bin/rustx-calc"         __rustx_calc__      "Utility;Calculator;"
 
-echo "${REMOTE_SHA:0:12}" > "$VER_FILE"
+echo "$version" > "$VER_FILE"
+if [[ "$MODE" == install ]]; then exit 0; fi
 
 # A running Monitor keeps its old executable after install replaces it.
 # Close only those stale instances so reopening Monitor uses the new binary.
@@ -168,12 +202,13 @@ for exe in /proc/[0-9]*/exe; do
 done
 
 # Finish all updater work before a service restart can terminate this process.
-rm -rf "$TMP_DIR"
+rm -rf "$TMP_DIR" "$dest"
 trap - EXIT
-echo "Updated rustx-web (${REMOTE_SHA:0:12})"
+exec 9>&-
+echo "Updated rustx-web ($version)"
 
-if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+if [ -d /run/systemd/system ] && [ -f /etc/systemd/system/rustx-web.service ]; then
     exec systemctl --no-block restart rustx-web
-elif command -v rc-service >/dev/null 2>&1; then
+elif [ -x /etc/init.d/rustx-web ] && command -v rc-service >/dev/null 2>&1; then
     exec rc-service rustx-web restart
 fi

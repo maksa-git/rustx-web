@@ -9,8 +9,8 @@ mod view;
 mod watch;
 
 use fsops::{
-    delete_recursive, discover_mounts, disk_usage, format_mode, format_rel_age, scan_dir,
-    unique_copy_name, FileItem, SortKey,
+    discover_mounts, disk_usage, format_mode, format_rel_age, scan_dir, unique_copy_name, FileItem,
+    SortKey,
 };
 use rustx_common::app::{
     fmt_bytes, AppCursor, AppFrame, AppWindow, SelfPipe, WindowEvent, KEY_BACKSPACE, KEY_DELETE,
@@ -89,9 +89,9 @@ enum PromptKind {
 
 #[derive(Clone)]
 enum ConfirmAction {
-    DeletePaths(Vec<PathBuf>),
+    DeletePaths(Vec<FileItem>),
     DeleteTrash(Vec<TrashEntry>),
-    EmptyTrash,
+    EmptyTrash(Vec<TrashEntry>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -204,7 +204,7 @@ struct FilesApp {
     prompt: Option<(PromptKind, String, Option<PathBuf>)>,
     confirm_modal: Option<ConfirmAction>,
     props_item: Option<FileItem>,
-    last_click: Option<(usize, std::time::Instant)>,
+    last_click: Option<(PathBuf, std::time::Instant)>,
     workspace: state::Workspace<PaneState>,
     pins: Vec<PathBuf>,
     preview: bool,
@@ -301,6 +301,7 @@ impl FilesApp {
                         .and_then(|m| m.modified().ok()),
                     is_hidden: e.trash_name.starts_with('.'),
                     mode: 0o644,
+                    identity: None, // Trash operations revalidate their own metadata.
                     is_symlink: fs::symlink_metadata(&e.file_path)
                         .map(|m| m.file_type().is_symlink())
                         .unwrap_or(false),
@@ -324,7 +325,7 @@ impl FilesApp {
             }
             Err(e) => {
                 self.items.clear();
-                self.filtered_indices.clear();
+                self.rebuild_filter();
                 self.status_msg = Some(e);
             }
         }
@@ -391,7 +392,7 @@ impl FilesApp {
         let status = self.status_msg.take();
         let focus = self.filter_focused;
         let path_edit = self.path_edit.take();
-        let last_click = self.last_click;
+        let last_click = self.last_click.take();
         self.save_pane();
         self.workspace.tabs[index].right ^= true;
         self.restore_pane();
@@ -490,18 +491,14 @@ impl FilesApp {
     ) {
         match action {
             ConfirmAction::DeletePaths(paths) => {
-                self.batch("Deleting", paths, tx, pipe, |p| delete_recursive(p))
+                self.batch("Deleting", paths, tx, pipe, FileItem::delete_if_unchanged)
             }
             ConfirmAction::DeleteTrash(entries) => {
                 self.batch("Deleting", entries, tx, pipe, trash_delete_permanent)
             }
-            ConfirmAction::EmptyTrash => self.batch(
-                "Emptying Trash",
-                self.trash_entries.clone(),
-                tx,
-                pipe,
-                trash_delete_permanent,
-            ),
+            ConfirmAction::EmptyTrash(entries) => {
+                self.batch("Emptying Trash", entries, tx, pipe, trash_delete_permanent)
+            }
         }
     }
 
@@ -653,7 +650,14 @@ impl FilesApp {
     }
 
     fn apply_prompt(&mut self, kind: PromptKind, name: &str, orig: Option<PathBuf>) {
-        let name = name.trim();
+        if kind == PromptKind::Rename
+            && orig
+                .as_deref()
+                .and_then(Path::file_name)
+                .is_some_and(|old| old.to_string_lossy() == name)
+        {
+            return;
+        }
         if name.is_empty() || name == "." || name == ".." || name.contains('/') {
             self.status_msg = Some("Enter a valid file name".into());
             return;
@@ -940,12 +944,20 @@ fn dispatch_action(
                 .map(|i| i.path.clone())
                 .unwrap_or_else(|| app.cur_dir.clone());
             let term = resolve_rustx_bin("rustx-terminal");
-            let _ = Command::new(&term)
+            match Command::new(&term)
                 .current_dir(&target_dir)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .spawn();
+                .spawn()
+            {
+                Ok(mut child) => {
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                }
+                Err(error) => app.status_msg = Some(format!("Could not open Terminal: {error}")),
+            }
         }
         8 | 9 => {
             let paths: Vec<PathBuf> = sel.iter().map(|i| i.path.clone()).collect();
@@ -1015,9 +1027,7 @@ fn dispatch_action(
         }
         17 => {
             if !sel.is_empty() {
-                app.confirm_modal = Some(ConfirmAction::DeletePaths(
-                    sel.iter().map(|i| i.path.clone()).collect(),
-                ));
+                app.confirm_modal = Some(ConfirmAction::DeletePaths(sel));
             }
         }
         18 => {
@@ -1039,7 +1049,7 @@ fn dispatch_action(
         }
         22 => {
             if !app.trash_entries.is_empty() {
-                app.confirm_modal = Some(ConfirmAction::EmptyTrash);
+                app.confirm_modal = Some(ConfirmAction::EmptyTrash(app.trash_entries.clone()));
             }
         }
         23 => {
@@ -1083,7 +1093,7 @@ fn dispatch_action(
 fn main() {
     let mut start_in_trash = false;
     let mut start_dir_arg: Option<PathBuf> = None;
-    for arg in std::env::args().skip(1) {
+    for arg in std::env::args_os().skip(1) {
         if arg == "--trash" || arg == "trash://" {
             start_in_trash = true;
         } else {
@@ -1268,10 +1278,16 @@ fn main() {
                                 } else {
                                     open_file_in_rustx(&path);
                                 }
-                            } else if let Some(row) = gesture.collapse {
-                                app.selected.clear();
-                                app.selected.insert(row);
-                                app.anchor_row = Some(row);
+                            } else if let Some(path) = gesture.collapse {
+                                if let Some(row) = app
+                                    .filtered_indices
+                                    .iter()
+                                    .position(|&i| app.items[i].path == path)
+                                {
+                                    app.selected.clear();
+                                    app.selected.insert(row);
+                                    app.anchor_row = Some(row);
+                                }
                             }
                         }
                         frame.invalidate();
@@ -1283,6 +1299,14 @@ fn main() {
                     let ctrl = e.state.contains(KeyButMask::CONTROL);
                     let shift = e.state.contains(KeyButMask::SHIFT);
 
+                    if app.modal_open()
+                        && (e.detail != 1 || app.hit_test(lx, ly, lw, lh) == HoverZone::None)
+                    {
+                        continue;
+                    }
+                    if app.ctx_menu.is_some() && matches!(e.detail, 4 | 5) {
+                        continue;
+                    }
                     if !app.modal_open() && app.ctx_menu.is_none() {
                         let canvas_end = lw - extras::preview_width(&app, lw);
                         if e.detail == 1
@@ -1610,7 +1634,7 @@ fn main() {
                                         collapse: (!ctrl
                                             && app.selected.len() > 1
                                             && app.selected.contains(&row))
-                                        .then_some(row),
+                                        .then(|| app.items[app.filtered_indices[row]].path.clone()),
                                         activate: None,
                                     });
                                 }
@@ -1766,13 +1790,11 @@ fn main() {
                             }
                             HoverZone::Row(row) => {
                                 let now = std::time::Instant::now();
-                                let dbl = app
-                                    .last_click
-                                    .map(|(pr, t)| {
-                                        pr == row && now.duration_since(t).as_millis() < 400
-                                    })
-                                    .unwrap_or(false);
-                                app.last_click = Some((row, now));
+                                let path = &app.items[app.filtered_indices[row]].path;
+                                let dbl = app.last_click.as_ref().is_some_and(|(previous, t)| {
+                                    previous == path && now.duration_since(*t).as_millis() < 400
+                                });
+                                app.last_click = (!ctrl && !shift).then(|| (path.clone(), now));
 
                                 if ctrl {
                                     if app.selected.contains(&row) {
@@ -1829,12 +1851,15 @@ fn main() {
                         frame.invalidate();
                         continue;
                     }
+                    if app.ctx_menu.is_some() || app.gesture.is_some() {
+                        continue;
+                    }
 
                     if let Some((kind, ref mut txt, ref mut orig)) = app.prompt {
                         if sym == KEY_ESCAPE {
                             app.prompt = None;
                         } else if sym == KEY_RETURN || sym == KEY_KP_ENTER {
-                            let name = txt.trim().to_string();
+                            let name = std::mem::take(txt);
                             let k = kind;
                             let o = orig.take();
                             app.prompt = None;
@@ -1862,9 +1887,11 @@ fn main() {
                         continue;
                     }
 
-                    if app.props_item.is_some() && (sym == KEY_ESCAPE || sym == KEY_RETURN) {
-                        app.props_item = None;
-                        frame.invalidate();
+                    if app.props_item.is_some() {
+                        if matches!(sym, KEY_ESCAPE | KEY_RETURN | KEY_KP_ENTER) {
+                            app.props_item = None;
+                            frame.invalidate();
+                        }
                         continue;
                     }
 
@@ -1872,7 +1899,7 @@ fn main() {
                         if sym == KEY_ESCAPE {
                             app.path_edit = None;
                         } else if sym == KEY_RETURN || sym == KEY_KP_ENTER {
-                            let target = PathBuf::from(edit.trim());
+                            let target = app.cur_dir.join(edit.as_str());
                             app.path_edit = None;
                             app.navigate_to(target);
                             win.set_title(&format!("{} — RustX Files", app.cur_dir.display()));
@@ -1986,12 +2013,7 @@ fn main() {
                                 app.confirm_modal = Some(ConfirmAction::DeleteTrash(sel_t));
                             }
                         } else if shift {
-                            app.confirm_modal = Some(ConfirmAction::DeletePaths(
-                                app.selected_items()
-                                    .into_iter()
-                                    .map(|i| i.path.clone())
-                                    .collect(),
-                            ));
+                            dispatch_action(&mut app, &mut win, 17, &tx, &pipe);
                         } else {
                             let paths: Vec<PathBuf> = app
                                 .selected_items()
@@ -2050,7 +2072,8 @@ fn main() {
                     if cut {
                         if let Some(clip) = &mut app.clip {
                             if clip.cut && clip.paths == original {
-                                clip.paths.retain(|p| !completed.contains(p));
+                                let moved: HashSet<_> = completed.iter().collect();
+                                clip.paths.retain(|p| !moved.contains(p));
                                 if clip.paths.is_empty() {
                                     app.clip = None;
                                 }

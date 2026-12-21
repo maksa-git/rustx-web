@@ -35,6 +35,9 @@ async function request(path, method = 'GET', body) {
     if (response.status === 204) return null;
     const data = await response.json().catch(() => null);
     if (!response.ok) {
+        if (response.status === 401 && !path.startsWith('/api/auth/')) {
+            location.reload();
+        }
         const error = new Error(data?.error || `Request failed (${response.status})`);
         error.status = response.status;
         throw error;
@@ -126,7 +129,7 @@ function buildCard(entry) {
         detail.textContent = error;
         card.append(detail);
     }
-    if (!setup.setup_required && app.enabled && error !== 'Port is unavailable') {
+    if (!setup.setup_required && app.enabled && status !== 'stopping' && error !== 'Port is unavailable') {
         const link = document.createElement('a');
         link.href = appURL(app.port);
         link.textContent = `Open :${app.port}`;

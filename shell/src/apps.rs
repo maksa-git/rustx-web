@@ -3,7 +3,8 @@ use rustx_common::icons::{decode_scale_png, rasterize_svg};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use rustx_common::shell_files::{read_config, read_regular, write_config};
 
 include!(concat!(env!("OUT_DIR"), "/embedded_shell_icons.rs"));
 
@@ -39,12 +40,12 @@ pub fn sanitize_id(raw: &str) -> String {
 
 pub fn exec_binary_name(exec: &str) -> String {
     let mut skip_next = false;
-    for tok in exec.split_whitespace() {
+    for tok in shlex::split(exec).unwrap_or_default() {
         if skip_next {
             skip_next = false;
             continue;
         }
-        let cleaned = tok.trim_matches(|c| c == '"' || c == '\'');
+        let cleaned = tok.as_str();
         if cleaned.is_empty() || cleaned == "env" {
             continue;
         }
@@ -185,7 +186,7 @@ impl IconCache {
     }
 
     pub fn get(&mut self, icon_name: &str, size: u32) -> Option<&RgbaIcon> {
-        if icon_name.is_empty() || size == 0 {
+        if icon_name.is_empty() || icon_name.len() > 4096 || size == 0 {
             return None;
         }
         let key = (icon_name.to_string(), size);
@@ -193,13 +194,17 @@ impl IconCache {
             let loaded = match resolve_icon_source(icon_name) {
                 Some(IconSource::EmbeddedSvg(bytes)) => rasterize_svg(bytes, size),
                 Some(IconSource::FileSvg(path)) => {
-                    fs::read(&path).ok().and_then(|b| rasterize_svg(&b, size))
+                    read_regular(&path, 8 * 1024 * 1024).ok().and_then(|b| rasterize_svg(&b, size))
                 }
                 Some(IconSource::FilePng(path)) => {
-                    fs::read(&path).ok().and_then(|b| decode_scale_png(&b, size))
+                    read_regular(&path, 8 * 1024 * 1024).ok().and_then(|b| decode_scale_png(&b, size))
                 }
                 None => None,
             };
+            // App classes, notification icons and scale changes can all create new keys.
+            if self.entries.len() >= 512 {
+                self.entries.clear();
+            }
             self.entries.insert(key.clone(), loaded);
         }
         self.entries.get(&key).and_then(|v| v.as_ref())
@@ -326,6 +331,9 @@ fn resolve_icon_source(icon_name: &str) -> Option<IconSource> {
         };
     }
 
+    if icon_name.contains('/') {
+        return None;
+    }
     let aliases = canonical_icon_aliases(icon_name);
 
     // 1. Embedded core desktop icons + /usr/local/share/rustx-icons (102 apps + system SVGs)
@@ -384,7 +392,7 @@ pub fn scan_applications() -> Vec<AppEntry> {
 
     let mut dirs = vec!["/usr/share/applications".to_string()];
     if let Ok(home) = std::env::var("HOME") {
-        dirs.push(format!("{}/.local/share/applications", home));
+        dirs.insert(0, format!("{}/.local/share/applications", home));
     }
 
     for dir in dirs {
@@ -396,18 +404,20 @@ pub fn scan_applications() -> Vec<AppEntry> {
             if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
                 continue;
             }
+            // A user entry with Hidden=true also masks the system entry.
+            if !path.is_file() || !seen.insert(item.file_name()) {
+                continue;
+            }
             if let Some(app) = parse_desktop_file(&path) {
-                let key = app.name.to_lowercase();
-                if seen.insert(key) {
-                    entries.push(app);
-                }
+                entries.push(app);
             }
         }
     }
 
     entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
 
-    if !entries.iter().any(|e| e.name.to_lowercase().contains("terminal")) {
+    if !seen.contains(std::ffi::OsStr::new("rustx-terminal.desktop"))
+        && !entries.iter().any(|e| e.name.to_lowercase().contains("terminal")) {
         entries.insert(
             0,
             AppEntry {
@@ -439,7 +449,8 @@ pub fn scan_applications() -> Vec<AppEntry> {
     let mut added_fallback = false;
     for &(id, name, comment, icon, color) in FALLBACK_BUILTIN_APPS {
         let bin_path = format!("/usr/local/bin/{}", id);
-        if !entries.iter().any(|e| e.app_id() == id || e.desktop_id == id)
+        if !seen.contains(std::ffi::OsStr::new(&format!("{id}.desktop")))
+            && !entries.iter().any(|e| e.app_id() == id || e.desktop_id == id)
             && Path::new(&bin_path).is_file()
         {
             entries.push(AppEntry {
@@ -463,7 +474,7 @@ pub fn scan_applications() -> Vec<AppEntry> {
 }
 
 fn parse_desktop_file(path: &Path) -> Option<AppEntry> {
-    let content = fs::read_to_string(path).ok()?;
+    let content = read_config(path).ok()?;
     let desktop_id = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -496,7 +507,7 @@ fn parse_desktop_file(path: &Path) -> Option<AppEntry> {
             "Type" => entry_type = v.to_string(),
             "Name" if name.is_none() => name = Some(v.to_string()),
             "Comment" if comment.is_empty() => comment = v.to_string(),
-            "Exec" if exec.is_none() => exec = Some(clean_exec(v)),
+            "Exec" if exec.is_none() => exec = Some(v.trim().to_owned()),
             "Icon" if icon_name.is_empty() => icon_name = v.to_string(),
             "StartupWMClass" if wm_class.is_empty() => wm_class = sanitize_id(v),
             "Terminal" => terminal = v.eq_ignore_ascii_case("true"),
@@ -540,16 +551,15 @@ fn parse_desktop_file(path: &Path) -> Option<AppEntry> {
     })
 }
 
-fn clean_exec(raw: &str) -> String {
-    raw.split_whitespace()
-        .filter(|tok| {
-            !matches!(
-                *tok,
-                "%f" | "%F" | "%u" | "%U" | "%d" | "%D" | "%n" | "%N" | "%i" | "%c" | "%k" | "%v" | "%m"
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+fn desktop_args(raw: &str) -> Option<Vec<String>> {
+    let mut args = shlex::split(raw)?;
+    args.retain(|arg| !matches!(arg.as_str(),
+        "%f" | "%F" | "%u" | "%U" | "%d" | "%D" | "%n" | "%N" | "%i" | "%c" | "%k" | "%v" | "%m"
+    ));
+    for arg in &mut args {
+        *arg = arg.replace("%%", "%");
+    }
+    args.first().is_some_and(|s| !s.is_empty()).then_some(args)
 }
 
 pub fn command_exists(bin: &str) -> bool {
@@ -589,21 +599,37 @@ pub fn detect_browser_cmd() -> Option<(String, String)> {
     None
 }
 
-pub fn launch_command(cmd: &str, in_terminal: bool) {
-    let full_cmd = if in_terminal {
-        let term = detect_terminal_cmd();
-        format!("{} -e sh -c '{}'", term, cmd.replace('\'', "'\\''"))
-    } else {
-        cmd.to_string()
-    };
+#[derive(Default)]
+pub struct Launches(Vec<Child>);
 
-    let _ = Command::new("sh")
-        .arg("-c")
-        .arg(format!("nohup {} >/dev/null 2>&1 &", full_cmd))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+impl Launches {
+    pub fn launch(&mut self, cmd: &str, in_terminal: bool) {
+        let Some(args) = desktop_args(cmd) else {
+            rustx_common::notify::send_toast("RustX", "rustx-logo", "Cannot launch app", "Invalid application command", 3500);
+            return;
+        };
+        if in_terminal {
+            self.spawn(Command::new(detect_terminal_cmd()).arg("-e").args(args));
+        } else {
+            self.spawn(Command::new(&args[0]).args(&args[1..]));
+        }
+    }
+
+    pub fn spawn_shell(&mut self, script: &str) {
+        self.spawn(Command::new("sh").args(["-c", script]));
+    }
+
+    fn spawn(&mut self, command: &mut Command) {
+        match command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            Ok(child) => self.0.push(child),
+            Err(e) => rustx_common::notify::send_toast("RustX", "rustx-logo", "Cannot launch app", &e.to_string(), 3500),
+        }
+    }
+
+    // Reap only our launches. Screenshot and update workers wait on their own children.
+    pub fn reap(&mut self) {
+        self.0.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+    }
 }
 
 pub fn read_ram_usage_mb() -> String {
@@ -711,7 +737,7 @@ pub fn load_pinned_apps(all_apps: &[AppEntry]) -> Vec<PinnedApp> {
     if !path.exists() {
         return default_pinned_apps(all_apps);
     }
-    let Ok(content) = fs::read_to_string(&path) else {
+    let Ok(content) = read_config(&path) else {
         return default_pinned_apps(all_apps);
     };
 
@@ -786,5 +812,36 @@ pub fn save_pinned_apps(pins: &[PinnedApp]) {
             p.color & 0xFFFFFF
         ));
     }
-    let _ = fs::write(path, out);
+    if let Err(e) = write_config(&path, &out) {
+        eprintln!("Failed to save pinned apps: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launcher_preserves_argument_boundaries_and_literal_metacharacters() {
+        let args = desktop_args(r#""/path with spaces/bin" "two  words" %U "$HOME" %% ";" "#).unwrap();
+        assert_eq!(args, ["/path with spaces/bin", "two  words", "$HOME", "%", ";"]);
+        assert!(desktop_args("app \"unterminated").is_none());
+        assert!(desktop_args("%F").is_none());
+        assert_eq!(exec_binary_name(r#""/path with spaces/bin" %U"#), "bin");
+    }
+
+    #[test]
+    fn launch_reaping_leaves_other_workers_alone() {
+        let mut worker = Command::new("sh").args(["-c", "exit 7"]).spawn().unwrap();
+        let mut launches = Launches::default();
+        launches.launch("true", false);
+        assert_eq!(launches.0.len(), 1);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !launches.0.is_empty() {
+            launches.reap();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(worker.wait().unwrap().code(), Some(7));
+    }
 }

@@ -13,7 +13,14 @@ pub type History = VecDeque<(Instant, [f32; 2])>;
 
 pub fn sample(history: &mut History, now: Instant, values: [f32; 2]) {
     history.push_back((now, values));
-    history.retain(|(time, _)| now.duration_since(*time) <= Duration::from_secs(60));
+    // Allow twice the fastest automatic rate, including manual refreshes.
+    while history.len() > 241
+        || history
+            .front()
+            .is_some_and(|(time, _)| now.duration_since(*time) > Duration::from_secs(60))
+    {
+        history.pop_front();
+    }
 }
 
 pub fn value(v: f32, percent: bool) -> String {
@@ -203,4 +210,8 @@ fn history_uses_elapsed_time_instead_of_sample_count() {
     assert_eq!(history.len(), 121);
     assert_eq!(history.front().unwrap().0, start + Duration::from_secs(5));
     assert_eq!(history.back().unwrap().0, start + Duration::from_secs(65));
+    for _ in 0..1000 {
+        sample(&mut history, start + Duration::from_secs(65), [0., 0.]);
+    }
+    assert_eq!(history.len(), 241);
 }

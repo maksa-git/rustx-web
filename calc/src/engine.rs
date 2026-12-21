@@ -71,6 +71,7 @@ enum Tok {
     Star,
     Slash,
     Percent,
+    Mod,
     Caret,
     Bang,
     Amp,
@@ -195,7 +196,7 @@ fn tokenize(input: &str) -> Result<Vec<Tok>, String> {
             }
             let word: String = chars[start..i].iter().collect();
             if word.eq_ignore_ascii_case("mod") {
-                out.push(Tok::Percent);
+                out.push(Tok::Mod);
             } else {
                 out.push(Tok::Ident(word.to_ascii_lowercase()));
             }
@@ -210,6 +211,7 @@ fn tokenize(input: &str) -> Result<Vec<Tok>, String> {
 struct Parser<'a> {
     toks: Vec<Tok>,
     pos: usize,
+    depth: usize,
     env: &'a CalcEnv,
 }
 
@@ -287,7 +289,7 @@ impl<'a> Parser<'a> {
                     }
                     lhs /= r;
                 }
-                Some(Tok::Percent) => {
+                Some(Tok::Percent | Tok::Mod) => {
                     self.next();
                     let r = self.parse_unary()?;
                     if r == 0.0 {
@@ -305,6 +307,17 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_unary(&mut self) -> Result<f64, String> {
+        // Parentheses, functions, powers and prefixes all recurse through here.
+        if self.depth >= 64 {
+            return Err("Expression nested too deeply".into());
+        }
+        self.depth += 1;
+        let result = self.parse_operand();
+        self.depth -= 1;
+        result
+    }
+
+    fn parse_operand(&mut self) -> Result<f64, String> {
         match self.peek() {
             Some(Tok::Plus) => {
                 self.next();
@@ -345,7 +358,7 @@ impl<'a> Parser<'a> {
                     // Percent operator only when next token doesn't start a number (modulo case)
                     let is_mod = matches!(
                         self.toks.get(self.pos + 1),
-                        Some(Tok::Num(_) | Tok::Ident(_) | Tok::LParen | Tok::Plus | Tok::Minus)
+                        Some(Tok::Num(_) | Tok::Ident(_) | Tok::LParen)
                     );
                     if is_mod {
                         break;
@@ -402,6 +415,9 @@ pub fn eval_expr(input: &str, env: &mut CalcEnv) -> Result<(f64, Option<String>)
     if trimmed.is_empty() {
         return Err("Empty expression".into());
     }
+    if trimmed.len() > 8192 {
+        return Err("Expression too long".into());
+    }
     let toks = tokenize(trimmed)?;
     if toks.len() >= 3 {
         if let (Tok::Ident(ref name), Tok::Eq) = (&toks[0], &toks[1]) {
@@ -411,22 +427,25 @@ pub fn eval_expr(input: &str, env: &mut CalcEnv) -> Result<(f64, Option<String>)
             let mut p = Parser {
                 toks: toks[2..].to_vec(),
                 pos: 0,
+                depth: 0,
                 env,
             };
             let v = p.parse_bitor()?;
             if p.pos != p.toks.len() {
                 return Err("Unexpected trailing tokens".into());
             }
+            if !v.is_finite() { return Err("Math error".into()); }
             env.vars.insert(name.clone(), v);
             env.ans = v;
             return Ok((v, Some(name.clone())));
         }
     }
-    let mut p = Parser { toks, pos: 0, env };
+    let mut p = Parser { toks, pos: 0, depth: 0, env };
     let v = p.parse_bitor()?;
     if p.pos != p.toks.len() {
         return Err("Unexpected trailing tokens".into());
     }
+    if !v.is_finite() { return Err("Math error".into()); }
     env.ans = v;
     Ok((v, None))
 }
@@ -448,6 +467,7 @@ pub fn close_open_parens(input: &str) -> String {
 }
 
 pub fn eval_forgiving(input: &str, env: &mut CalcEnv) -> Result<(f64, Option<String>), String> {
+    if input.len() > 8192 { return Err("Expression too long".into()); }
     let mut preview_env = env.clone();
     let closed = close_open_parens(input);
     if let Ok(res) = eval_expr(&closed, &mut preview_env) {
@@ -568,7 +588,7 @@ fn is_prime_u64(n: u64) -> bool {
         return false;
     }
     let mut d = 5u64;
-    while d * d <= n {
+    while d <= n / d {
         if n % d == 0 || n % (d + 2) == 0 {
             return false;
         }
@@ -592,6 +612,14 @@ fn need_at_least(name: &str, args: &[f64], min_c: usize) -> Result<(), String> {
 }
 
 fn eval_builtin_fn(name: &str, args: &[f64], angle: AngleMode) -> Result<f64, String> {
+    if args.iter().any(|v| !v.is_finite()) {
+        return Err("Math error".into());
+    }
+    if matches!(name, "ncr" | "comb" | "npr" | "perm" | "gcd" | "lcm" | "isprime")
+        && args.iter().any(|v| v.fract() != 0.0 || v.abs() > 9_007_199_254_740_991.0)
+    {
+        return Err("Expected an exactly representable integer".into());
+    }
     match name {
         "sin" => { need_args(name, args, 1)?; Ok(angle.to_rad(args[0]).sin()) }
         "cos" => { need_args(name, args, 1)?; Ok(angle.to_rad(args[0]).cos()) }
@@ -641,7 +669,8 @@ fn eval_builtin_fn(name: &str, args: &[f64], angle: AngleMode) -> Result<f64, St
             let k = k.min(n - k);
             let mut acc = 1.0f64;
             for i in 1..=k {
-                acc = acc * (n - k + i) as f64 / (i as f64);
+                acc *= (n - k + i) as f64 / i as f64;
+                if !acc.is_finite() { return Err("Result too large".into()); }
             }
             Ok(acc.round())
         }
@@ -655,6 +684,7 @@ fn eval_builtin_fn(name: &str, args: &[f64], angle: AngleMode) -> Result<f64, St
             let mut acc = 1.0f64;
             for i in 0..k {
                 acc *= (n - i) as f64;
+                if !acc.is_finite() { return Err("Result too large".into()); }
             }
             Ok(acc.round())
         }
@@ -669,7 +699,7 @@ fn eval_builtin_fn(name: &str, args: &[f64], angle: AngleMode) -> Result<f64, St
             if a == 0 || b == 0 {
                 Ok(0.0)
             } else {
-                Ok(((a / gcd_u64(a, b)) * b) as f64)
+                Ok((a / gcd_u64(a, b)) as f64 * b as f64)
             }
         }
         "isprime" => {
@@ -723,7 +753,7 @@ pub fn format_number(val: f64, fmt: NumFormat) -> String {
     if val.is_infinite() {
         return if val.is_sign_positive() { "Infinity" } else { "-Infinity" }.into();
     }
-    let v = if val.abs() < 1e-14 { 0.0 } else { val };
+    let v = val;
     match fmt {
         NumFormat::Auto => {
             if v == 0.0 {
@@ -742,6 +772,29 @@ pub fn format_number(val: f64, fmt: NumFormat) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_math_does_not_change_answers_or_variables() {
+        let mut env = CalcEnv::default();
+        eval_expr("x=23", &mut env).unwrap();
+        for expr in ["x=sqrt(-1)", "1e999", "clamp(1,sqrt(-2),sqrt(-1))",
+                     "ncr(4,1.5)", "npr(1000000000,999999999)", "10 mod"] {
+            assert!(eval_expr(expr, &mut env).is_err(), "{expr}");
+        }
+        assert_eq!(env.ans, 23.0);
+        assert_eq!(env.vars["x"], 23.0);
+        for op in ["-", "1^", "sin("] {
+            assert!(eval_expr(&(op.repeat(200) + "1"), &mut env).is_err());
+        }
+    }
+
+    #[test]
+    fn percentages_signed_modulo_and_small_results() {
+        let mut env = CalcEnv::default();
+        assert_eq!(eval_expr("50%+2", &mut env).unwrap().0, 2.5);
+        assert_eq!(eval_expr("5 mod -2", &mut env).unwrap().0, 1.0);
+        assert_ne!(format_number(1e-16, NumFormat::Auto), "0");
+    }
 
     #[test]
     fn precedence_trig_gamma_bitwise_and_forgiving() {

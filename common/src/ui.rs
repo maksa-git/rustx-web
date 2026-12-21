@@ -22,7 +22,8 @@ impl Rect {
     }
 
     pub fn contains(self, x: i32, y: i32) -> bool {
-        (self.x..self.x + self.width).contains(&x) && (self.y..self.y + self.height).contains(&y)
+        (self.x..self.x.saturating_add(self.width)).contains(&x)
+            && (self.y..self.y.saturating_add(self.height)).contains(&y)
     }
 
     pub fn centered((view_width, view_height): (i32, i32), (width, height): (i32, i32)) -> Self {
@@ -43,7 +44,7 @@ impl ToolbarLayout {
     pub fn new(bounds: Rect, gap: i32) -> Self {
         Self {
             next_x: bounds.x,
-            right: bounds.x + bounds.width,
+            right: bounds.x.saturating_add(bounds.width),
             y: bounds.y,
             height: bounds.height,
             gap,
@@ -51,15 +52,15 @@ impl ToolbarLayout {
     }
 
     pub fn advance(&mut self, space: i32) {
-        self.next_x += space;
+        self.next_x = self.next_x.saturating_add(space);
     }
 
     pub fn place(&mut self, width: i32) -> Option<Rect> {
-        if self.next_x + width > self.right {
+        if width <= 0 || self.height <= 0 || self.next_x.checked_add(width)? > self.right {
             return None;
         }
         let bounds = Rect::new(self.next_x, self.y, width, self.height);
-        self.next_x += width + self.gap;
+        self.next_x = self.next_x.saturating_add(width).saturating_add(self.gap);
         Some(bounds)
     }
 }

@@ -21,7 +21,9 @@ use rustx_common::notify::send_toast;
 use rustx_common::ui::{FileDialog, FileDialogMode, FileDialogOutcome};
 use rustx_media::classify::spawn_pkg_install;
 use rustx_media::image_decode::{save_rgba_png, DecodedImage};
-use std::fs;
+use rustx_common::shell_files::save_document;
+use rustx_common::worker::LatestWorker;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
@@ -30,8 +32,8 @@ use x11rb::protocol::Event;
 
 enum WorkerMsg {
     Opened(PathBuf, DocOpenResult),
-    PageReady(PathBuf, PageCacheKey, Result<DecodedImage, String>),
-    ToolInstalled(Result<(), String>),
+    PageReady(PageCacheKey, Result<DecodedImage, String>),
+    ToolInstalled(PathBuf, Result<(), String>),
 }
 
 const DOC_EXT_FILTER: &[&str] = &[
@@ -40,41 +42,29 @@ const DOC_EXT_FILTER: &[&str] = &[
     "xhtml", "txt", "djvu", "ps", "eps", "doc", "ppt",
 ];
 
-fn spawn_open(
-    path: PathBuf,
-    password: String,
-    tx: mpsc::Sender<WorkerMsg>,
-    pipe: SelfPipe,
-) {
-    thread::spawn(move || {
-        let res = open_document(&path, &password);
-        let _ = tx.send(WorkerMsg::Opened(path, res));
-        pipe.wake();
-    });
-}
+type RenderJob = Box<dyn FnOnce() -> WorkerMsg + Send>;
 
 fn spawn_render_page(
     doc: &LoadedDoc,
     key: PageCacheKey,
-    tx: mpsc::Sender<WorkerMsg>,
-    pipe: SelfPipe,
+    worker: &LatestWorker<RenderJob, WorkerMsg>,
 ) {
-    let path = doc.path.clone();
     match &doc.content {
         DocContent::Pdf(pdf) => {
             let pdf = pdf.clone();
             let k = key.clone();
-            thread::spawn(move || {
+            worker.submit(Box::new(move || {
                 let z = (k.zoom_milli as f32 / 1000.0).clamp(0.2, 4.0);
                 let res = pdf.render_page(k.page_idx, z, k.rot, k.invert);
-                let _ = tx.send(WorkerMsg::PageReady(path, k, res));
-                pipe.wake();
-            });
+                WorkerMsg::PageReady(k, res)
+            }));
         }
-        DocContent::RasterPages { pages, .. } => {
+        DocContent::RasterPages { pages, _temp_dir, .. } => {
             if let Some(src) = pages.get(key.page_idx).cloned() {
+                let temp = _temp_dir.clone();
                 let k = key.clone();
-                thread::spawn(move || {
+                worker.submit(Box::new(move || {
+                    let _keep_alive = temp;
                     let mut res = src.decode(1600);
                     if let Ok(ref mut img) = res {
                         match k.rot % 4 {
@@ -91,9 +81,8 @@ fn spawn_render_page(
                             }
                         }
                     }
-                    let _ = tx.send(WorkerMsg::PageReady(path, k, res));
-                    pipe.wake();
-                });
+                    WorkerMsg::PageReady(k, res)
+                }));
             }
         }
         _ => {}
@@ -149,11 +138,11 @@ fn export_doc_to_path(state: &DocState, dest: &Path, vw: i32, vh: i32) -> Result
             Ok(format!("Exported sheet CSV to {}", dest.display()))
         }
         DocContent::Slides(slides) => {
-            fs::write(dest, slides_to_plain_text(slides)).map_err(|e| e.to_string())?;
+            save_document(dest, |f| f.write_all(slides_to_plain_text(slides).as_bytes())).map_err(|e| e.to_string())?;
             Ok(format!("Exported slides text to {}", dest.display()))
         }
         DocContent::Reflow { blocks, .. } => {
-            fs::write(dest, blocks_to_plain_text(blocks)).map_err(|e| e.to_string())?;
+            save_document(dest, |f| f.write_all(blocks_to_plain_text(blocks).as_bytes())).map_err(|e| e.to_string())?;
             Ok(format!("Exported text to {}", dest.display()))
         }
         DocContent::NeedsExternalTool { .. } => Err("Nothing to export yet".into()),
@@ -178,7 +167,8 @@ fn main() {
                     doc.meta.word_count,
                     doc.meta.file_bytes
                 );
-                std::process::exit(0);
+                // Drop the document so converter and comic scratch directories are removed.
+                return;
             }
             DocOpenResult::NeedsPassword => {
                 eprintln!("Encrypted PDF requires password");
@@ -203,6 +193,12 @@ fn main() {
     let mut canvas = win.init_canvas();
     let (tx, rx) = mpsc::channel::<WorkerMsg>();
     let pipe = SelfPipe::new().expect("self-pipe");
+    let opener = LatestWorker::new(pipe.clone(), |(path, password): (PathBuf, String)| {
+        let res = open_document(&path, &password);
+        WorkerMsg::Opened(path, res)
+    });
+    let renderer = LatestWorker::new(pipe.clone(), |job: RenderJob| job());
+    let mut requested_page = None;
 
     let mut state = DocState::new(load_recent_docs());
 
@@ -210,7 +206,7 @@ fn main() {
         let p = PathBuf::from(arg_path);
         state.loading = true;
         state.loading_msg = format!("Opening {}...", p.display());
-        spawn_open(p, String::new(), tx.clone(), pipe.clone());
+        opener.submit((p, String::new()));
     }
 
     let mut frame = AppFrame::with_minimum_size(320, 240);
@@ -222,9 +218,15 @@ fn main() {
         if let Some(ref doc) = state.doc {
             if matches!(doc.content, DocContent::Pdf(_) | DocContent::RasterPages { .. }) {
                 let key = state.desired_page_key(vw, vh);
-                if !state.page_cache.contains_key(&key) && !state.pending_renders.contains(&key) {
-                    state.pending_renders.insert(key.clone());
-                    spawn_render_page(doc, key, tx.clone(), pipe.clone());
+                // A failed render is retried only after navigating away or reloading.
+                if requested_page.as_ref() != Some(&key) {
+                    requested_page = Some(key.clone());
+                    state.render_error = None;
+                    if state.page_cache.contains_key(&key) {
+                        renderer.cancel();
+                    } else {
+                        spawn_render_page(doc, key, &renderer);
+                    }
                 }
             }
         }
@@ -234,14 +236,16 @@ fn main() {
             draw_app(&mut sc, &mut fonts, &mut state, lw, lh, win.accent);
         });
 
-        let Some(worker_ready) = win.wait_for_work(Some(&pipe), 120) else {
+        let Some(worker_ready) = win.wait_for_work(Some(&pipe), -1) else {
             break;
         };
         if worker_ready {
-            while let Ok(msg) = rx.try_recv() {
+            for msg in renderer.take().into_iter().chain(opener.take()).chain(rx.try_iter()) {
                 match msg {
                     WorkerMsg::Opened(path, res) => match res {
                         DocOpenResult::Loaded(doc) => {
+                            renderer.cancel();
+                            requested_page = None;
                             record_recent_doc(&path);
                             let bm = load_bookmarks(&path);
                             let rec = load_recent_docs();
@@ -260,35 +264,31 @@ fn main() {
                         }
                         DocOpenResult::Error(e) => {
                             state.loading = false;
+                            state.password_prompt = None;
+                            state.status_msg = Some(e.clone());
                             state.error_msg = Some(e);
                             frame.invalidate();
                         }
                     },
-                    WorkerMsg::PageReady(path, key, res) => {
-                        let same_doc = state
-                            .doc
-                            .as_ref()
-                            .map(|d| d.path == path)
-                            .unwrap_or(false);
-                        if same_doc {
-                            match res {
-                                Ok(img) => state.cache_page_image(key, img),
-                                Err(e) => {
-                                    state.pending_renders.remove(&key);
-                                    state.status_msg = Some(e);
-                                }
-                            }
-                            frame.invalidate();
+                    WorkerMsg::PageReady(key, res) => {
+                        match res {
+                            Ok(img) => state.cache_page_image(key, img),
+                            Err(e) => state.render_error = Some(e),
                         }
+                        frame.invalidate();
                     }
-                    WorkerMsg::ToolInstalled(res) => {
+                    WorkerMsg::ToolInstalled(path, res) => {
                         state.installing_tool = false;
+                        if state.loading || !state.doc.as_ref().is_some_and(|d| d.path == path) {
+                            frame.invalidate();
+                            continue;
+                        }
                         match res {
                             Ok(()) => {
                                 if let Some(p) = state.doc.as_ref().map(|d| d.path.clone()) {
                                     state.loading = true;
                                     state.loading_msg = "Reloading document...".into();
-                                    spawn_open(p, String::new(), tx.clone(), pipe.clone());
+                                    opener.submit((p, String::new()));
                                 }
                             }
                             Err(e) => state.status_msg = Some(e),
@@ -363,7 +363,7 @@ fn main() {
                                         DialogPurpose::OpenDoc => {
                                             state.loading = true;
                                             state.loading_msg = format!("Opening {}...", p.display());
-                                            spawn_open(p, String::new(), tx.clone(), pipe.clone());
+                                            opener.submit((p, String::new()));
                                         }
                                         DialogPurpose::ExportFile => {
                                             match export_doc_to_path(&state, &p, vw, vh) {
@@ -456,7 +456,7 @@ fn main() {
                                         if state.scroll_y == 0 && state.cur_page > 0 {
                                             state.cur_page -= 1;
                                         } else {
-                                            state.scroll_y = state.scroll_y.saturating_sub(step);
+                                            state.scroll_y = (state.scroll_y - step).max(0);
                                         }
                                     } else {
                                         let max_sy = (img_h - vh + 24).max(0);
@@ -485,13 +485,17 @@ fn main() {
                         match hit {
                             HoverZone::ModalCancel => {
                                 state.show_info = false;
+                                if state.password_prompt.is_some() {
+                                    opener.cancel();
+                                    state.loading = false;
+                                }
                                 state.password_prompt = None;
                             }
                             HoverZone::ModalOk => {
                                 if let Some((p, pwd, _)) = state.password_prompt.clone() {
                                     state.loading = true;
                                     state.loading_msg = "Unlocking PDF...".into();
-                                    spawn_open(p, pwd, tx.clone(), pipe.clone());
+                                    opener.submit((p, pwd));
                                 }
                             }
                             HoverZone::WelcomeOpen => {
@@ -512,7 +516,7 @@ fn main() {
                                     let pb = PathBuf::from(p);
                                     state.loading = true;
                                     state.loading_msg = format!("Opening {}...", pb.display());
-                                    spawn_open(pb, String::new(), tx.clone(), pipe.clone());
+                                    opener.submit((pb, String::new()));
                                 }
                             }
                             HoverZone::SidebarTab(t) => {
@@ -531,10 +535,7 @@ fn main() {
                                         SidebarTab::Pages => {
                                             if matches!(doc.content, DocContent::Spreadsheet { .. }) {
                                                 if idx < doc.meta.page_count {
-                                                    state.cur_sheet = idx;
-                                                    state.sheet_row_scroll = 0;
-                                                    state.sheet_col_scroll = 0;
-                                                    state.sel_cell = (0, 0);
+                                                    state.jump_to_target(JumpTarget::Sheet(idx));
                                                 }
                                             } else if idx < doc.meta.page_count {
                                                 state.cur_page = idx;
@@ -544,7 +545,11 @@ fn main() {
                                         }
                                         SidebarTab::Bookmarks => {
                                             if let Some(&pg) = state.bookmarks.get(idx) {
-                                                state.jump_to_target(JumpTarget::Page(pg));
+                                                let target = match doc.content {
+                                                    DocContent::Spreadsheet { .. } => JumpTarget::Sheet(pg),
+                                                    _ => JumpTarget::Page(pg),
+                                                };
+                                                state.jump_to_target(target);
                                             }
                                         }
                                     }
@@ -557,10 +562,7 @@ fn main() {
                                 state.find_focused = false;
                             }
                             HoverZone::SheetTab(idx) => {
-                                state.cur_sheet = idx;
-                                state.sheet_row_scroll = 0;
-                                state.sheet_col_scroll = 0;
-                                state.sel_cell = (0, 0);
+                                state.jump_to_target(JumpTarget::Sheet(idx));
                             }
                             HoverZone::SheetCell(r, c) => {
                                 state.sel_cell = (r, c);
@@ -570,12 +572,13 @@ fn main() {
                                     if let Some(ref d) = state.doc {
                                         if let DocContent::NeedsExternalTool { apt, pacman, dnf, apk, .. } = &d.content {
                                             state.installing_tool = true;
+                                            let path = d.path.clone();
                                             let h = spawn_pkg_install(apt, pacman, dnf, apk);
                                             let tx_i = tx.clone();
                                             let pipe_i = pipe.clone();
                                             thread::spawn(move || {
                                                 let r = h.join().unwrap_or_else(|_| Err("Installer panicked".into()));
-                                                let _ = tx_i.send(WorkerMsg::ToolInstalled(r));
+                                                let _ = tx_i.send(WorkerMsg::ToolInstalled(path, r));
                                                 pipe_i.wake();
                                             });
                                         }
@@ -603,7 +606,9 @@ fn main() {
                                 1 => state.sidebar_open = !state.sidebar_open,
                                 2 => {
                                     if matches!(state.doc.as_ref().map(|d| &d.content), Some(DocContent::Spreadsheet { .. })) {
-                                        state.cur_sheet = state.cur_sheet.saturating_sub(1);
+                                        if state.cur_sheet > 0 {
+                                            state.jump_to_target(JumpTarget::Sheet(state.cur_sheet - 1));
+                                        }
                                     } else {
                                         state.cur_page = state.cur_page.saturating_sub(1);
                                         state.scroll_x = 0;
@@ -614,7 +619,7 @@ fn main() {
                                     if let Some(ref d) = state.doc {
                                         if let DocContent::Spreadsheet { sheets } = &d.content {
                                             if state.cur_sheet + 1 < sheets.len() {
-                                                state.cur_sheet += 1;
+                                                state.jump_to_target(JumpTarget::Sheet(state.cur_sheet + 1));
                                             }
                                         } else if state.cur_page + 1 < d.meta.page_count {
                                             state.cur_page += 1;
@@ -686,11 +691,13 @@ fn main() {
                                 }
                                 14 => {
                                     if let Some(ref d) = state.doc {
-                                        state.bookmarks = toggle_bookmark(&d.path, state.cur_page);
-                                        let msg = if state.bookmarks.contains(&state.cur_page) {
-                                            format!("Bookmarked page {}", state.cur_page + 1)
+                                        let index = state.current_index();
+                                        let label = if matches!(d.content, DocContent::Spreadsheet { .. }) { "sheet" } else { "page" };
+                                        state.bookmarks = toggle_bookmark(&d.path, index);
+                                        let msg = if state.bookmarks.contains(&index) {
+                                            format!("Bookmarked {label} {}", index + 1)
                                         } else {
-                                            format!("Removed bookmark page {}", state.cur_page + 1)
+                                            format!("Removed bookmark for {label} {}", index + 1)
                                         };
                                         state.status_msg = Some(msg);
                                     }
@@ -732,7 +739,7 @@ fn main() {
                                     DialogPurpose::OpenDoc => {
                                         state.loading = true;
                                         state.loading_msg = format!("Opening {}...", p.display());
-                                        spawn_open(p, String::new(), tx.clone(), pipe.clone());
+                                        opener.submit((p, String::new()));
                                     }
                                     DialogPurpose::ExportFile => {
                                         match export_doc_to_path(&state, &p, vw, vh) {
@@ -750,13 +757,15 @@ fn main() {
 
                     if let Some((ref p, ref mut pwd, _)) = state.password_prompt {
                         if sym == KEY_ESCAPE {
+                            opener.cancel();
+                            state.loading = false;
                             state.password_prompt = None;
                         } else if sym == KEY_RETURN || sym == KEY_KP_ENTER {
                             let p_clone = p.clone();
                             let pw_clone = pwd.clone();
                             state.loading = true;
                             state.loading_msg = "Unlocking PDF...".into();
-                            spawn_open(p_clone, pw_clone, tx.clone(), pipe.clone());
+                            opener.submit((p_clone, pw_clone));
                         } else if sym == KEY_BACKSPACE {
                             pwd.pop();
                         } else if let Some(c) = ch {
@@ -791,6 +800,19 @@ fn main() {
                         state.show_info = false;
                         frame.invalidate();
                     } else if let Some(ref doc) = state.doc {
+                        if matches!(doc.content, DocContent::Spreadsheet { .. }) {
+                            match sym {
+                                KEY_LEFT => state.move_cell(-1, 0, vw, vh),
+                                KEY_RIGHT => state.move_cell(1, 0, vw, vh),
+                                KEY_UP => state.move_cell(0, -1, vw, vh),
+                                KEY_DOWN => state.move_cell(0, 1, vw, vh),
+                                KEY_PAGE_UP if state.cur_sheet > 0 => state.jump_to_target(JumpTarget::Sheet(state.cur_sheet - 1)),
+                                KEY_PAGE_DOWN => state.jump_to_target(JumpTarget::Sheet(state.cur_sheet + 1)),
+                                _ => continue,
+                            }
+                            frame.invalidate();
+                            continue;
+                        }
                         match sym {
                             KEY_LEFT | KEY_PAGE_UP => {
                                 if state.cur_page > 0 {
@@ -799,7 +821,7 @@ fn main() {
                                     state.scroll_y = 0;
                                 }
                                 if matches!(doc.content, DocContent::Reflow { .. }) {
-                                    state.reflow_scroll = state.reflow_scroll.saturating_sub(240);
+                                    state.reflow_scroll = (state.reflow_scroll - 240).max(0);
                                 }
                                 frame.invalidate();
                             }
@@ -817,12 +839,9 @@ fn main() {
                             }
                             KEY_UP => {
                                 if matches!(doc.content, DocContent::Reflow { .. }) {
-                                    state.reflow_scroll = state.reflow_scroll.saturating_sub(64);
-                                } else if matches!(doc.content, DocContent::Spreadsheet { .. }) {
-                                    state.sel_cell.0 = state.sel_cell.0.saturating_sub(1);
-                                    state.sheet_row_scroll = state.sheet_row_scroll.min(state.sel_cell.0);
+                                    state.reflow_scroll = (state.reflow_scroll - 64).max(0);
                                 } else {
-                                    state.scroll_y = state.scroll_y.saturating_sub(64);
+                                    state.scroll_y = (state.scroll_y - 64).max(0);
                                 }
                                 frame.invalidate();
                             }
@@ -830,13 +849,8 @@ fn main() {
                                 if matches!(doc.content, DocContent::Reflow { .. }) {
                                     let max_s = (state.reflow_layout.total_h - vh).max(0);
                                     state.reflow_scroll = (state.reflow_scroll + 64).min(max_s);
-                                } else if let DocContent::Spreadsheet { ref sheets } = doc.content {
-                                    let rows = sheets.get(state.cur_sheet).map(|s| s.rows.len()).unwrap_or(1);
-                                    if state.sel_cell.0 + 1 < rows {
-                                        state.sel_cell.0 += 1;
-                                    }
                                 } else {
-                                    state.scroll_y += 64;
+                                    state.scroll_y = state.scroll_y.saturating_add(64);
                                 }
                                 frame.invalidate();
                             }

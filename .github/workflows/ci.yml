@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [master]
 
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -15,7 +18,7 @@ jobs:
       - name: Install system build dependencies
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y --no-install-recommends libturbojpeg0-dev python3
+          sudo apt-get install -y --no-install-recommends libturbojpeg0-dev python3 xvfb xauth ffmpeg shellcheck
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -23,13 +26,29 @@ jobs:
       - name: Check workspace with warnings denied
         env:
           RUSTFLAGS: "-D warnings"
-        run: cargo check --workspace --bins
+        run: cargo check --locked --workspace --bins
 
-      - name: Run workspace unit tests
-        run: cargo test --workspace
+      - name: Run workspace and headless X11 tests
+        run: cargo test --locked --workspace
 
-      - name: Validate shell scripts syntax
-        run: bash -n install.sh arch-install.sh pve-install.sh rustx rustx-update
+      - name: Check shared libraries with isolated features
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: |
+          cargo check --locked -p rustx-common -p rustx-media --no-default-features
+          for feature in gfx mono icons; do
+            cargo check --locked -p rustx-common --no-default-features --features "$feature"
+          done
+          for feature in image audio video; do
+            cargo check --locked -p rustx-media --no-default-features --features "$feature"
+          done
+          xvfb-run -a cargo test --locked -p rustx-common --features gfx private_display_clipboard_roundtrip -- --ignored
+
+      - name: Validate provisioning, packaging and container configuration
+        run: |
+          cargo build --locked -p rustx-web-daemon
+          RUSTX_TEST_DAEMON=target/debug/rustx-web-daemon bash tests/packaging.sh
+          docker compose config -q
 
       - name: Validate store catalog integrity & docs sync
         run: |

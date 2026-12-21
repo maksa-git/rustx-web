@@ -1,7 +1,7 @@
 use crate::gfx::{scale_u32, union_expose_rect, Canvas};
 use crate::theme::{self as th, load_active_theme, AccentPalette};
-use std::fs;
 use std::os::unix::io::AsRawFd;
+use std::path::Path;
 use std::sync::Arc;
 use x11rb::connection::Connection;
 use x11rb::errors::ConnectionError;
@@ -57,14 +57,12 @@ pub struct SelfPipe {
 impl SelfPipe {
     pub fn new() -> Result<Self, String> {
         let mut fds = [-1i32; 2];
-        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-            return Err("Failed to create notification pipe".to_string());
-        }
-        unsafe {
-            for fd in fds {
-                let flags = libc::fcntl(fd, libc::F_GETFL);
-                libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK | libc::O_CLOEXEC);
-            }
+        // Set both flags before another thread can spawn an application.
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
+            return Err(format!(
+                "Failed to create notification pipe: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         Ok(Self {
             inner: Arc::new(SelfPipeInner {
@@ -80,18 +78,25 @@ impl SelfPipe {
 
     pub fn wake(&self) {
         let b = [1u8; 1];
-        unsafe {
-            libc::write(self.inner.wr, b.as_ptr() as *const libc::c_void, 1);
-        }
+        while unsafe { libc::write(self.inner.wr, b.as_ptr().cast(), 1) } < 0
+            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+        {}
     }
 
     pub fn drain(&self) {
-        let mut buf = [0u8; 64];
+        let mut buf = [0u8; 4096];
         loop {
             let n = unsafe {
-                libc::read(self.inner.rd, buf.as_mut_ptr() as *mut libc::c_void, buf.len())
+                libc::read(
+                    self.inner.rd,
+                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.len(),
+                )
             };
-            if n <= 0 {
+            if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            if n < buf.len() as isize {
                 break;
             }
         }
@@ -147,7 +152,7 @@ pub fn read_ui_scale(conn: &RustConnection, root: Window) -> f32 {
     }
     if let Ok(home) = std::env::var("HOME") {
         let cfg = format!("{}/.config/rustx-shell/settings.conf", home);
-        if let Ok(content) = fs::read_to_string(cfg) {
+        if let Ok(content) = crate::shell_files::read_config(Path::new(&cfg)) {
             for line in content.lines() {
                 if let Some(val) = line.trim().strip_prefix("SCALE=") {
                     if let Ok(sc) = val.trim().parse::<f32>() {
@@ -174,7 +179,14 @@ pub fn effective_win_scale(base_w: u32, base_h: u32, sw: u32, sh: u32, scale: f3
     fit_window_scale(base_w, base_h, sw, sh, scale, DEFAULT_VERTICAL_MARGIN)
 }
 
-fn fit_window_scale(base_w: u32, base_h: u32, sw: u32, sh: u32, scale: f32, vertical_margin: u32) -> f32 {
+fn fit_window_scale(
+    base_w: u32,
+    base_h: u32,
+    sw: u32,
+    sh: u32,
+    scale: f32,
+    vertical_margin: u32,
+) -> f32 {
     scale
         .min((sw.saturating_sub(24) as f32) / (base_w.max(1) as f32))
         .min((sh.saturating_sub(vertical_margin) as f32) / (base_h.max(1) as f32))
@@ -247,10 +259,10 @@ impl KeymapCache {
 
     pub fn keycode_to_key(&self, kc: u8, shift: bool) -> (u32, Option<char>) {
         let sym = self.lookup(kc, shift);
-        let ch = if (0x0020..=0x007E).contains(&sym) {
-            char::from_u32(sym)
-        } else {
-            None
+        let ch = match sym {
+            0x20..=0x7e | 0xa0..=0xff => char::from_u32(sym),
+            0x01000100..=0x0110ffff => char::from_u32(sym & 0x00ffffff),
+            _ => None,
         };
         (sym, ch)
     }
@@ -299,7 +311,12 @@ pub struct AppWindow {
 
 impl AppWindow {
     pub fn new(title: &str, wm_class: &str, base_w: u32, base_h: u32) -> Result<Self, String> {
-        Self::with_window_class(title, (wm_class, wm_class), (base_w, base_h), DEFAULT_VERTICAL_MARGIN)
+        Self::with_window_class(
+            title,
+            (wm_class, wm_class),
+            (base_w, base_h),
+            DEFAULT_VERTICAL_MARGIN,
+        )
     }
 
     pub fn with_window_class(
@@ -376,6 +393,7 @@ impl AppWindow {
         let cur_ew = load_cur(108, b"sb_h_double_arrow");
         let cur_ns = load_cur(116, b"sb_v_double_arrow");
         let cur_crosshair = load_cur(34, b"crosshair");
+        let _ = conn.close_font(cur_font);
 
         let win = conn.generate_id().map_err(|e| e.to_string())?;
         conn.create_window(
@@ -384,8 +402,10 @@ impl AppWindow {
             screen.root,
             0,
             0,
-            phys_w as u16,
-            phys_h as u16,
+            phys_w.try_into().map_err(|_| "Window width out of range")?,
+            phys_h
+                .try_into()
+                .map_err(|_| "Window height out of range")?,
             0,
             WindowClass::INPUT_OUTPUT,
             screen.root_visual,
@@ -404,7 +424,9 @@ impl AppWindow {
                         | EventMask::STRUCTURE_NOTIFY,
                 ),
         )
-        .map_err(|e| format!("create_window failed: {}", e))?;
+        .map_err(|e| e.to_string())?
+        .check()
+        .map_err(|e| format!("create_window failed: {e}"))?;
 
         let class_bytes = format!("{instance}\0{class}\0");
         let _ = conn.change_property8(
@@ -423,7 +445,10 @@ impl AppWindow {
         );
 
         let gc = conn.generate_id().map_err(|e| e.to_string())?;
-        let _ = conn.create_gc(gc, win, &CreateGCAux::new());
+        conn.create_gc(gc, win, &CreateGCAux::new())
+            .map_err(|e| e.to_string())?
+            .check()
+            .map_err(|e| format!("create_gc failed: {e}"))?;
 
         let keymap = KeymapCache::load(&conn);
         let accent = load_active_theme(Some((&conn, screen.root)));
@@ -473,8 +498,11 @@ impl AppWindow {
             vertical_margin,
         };
         me.set_title(title);
-        let _ = me.conn.map_window(win);
-        let _ = me.conn.flush();
+        me.conn
+            .map_window(win)
+            .map_err(|e| e.to_string())?
+            .check()
+            .map_err(|e| format!("map_window failed: {e}"))?;
         Ok(me)
     }
 
@@ -501,8 +529,14 @@ impl AppWindow {
     pub fn resize_logical(&mut self, base_w: u32, base_h: u32) {
         self.base_w = base_w;
         self.base_h = base_h;
-        self.win_scale =
-            fit_window_scale(base_w, base_h, self.sw, self.sh, self.ui_scale, self.vertical_margin);
+        self.win_scale = fit_window_scale(
+            base_w,
+            base_h,
+            self.sw,
+            self.sh,
+            self.ui_scale,
+            self.vertical_margin,
+        );
         let phys_w = scale_u32(base_w, self.win_scale);
         let phys_h = scale_u32(base_h, self.win_scale);
         let _ = self.conn.configure_window(
@@ -570,7 +604,12 @@ impl AppWindow {
         if (new_scale - self.ui_scale).abs() > 0.01 {
             self.ui_scale = new_scale;
             self.win_scale = fit_window_scale(
-                self.base_w, self.base_h, self.sw, self.sh, new_scale, self.vertical_margin,
+                self.base_w,
+                self.base_h,
+                self.sw,
+                self.sh,
+                new_scale,
+                self.vertical_margin,
             );
             changed = true;
         }
@@ -587,16 +626,16 @@ impl AppWindow {
     }
 
     pub fn is_close_msg(&self, ev: &ClientMessageEvent) -> bool {
-        ev.type_ == self.wm_protocols && ev.data.as_data32()[0] == self.wm_delete
+        ev.format == 32 && ev.type_ == self.wm_protocols && ev.data.as_data32()[0] == self.wm_delete
     }
 
     pub fn copy_to_clipboard(&mut self, text: String) {
         self.clipboard_png = None;
         self.clipboard_text = text;
         if self.atom_clipboard != 0 {
-            let _ = self
-                .conn
-                .set_selection_owner(self.win, self.atom_clipboard, x11rb::CURRENT_TIME);
+            let _ =
+                self.conn
+                    .set_selection_owner(self.win, self.atom_clipboard, x11rb::CURRENT_TIME);
         }
         if self.atom_primary != 0 {
             let _ = self
@@ -610,9 +649,9 @@ impl AppWindow {
         self.clipboard_png = Some(png_bytes);
         self.clipboard_text = fallback_text;
         if self.atom_clipboard != 0 {
-            let _ = self
-                .conn
-                .set_selection_owner(self.win, self.atom_clipboard, x11rb::CURRENT_TIME);
+            let _ =
+                self.conn
+                    .set_selection_owner(self.win, self.atom_clipboard, x11rb::CURRENT_TIME);
         }
         if self.atom_primary != 0 && !self.clipboard_text.is_empty() {
             let _ = self
@@ -641,13 +680,18 @@ impl AppWindow {
     }
 
     pub fn handle_selection_request(&self, req: &SelectionRequestEvent) {
+        if req.owner != self.win
+            || req.response_type & 0x80 != 0
+            || (req.selection != self.atom_clipboard && req.selection != self.atom_primary)
+        {
+            return;
+        }
         let prop = if req.property == 0 {
             req.target
         } else {
             req.property
         };
-        let mut out_prop = 0u32;
-        if req.target == self.atom_targets && self.atom_targets != 0 {
+        let written = if req.target == self.atom_targets && self.atom_targets != 0 {
             let mut targets = vec![
                 self.atom_targets,
                 self.utf8_string,
@@ -657,38 +701,31 @@ impl AppWindow {
             if self.clipboard_png.is_some() && self.atom_image_png != 0 {
                 targets.push(self.atom_image_png);
             }
-            let _ = self.conn.change_property32(
-                PropMode::REPLACE,
-                req.requestor,
-                prop,
-                AtomEnum::ATOM,
-                &targets,
-            );
-            out_prop = prop;
-        } else if req.target == self.atom_image_png && self.atom_image_png != 0 {
-            if let Some(ref png) = self.clipboard_png {
-                let _ = self.conn.change_property8(
+            self.conn
+                .change_property32(
                     PropMode::REPLACE,
                     req.requestor,
                     prop,
-                    self.atom_image_png,
-                    png,
-                );
-                out_prop = prop;
-            }
-        } else if req.target == self.utf8_string
-            || req.target == Atom::from(AtomEnum::STRING)
-            || req.target == self.atom_text
-        {
-            let _ = self.conn.change_property8(
-                PropMode::REPLACE,
-                req.requestor,
-                prop,
-                req.target,
-                self.clipboard_text.as_bytes(),
-            );
-            out_prop = prop;
-        }
+                    AtomEnum::ATOM,
+                    &targets,
+                )
+                .is_ok_and(|cookie| cookie.check().is_ok())
+        } else {
+            let bytes = if req.target == self.atom_image_png && self.atom_image_png != 0 {
+                self.clipboard_png.as_deref()
+            } else if [self.utf8_string, AtomEnum::STRING.into(), self.atom_text]
+                .contains(&req.target)
+            {
+                Some(self.clipboard_text.as_bytes())
+            } else {
+                None
+            };
+            bytes.is_some_and(|data| {
+                self.conn
+                    .change_property8(PropMode::REPLACE, req.requestor, prop, req.target, data)
+                    .is_ok_and(|cookie| cookie.check().is_ok())
+            })
+        };
 
         let notify = SelectionNotifyEvent {
             response_type: SELECTION_NOTIFY_EVENT,
@@ -697,7 +734,7 @@ impl AppWindow {
             requestor: req.requestor,
             selection: req.selection,
             target: req.target,
-            property: out_prop,
+            property: if written { prop } else { 0 },
         };
         let _ = self
             .conn
@@ -706,7 +743,17 @@ impl AppWindow {
     }
 
     pub fn take_selection_notify(&self, ev: &SelectionNotifyEvent) -> Option<String> {
-        if ev.property == 0 {
+        let target = if self.utf8_string == 0 {
+            AtomEnum::STRING.into()
+        } else {
+            self.utf8_string
+        };
+        if ev.requestor != self.win
+            || ev.property == 0
+            || ev.property != self.atom_clip_prop
+            || ev.selection != self.atom_clipboard
+            || ev.target != target
+        {
             return None;
         }
         let reply = self
@@ -715,7 +762,12 @@ impl AppWindow {
             .ok()?
             .reply()
             .ok()?;
-        if reply.value.is_empty() {
+        if reply.bytes_after != 0 {
+            let _ = self.conn.delete_property(self.win, ev.property);
+            let _ = self.conn.flush();
+            return None;
+        }
+        if reply.format != 8 || reply.type_ != ev.target || reply.value.is_empty() {
             return None;
         }
         Some(String::from_utf8_lossy(&reply.value).into_owned())
@@ -739,12 +791,17 @@ impl AppWindow {
     /// Wait for X11, an optional worker wakeup, or a timer. Returns whether the
     /// worker pipe was drained, or `None` if the display disconnected.
     pub fn wait_for_work(&mut self, pipe: Option<&SelfPipe>, timeout_ms: i32) -> Option<bool> {
+        self.conn.flush().ok()?;
         // X11 replies and rendering can queue events in x11rb even when the
         // socket is no longer readable. Keep this event for the next drain.
         if self.pending_event.is_none() {
             self.pending_event = self.conn.poll_for_event().ok()?;
         }
-        let timeout = if self.pending_event.is_some() { 0 } else { timeout_ms };
+        let timeout = if self.pending_event.is_some() {
+            0
+        } else {
+            timeout_ms
+        };
         let (_, worker_ready, disconnected) =
             wait_x11_or_pipe(self.x11_fd, pipe.map_or(-1, SelfPipe::fd), timeout);
         if disconnected {
@@ -785,14 +842,23 @@ impl Default for AppFrame {
 
 impl AppFrame {
     pub fn with_minimum_size(width: u32, height: u32) -> Self {
-        Self { dirty: true, exposed: None, minimum_size: (width, height) }
+        Self {
+            dirty: true,
+            exposed: None,
+            minimum_size: (width, height),
+        }
     }
 
     pub fn invalidate(&mut self) {
         self.dirty = true;
     }
 
-    pub fn present(&mut self, win: &AppWindow, canvas: &mut Canvas, draw: impl FnOnce(&mut Canvas)) {
+    pub fn present(
+        &mut self,
+        win: &AppWindow,
+        canvas: &mut Canvas,
+        draw: impl FnOnce(&mut Canvas),
+    ) {
         if self.dirty {
             draw(canvas);
         }
@@ -809,7 +875,11 @@ impl AppFrame {
         match event {
             Event::Expose(e) if e.window == win.win => {
                 self.exposed = union_expose_rect(
-                    self.exposed, e.x.into(), e.y.into(), e.width.into(), e.height.into(),
+                    self.exposed,
+                    e.x.into(),
+                    e.y.into(),
+                    e.width.into(),
+                    e.height.into(),
                 );
                 WindowEvent::Handled
             }
@@ -820,10 +890,15 @@ impl AppFrame {
                     return WindowEvent::Handled;
                 }
                 canvas.resize(width, height);
+                if (canvas.width, canvas.height) != (width, height) {
+                    return WindowEvent::Handled;
+                }
                 self.invalidate();
                 WindowEvent::Resized
             }
-            Event::PropertyNotify(e) if e.window == win.screen.root => {
+            Event::PropertyNotify(e)
+                if e.window == win.screen.root && e.atom == AtomEnum::RESOURCE_MANAGER.into() =>
+            {
                 if win.refresh_scale_and_accent() {
                     self.invalidate();
                     WindowEvent::SettingsChanged
@@ -837,6 +912,23 @@ impl AppFrame {
             Event::DestroyNotify(e) if e.window == win.win => WindowEvent::Destroyed,
             Event::SelectionRequest(e) if e.owner == win.win => {
                 win.handle_selection_request(e);
+                WindowEvent::Handled
+            }
+            Event::SelectionClear(e) if e.owner == win.win => {
+                // A delayed clear can arrive after we copied a new selection.
+                let still_owned = [win.atom_clipboard, win.atom_primary]
+                    .into_iter()
+                    .any(|atom| {
+                        win.conn
+                            .get_selection_owner(atom)
+                            .ok()
+                            .and_then(|c| c.reply().ok())
+                            .is_some_and(|r| r.owner == win.win)
+                    });
+                if !still_owned {
+                    win.clipboard_text = String::new();
+                    win.clipboard_png = None;
+                }
                 WindowEvent::Handled
             }
             Event::MappingNotify(e) if e.request == Mapping::KEYBOARD => {
@@ -888,9 +980,66 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires a private X display; run under xvfb-run"]
+    fn private_display_clipboard_roundtrip() {
+        let mut owner = AppWindow::new("owner", "test", 320, 200).unwrap();
+        let mut reader = AppWindow::new("reader", "test", 320, 200).unwrap();
+        let mut canvas = owner.init_canvas();
+        let mut frame = AppFrame::default();
+        owner.copy_to_clipboard("hello Ω".to_owned());
+        assert_eq!(
+            owner
+                .conn
+                .get_selection_owner(owner.atom_clipboard)
+                .unwrap()
+                .reply()
+                .unwrap()
+                .owner,
+            owner.win
+        );
+        reader.request_clipboard();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut received = false;
+        while std::time::Instant::now() < deadline {
+            while let Some(event) = owner.poll_event().unwrap() {
+                frame.handle_event(&mut owner, &mut canvas, &event);
+            }
+            while let Some(event) = reader.poll_event().unwrap() {
+                if let Event::SelectionNotify(mut ev) = event {
+                    let property = ev.property;
+                    ev.property = AtomEnum::WM_NAME.into();
+                    assert!(reader.take_selection_notify(&ev).is_none());
+                    ev.property = property;
+                    assert_eq!(
+                        reader.take_selection_notify(&ev).as_deref(),
+                        Some("hello Ω")
+                    );
+                    received = true;
+                    reader.copy_to_clipboard("new owner".to_string());
+                }
+            }
+            if received && owner.clipboard_text.is_empty() {
+                return;
+            }
+            owner.wait_for_work(None, 10).unwrap();
+        }
+        panic!("clipboard transfer or selection cleanup timed out");
+    }
+
+    #[test]
     fn self_pipe_wake_and_drain() {
         let pipe = SelfPipe::new().unwrap();
         assert!(pipe.fd() >= 0);
+        for fd in [pipe.inner.rd, pipe.inner.wr] {
+            assert_ne!(
+                unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC,
+                0
+            );
+            assert_ne!(
+                unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK,
+                0
+            );
+        }
         pipe.wake();
         let mut buf = [0u8; 4];
         let n = unsafe { libc::read(pipe.fd(), buf.as_mut_ptr() as *mut libc::c_void, 4) };
@@ -899,6 +1048,20 @@ mod tests {
         pipe.drain();
         let n2 = unsafe { libc::read(pipe.fd(), buf.as_mut_ptr() as *mut libc::c_void, 4) };
         assert!(n2 < 0);
+    }
+
+    #[test]
+    fn keymap_accepts_latin1_and_unicode_but_not_control_keysyms() {
+        let keys = KeymapCache {
+            min_kc: 8,
+            max_kc: 9,
+            per: 2,
+            syms: vec![0xe9, 0x010003a9, KEY_RETURN, 0x0100d800],
+        };
+        assert_eq!(keys.keycode_to_key(8, false).1, Some('é'));
+        assert_eq!(keys.keycode_to_key(8, true).1, Some('Ω'));
+        assert_eq!(keys.keycode_to_key(9, false).1, None);
+        assert_eq!(keys.keycode_to_key(9, true).1, None);
     }
 
     #[test]

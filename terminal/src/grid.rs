@@ -233,6 +233,8 @@ impl TermGrid {
         self.scrollback.clear();
         self.cold_scrollback.clear();
         self.cold_scrollback_rows = 0;
+        self.scroll_offset = 0;
+        self.mark_all_dirty();
     }
 
     pub fn visible_row(&self, vis_row: usize) -> Option<Cow<'_, [Cell]>> {
@@ -311,7 +313,7 @@ impl TermGrid {
         let count = count.min(bottom - top + 1);
         let blank = self.blank_cell();
         let cols = self.cols;
-        let save_sb = !self.using_alt && top == 0;
+        let save_sb = !self.using_alt && top == 0 && bottom == self.rows - 1;
 
         for _ in 0..count {
             let removed = {
@@ -336,14 +338,15 @@ impl TermGrid {
                         blob,
                     });
                     self.cold_scrollback_rows += rows_cnt;
-                    while self.total_scrollback_len() > MAX_SCROLLBACK {
-                        if let Some(old) = self.cold_scrollback.pop_front() {
-                            self.cold_scrollback_rows =
-                                self.cold_scrollback_rows.saturating_sub(old.rows);
-                        } else {
-                            break;
-                        }
+                }
+                if self.total_scrollback_len() > MAX_SCROLLBACK {
+                    if let Some(old) = self.cold_scrollback.pop_front() {
+                        self.cold_scrollback_rows -= old.rows;
                     }
+                }
+                if self.scroll_offset > 0 {
+                    self.scroll_offset = (self.scroll_offset + 1).min(self.total_scrollback_len());
+                    self.mark_all_dirty();
                 }
             }
         }
@@ -530,7 +533,6 @@ impl TermGrid {
 
 impl Perform for TermGrid {
     fn print(&mut self, c: char) {
-        self.scroll_offset = 0;
         self.last_char = c;
         if self.pending_wrap {
             self.pending_wrap = false;
@@ -742,11 +744,12 @@ impl Perform for TermGrid {
                         }
                         self.clear_row_range(cr, 0, cc + 1);
                     }
-                    2 | 3 => {
+                    2 => {
                         for r in 0..self.rows {
                             self.clear_row_range(r, 0, self.cols);
                         }
                     }
+                    3 => self.clear_scrollback(),
                     _ => {}
                 }
             }
@@ -829,24 +832,15 @@ impl Perform for TermGrid {
                     self.scroll_top = 0;
                     self.scroll_bottom = self.rows - 1;
                 }
+                self.dirty_rows[self.cur_row] = true;
                 self.cur_row = 0;
+                self.dirty_rows[0] = true;
                 self.cur_col = 0;
                 self.pending_wrap = false;
             }
             'm' => self.set_sgr(params),
-            's' => {
-                self.saved_cursor = (self.cur_col, self.cur_row, self.cur_fg, self.cur_bg, self.cur_flags);
-            }
-            'u' => {
-                let (cc, cr, fg, bg, fl) = self.saved_cursor;
-                self.dirty_rows[self.cur_row] = true;
-                self.cur_col = cc.min(self.cols - 1);
-                self.cur_row = cr.min(self.rows - 1);
-                self.cur_fg = fg;
-                self.cur_bg = bg;
-                self.cur_flags = fl;
-                self.dirty_rows[self.cur_row] = true;
-            }
+            's' => self.esc_dispatch(&[], false, b'7'),
+            'u' => self.esc_dispatch(&[], false, b'8'),
             'n' => {
                 if p_raw(0, 0) == 6 {
                     let reply = format!("\x1b[{};{}R", self.cur_row + 1, self.cur_col + 1);
@@ -882,6 +876,7 @@ impl Perform for TermGrid {
                 }
             }
             b'8' => {
+                self.pending_wrap = false;
                 let (cc, cr, fg, bg, fl) = if self.using_alt {
                     self.alt_saved_cursor
                 } else {
@@ -907,5 +902,31 @@ impl Perform for TermGrid {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_stays_anchored_and_ed3_preserves_screen() {
+        let mut grid = TermGrid::new(10, 2);
+        let mut parser = vte::Parser::new();
+        parser.advance(&mut grid, b"a\r\nb\r\nc");
+        grid.scroll_offset = 1;
+        parser.advance(&mut grid, b"\r\nd");
+        assert_eq!(grid.visible_row(0).unwrap()[0].ch, 'a');
+        parser.advance(&mut grid, b"\x1b[3J");
+        assert_eq!(grid.total_scrollback_len(), 0);
+        assert_eq!(grid.scroll_offset, 0);
+        assert_eq!(grid.visible_row(0).unwrap()[0].ch, 'c');
+    }
+
+    #[test]
+    fn alternate_cursor_save_leaves_main_cursor_intact() {
+        let mut grid = TermGrid::new(10, 4);
+        vte::Parser::new().advance(&mut grid, b"abc\x1b[?1049h\x1b[2;2H\x1b[s\x1b[?1049l");
+        assert_eq!((grid.cur_col, grid.cur_row), (3, 0));
     }
 }

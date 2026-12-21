@@ -365,6 +365,8 @@ pub fn tokenize_line(line: &str, lang: SyntaxLang) -> Vec<(usize, usize, TokenKi
 struct UndoSnap {
     lines: Vec<String>,
     cursor: (usize, usize),
+    dirty: bool,
+    bytes: usize,
 }
 
 pub struct TextBuffer {
@@ -378,6 +380,7 @@ pub struct TextBuffer {
     pub scroll_col: usize,
     undo: Vec<UndoSnap>,
     redo: Vec<UndoSnap>,
+    newline: &'static str,
 }
 
 fn char_to_byte(s: &str, col: usize) -> usize {
@@ -388,6 +391,8 @@ fn char_to_byte(s: &str, col: usize) -> usize {
 }
 
 impl TextBuffer {
+    pub const MAX_MATCHES: usize = 250_000;
+
     pub fn new_empty() -> Self {
         Self {
             path: None,
@@ -400,42 +405,36 @@ impl TextBuffer {
             scroll_col: 0,
             undo: Vec::new(),
             redo: Vec::new(),
+            newline: "\n",
         }
     }
 
     pub fn from_file(path: PathBuf) -> Result<Self, String> {
         let lang = SyntaxLang::from_path(Some(&path));
-        if !path.exists() {
+        if matches!(path.try_exists(), Ok(false)) {
             return Ok(Self {
                 path: Some(path),
-                lines: vec![String::new()],
-                cursor: (0, 0),
-                anchor: None,
-                dirty: false,
                 lang,
-                scroll_line: 0,
-                scroll_col: 0,
-                undo: Vec::new(),
-                redo: Vec::new(),
+                ..Self::new_empty()
             });
         }
-        let raw = fs::read_to_string(&path)
+        let bytes = rustx_common::shell_files::read_regular(&path, 32 * 1024 * 1024)
             .map_err(|e| format!("Failed to open {}: {}", path.display(), e))?;
-        let mut lines: Vec<String> = raw.split('\n').map(|l| l.trim_end_matches('\r').to_string()).collect();
-        if lines.is_empty() {
-            lines.push(String::new());
+        let raw = String::from_utf8(bytes).map_err(|_| "File is not UTF-8".to_string())?;
+        if raw.matches('\n').count() >= 1_000_000 {
+            return Err("File exceeds one million lines".into());
         }
+        let newline = if raw.contains("\r\n") && raw.split_inclusive('\n').all(|s| !s.ends_with('\n') || s.ends_with("\r\n")) {
+            "\r\n"
+        } else {
+            "\n"
+        };
         Ok(Self {
             path: Some(path),
-            lines,
-            cursor: (0, 0),
-            anchor: None,
-            dirty: false,
+            lines: raw.split(newline).map(str::to_owned).collect(),
+            newline,
             lang,
-            scroll_line: 0,
-            scroll_col: 0,
-            undo: Vec::new(),
-            redo: Vec::new(),
+            ..Self::new_empty()
         })
     }
 
@@ -443,16 +442,33 @@ impl TextBuffer {
         let Some(ref path) = self.path else {
             return Err("No file path assigned".to_string());
         };
-        let content = self.lines.join("\n");
-        fs::write(path, content).map_err(|e| format!("Save failed: {}", e))?;
-        self.dirty = false;
-        self.lang = SyntaxLang::from_path(Some(path));
-        Ok(())
+        self.save_as(path.clone())
     }
 
     pub fn save_as(&mut self, path: PathBuf) -> Result<(), String> {
+        use std::io::{BufWriter, Write};
+        let dest = if path.is_symlink() {
+            fs::canonicalize(&path).map_err(|e| format!("Save failed: {e}"))?
+        } else {
+            path.clone()
+        };
+        rustx_common::shell_files::save_document(&dest, |file| {
+            let mut out = BufWriter::new(file);
+            for (i, line) in self.lines.iter().enumerate() {
+                if i > 0 {
+                    out.write_all(self.newline.as_bytes())?;
+                }
+                out.write_all(line.as_bytes())?;
+            }
+            out.flush()
+        }).map_err(|e| format!("Save failed: {e}"))?;
+        self.lang = SyntaxLang::from_path(Some(&path));
         self.path = Some(path);
-        self.save()
+        self.dirty = false;
+        for snap in self.undo.iter_mut().chain(&mut self.redo) {
+            snap.dirty = true;
+        }
+        Ok(())
     }
 
     pub fn title(&self) -> String {
@@ -475,29 +491,34 @@ impl TextBuffer {
         (l, c)
     }
 
-    fn push_undo(&mut self) {
-        self.undo.push(UndoSnap {
+    fn snapshot(&self) -> UndoSnap {
+        UndoSnap {
             lines: self.lines.clone(),
             cursor: self.cursor,
-        });
-        if self.undo.len() > 200 {
+            dirty: self.dirty,
+            bytes: self.lines.iter().map(|l| l.len() + size_of::<String>()).sum(),
+        }
+    }
+
+    fn push_undo(&mut self) {
+        self.redo.clear();
+        self.undo.push(self.snapshot());
+        while self.undo.len() > 1 && (self.undo.len() > 200
+            || self.undo.iter().map(|s| s.bytes).sum::<usize>() > 64 * 1024 * 1024)
+        {
             self.undo.remove(0);
         }
-        self.redo.clear();
     }
 
     pub fn undo(&mut self) -> bool {
         let Some(snap) = self.undo.pop() else {
             return false;
         };
-        self.redo.push(UndoSnap {
-            lines: self.lines.clone(),
-            cursor: self.cursor,
-        });
+        self.redo.push(self.snapshot());
         self.lines = snap.lines;
         self.cursor = self.clamp_pos(snap.cursor);
         self.anchor = None;
-        self.dirty = true;
+        self.dirty = snap.dirty;
         true
     }
 
@@ -505,14 +526,11 @@ impl TextBuffer {
         let Some(snap) = self.redo.pop() else {
             return false;
         };
-        self.undo.push(UndoSnap {
-            lines: self.lines.clone(),
-            cursor: self.cursor,
-        });
+        self.undo.push(self.snapshot());
         self.lines = snap.lines;
         self.cursor = self.clamp_pos(snap.cursor);
         self.anchor = None;
-        self.dirty = true;
+        self.dirty = snap.dirty;
         true
     }
 
@@ -596,26 +614,19 @@ impl TextBuffer {
         self.push_undo();
         self.delete_selection_raw();
         let clean = text.replace("\r\n", "\n").replace('\r', "\n");
-        let (mut l, mut c) = self.cursor;
-        let parts: Vec<&str> = clean.split('\n').collect();
-        if parts.len() == 1 {
-            let b = char_to_byte(&self.lines[l], c);
-            self.lines[l].insert_str(b, parts[0]);
-            self.cursor = (l, c + parts[0].chars().count());
-        } else {
-            let b = char_to_byte(&self.lines[l], c);
+        let (l, c) = self.cursor;
+        let b = char_to_byte(&self.lines[l], c);
+        if let Some((first, rest)) = clean.split_once('\n') {
             let tail = self.lines[l].split_off(b);
-            self.lines[l].push_str(parts[0]);
-            for (idx, part) in parts.iter().enumerate().skip(1) {
-                l += 1;
-                if idx + 1 == parts.len() {
-                    c = part.chars().count();
-                    self.lines.insert(l, format!("{}{}", part, tail));
-                } else {
-                    self.lines.insert(l, (*part).to_string());
-                }
-            }
-            self.cursor = (l, c);
+            self.lines[l].push_str(first);
+            let before = self.lines.len();
+            self.lines.splice(l + 1..l + 1, rest.split('\n').map(str::to_owned));
+            let last = l + (self.lines.len() - before);
+            self.cursor = (last, self.line_len(last));
+            self.lines[last].push_str(&tail);
+        } else {
+            self.lines[l].insert_str(b, &clean);
+            self.cursor = (l, c + clean.chars().count());
         }
         self.dirty = true;
     }
@@ -791,20 +802,35 @@ impl TextBuffer {
         } else {
             query.to_lowercase()
         };
-        let q_len = query.chars().count();
         let mut hits = Vec::new();
         for (l_idx, line) in self.lines.iter().enumerate() {
-            let hay = if case_sensitive {
-                line.clone()
-            } else {
-                line.to_lowercase()
+            let lower;
+            let hay = if case_sensitive { line } else {
+                lower = line.to_lowercase();
+                &lower
             };
-            let mut byte_off = 0usize;
-            while let Some(pos) = hay[byte_off..].find(&q) {
-                let abs_b = byte_off + pos;
-                let char_col = hay[..abs_b].chars().count();
-                hits.push((l_idx, char_col, q_len));
-                byte_off = abs_b + q.len().max(1);
+            // A lowercase character may expand (e.g. İ). Advance through original
+            // character boundaries once, ignoring partial matches inside expansions.
+            let mut boundaries = line.chars().map(|c| {
+                if case_sensitive { c.len_utf8() } else { c.to_lowercase().map(char::len_utf8).sum() }
+            });
+            let (mut byte, mut col) = (0, 0);
+            for (start, _) in hay.match_indices(&q) {
+                let mut span = [0; 2];
+                let mut valid = true;
+                for (i, target) in [start, start + q.len()].into_iter().enumerate() {
+                    while byte < target {
+                        let Some(len) = boundaries.next() else { break };
+                        byte += len;
+                        col += 1;
+                    }
+                    valid &= byte == target;
+                    span[i] = col;
+                }
+                if valid {
+                    hits.push((l_idx, span[0], span[1] - span[0]));
+                    if hits.len() > Self::MAX_MATCHES { return hits; }
+                }
             }
         }
         hits
@@ -814,8 +840,8 @@ impl TextBuffer {
         if query.is_empty() {
             return false;
         }
-        if self.selected_text().eq_ignore_ascii_case(query) {
-            self.insert_text(repl);
+        if self.selected_text().to_lowercase() == query.to_lowercase() {
+            if repl.is_empty() { self.delete_selection(); } else { self.insert_text(repl); }
             return true;
         }
         let hits = self.find_all(query, false);
@@ -828,32 +854,73 @@ impl TextBuffer {
             .unwrap_or(&hits[0]);
         self.anchor = Some((target.0, target.1));
         self.cursor = (target.0, target.1 + target.2);
-        self.insert_text(repl);
+        if repl.is_empty() { self.delete_selection(); } else { self.insert_text(repl); }
         true
     }
 
-    pub fn replace_all(&mut self, query: &str, repl: &str) -> usize {
+    pub fn replace_all(&mut self, query: &str, repl: &str) -> Result<usize, &'static str> {
         let hits = self.find_all(query, false);
         if hits.is_empty() {
-            return 0;
+            return Ok(0);
+        }
+        if hits.len() > Self::MAX_MATCHES {
+            return Err("Too many matches to replace at once; narrow the search");
+        }
+        if repl.len().saturating_mul(hits.len()) > 32 * 1024 * 1024 {
+            return Err("Replacement text exceeds 32 MiB");
         }
         self.push_undo();
-        let count = hits.len();
-        for &(l, c, len) in hits.iter().rev() {
-            let b0 = char_to_byte(&self.lines[l], c);
-            let b1 = char_to_byte(&self.lines[l], c + len);
-            self.lines[l].replace_range(b0..b1, repl);
+        for group in hits.chunk_by(|a, b| a.0 == b.0) {
+            let line = &mut self.lines[group[0].0];
+            let mut chars = line.chars();
+            let mut output = String::with_capacity(line.len());
+            let mut col = 0;
+            for &(_, start, len) in group {
+                output.extend(chars.by_ref().take(start - col));
+                chars.nth(len - 1);
+                output.push_str(repl);
+                col = start + len;
+            }
+            output.push_str(chars.as_str());
+            *line = output;
         }
         self.anchor = None;
         self.cursor = self.clamp_pos(self.cursor);
         self.dirty = true;
-        count
+        Ok(hits.len())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_preserves_crlf_and_undo_tracks_save_point() {
+        let path = std::env::temp_dir().join(format!("notepad-test-{}", std::process::id()));
+        fs::File::create_new(&path).unwrap();
+        fs::write(&path, "one\r\ntwo\r\n").unwrap();
+        let mut b = TextBuffer::from_file(path.clone()).unwrap();
+        b.insert_char('1');
+        assert!(b.save_as(path.join("child")).is_err());
+        assert_eq!(b.path.as_ref(), Some(&path));
+        assert!(b.dirty);
+        b.save().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "1one\r\ntwo\r\n");
+        assert!(b.undo() && b.dirty);
+        assert!(b.redo() && !b.dirty);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn unicode_search_uses_original_columns_and_empty_replacement_deletes() {
+        let mut b = TextBuffer::new_empty();
+        b.insert_text("İé xyz");
+        assert_eq!(b.find_all("É", false), vec![(0, 1, 1)]);
+        assert_eq!(b.find_all("i\u{307}", false), vec![(0, 0, 1)]);
+        assert!(b.replace_current_or_next("É", ""));
+        assert_eq!(b.lines, ["İ xyz"]);
+    }
 
     #[test]
     fn edit_indent_undo_redo_work() {
@@ -876,9 +943,23 @@ mod tests {
         buf.insert_text("foo bar foo\nbaz FOO");
         let hits = buf.find_all("foo", false);
         assert_eq!(hits.len(), 3);
-        let replaced = buf.replace_all("foo", "qux");
+        let replaced = buf.replace_all("foo", "qux").unwrap();
         assert_eq!(replaced, 3);
         assert_eq!(buf.lines, vec!["qux bar qux", "baz qux"]);
+        assert_eq!(buf.replace_all("qux", "").unwrap(), 3);
+        assert_eq!(buf.lines, [" bar ", "baz "]);
+    }
+
+    #[test]
+    fn paste_into_the_middle_keeps_the_suffix_and_cursor() {
+        let mut buf = TextBuffer::new_empty();
+        buf.insert_text("ab\nlast");
+        buf.cursor = (0, 1);
+        buf.insert_text("α\r\nβ\nγ");
+        assert_eq!(buf.lines, ["aα", "β", "γb", "last"]);
+        assert_eq!(buf.cursor, (2, 1));
+        assert!(buf.undo());
+        assert_eq!(buf.lines, ["ab", "last"]);
     }
 
     #[test]

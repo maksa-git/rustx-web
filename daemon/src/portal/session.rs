@@ -5,7 +5,7 @@ use std::{
     fs,
     net::{SocketAddr, TcpListener},
     os::{
-        fd::{AsFd, OwnedFd},
+        fd::{AsFd, AsRawFd, OwnedFd},
         unix::fs::DirBuilderExt,
     },
     path::{Path, PathBuf},
@@ -33,15 +33,32 @@ pub(super) struct Session {
 
 struct Activity {
     clients: usize,
+    connections: usize,
     last_use: Instant,
 }
 
-pub(super) struct Client(Arc<Mutex<Activity>>);
+pub(super) struct Client {
+    activity: Arc<Mutex<Activity>>,
+    video: bool,
+}
+
+impl Client {
+    fn new(activity: &Arc<Mutex<Activity>>, video: bool) -> Self {
+        let mut counts = activity.lock().unwrap();
+        counts.connections += 1;
+        counts.clients += usize::from(video);
+        Self {
+            activity: activity.clone(),
+            video,
+        }
+    }
+}
 
 impl Drop for Client {
     fn drop(&mut self) {
-        let mut activity = self.0.lock().unwrap();
-        activity.clients -= 1;
+        let mut activity = self.activity.lock().unwrap();
+        activity.connections -= 1;
+        activity.clients -= usize::from(self.video);
         activity.last_use = Instant::now();
     }
 }
@@ -51,13 +68,15 @@ impl Session {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
-        let secret = auth::random_token();
-        let dir = std::env::temp_dir().join(format!("rustx-{}", &secret[..20]));
-        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let secret = auth::random_token()?;
+        // Unix socket paths (D-Bus, PulseAudio) must fit in sockaddr_un.
+        let dir = std::env::temp_dir().join(format!("rustx-{}", &auth::random_token()?[..24]));
         let mut command = Command::new(std::env::current_exe()?);
+        let app_json = serde_json::to_string(app)?;
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
         command
             .arg("--session")
-            .env("RUSTX_SESSION_APP", serde_json::to_string(app)?)
+            .env("RUSTX_SESSION_APP", app_json)
             .env("RUSTX_SESSION_DIR", &dir)
             .env("RUSTX_SESSION_RESOLUTION", resolution)
             .env("RUSTX_WORKER_SECRET", &secret)
@@ -90,6 +109,7 @@ impl Session {
             started: now,
             activity: Arc::new(Mutex::new(Activity {
                 clients: 0,
+                connections: 0,
                 last_use: now,
             })),
         })
@@ -111,14 +131,13 @@ impl Session {
         self.activity.lock().unwrap().last_use = Instant::now();
     }
 
-    pub fn client(&self) -> Client {
-        self.activity.lock().unwrap().clients += 1;
-        Client(self.activity.clone())
+    pub fn client(&self, video: bool) -> Client {
+        Client::new(&self.activity, video)
     }
 
     pub fn idle(&self, limit: Duration) -> bool {
         let activity = self.activity.lock().unwrap();
-        activity.clients == 0 && activity.last_use.elapsed() >= limit
+        activity.connections == 0 && activity.last_use.elapsed() >= limit
     }
 
     pub fn clients(&self) -> usize {
@@ -139,7 +158,15 @@ impl Session {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         signal_session(self.sid, libc::SIGKILL);
-        let _ = self.child.wait().await;
+        // The runner still belongs to us even if /proc is restricted. Don't
+        // leave a restart pending forever if group discovery missed it.
+        let _ = self.child.start_kill();
+        if tokio::time::timeout(Duration::from_secs(1), self.child.wait())
+            .await
+            .is_err()
+        {
+            tracing::warn!("Timed out waiting for session runner {}", self.sid);
+        }
         // Give the kernel time to close the X server's listening socket.
         let deadline = Instant::now() + Duration::from_millis(300);
         while Instant::now() < deadline
@@ -180,8 +207,10 @@ pub(super) fn processes() -> impl Iterator<Item = Process> {
         .flatten()
         .filter_map(move |entry| {
             let pid = entry.file_name().to_str()?.parse().ok()?;
-            let stat = fs::read_to_string(entry.path().join("stat")).ok()?;
-            let (_, fields) = stat.rsplit_once(") ")?;
+            // A process name may contain ')' or arbitrary non-UTF-8 bytes.
+            let stat = fs::read(entry.path().join("stat")).ok()?;
+            let end = stat.iter().rposition(|&byte| byte == b')')?;
+            let fields = std::str::from_utf8(&stat[end + 1..]).ok()?;
             let mut fields = fields.split_whitespace();
             let live = fields.next()? != "Z";
             let group = fields.nth(1)?.parse().ok()?;
@@ -203,7 +232,7 @@ pub(super) fn processes() -> impl Iterator<Item = Process> {
 
 fn signal_session(sid: i32, signal: i32) {
     let groups: HashSet<_> = processes()
-        .filter(|process| process.sid == sid && process.live && process.group > 0)
+        .filter(|process| process.sid == sid && process.live && process.group > 1)
         .map(|process| process.group)
         .collect();
     for group in groups {
@@ -243,19 +272,22 @@ pub(crate) fn inherited_listener() -> Result<TcpListener> {
     if !addr.ip().is_loopback() {
         bail!("Internal stream listener must bind to loopback");
     }
+    // Keep only the CLOEXEC duplicate. Helpers must never inherit a listening
+    // socket as stdin or keep the worker port open after shutdown.
+    let null = fs::File::open("/dev/null")?;
+    if unsafe { libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO) } == -1 {
+        return Err(std::io::Error::last_os_error().into());
+    }
     listener.set_nonblocking(true)?;
     Ok(listener)
 }
 
 fn write_xauthority(path: &Path) -> Result<()> {
     // FamilyWild, empty address/display, MIT-MAGIC-COOKIE-1, 16 random bytes.
-    let token = auth::random_token();
     let mut record = vec![255, 255, 0, 0, 0, 0, 0, 18];
     record.extend_from_slice(b"MIT-MAGIC-COOKIE-1");
     record.extend_from_slice(&[0, 16]);
-    for offset in (0..32).step_by(2) {
-        record.push(u8::from_str_radix(&token[offset..offset + 2], 16)?);
-    }
+    record.extend_from_slice(&auth::random_bytes::<16>()?);
     fs::write(path, record)?;
     Ok(())
 }
@@ -303,9 +335,10 @@ async fn start_x(dir: &Path, resolution: &str, dummy: bool) -> Result<(Child, St
     Ok((child, format!(":{display}")))
 }
 
-pub(crate) async fn run_session() -> Result<i32> {
+pub(crate) async fn run_session(secret: String) -> Result<i32> {
     let listener = inherited_listener()?;
     let app: App = serde_json::from_str(&std::env::var("RUSTX_SESSION_APP")?)?;
+    std::env::remove_var("RUSTX_SESSION_APP");
     let dir =
         PathBuf::from(std::env::var_os("RUSTX_SESSION_DIR").context("Missing session directory")?);
     let resolution = std::env::var("RUSTX_SESSION_RESOLUTION")?;
@@ -347,13 +380,13 @@ pub(crate) async fn run_session() -> Result<i32> {
         .await;
 
     let bus = format!("unix:path={}/bus", dir.display());
-    let _dbus = Command::new("dbus-daemon")
+    let mut helpers = tokio::task::JoinSet::new();
+    let dbus = Command::new("dbus-daemon")
         .args(["--session", "--nofork", "--address", &bus])
-        .env_remove("RUSTX_WORKER_SECRET")
         .stdin(Stdio::null())
         .kill_on_drop(true)
-        .spawn()
-        .ok();
+        .spawn();
+    monitor_helper(&mut helpers, "D-Bus", dbus);
     std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus);
     let fifo = dir.join("audio.fifo");
     let fifo_name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes())?;
@@ -361,16 +394,16 @@ pub(crate) async fn run_session() -> Result<i32> {
         return Err(std::io::Error::last_os_error()).context("Create session audio FIFO");
     }
     let pulse = format!("unix:{}/pulse", dir.display());
-    let _audio = Command::new("pulseaudio")
+    let audio = Command::new("pulseaudio")
         .args(["--daemonize=no", "--exit-idle-time=-1", "--use-pid-file=no", "-n", "-L"])
         .arg(format!("module-native-protocol-unix socket={}/pulse", dir.display()))
         .arg("-L")
         .arg(format!("module-pipe-sink sink_name=rustx_sink file={} rate=48000 channels=2 format=s16le use_system_clock_for_timing=yes", fifo.display()))
-        .env_remove("RUSTX_WORKER_SECRET")
         .env("PULSE_RUNTIME_PATH", &dir)
         .stdin(Stdio::null())
         .kill_on_drop(true)
-        .spawn().ok();
+        .spawn();
+    monitor_helper(&mut helpers, "PulseAudio", audio);
 
     let exe = std::env::current_exe()?;
     let shell = std::env::var_os("RUSTX_SHELL")
@@ -404,6 +437,7 @@ pub(crate) async fn run_session() -> Result<i32> {
     let mut worker = Command::new(exe);
     worker
         .arg("--stream")
+        .env("RUSTX_WORKER_SECRET", secret)
         .env("RUSTX_AUDIO_FIFO", fifo)
         .env("RUSTX_READY_FILE", dir.join("ready"))
         .env_remove("RUSTX_KIOSK")
@@ -415,6 +449,13 @@ pub(crate) async fn run_session() -> Result<i32> {
     let mut worker = worker.spawn().context("Start stream worker")?;
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {
+        biased;
+        _ = terminate.recv() => {
+            let _ = tokio::time::timeout(Duration::from_millis(350), async {
+                tokio::join!(x.wait(), wm.wait(), worker.wait())
+            }).await;
+            Ok(0)
+        }
         result = x.wait() => Err(anyhow!("X server exited: {}", result?)),
         result = wm.wait() => match result?.code() {
             Some(0) => Ok(0),
@@ -422,11 +463,44 @@ pub(crate) async fn run_session() -> Result<i32> {
             _ => bail!("rustx-shell exited unsuccessfully"),
         },
         result = worker.wait() => Err(anyhow!("Stream worker exited: {}", result?)),
-        _ = terminate.recv() => {
-            let _ = tokio::time::timeout(Duration::from_millis(350), async {
-                tokio::join!(x.wait(), wm.wait(), worker.wait())
-            }).await;
-            Ok(0)
+    }
+}
+
+fn monitor_helper(
+    helpers: &mut tokio::task::JoinSet<()>,
+    name: &'static str,
+    child: std::io::Result<Child>,
+) {
+    match child {
+        Ok(mut child) => {
+            helpers.spawn(async move {
+                let status = child.wait().await;
+                if !status.is_ok_and(|status| status.success()) {
+                    tracing::warn!("{name} exited unsuccessfully");
+                }
+            });
         }
+        Err(err) => tracing::warn!("Could not start {name}: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_keeps_session_active_without_double_counting_viewers() {
+        let activity = Arc::new(Mutex::new(Activity {
+            clients: 0,
+            connections: 0,
+            last_use: Instant::now(),
+        }));
+        let video = Client::new(&activity, true);
+        let audio = Client::new(&activity, false);
+        assert_eq!(activity.lock().unwrap().clients, 1);
+        drop(video);
+        assert_eq!(activity.lock().unwrap().connections, 1);
+        drop(audio);
+        assert_eq!(activity.lock().unwrap().connections, 0);
     }
 }

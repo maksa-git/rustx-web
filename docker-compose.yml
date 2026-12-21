@@ -1,9 +1,12 @@
 services:
   rustx-web:
     build: .
-    container_name: rustx-web
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8089:8089"
+    volumes:
+      - rustx-config:/var/lib/rustx-web
+      - rustx-home:/home/desk
     shm_size: "1gb"
     environment:
       - MODE=setup
@@ -11,5 +14,8 @@ services:
       - HTTP_PORT=8080
       - FPS_TARGET=60
       - JPEG_QUALITY=78
-      - AUTH_PASSWORD=
     restart: unless-stopped
+
+volumes:
+  rustx-config:
+  rustx-home:

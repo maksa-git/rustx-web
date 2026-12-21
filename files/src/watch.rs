@@ -60,7 +60,8 @@ fn drain(fd: i32) -> Option<bool> {
 
 pub fn start(pipe: SelfPipe) -> (Sender<Option<PathBuf>>, Receiver<PathBuf>) {
     let (paths_tx, paths_rx) = mpsc::channel::<Option<PathBuf>>();
-    let (events_tx, events_rx) = mpsc::channel();
+    // Inotify coalesces events while the UI handles a previous rescan.
+    let (events_tx, events_rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
         if fd < 0 {
@@ -78,7 +79,7 @@ pub fn start(pipe: SelfPipe) -> (Sender<Option<PathBuf>>, Receiver<PathBuf>) {
                         }
                         drain(fd);
                     }
-                    current = path;
+                    current = paths_rx.try_iter().last().unwrap_or(path);
                     wd = current.as_deref().map_or(-1, |path| attach(fd, path));
                     changed = wd >= 0;
                 }

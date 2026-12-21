@@ -5,6 +5,7 @@ use rustx_common::app::{
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_icon_badge, draw_icon_btn, draw_icon_label, Symbol};
 use rustx_common::theme::AccentPalette;
+use rustx_common::worker::LatestWorker;
 use rustx_common::ui::{
     draw_btn, draw_pill, draw_primary_btn, draw_slider, draw_status_bar, draw_toolbar_background,
     draw_wavy_slider, toolbar_hit, ButtonStyle, ContextMenu, FileDialog, FileDialogMode,
@@ -35,12 +36,12 @@ pub fn discover_sibling_videos(path: &Path) -> Vec<PathBuf> {
     let Some(dir) = path.parent() else {
         return vec![path.to_path_buf()];
     };
-    let mut out: Vec<PathBuf> = fs::read_dir(dir)
+    let mut out: Vec<PathBuf> = fs::read_dir(if dir.as_os_str().is_empty() { Path::new(".") } else { dir })
         .ok()
         .into_iter()
         .flatten()
         .flatten()
-        .map(|e| e.path())
+        .map(|e| dir.join(e.file_name()))
         .filter(|p| {
             p.is_file()
                 && p.extension()
@@ -56,7 +57,7 @@ pub fn discover_sibling_videos(path: &Path) -> Vec<PathBuf> {
             .to_lowercase()
             .cmp(&b.file_name().and_then(|s| s.to_str()).unwrap_or("").to_lowercase())
     });
-    if out.is_empty() && path.is_file() {
+    if !out.iter().any(|p| p == path) && path.is_file() {
         out.push(path.to_path_buf());
     }
     out
@@ -91,6 +92,7 @@ struct VideoApp {
     current_path: Option<PathBuf>,
     meta: Option<VideoMeta>,
     player: VideoPlayer,
+    probe: LatestWorker<PathBuf, Result<VideoMeta, String>>,
     volume: u8,
     muted: bool,
     looping: bool,
@@ -105,36 +107,31 @@ struct VideoApp {
 }
 
 impl VideoApp {
-    fn open_video(
-        &mut self,
-        path: PathBuf,
-        win_w: i32,
-        win_h: i32,
-        scale: f32,
-        pipe: &SelfPipe,
-        win: &AppWindow,
-    ) {
+    fn open_video(&mut self, path: PathBuf, win: &AppWindow) {
+        self.player.stop();
+        self.meta = None;
+        self.dragging_seek = false;
+        self.status_msg = Some("Opening video…".into());
+        win.set_title("RustX Video");
         self.siblings = discover_sibling_videos(&path);
         self.sib_idx = self.siblings.iter().position(|p| p == &path).unwrap_or(0);
         self.current_path = Some(path.clone());
-        match probe_video(&path) {
-            Ok(meta) => {
-                win.set_title(&format!("{} — RustX Video", meta.title));
-                let box_w = scale_u32(win_w.max(64) as u32, scale);
-                let box_h = scale_u32((win_h - TOPBAR_H - DOCK_H - STATUS_H).max(64) as u32, scale);
-                self.meta = Some(meta.clone());
-                self.status_msg = None;
-                let p = pipe.clone();
-                self.player.set_looping(self.looping);
-                self.player.set_speed_x100(self.speed_x100);
-                self.player.play(path, meta, box_w, box_h, move || p.wake());
-            }
-            Err(err) => {
-                self.player.stop();
-                self.meta = None;
-                self.status_msg = Some(err);
-            }
+        self.probe.submit(path);
+    }
+
+    fn play_pause(&mut self, size: (i32, i32), scale: f32, pipe: &SelfPipe) {
+        if self.player.state() != VideoState::Stopped {
+            self.player.toggle_pause();
+            return;
         }
+        let (Some(path), Some(meta)) = (&self.current_path, &self.meta) else { return };
+        let box_w = scale_u32(size.0.max(64) as u32, scale);
+        let box_h = scale_u32((size.1 - TOPBAR_H - DOCK_H - STATUS_H).max(64) as u32, scale);
+        self.status_msg = None;
+        let p = pipe.clone();
+        self.player.set_looping(self.looping);
+        self.player.set_speed_x100(self.speed_x100);
+        self.player.play(path.clone(), meta.clone(), box_w, box_h, move || p.wake());
     }
 
     fn toolbar_buttons(win_w: i32, speed_label: &str) -> [ToolbarButton<HoverZone, &str>; 6] {
@@ -217,13 +214,14 @@ fn draw_app(
     // Theater video frame blit (physical pixels)
     let view_y = TOPBAR_H;
     let view_h = (win_h - TOPBAR_H - DOCK_H - STATUS_H).max(40);
-    if let Some((fw, fh, ref bgra)) = app.player.frame_snapshot() {
+    if let Some(frame) = app.player.shared_frame() {
+        let (fw, fh) = (frame.width, frame.height);
         let phys_vx = 0i32;
         let phys_vy = scale_i32(view_y, scale);
         let phys_vw = canvas.width;
         let phys_vh = scale_u32(view_h as u32, scale);
         let (ox, oy, _, _) = fit_letterbox(fw, fh, phys_vw, phys_vh);
-        canvas.blit_bgra_rect(phys_vx + ox, phys_vy + oy, fw, fh, bgra);
+        canvas.blit_bgra_rect(phys_vx + ox, phys_vy + oy, fw, fh, &frame.bgra);
     }
 
     let mut sc = ScaledCanvas::new(canvas, scale);
@@ -402,6 +400,7 @@ fn main() {
         current_path: None,
         meta: None,
         player: VideoPlayer::new(85, false),
+        probe: LatestWorker::new(pipe.clone(), |path: PathBuf| probe_video(&path)),
         volume: 85,
         muted: false,
         looping: false,
@@ -416,8 +415,7 @@ fn main() {
     };
 
     if let Some(p) = initial {
-        let (lw, lh) = win.logical_size(&canvas);
-        app.open_video(p, lw, lh, win.win_scale, &pipe, &win);
+        app.open_video(p, &win);
     }
 
     let mut frame = AppFrame::default();
@@ -515,7 +513,7 @@ fn main() {
                                 }
                                 FileDialogOutcome::Confirmed(path) => {
                                     app.dialog = None;
-                                    app.open_video(path, lw, lh, win.win_scale, &pipe, &win);
+                                    app.open_video(path, &win);
                                     frame.invalidate();
                                 }
                             }
@@ -534,7 +532,7 @@ fn main() {
                     if let Some(menu) = app.ctx_menu.take() {
                         if let Some(act) = menu.hit(lx, ly) {
                             match act {
-                                1 => app.player.toggle_pause(),
+                                1 => app.play_pause((lw, lh), win.win_scale, &pipe),
                                 2 => {
                                     app.speed_x100 = next_speed_x100(app.speed_x100);
                                     app.player.set_speed_x100(app.speed_x100);
@@ -587,11 +585,11 @@ fn main() {
                             }
                             HoverZone::PrevBtn if !app.siblings.is_empty() => {
                                 let prev = if app.sib_idx == 0 { app.siblings.len() - 1 } else { app.sib_idx - 1 };
-                                app.open_video(app.siblings[prev].clone(), lw, lh, win.win_scale, &pipe, &win);
+                                app.open_video(app.siblings[prev].clone(), &win);
                             }
                             HoverZone::NextBtn if !app.siblings.is_empty() => {
                                 let next = (app.sib_idx + 1) % app.siblings.len();
-                                app.open_video(app.siblings[next].clone(), lw, lh, win.win_scale, &pipe, &win);
+                                app.open_video(app.siblings[next].clone(), &win);
                             }
                             HoverZone::SpeedBtn => {
                                 app.speed_x100 = next_speed_x100(app.speed_x100);
@@ -615,22 +613,7 @@ fn main() {
                                     p2.wake();
                                 });
                             }
-                            HoverZone::Viewport if app.meta.is_some() => match app.player.state() {
-                                VideoState::Playing | VideoState::Paused => app.player.toggle_pause(),
-                                VideoState::Stopped => {
-                                    if let Some(p) = app.current_path.clone() {
-                                        app.open_video(p, lw, lh, win.win_scale, &pipe, &win);
-                                    }
-                                }
-                            },
-                            HoverZone::PlayBtn if app.meta.is_some() => match app.player.state() {
-                                VideoState::Playing | VideoState::Paused => app.player.toggle_pause(),
-                                VideoState::Stopped => {
-                                    if let Some(p) = app.current_path.clone() {
-                                        app.open_video(p, lw, lh, win.win_scale, &pipe, &win);
-                                    }
-                                }
-                            },
+                            HoverZone::Viewport | HoverZone::PlayBtn => app.play_pause((lw, lh), win.win_scale, &pipe),
                             HoverZone::StepBtn => app.player.step_frame(),
                             HoverZone::Back10Btn => {
                                 let cur = app.player.position_secs();
@@ -641,7 +624,11 @@ fn main() {
                                 let dur = app.player.duration_secs();
                                 app.player.seek_ms(((cur + 10.0).min(dur) * 1000.0).round() as u64);
                             }
-                            HoverZone::StopBtn => app.player.stop(),
+                            HoverZone::StopBtn => {
+                                app.probe.cancel();
+                                app.player.stop();
+                                app.status_msg = None;
+                            }
                             HoverZone::MuteBtn => {
                                 app.muted = !app.muted;
                                 app.player.set_muted(app.muted);
@@ -674,8 +661,7 @@ fn main() {
                             FileDialogOutcome::Cancelled => app.dialog = None,
                             FileDialogOutcome::Confirmed(path) => {
                                 app.dialog = None;
-                                let (lw, lh) = win.logical_size(&canvas);
-                                app.open_video(path, lw, lh, win.win_scale, &pipe, &win);
+                                app.open_video(path, &win);
                             }
                         }
                         frame.invalidate();
@@ -683,7 +669,7 @@ fn main() {
                     }
                     match sym {
                         KEY_SPACE => {
-                            app.player.toggle_pause();
+                            app.play_pause(win.logical_size(&canvas), win.win_scale, &pipe);
                             frame.invalidate();
                         }
                         KEY_LEFT => {
@@ -704,6 +690,19 @@ fn main() {
             }
         }
 
+        if x11_broken || should_exit { break; }
+        if let Some(result) = app.probe.take() {
+            match result {
+                Ok(meta) => {
+                    win.set_title(&format!("{} — RustX Video", meta.title));
+                    app.meta = Some(meta);
+                    app.play_pause(win.logical_size(&canvas), win.win_scale, &pipe);
+                }
+                Err(err) => app.status_msg = Some(err),
+            }
+            frame.invalidate();
+        }
+
         while let Ok(res) = ff_rx.try_recv() {
             app.installing_ffmpeg = false;
             app.ffmpeg_ok = has_ffmpeg();
@@ -718,9 +717,6 @@ fn main() {
             frame.invalidate();
         }
 
-        if x11_broken || should_exit {
-            break;
-        }
         frame.present(&win, &mut canvas, |canvas| {
             let (lw, lh) = win.logical_size(canvas);
             draw_app(canvas, &mut fonts, &app, lw, lh, win.win_scale, win.accent);

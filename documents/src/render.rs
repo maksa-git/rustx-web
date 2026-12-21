@@ -12,7 +12,7 @@ use rustx_common::ui::{
     ToolbarButton, ToolbarLayout,
 };
 use rustx_media::image_decode::DecodedImage;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -159,6 +159,7 @@ pub struct DocState {
     pub loading: bool,
     pub loading_msg: String,
     pub error_msg: Option<String>,
+    pub render_error: Option<String>,
     pub status_msg: Option<String>,
     pub recent: Vec<String>,
     pub bookmarks: Vec<usize>,
@@ -187,7 +188,6 @@ pub struct DocState {
 
     pub page_cache: HashMap<PageCacheKey, DecodedImage>,
     pub page_cache_order: Vec<PageCacheKey>,
-    pub pending_renders: HashSet<PageCacheKey>,
 
     pub reflow_layout: ReflowLayout,
     pub reflow_version: u64,
@@ -214,6 +214,7 @@ impl DocState {
             loading: false,
             loading_msg: String::new(),
             error_msg: None,
+            render_error: None,
             status_msg: None,
             recent,
             bookmarks: Vec::new(),
@@ -237,7 +238,6 @@ impl DocState {
             drag_last: (0, 0),
             page_cache: HashMap::new(),
             page_cache_order: Vec::new(),
-            pending_renders: HashSet::new(),
             reflow_layout: ReflowLayout::empty(),
             reflow_version: 1,
             reflow_built_version: 0,
@@ -257,11 +257,21 @@ impl DocState {
 
     pub fn set_loaded_doc(&mut self, doc: LoadedDoc, bookmarks: Vec<usize>, recent: Vec<String>) {
         self.sidebar_open = !doc.toc.is_empty() || doc.meta.page_count > 1;
+        self.bookmarks = bookmarks.into_iter().filter(|&i| i < doc.meta.page_count).collect();
         self.doc = Some(doc);
-        self.bookmarks = bookmarks;
+        self.sidebar_scroll = 0;
+        self.sidebar_tab = SidebarTab::Contents;
+        self.reflow_layout = ReflowLayout::empty();
+        self.find_query.clear();
+        self.find_open = false;
+        self.find_focused = false;
+        self.dragging_pan = false;
+        self.status_msg = None;
+        self.show_info = false;
         self.recent = recent;
         self.loading = false;
         self.error_msg = None;
+        self.render_error = None;
         self.cur_page = 0;
         self.cur_sheet = 0;
         self.rot_quarters = 0;
@@ -275,7 +285,6 @@ impl DocState {
         self.sel_cell = (0, 0);
         self.page_cache.clear();
         self.page_cache_order.clear();
-        self.pending_renders.clear();
         self.reflow_version = self.reflow_version.wrapping_add(1);
         self.find_hits.clear();
         self.find_cursor = 0;
@@ -283,15 +292,15 @@ impl DocState {
     }
 
     pub fn cache_page_image(&mut self, key: PageCacheKey, img: DecodedImage) {
-        self.pending_renders.remove(&key);
-        if !self.page_cache.contains_key(&key) {
-            self.page_cache_order.push(key.clone());
-            while self.page_cache_order.len() > 8 {
-                let oldest = self.page_cache_order.remove(0);
-                self.page_cache.remove(&oldest);
-            }
-        }
+        self.page_cache_order.retain(|k| k != &key);
+        self.page_cache_order.push(key.clone());
         self.page_cache.insert(key, img);
+        while self.page_cache_order.len() > 1 && (self.page_cache_order.len() > 8
+            || self.page_cache.values().map(|img| img.rgba.len()).sum::<usize>() > 128 * 1024 * 1024)
+        {
+            let oldest = self.page_cache_order.remove(0);
+            self.page_cache.remove(&oldest);
+        }
     }
 
     pub fn top_y(&self) -> i32 {
@@ -321,7 +330,7 @@ impl DocState {
             }
             DocContent::RasterPages { .. } => {
                 if let Some(img) = self.current_cached_image(vw, vh) {
-                    (img.width as f32 / self.zoom_val.max(0.1), img.height as f32 / self.zoom_val.max(0.1))
+                    (img.width as f32, img.height as f32)
                 } else {
                     (800.0, 1100.0)
                 }
@@ -662,6 +671,26 @@ impl DocState {
         }
     }
 
+    pub fn current_index(&self) -> usize {
+        if matches!(self.doc.as_ref().map(|d| &d.content), Some(DocContent::Spreadsheet { .. })) {
+            self.cur_sheet
+        } else {
+            self.cur_page
+        }
+    }
+
+    pub fn move_cell(&mut self, dx: isize, dy: isize, vw: i32, vh: i32) {
+        let Some(DocContent::Spreadsheet { sheets }) = self.doc.as_ref().map(|d| &d.content) else { return };
+        let Some(sheet) = sheets.get(self.cur_sheet) else { return };
+        let rows = ((vh - FORMULA_H - SHEET_TABS_H - COL_HEAD_H) / CELL_H).max(1) as usize;
+        let cols = ((vw - ROW_NUM_W - 10) / CELL_W).max(1) as usize;
+        let r = self.sel_cell.0.saturating_add_signed(dy).min(sheet.rows.len().saturating_sub(1));
+        let c = self.sel_cell.1.saturating_add_signed(dx).min(sheet.col_count.saturating_sub(1));
+        self.sel_cell = (r, c);
+        self.sheet_row_scroll = self.sheet_row_scroll.clamp((r + 1).saturating_sub(rows), r);
+        self.sheet_col_scroll = self.sheet_col_scroll.clamp((c + 1).saturating_sub(cols), c);
+    }
+
     pub fn jump_to_target(&mut self, target: JumpTarget) {
         match target {
             JumpTarget::Page(p) => {
@@ -675,12 +704,53 @@ impl DocState {
                 }
             }
             JumpTarget::Sheet(s) => {
+                if !matches!(self.doc.as_ref().map(|d| &d.content), Some(DocContent::Spreadsheet { sheets }) if s < sheets.len()) {
+                    return;
+                }
                 self.cur_sheet = s;
                 self.sheet_row_scroll = 0;
                 self.sheet_col_scroll = 0;
                 self.sel_cell = (0, 0);
+                self.run_search();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sheet_navigation_resets_selection_and_search_and_keeps_cells_visible() {
+        let mut state = DocState::new(Vec::new());
+        let sheet = |value: &str| SheetData {
+            name: value.to_string(),
+            rows: vec![vec![value.to_owned(); 10]; 20],
+            col_count: 10,
+            truncated_note: None,
+        };
+        let doc = LoadedDoc {
+            path: "test.xlsx".into(),
+            meta: DocMetadata { page_count: 2, ..Default::default() },
+            toc: Vec::new(),
+            content: DocContent::Spreadsheet { sheets: vec![sheet("one"), sheet("two")] },
+        };
+        state.set_loaded_doc(doc, vec![1, usize::MAX], vec![]);
+        assert_eq!(state.bookmarks, [1]);
+        state.find_query = "one".into();
+        state.run_search();
+        assert_eq!(state.find_hits.len(), 200);
+        state.move_cell(100, 100, 320, 180);
+        assert_eq!(state.sel_cell, (19, 9));
+        assert!(state.sheet_row_scroll > 0 && state.sheet_col_scroll > 0);
+        state.jump_to_target(JumpTarget::Sheet(1));
+        assert_eq!(state.current_index(), 1);
+        assert!(state.find_hits.is_empty());
+        assert_eq!(state.sel_cell, (0, 0));
+        assert_eq!((state.sheet_row_scroll, state.sheet_col_scroll), (0, 0));
+        state.jump_to_target(JumpTarget::Sheet(99));
+        assert_eq!(state.current_index(), 1);
     }
 }
 
@@ -918,7 +988,9 @@ pub fn hit_test_ui(state: &DocState, lx: i32, ly: i32, win_w: i32, win_h: i32) -
             if lx >= grid_x && ly >= grid_y && ly < vy + vh - SHEET_TABS_H {
                 let r = state.sheet_row_scroll + ((ly - grid_y) / CELL_H) as usize;
                 let c = state.sheet_col_scroll + ((lx - grid_x) / CELL_W) as usize;
-                return HoverZone::SheetCell(r, c);
+                if sheets.get(state.cur_sheet).is_some_and(|s| r < s.rows.len() && c < s.col_count) {
+                    return HoverZone::SheetCell(r, c);
+                }
             }
         }
     }
@@ -997,7 +1069,7 @@ fn draw_toolbar(
             6 => state.zoom_mode == ZoomMode::FitPage,
             10 => state.night_visual || state.paper_reflow,
             11 => state.find_open,
-            14 => state.bookmarks.contains(&state.cur_page),
+            14 => state.bookmarks.contains(&state.current_index()),
             15 => state.show_info,
             _ => false,
         };
@@ -1207,8 +1279,8 @@ fn draw_sidebar(
         let ry = list_y + (row as i32) * 28;
         let hov = state.hover == HoverZone::SidebarRow(idx);
         let active = match state.sidebar_tab {
-            SidebarTab::Pages => idx == state.cur_page || (matches!(doc.content, DocContent::Spreadsheet { .. }) && idx == state.cur_sheet),
-            SidebarTab::Bookmarks => state.bookmarks.get(idx).copied() == Some(state.cur_page),
+            SidebarTab::Pages => idx == state.current_index(),
+            SidebarTab::Bookmarks => state.bookmarks.get(idx).copied() == Some(state.current_index()),
             SidebarTab::Contents => false,
         };
         if active {
@@ -1296,7 +1368,10 @@ fn draw_visual_page(
         .or_else(|| state.current_cached_image(vw, vh));
     let Some(img) = img else {
         sc.fill_rounded_rect(vx + vw / 2 - 120, vy + vh / 2 - 22, 240, 44, 22, accent.surface_elevated, 255);
-        let msg = format!("Rendering page {}...", state.cur_page + 1);
+        let msg = match state.render_error.as_deref() {
+            Some(err) => sc.truncate_text(fonts, err, 12.5, 220),
+            None => format!("Rendering page {}...", state.cur_page + 1),
+        };
         let tw = sc.measure_text(fonts, &msg, 12.5);
         sc.draw_text(fonts, &msg, vx + (vw - tw) / 2, vy + vh / 2 + 5, 12.5, accent.text_primary);
         return;

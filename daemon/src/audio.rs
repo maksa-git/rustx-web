@@ -1,6 +1,9 @@
 use bytes::{BufMut, Bytes, BytesMut};
 use std::ffi::CString;
-use std::path::Path;
+use std::os::unix::{
+    fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    io::IntoRawFd,
+};
 use tokio::sync::broadcast;
 use tracing::{info, warn};
 
@@ -13,11 +16,10 @@ const IMA_INDEX_TABLE: [i32; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 
 
 const IMA_STEP_TABLE: [i32; 89] = [
     7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
-    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408,
-    449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
-    2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630,
-    9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794,
-    32767,
+    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
+    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
+    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
+    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
 ];
 
 struct ImaState {
@@ -103,25 +105,44 @@ fn encode_stereo_adpcm(pcm: &[u8], l_idx: &mut usize, r_idx: &mut usize) -> Byte
 
 fn ensure_and_open_fifo(path: &str) -> Option<i32> {
     let c_path = CString::new(path).ok()?;
-    if !Path::new(path).exists() {
-        let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o666) };
-        if rc != 0 {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() != Some(libc::EEXIST) {
-                warn!("Audio FIFO mkfifo('{}') failed: {}", path, err);
-                return None;
-            }
+    if unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) } != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.kind() != std::io::ErrorKind::AlreadyExists {
+            warn!("Audio FIFO mkfifo('{}') failed: {}", path, err);
+            return None;
         }
     }
-    unsafe {
-        libc::chmod(c_path.as_ptr(), 0o666);
-        let fd = libc::open(c_path.as_ptr(), libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC);
-        if fd < 0 {
-            None
-        } else {
-            Some(fd)
-        }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_fifo() || meta.uid() != unsafe { libc::geteuid() } {
+        return None;
     }
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .ok()?;
+    Some(file.into_raw_fd())
+}
+
+#[cfg(test)]
+#[test]
+fn audio_accepts_only_a_private_owned_fifo() {
+    let dir = std::env::temp_dir().join(crate::auth::random_token().unwrap());
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("audio");
+    let fd = ensure_and_open_fifo(path.to_str().unwrap()).unwrap();
+    unsafe { libc::close(fd) };
+    assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+    let other = dir.join("other");
+    std::os::unix::fs::symlink(&path, &other).unwrap();
+    assert!(ensure_and_open_fifo(other.to_str().unwrap()).is_none());
+    std::fs::remove_file(&other).unwrap();
+    std::fs::write(&other, "existing").unwrap();
+    assert!(ensure_and_open_fifo(other.to_str().unwrap()).is_none());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 pub fn spawn_audio_capture(fifo_path: String, audio_tx: broadcast::Sender<Bytes>) {
@@ -130,9 +151,15 @@ pub fn spawn_audio_capture(fifo_path: String, audio_tx: broadcast::Sender<Bytes>
         .spawn(move || {
             let mut fd = ensure_and_open_fifo(&fifo_path);
             if fd.is_some() {
-                info!("Audio capture listening on '{}' (48kHz stereo IMA-ADPCM)", fifo_path);
+                info!(
+                    "Audio capture listening on '{}' (48kHz stereo IMA-ADPCM)",
+                    fifo_path
+                );
             } else {
-                warn!("Audio FIFO '{}' unavailable initially; retrying on demand", fifo_path);
+                warn!(
+                    "Audio FIFO '{}' unavailable initially; retrying on demand",
+                    fifo_path
+                );
             }
 
             let mut pcm_buf: Vec<u8> = Vec::with_capacity(PCM_BYTES_PER_PKT * 4);
@@ -155,7 +182,11 @@ pub fn spawn_audio_capture(fifo_path: String, audio_tx: broadcast::Sender<Bytes>
                     events: libc::POLLIN,
                     revents: 0,
                 };
-                let poll_ms = if audio_tx.receiver_count() > 0 { 250 } else { 2000 };
+                let poll_ms = if audio_tx.receiver_count() > 0 {
+                    250
+                } else {
+                    2000
+                };
                 let prc = unsafe { libc::poll(&mut pfd, 1, poll_ms) };
                 if prc < 0 {
                     let err = std::io::Error::last_os_error();

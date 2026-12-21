@@ -1,7 +1,7 @@
 use rustx_common::gfx::{scale_u32, Canvas, FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_icon_btn, draw_icon_input, draw_symbol_state, Symbol};
 use rustx_common::theme::{self as th, AccentPalette};
-use rustx_common::ui::draw_wavy_progress;
+use rustx_common::ui::{draw_wavy_progress, draw_modal_surface, draw_btn, draw_danger_btn, Rect};
 use crate::catalog::{parse_hex_color, Catalog, Category, InstalledPkgMeta, StoreApp};
 use crate::icons::IconCache;
 use crate::installer::{AptSearchHit, PkgMgr, UpgradablePkg};
@@ -34,6 +34,8 @@ pub enum HitZone {
     CardToggle(usize),
     CardLaunch(usize),
     CardRemove(usize),
+    CancelRemove,
+    ConfirmRemove,
     AptToggle(usize),
     UpdateToggle(usize),
     FooterInstall,
@@ -63,6 +65,7 @@ pub struct StoreState {
     pub hover: HitZone,
     pub pkg_mgr: PkgMgr,
     pub busy: bool,
+    pub pending_remove: Option<StoreApp>,
     pub progress_done: usize,
     pub progress_total: usize,
     pub stage: String,
@@ -103,6 +106,7 @@ impl StoreState {
             hover: HitZone::None,
             pkg_mgr,
             busy: false,
+            pending_remove: None,
             progress_done: 0,
             progress_total: 0,
             stage: String::new(),
@@ -268,11 +272,28 @@ fn bundle_row_rect(idx: usize, win_h: i32) -> Option<(i32, i32, i32, i32)> {
     Some((10, y, SIDEBAR_W - 20, h))
 }
 
+fn remove_dialog(w: i32, h: i32) -> (Rect, Rect, Rect) {
+    let r = Rect::centered((w, h), ((w - 16).clamp(210, 420), 154));
+    let cancel = Rect::new(r.x + r.width - 192, r.y + 108, 80, 30);
+    let confirm = Rect::new(r.x + r.width - 100, r.y + 108, 84, 30);
+    (r, cancel, confirm)
+}
+
 pub fn hit_test(state: &StoreState, lx: i32, ly: i32) -> HitZone {
     let w = state.win_w;
     let h = state.win_h;
     if lx < 0 || ly < 0 || lx >= w || ly >= h {
         return HitZone::None;
+    }
+    if state.pending_remove.is_some() {
+        let (_, cancel, confirm) = remove_dialog(w, h);
+        return if cancel.contains(lx, ly) {
+            HitZone::CancelRemove
+        } else if confirm.contains(lx, ly) {
+            HitZone::ConfirmRemove
+        } else {
+            HitZone::None
+        };
     }
 
     // 1. Header bar
@@ -282,7 +303,7 @@ pub fn hit_test(state: &StoreState, lx: i32, ly: i32) -> HitZone {
             return HitZone::SearchBox;
         }
         let (rx, ry, rw, rh) = refresh_btn_rect(w);
-        if lx >= rx && lx < rx + rw && ly >= ry && ly < ry + rh {
+        if !state.busy && lx >= rx && lx < rx + rw && ly >= ry && ly < ry + rh {
             return HitZone::RefreshBtn;
         }
         return HitZone::None;
@@ -297,6 +318,7 @@ pub fn hit_test(state: &StoreState, lx: i32, ly: i32) -> HitZone {
             }
         }
         for b_idx in 0..state.catalog.bundles.len() {
+            if state.busy { break; }
             if let Some((bx, by, bw, bh)) = bundle_row_rect(b_idx, h) {
                 if lx >= bx && lx < bx + bw && ly >= by && ly < by + bh {
                     return HitZone::Bundle(b_idx);
@@ -308,7 +330,7 @@ pub fn hit_test(state: &StoreState, lx: i32, ly: i32) -> HitZone {
 
     // 3. Footer bar
     if ly >= h - FOOTER_H {
-        if !state.busy && lx >= w - 190 && lx < w - 16 && ly >= h - 46 && ly < h - 10 {
+        if !state.busy && !state.updates_checking && state.total_queued() > 0 && lx >= w - 190 && lx < w - 16 && ly >= h - 46 && ly < h - 10 {
             return HitZone::FooterInstall;
         }
         if !state.busy && state.total_queued() > 0 && lx >= w - 270 && lx < w - 200 && ly >= h - 46 && ly < h - 10 {
@@ -337,6 +359,12 @@ pub fn hit_test(state: &StoreState, lx: i32, ly: i32) -> HitZone {
     }
 
     // 5. Sub-bar
+    if state.busy
+        || (state.category == Category::AptSearch && state.apt_searching)
+        || (state.category == Category::Updates && state.updates_checking)
+    {
+        return HitZone::None;
+    }
     if ly < HEADER_H + SUBBAR_H {
         let (ax, ay, aw, ah) = sub_action_rect(w);
         if lx >= ax && lx < ax + aw && ly >= ay && ly < ay + ah {
@@ -399,7 +427,7 @@ pub fn hit_test(state: &StoreState, lx: i32, ly: i32) -> HitZone {
                     if (x + CARD_PAD..x + CARD_PAD + 78).contains(&lx) {
                         return HitZone::CardLaunch(app_idx);
                     }
-                    if (x + card_w - CARD_PAD - 72..x + card_w - CARD_PAD).contains(&lx) {
+                    if !state.updates_checking && (x + card_w - CARD_PAD - 72..x + card_w - CARD_PAD).contains(&lx) {
                         return HitZone::CardRemove(app_idx);
                     }
                 }
@@ -489,16 +517,15 @@ fn draw_app_card(
     sc.draw_text_bold(fonts, &disp_name, x + 64, y + 31, 17.0, accent.text_primary);
     let base_cat = if app.terminal { "Terminal / TUI" } else { &app.category };
     let meta_line = if is_inst {
-        let meta = if !app.check_pkg.is_empty() {
-            state.installed_meta.get(&app.check_pkg)
-        } else {
-            None
-        }
-        .or_else(|| app.apt.first().and_then(|p| state.installed_meta.get(p)));
+        let meta = crate::installer::package_meta(app, state.pkg_mgr, &state.installed_meta);
         if let Some(m) = meta {
             let short_v: String = m.version.chars().take(12).collect();
-            let mb = (m.size_kb as f32 / 1024.0).max(0.1);
-            format!("{} · v{} · {:.1} MB", base_cat, short_v, mb)
+            if m.size_kb == 0 {
+                format!("{base_cat} · v{short_v}")
+            } else {
+                let mb = (m.size_kb as f32 / 1024.0).max(0.1);
+                format!("{} · v{} · {:.1} MB", base_cat, short_v, mb)
+            }
         } else {
             base_cat.to_string()
         }
@@ -985,7 +1012,9 @@ pub fn draw_ui(
         }
 
         let ihov = state.hover == HitZone::FooterInstall;
-        let (ibg, icap) = if q_cnt > 0 {
+        let (ibg, icap) = if state.updates_checking {
+            (accent.surface_elevated, "Checking updates…".into())
+        } else if q_cnt > 0 {
             (
                 if ihov { accent.hover } else { accent.primary },
                 format!("Install Selected ({})", q_cnt),
@@ -1005,4 +1034,35 @@ pub fn draw_ui(
             q_cnt > 0,
         );
     }
+    if let Some(app) = &state.pending_remove {
+        let (r, cancel, confirm) = remove_dialog(w, h);
+        draw_modal_surface(&mut sc, (w, h), r, accent);
+        let title = sc.truncate_text_bold(fonts, &format!("Remove {}?", app.name), 15., r.width - 32);
+        sc.draw_text_bold(fonts, &title, r.x + 16, r.y + 32, 15., accent.text_primary);
+        let description = sc.truncate_text(fonts, "This may also remove dependent packages.", 12., r.width - 32);
+        sc.draw_text(fonts, &description, r.x + 16, r.y + 67, 12., accent.text_secondary);
+        draw_btn(&mut sc, fonts, cancel.x, cancel.y, cancel.width, cancel.height, "Cancel",
+            state.hover == HitZone::CancelRemove, false, accent);
+        draw_danger_btn(&mut sc, fonts, confirm.x, confirm.y, confirm.width, confirm.height,
+            "Remove", state.hover == HitZone::ConfirmRemove);
+    }
+}
+
+#[test]
+fn confirmation_and_loading_block_underlying_actions() {
+    let mut state = StoreState::new(crate::catalog::embedded_catalog(), HashSet::new(),
+        HashMap::new(), PkgMgr::Apt, 980, 612);
+    let (x, y, ..) = state.grid_metrics();
+    assert!(matches!(hit_test(&state, x, y), HitZone::CardToggle(0)));
+    state.pending_remove = Some(state.catalog.apps[0].clone());
+    assert!(hit_test(&state, x, y) == HitZone::None);
+    let (_, cancel, confirm) = remove_dialog(980, 612);
+    assert!(hit_test(&state, cancel.x, cancel.y) == HitZone::CancelRemove);
+    assert!(hit_test(&state, confirm.x, confirm.y) == HitZone::ConfirmRemove);
+    state.pending_remove = None;
+    state.category = Category::AptSearch;
+    state.apt_results.push(AptSearchHit { pkg: "app".into(), desc: String::new() });
+    assert!(hit_test(&state, x, y) == HitZone::AptToggle(0));
+    state.apt_searching = true;
+    assert!(hit_test(&state, x, y) == HitZone::None);
 }

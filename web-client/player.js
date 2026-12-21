@@ -223,7 +223,7 @@
     let isFpsMode = false;
     let virtualX = 960;
     let virtualY = 540;
-    let authRequired = false;
+    let locking = false;
     let latestRemoteClip = '';
     let currentFilesDir = 'Downloads';
     let autoFitEnabled = true; // always on
@@ -511,8 +511,9 @@
     const hideOverlay = () => overlay?.classList.add('hidden');
 
     function connect() {
+        if (locking || ws?.readyState === WebSocket.OPEN || ws?.readyState === WebSocket.CONNECTING) return;
         showOverlay('Connecting to remote desktop...');
-        ws = new WebSocket(wsUrl('/ws'));
+        const socket = ws = new WebSocket(wsUrl('/ws'));
         ws.binaryType = 'arraybuffer';
 
         ws.onopen = () => {
@@ -523,7 +524,7 @@
                 })
                 .catch(() => {});
             hideOverlay();
-            pendingBatches.length = 0;
+            pendingBatches.splice(0).forEach(discardBatch);
             minValidFrameId = 0;
             highestAckSent = 0;
             lastCursorCss = '';
@@ -534,23 +535,25 @@
         };
 
         ws.onclose = async () => {
+            if (socket !== ws || locking) return;
+            stopAudio();
             statusDot?.classList.remove('live');
             if (fpsBadge) fpsBadge.textContent = 'Offline';
-            if (authRequired) {
-                try {
-                    const st = await fetch('/api/auth/status').then((r) => r.json());
-                    if (st.enabled && !st.authenticated) {
-                        hideOverlay();
-                        showLoginModal();
-                        return;
-                    }
-                } catch {}
-            }
+            // A password may have been enabled while this tab was connected.
+            try {
+                const st = await fetch('/api/auth/status', { cache: 'no-store', signal: AbortSignal.timeout(5000) }).then((r) => r.json());
+                if (socket !== ws || locking) return;
+                btnLogout?.classList.toggle('hidden', !st.enabled);
+                if (st.enabled && !st.authenticated) {
+                    location.reload();
+                    return;
+                }
+            } catch {}
             showOverlay('Disconnected. Reconnecting in 1s...');
             setTimeout(connect, 1000);
         };
 
-        ws.onerror = () => ws.close();
+        ws.onerror = () => socket.close();
 
         ws.onmessage = ({ data }) => {
             if (typeof data === 'string') {
@@ -823,6 +826,9 @@
 
         audioWs = new WebSocket(wsUrl('/ws/audio'));
         audioWs.binaryType = 'arraybuffer';
+        audioWs.onclose = (event) => {
+            if (event.target === audioWs) stopAudio();
+        };
         audioWs.onmessage = ({ data }) => {
             if (!(data instanceof ArrayBuffer) || data.byteLength <= 12 || !audioCtx) return;
             const dv = new DataView(data);
@@ -1359,16 +1365,24 @@
     });
 
     on(btnLogout, 'click', async () => {
-        try { await fetch('/api/auth/logout', { method: 'POST' }); } catch {}
-        stopAudio();
-        ws?.close();
-        showLoginModal();
+        if (locking) return;
+        locking = true;
+        try {
+            const response = await fetch('/api/auth/logout', { method: 'POST', signal: AbortSignal.timeout(5000) });
+            if (!response.ok) throw new Error();
+            stopAudio();
+            ws?.close();
+            location.reload();
+        } catch {
+            locking = false;
+            showToast('Could not confirm logout. Please try again.');
+            if (ws?.readyState === WebSocket.CLOSED) connect();
+        }
     });
 
     (async () => {
         try {
             const st = await fetch('/api/auth/status').then((r) => r.json());
-            authRequired = !!st.enabled;
             if (st.enabled) btnLogout?.classList.remove('hidden');
             if (st.enabled && !st.authenticated) return showLoginModal();
         } catch {}

@@ -1,9 +1,10 @@
 use crate::classify::command_exists;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const PCM_SAMPLE_RATE: u32 = 48_000;
 pub const PCM_CHANNELS: usize = 2;
@@ -46,7 +47,10 @@ impl PcmSink {
                 "paplay",
                 &["--raw", "--format=s16le", "--rate=48000", "--channels=2"],
             ),
-            ("aplay", &["-q", "-f", "S16_LE", "-r", "48000", "-c", "2", "-t", "raw"]),
+            (
+                "aplay",
+                &["-q", "-f", "S16_LE", "-r", "48000", "-c", "2", "-t", "raw"],
+            ),
         ];
 
         for (bin, args) in candidates {
@@ -79,10 +83,54 @@ impl PcmSink {
         self.stdin.is_some()
     }
 
-    pub fn write_stereo_i16(&mut self, samples: &[i16]) -> Result<(), String> {
-        if samples.is_empty() {
-            return Ok(());
+    /// Allow queued audio to drain at natural EOF. Explicit stops still kill
+    /// and reap the backend promptly in Drop.
+    #[cfg(any(feature = "audio", feature = "video"))]
+    pub(crate) fn finish(&mut self, stop: &AtomicBool) {
+        self.stdin.take();
+        let Some(child) = self.child.as_mut() else {
+            return;
+        };
+        let start = Instant::now();
+        while !stop.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(2) {
+            if !matches!(child.try_wait(), Ok(None)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    pub fn write_stereo_i16(&mut self, samples: &[i16]) -> Result<(), String> {
+        self.write_interruptible(samples, &AtomicBool::new(false))
+    }
+
+    pub(crate) fn write_interruptible(
+        &mut self,
+        samples: &[i16],
+        stop: &AtomicBool,
+    ) -> Result<(), String> {
+        if !samples.len().is_multiple_of(PCM_CHANNELS) {
+            return Err("Incomplete stereo frame".into());
+        }
+        for chunk in samples.chunks(2048) {
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            if let Err(err) = self.write_chunk(chunk, stop) {
+                // Retire a broken backend. Subsequent writes use paced silence
+                // instead of decoding the remaining track at full CPU speed.
+                self.stdin.take();
+                if let Some(mut child) = self.child.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    fn write_chunk(&mut self, samples: &[i16], stop: &AtomicBool) -> Result<(), String> {
         let muted = self.muted.load(Ordering::Relaxed);
         let vol = self.volume.load(Ordering::Relaxed).min(100) as f32 / 100.0;
         let gain = if muted { 0.0 } else { vol * vol };
@@ -109,15 +157,40 @@ impl PcmSink {
             self.byte_buf.extend_from_slice(&scaled.to_le_bytes());
         }
 
-        stdin
-            .write_all(&self.byte_buf)
-            .map_err(|e| format!("Audio pipe write error: {}", e))
+        // One writer, at most Linux PIPE_BUF bytes per write. Never block a
+        // player join on a backend that stopped consuming audio.
+        let mut fd = libc::pollfd {
+            fd: stdin.as_raw_fd(),
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        let start = Instant::now();
+        while !stop.load(Ordering::Acquire) {
+            let ready = unsafe { libc::poll(&mut fd, 1, 25) };
+            if ready > 0 {
+                return stdin
+                    .write_all(&self.byte_buf)
+                    .map_err(|e| format!("Audio pipe write error: {e}"));
+            }
+            if ready < 0
+                && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+            {
+                return Err("Audio pipe poll failed".into());
+            }
+            if start.elapsed() >= Duration::from_secs(2) {
+                return Err("Audio backend timed out".into());
+            }
+        }
+        Ok(())
     }
 
     pub fn write_raw_s16le(&mut self, bytes: &[u8]) -> Result<(), String> {
+        if !bytes.len().is_multiple_of(4) {
+            return Err("Incomplete stereo frame".into());
+        }
         let mut samples = Vec::with_capacity(bytes.len() / 2);
-        for pair in bytes.chunks_exact(2) {
-            samples.push(i16::from_le_bytes([pair[0], pair[1]]));
+        for &pair in bytes.as_chunks::<2>().0 {
+            samples.push(i16::from_le_bytes(pair));
         }
         self.write_stereo_i16(&samples)
     }
@@ -134,8 +207,11 @@ pub fn resample_stereo_i16(src: &[i16], src_rate: u32, dst_rate: u32, out: &mut 
         out.extend_from_slice(&src[..in_frames * 2]);
         return;
     }
-    let out_frames = ((in_frames as u64 * dst_rate as u64) / src_rate as u64).max(1) as usize;
-    out.reserve(out_frames * 2);
+    let out_frames = ((in_frames as u128 * dst_rate as u128) / src_rate as u128).max(1);
+    if out_frames > 16 * 1024 * 1024 || out.try_reserve(out_frames as usize * 2).is_err() {
+        return;
+    }
+    let out_frames = out_frames as usize;
     let ratio = src_rate as f64 / dst_rate as f64;
     for i in 0..out_frames {
         let pos = (i as f64) * ratio;
@@ -158,7 +234,13 @@ pub fn compute_spectrum_24(stereo_i16: &[i16], bars: &mut [f32; 24]) {
         return;
     }
     let mut mono = [0.0f32; 512];
-    for (i, pair) in stereo_i16.chunks_exact(2).take(frames).enumerate() {
+    for (i, pair) in stereo_i16
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .take(frames)
+        .enumerate()
+    {
         let w = 0.5 - 0.5 * ((2.0 * std::f32::consts::PI * i as f32) / frames as f32).cos();
         mono[i] = ((pair[0] as f32 + pair[1] as f32) * (0.5 / 32768.0)) * w;
     }
@@ -184,6 +266,42 @@ pub fn compute_spectrum_24(stereo_i16: &[i16], bars: &mut [f32; 24]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unresponsive_backend_does_not_block_stop() {
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut sink = PcmSink {
+            stdin: child.stdin.take(),
+            child: Some(child),
+            volume: Arc::new(AtomicU8::new(100)),
+            muted: Arc::new(AtomicBool::new(false)),
+            byte_buf: Vec::new(),
+        };
+        assert!(sink.write_raw_s16le(&[0; 3]).is_err());
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = stop.clone();
+        let timer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            signal.store(true, Ordering::Release);
+        });
+        let start = Instant::now();
+        sink.write_interruptible(&vec![0; 1024 * 1024], &stop)
+            .unwrap();
+        drop(sink);
+        timer.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn resampler_rejects_impossible_expansion() {
+        let mut out = vec![1];
+        resample_stereo_i16(&[1, 2], 1, u32::MAX, &mut out);
+        assert!(out.is_empty());
+    }
 
     #[test]
     fn resampler_doubles_length_and_interpolates() {

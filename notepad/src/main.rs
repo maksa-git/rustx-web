@@ -57,7 +57,6 @@ struct NotepadApp {
     find_query: String,
     replace_query: String,
     find_focus: u8, // 0=editor, 1=find, 2=replace
-    find_hit_idx: usize,
     status_flash: Option<String>,
     hover: HoverZone,
     dragging_sel: bool,
@@ -65,6 +64,7 @@ struct NotepadApp {
     ctx_menu: Option<ContextMenu>,
     dialog: Option<FileDialog>,
     dialog_save_tab: Option<usize>,
+    close_after_save: Option<CloseIntent>,
     close_confirm: Option<CloseIntent>,
 }
 
@@ -142,8 +142,24 @@ impl NotepadApp {
         (line, col)
     }
 
+    fn step_find(&mut self, backwards: bool) {
+        let hits = self.cur().find_all(&self.find_query, false);
+        let cursor = self.cur().cursor;
+        let start = self.cur().selection_range().map_or(cursor, |(a, _)| a);
+        let target = if backwards {
+            hits.iter().rev().find(|&&(l, c, _)| (l, c) < start).or_else(|| hits.last())
+        } else {
+            hits.iter().find(|&&(l, c, _)| (l, c) >= cursor).or_else(|| hits.first())
+        };
+        if let Some(&(line, col, len)) = target {
+            self.cur_mut().anchor = Some((line, col));
+            self.cur_mut().cursor = (line, col + len);
+        }
+    }
+
     fn close_tab_or_confirm(&mut self, idx: usize) {
         if self.tabs.get(idx).is_some_and(|t| t.dirty) {
+            self.active_tab = idx;
             self.close_confirm = Some(CloseIntent::Tab(idx));
             return;
         }
@@ -156,10 +172,55 @@ impl NotepadApp {
             self.active_tab = 0;
         } else {
             self.tabs.remove(idx);
-            if self.active_tab >= self.tabs.len() {
+            if idx < self.active_tab {
+                self.active_tab -= 1;
+            } else if self.active_tab >= self.tabs.len() {
                 self.active_tab = self.tabs.len() - 1;
             }
         }
+    }
+
+    fn confirm_window_close(&mut self) -> bool {
+        let Some(idx) = self.tabs.iter().position(|tab| tab.dirty) else { return true };
+        self.active_tab = idx;
+        self.ctx_menu = None;
+        self.dragging_sel = false;
+        self.close_confirm = Some(CloseIntent::Window);
+        false
+    }
+
+    fn finish_close(&mut self, intent: CloseIntent) -> bool {
+        self.force_close_tab(self.active_tab);
+        intent == CloseIntent::Window && self.confirm_window_close()
+    }
+
+    fn handle_dialog(&mut self, outcome: FileDialogOutcome, win: &AppWindow) -> bool {
+        if matches!(outcome, FileDialogOutcome::None) { return false; }
+        self.dialog = None;
+        let save_idx = self.dialog_save_tab.take();
+        let close = self.close_after_save.take();
+        let FileDialogOutcome::Confirmed(path) = outcome else { return false };
+        if let Some(idx) = save_idx {
+            match self.tabs[idx].save_as(path) {
+                Err(err) => self.status_flash = Some(err),
+                Ok(()) => {
+                    self.status_flash = Some("File saved".into());
+                    send_toast("RustX Notepad", "rustx-notepad", "Saved", &self.tabs[idx].title(), 2200);
+                    if close.is_some_and(|intent| self.finish_close(intent)) { return true; }
+                }
+            }
+        } else {
+            match TextBuffer::from_file(path) {
+                Ok(b) if self.tabs.len() == 1 && !self.cur().dirty && self.cur().path.is_none() && self.cur().lines == [""] => self.tabs[0] = b,
+                Ok(b) => {
+                    self.tabs.push(b);
+                    self.active_tab = self.tabs.len() - 1;
+                }
+                Err(err) => self.status_flash = Some(err),
+            }
+        }
+        win.set_title(&format!("{} — RustX Notepad", self.cur().title()));
+        false
     }
 
     fn hit_test(&self, lx: i32, ly: i32, win_w: i32, win_h: i32) -> HoverZone {
@@ -346,6 +407,13 @@ fn draw_app(
     draw_symbol(&mut sc, Symbol::Plus, nx + nw / 2, ny + nh / 2, 14, accent.secondary_fg);
 
     // Find Bar
+    let buf = app.cur();
+    let sel = buf.selection_range();
+    let hits = if app.find_open {
+        buf.find_all(&app.find_query, false)
+    } else {
+        Vec::new()
+    };
     if app.find_open {
         let fy = TOOLBAR_H + TABBAR_H;
         sc.fill_rect(0, fy, win_w, FINDBAR_H, accent.bg_header, 255);
@@ -359,9 +427,16 @@ fn draw_app(
             draw_btn(&mut sc, fonts, ax, fy + 4, w, 26, lbl, app.hover == HoverZone::FindAction(i), false, accent);
             ax += w + 5;
         }
-        let hits = app.cur().find_all(&app.find_query, false);
         if !app.find_query.is_empty() {
-            let cnt = format!("{}/{}", if hits.is_empty() { 0 } else { app.find_hit_idx.min(hits.len() - 1) + 1 }, hits.len());
+            let current = sel.and_then(|((l, c), (end, col))| {
+                if l != end { return None; }
+                hits.binary_search(&(l, c, col - c)).ok()
+            });
+            let cnt = if hits.len() > TextBuffer::MAX_MATCHES {
+                format!("{}+", TextBuffer::MAX_MATCHES)
+            } else {
+                format!("{}/{}", current.map_or(0, |idx| idx + 1), hits.len())
+            };
             let cw = sc.measure_text(fonts, &cnt, 10.5);
             sc.draw_text(fonts, &cnt, (win_w - cw - 12).max(ax + 4), fy + 21, 10.5, accent.text_secondary);
         }
@@ -379,14 +454,6 @@ fn draw_app(
 
     sc.fill_rect(0, ed_top, gw, ed_h, accent.bg_sidebar, 255);
     sc.fill_rect(gw, ed_top, 1, ed_h, accent.border_hairline, 255);
-
-    let buf = app.cur();
-    let sel = buf.selection_range();
-    let hits = if app.find_open && !app.find_query.is_empty() {
-        buf.find_all(&app.find_query, false)
-    } else {
-        Vec::new()
-    };
 
     for row in 0..=vis_lines {
         let li = buf.scroll_line + row;
@@ -414,8 +481,10 @@ fn draw_app(
 
         let line_len = buf.line_len(li);
         // Find highlights on this line
-        for &(hl, hc, hlen) in &hits {
-            if hl == li && hc + hlen > buf.scroll_col {
+        let first = hits.partition_point(|&(l, _, _)| l < li);
+        for &(hl, hc, hlen) in &hits[first..] {
+            if hl != li { break; }
+            if hc + hlen > buf.scroll_col {
                 let s0 = hc.saturating_sub(buf.scroll_col);
                 let s1 = (hc + hlen).saturating_sub(buf.scroll_col);
                 let hx = gw + 8 + (s0 as f32 * cw).round() as i32;
@@ -538,11 +607,15 @@ fn draw_app(
 
 fn main() {
     let mut tabs = Vec::new();
+    let mut open_error = None;
     for arg in std::env::args().skip(1) {
         let p = PathBuf::from(&arg);
         match TextBuffer::from_file(p) {
             Ok(b) => tabs.push(b),
-            Err(_) => tabs.push(TextBuffer::new_empty()),
+            Err(err) => {
+                eprintln!("{}: {err}", arg);
+                open_error = Some(err);
+            }
         }
     }
     if tabs.is_empty() {
@@ -569,14 +642,14 @@ fn main() {
         find_query: String::new(),
         replace_query: String::new(),
         find_focus: 0,
-        find_hit_idx: 0,
-        status_flash: None,
+        status_flash: open_error,
         hover: HoverZone::None,
         dragging_sel: false,
         last_click: None,
         ctx_menu: None,
         dialog: None,
         dialog_save_tab: None,
+        close_after_save: None,
         close_confirm: None,
     };
     win.set_title(&format!("{} — RustX Notepad", app.cur().title()));
@@ -596,8 +669,9 @@ fn main() {
             };
             let Some(event) = ev else { break };
             match frame.handle_event(&mut win, &mut canvas, &event) {
-                WindowEvent::CloseRequested if app.tabs.iter().any(|tab| tab.dirty) => {
-                    app.close_confirm = Some(CloseIntent::Window);
+                WindowEvent::CloseRequested if app.dialog.is_some() => continue,
+                WindowEvent::CloseRequested if !app.confirm_window_close() => {
+                    win.set_title(&format!("{} — RustX Notepad", app.cur().title()));
                     frame.invalidate();
                     continue;
                 }
@@ -611,6 +685,7 @@ fn main() {
             match event {
                 Event::SelectionNotify(ev) => {
                     if let Some(txt) = win.take_selection_notify(&ev) {
+                        if app.dialog.is_some() || app.close_confirm.is_some() { continue; }
                         if app.find_focus == 1 {
                             app.find_query.push_str(&txt.replace('\n', ""));
                         } else if app.find_focus == 2 {
@@ -673,51 +748,17 @@ fn main() {
                                 frame.invalidate();
                             }
                         } else if e.detail == 1 {
-                            match dlg.handle_click(lx, ly, lw, lh) {
-                                FileDialogOutcome::None => frame.invalidate(),
-                                FileDialogOutcome::Cancelled => {
-                                    app.dialog = None;
-                                    app.dialog_save_tab = None;
-                                    frame.invalidate();
-                                }
-                                FileDialogOutcome::Confirmed(path) => {
-                                    let save_idx = app.dialog_save_tab.take();
-                                    let is_save = dlg.mode == FileDialogMode::SaveFile;
-                                    app.dialog = None;
-                                    if is_save {
-                                        let idx = save_idx.unwrap_or(app.active_tab);
-                                        if let Some(tab) = app.tabs.get_mut(idx) {
-                                            if let Err(err) = tab.save_as(path) {
-                                                app.status_flash = Some(err);
-                                            } else {
-                                                app.status_flash = Some("File saved".to_string());
-                                                win.set_title(&format!("{} — RustX Notepad", tab.title()));
-                                                send_toast("RustX Notepad", "rustx-notepad", "Saved", &tab.title(), 2200);
-                                            }
-                                        }
-                                    } else {
-                                        match TextBuffer::from_file(path) {
-                                            Ok(b) => {
-                                                let reuse = app.tabs.len() == 1 && !app.tabs[0].dirty && app.tabs[0].path.is_none() && app.tabs[0].lines == [""];
-                                                if reuse {
-                                                    app.tabs[0] = b;
-                                                    app.active_tab = 0;
-                                                } else {
-                                                    app.tabs.push(b);
-                                                    app.active_tab = app.tabs.len() - 1;
-                                                }
-                                                win.set_title(&format!("{} — RustX Notepad", app.cur().title()));
-                                            }
-                                            Err(err) => app.status_flash = Some(err),
-                                        }
-                                    }
-                                    frame.invalidate();
-                                }
+                            let outcome = dlg.handle_click(lx, ly, lw, lh);
+                            if app.handle_dialog(outcome, &win) {
+                                should_exit = true;
+                                break;
                             }
+                            frame.invalidate();
                         }
                         continue;
                     }
 
+                    if app.close_confirm.is_some() && e.detail != 1 { continue; }
                     if e.detail == 4 || e.detail == 5 {
                         let max_s = app.cur().lines.len().saturating_sub(4);
                         let next = if e.detail == 4 {
@@ -804,12 +845,9 @@ fn main() {
                             }
                             HoverZone::ModalDiscard => {
                                 if let Some(intent) = app.close_confirm.take() {
-                                    match intent {
-                                        CloseIntent::Tab(idx) => app.force_close_tab(idx),
-                                        CloseIntent::Window => {
-                                            should_exit = true;
-                                            break;
-                                        }
+                                    if app.finish_close(intent) {
+                                        should_exit = true;
+                                        break;
                                     }
                                 }
                                 win.set_title(&format!("{} — RustX Notepad", app.cur().title()));
@@ -822,14 +860,15 @@ fn main() {
                                         CloseIntent::Window => app.active_tab,
                                     };
                                     if app.tabs[idx].path.is_some() {
-                                        let _ = app.tabs[idx].save();
-                                        if let CloseIntent::Tab(i) = intent {
-                                            app.force_close_tab(i);
-                                        } else if !app.tabs.iter().any(|t| t.dirty) {
+                                        if let Err(err) = app.tabs[idx].save() {
+                                            app.status_flash = Some(err);
+                                        } else if app.finish_close(intent) {
                                             should_exit = true;
                                             break;
                                         }
+                                        win.set_title(&format!("{} — RustX Notepad", app.cur().title()));
                                     } else {
+                                        app.close_after_save = Some(intent);
                                         let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/tmp"));
                                         app.dialog_save_tab = Some(idx);
                                         app.dialog = Some(FileDialog::open(
@@ -951,20 +990,9 @@ fn main() {
                                 frame.invalidate();
                             }
                             HoverZone::FindAction(i) => {
-                                let hits = app.cur().find_all(&app.find_query, false);
                                 match i {
-                                    0 if !hits.is_empty() => {
-                                        app.find_hit_idx = if app.find_hit_idx == 0 { hits.len() - 1 } else { app.find_hit_idx - 1 };
-                                        let h = hits[app.find_hit_idx];
-                                        app.cur_mut().anchor = Some((h.0, h.1));
-                                        app.cur_mut().cursor = (h.0, h.1 + h.2);
-                                        app.ensure_cursor_visible(lw, lh, &mut mono, win.win_scale);
-                                    }
-                                    1 if !hits.is_empty() => {
-                                        app.find_hit_idx = (app.find_hit_idx + 1) % hits.len();
-                                        let h = hits[app.find_hit_idx];
-                                        app.cur_mut().anchor = Some((h.0, h.1));
-                                        app.cur_mut().cursor = (h.0, h.1 + h.2);
+                                    0 | 1 => {
+                                        app.step_find(i == 0);
                                         app.ensure_cursor_visible(lw, lh, &mut mono, win.win_scale);
                                     }
                                     2 => {
@@ -975,8 +1003,10 @@ fn main() {
                                     3 => {
                                         let q = app.find_query.clone();
                                         let r = app.replace_query.clone();
-                                        let n = app.cur_mut().replace_all(&q, &r);
-                                        app.status_flash = Some(format!("Replaced {} occurrences", n));
+                                        app.status_flash = Some(match app.cur_mut().replace_all(&q, &r) {
+                                            Ok(n) => format!("Replaced {n} occurrences"),
+                                            Err(msg) => msg.into(),
+                                        });
                                     }
                                     4 => {
                                         app.find_open = false;
@@ -1015,30 +1045,18 @@ fn main() {
                     let (lw, lh) = win.logical_size(&canvas);
 
                     if let Some(ref mut dlg) = app.dialog {
-                        match dlg.handle_key(sym, ch) {
-                            FileDialogOutcome::None => frame.invalidate(),
-                            FileDialogOutcome::Cancelled => {
-                                app.dialog = None;
-                                app.dialog_save_tab = None;
-                                frame.invalidate();
-                            }
-                            FileDialogOutcome::Confirmed(path) => {
-                                let save_idx = app.dialog_save_tab.take();
-                                let is_save = dlg.mode == FileDialogMode::SaveFile;
-                                app.dialog = None;
-                                if is_save {
-                                    let idx = save_idx.unwrap_or(app.active_tab);
-                                    if let Some(tab) = app.tabs.get_mut(idx) {
-                                        let _ = tab.save_as(path);
-                                        win.set_title(&format!("{} — RustX Notepad", tab.title()));
-                                    }
-                                } else if let Ok(b) = TextBuffer::from_file(path) {
-                                    app.tabs.push(b);
-                                    app.active_tab = app.tabs.len() - 1;
-                                    win.set_title(&format!("{} — RustX Notepad", app.cur().title()));
-                                }
-                                frame.invalidate();
-                            }
+                        let outcome = dlg.handle_key(sym, ch);
+                        if app.handle_dialog(outcome, &win) {
+                            should_exit = true;
+                            break;
+                        }
+                        frame.invalidate();
+                        continue;
+                    }
+                    if app.close_confirm.is_some() {
+                        if sym == KEY_ESCAPE {
+                            app.close_confirm = None;
+                            frame.invalidate();
                         }
                         continue;
                     }
@@ -1056,14 +1074,8 @@ fn main() {
                             continue;
                         }
                         if sym == KEY_RETURN || sym == KEY_KP_ENTER {
-                            let hits = app.cur().find_all(&app.find_query, false);
-                            if !hits.is_empty() {
-                                app.find_hit_idx = (app.find_hit_idx + 1) % hits.len();
-                                let h = hits[app.find_hit_idx];
-                                app.cur_mut().anchor = Some((h.0, h.1));
-                                app.cur_mut().cursor = (h.0, h.1 + h.2);
-                                app.ensure_cursor_visible(lw, lh, &mut mono, win.win_scale);
-                            }
+                            app.step_find(shift);
+                            app.ensure_cursor_visible(lw, lh, &mut mono, win.win_scale);
                             frame.invalidate();
                             continue;
                         }

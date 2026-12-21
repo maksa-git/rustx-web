@@ -1,9 +1,8 @@
-use crate::classify::command_exists;
+use crate::classify::{command_exists, open_regular};
+use crate::decoder::{input, probe, Decoder};
 use crate::pcm_out::{compute_spectrum_24, resample_stereo_i16, PcmSink, PCM_SAMPLE_RATE};
-use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -54,7 +53,7 @@ impl TrackMeta {
 
 pub fn probe_audio_meta(path: &Path) -> TrackMeta {
     let mut meta = TrackMeta::from_filename(path);
-    let Ok(file) = File::open(path) else {
+    let Ok(file) = open_regular(path) else {
         return meta;
     };
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -124,19 +123,16 @@ pub fn probe_audio_meta(path: &Path) -> TrackMeta {
     }
 
     if command_exists("ffprobe") {
-        if let Ok(out) = Command::new("ffprobe")
-            .args([
-                "-v",
-                "error",
+        if let Ok(out) = probe(
+            path,
+            &[
                 "-show_entries",
                 "format=duration",
                 "-of",
                 "default=noprint_wrappers=1:nokey=1",
-            ])
-            .arg(path)
-            .output()
-        {
-            if let Ok(d) = String::from_utf8_lossy(&out.stdout).trim().parse::<f64>() {
+            ],
+        ) {
+            if let Ok(d) = String::from_utf8_lossy(&out).trim().parse::<f64>() {
                 if d.is_finite() && d > 0.0 {
                     meta.duration_secs = d;
                 }
@@ -200,9 +196,13 @@ impl AudioPlayer {
         self.stop_flag.store(false, Ordering::SeqCst);
         self.ended.store(false, Ordering::Release);
         self.pos_ms.store(0, Ordering::Release);
-        self.dur_ms.store((known_dur_secs.max(0.0) * 1000.0).round() as u64, Ordering::Release);
+        self.dur_ms.store(
+            (known_dur_secs.max(0.0) * 1000.0).round() as u64,
+            Ordering::Release,
+        );
         self.seek_req_ms.store(NO_SEEK, Ordering::Release);
-        self.state.store(PlaybackState::Playing as u8, Ordering::Release);
+        self.state
+            .store(PlaybackState::Playing as u8, Ordering::Release);
         *self.error.lock().unwrap() = None;
 
         let state = self.state.clone();
@@ -219,28 +219,13 @@ impl AudioPlayer {
         let handle = thread::spawn(move || {
             let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(on_wake);
             let res = run_symphonia_loop(
-                &path,
-                &state,
-                &stop_flag,
-                &pos_ms,
-                &dur_ms,
-                &seek_req,
-                &volume,
-                &muted,
-                &spectrum,
+                &path, &state, &stop_flag, &pos_ms, &dur_ms, &seek_req, &volume, &muted, &spectrum,
                 &wake,
             );
             if let Err(sym_err) = res {
                 if !stop_flag.load(Ordering::Acquire) && command_exists("ffmpeg") {
                     if let Err(ff_err) = run_ffmpeg_audio_loop(
-                        &path,
-                        &state,
-                        &stop_flag,
-                        &pos_ms,
-                        &seek_req,
-                        &volume,
-                        &muted,
-                        &spectrum,
+                        &path, &state, &stop_flag, &pos_ms, &seek_req, &volume, &muted, &spectrum,
                         &wake,
                     ) {
                         *error.lock().unwrap() = Some(format!("{} / {}", sym_err, ff_err));
@@ -249,10 +234,10 @@ impl AudioPlayer {
                     *error.lock().unwrap() = Some(sym_err);
                 }
             }
-            if !stop_flag.load(Ordering::Acquire) {
+            state.store(PlaybackState::Stopped as u8, Ordering::Release);
+            if !stop_flag.load(Ordering::Acquire) && error.lock().unwrap().is_none() {
                 ended.store(true, Ordering::Release);
             }
-            state.store(PlaybackState::Stopped as u8, Ordering::Release);
             *spectrum.lock().unwrap() = [0.02; 24];
             wake();
         });
@@ -261,25 +246,35 @@ impl AudioPlayer {
 
     pub fn stop(&mut self) {
         self.stop_flag.store(true, Ordering::SeqCst);
-        self.state.store(PlaybackState::Stopped as u8, Ordering::Release);
+        self.state
+            .store(PlaybackState::Stopped as u8, Ordering::Release);
         if let Some(h) = self.worker.take() {
             let _ = h.join();
         }
+        self.ended.store(false, Ordering::Release);
         self.pos_ms.store(0, Ordering::Release);
         *self.spectrum.lock().unwrap() = [0.02; 24];
     }
 
     pub fn toggle_pause(&self) {
-        match self.state() {
-            PlaybackState::Playing => self.state.store(PlaybackState::Paused as u8, Ordering::Release),
-            PlaybackState::Paused => self.state.store(PlaybackState::Playing as u8, Ordering::Release),
-            PlaybackState::Stopped => {}
-        }
+        let _ = self
+            .state
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| match state {
+                1 => Some(PlaybackState::Paused as u8),
+                2 => Some(PlaybackState::Playing as u8),
+                _ => None,
+            });
     }
 
     pub fn seek_ms(&self, ms: u64) {
-        self.seek_req_ms.store(ms, Ordering::Release);
+        let dur = self.dur_ms.load(Ordering::Acquire);
+        let ms = ms.min(if dur == 0 {
+            NO_SEEK - 1
+        } else {
+            dur.min(NO_SEEK - 1)
+        });
         self.pos_ms.store(ms, Ordering::Release);
+        self.seek_req_ms.store(ms, Ordering::Release);
     }
 
     pub fn set_volume(&self, vol: u8) {
@@ -332,7 +327,7 @@ fn run_symphonia_loop(
     spectrum: &Mutex<[f32; 24]>,
     wake: &Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), String> {
-    let file = File::open(path).map_err(|e| format!("Open failed: {}", e))?;
+    let file = open_regular(path).map_err(|e| format!("Open failed: {e}"))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
@@ -340,7 +335,12 @@ fn run_symphonia_loop(
     }
 
     let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
         .map_err(|e| format!("Unsupported audio: {}", e))?;
     let mut format = probed.format;
     let track = format
@@ -368,37 +368,26 @@ fn run_symphonia_loop(
     let mut resampled = Vec::with_capacity(8192);
     let mut bars = [0.04f32; 24];
 
+    let mut played = false;
     while !stop_flag.load(Ordering::Acquire) {
-        if state.load(Ordering::Acquire) == PlaybackState::Paused as u8 {
-            thread::sleep(Duration::from_millis(25));
-            let s = seek_req.swap(NO_SEEK, Ordering::AcqRel);
-            if s != NO_SEEK {
-                let sec = s / 1000;
-                let frac = (s % 1000) as f64 / 1000.0;
-                let _ = format.seek(
+        let s = seek_req.swap(NO_SEEK, Ordering::AcqRel);
+        if s != NO_SEEK {
+            let sec = s / 1000;
+            let frac = (s % 1000) as f64 / 1000.0;
+            format
+                .seek(
                     SeekMode::Coarse,
                     SeekTo::Time {
                         time: Time::new(sec, frac),
                         track_id: Some(track_id),
                     },
-                );
-                decoder.reset();
-            }
-            continue;
-        }
-
-        let s = seek_req.swap(NO_SEEK, Ordering::AcqRel);
-        if s != NO_SEEK {
-            let sec = s / 1000;
-            let frac = (s % 1000) as f64 / 1000.0;
-            let _ = format.seek(
-                SeekMode::Coarse,
-                SeekTo::Time {
-                    time: Time::new(sec, frac),
-                    track_id: Some(track_id),
-                },
-            );
+                )
+                .map_err(|e| format!("Audio seek failed: {e}"))?;
             decoder.reset();
+        }
+        if state.load(Ordering::Acquire) == PlaybackState::Paused as u8 {
+            thread::sleep(Duration::from_millis(25));
+            continue;
         }
 
         let packet = match format.next_packet() {
@@ -408,7 +397,7 @@ fn run_symphonia_loop(
                 decoder.reset();
                 continue;
             }
-            Err(_) => break,
+            Err(e) => return Err(format!("Audio read failed: {e}")),
         };
         if packet.track_id() != track_id {
             continue;
@@ -422,17 +411,21 @@ fn run_symphonia_loop(
         let decoded = match decoder.decode(&packet) {
             Ok(d) => d,
             Err(SymphError::DecodeError(_)) => continue,
-            Err(_) => break,
+            Err(e) => return Err(format!("Audio decode failed: {e}")),
         };
         let spec = *decoded.spec();
         let src_rate = spec.rate;
+        if !(1000..=768000).contains(&src_rate) {
+            return Err("Unsupported audio sample rate".into());
+        }
         let ch = spec.channels.count().max(1);
         let frames = decoded.frames();
         if frames == 0 {
             continue;
         }
 
-        let sb = sample_buf.get_or_insert_with(|| SampleBuffer::<i16>::new(decoded.capacity() as u64, spec));
+        let sb = sample_buf
+            .get_or_insert_with(|| SampleBuffer::<i16>::new(decoded.capacity() as u64, spec));
         if sb.capacity() < frames * ch {
             *sb = SampleBuffer::<i16>::new(decoded.capacity() as u64, spec);
         }
@@ -453,11 +446,19 @@ fn run_symphonia_loop(
             }
         }
         resample_stereo_i16(&stereo_scratch, src_rate, PCM_SAMPLE_RATE, &mut resampled);
+        if resampled.is_empty() {
+            return Err("Invalid audio packet size".into());
+        }
         compute_spectrum_24(&resampled, &mut bars);
         *spectrum.lock().unwrap() = bars;
-        let _ = sink.write_stereo_i16(&resampled);
+        let _ = sink.write_interruptible(&resampled, stop_flag);
+        played = true;
         wake();
     }
+    if !played && !stop_flag.load(Ordering::Acquire) {
+        return Err("No decodable audio frames".into());
+    }
+    sink.finish(stop_flag);
     Ok(())
 }
 
@@ -473,7 +474,7 @@ fn run_ffmpeg_audio_loop(
     spectrum: &Mutex<[f32; 24]>,
     wake: &Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), String> {
-    let mut start_ms = 0u64;
+    let mut start_ms = pos_ms.load(Ordering::Acquire);
     let mut sink = PcmSink::open(volume.clone(), muted.clone());
     let mut bars = [0.04f32; 24];
 
@@ -483,72 +484,57 @@ fn run_ffmpeg_audio_loop(
         if start_ms > 0 {
             cmd.args(["-ss", &format!("{:.3}", start_ms as f64 / 1000.0)]);
         }
-        let mut child = cmd
-            .arg("-i")
-            .arg(path)
-            .args(["-vn", "-f", "s16le", "-ar", "48000", "-ac", "2", "-"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("ffmpeg audio spawn failed: {}", e))?;
-
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "ffmpeg stdout unavailable".to_string())?;
+        input(&mut cmd, path)?;
+        cmd.args(["-vn", "-f", "s16le", "-ar", "48000", "-ac", "2", "-"]);
+        let mut decoder = Decoder::spawn(&mut cmd)?;
         let mut buf = [0u8; 4096 * 4];
         let mut samples = Vec::with_capacity(4096);
         let mut written_frames = 0u64;
 
         loop {
             if stop_flag.load(Ordering::Acquire) {
-                let _ = child.kill();
-                let _ = child.wait();
                 break 'outer;
-            }
-            if state.load(Ordering::Acquire) == PlaybackState::Paused as u8 {
-                thread::sleep(Duration::from_millis(25));
-                let s = seek_req.swap(NO_SEEK, Ordering::AcqRel);
-                if s != NO_SEEK {
-                    start_ms = s;
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    continue 'outer;
-                }
-                continue;
             }
             let s = seek_req.swap(NO_SEEK, Ordering::AcqRel);
             if s != NO_SEEK {
                 start_ms = s;
-                let _ = child.kill();
-                let _ = child.wait();
                 continue 'outer;
             }
-            match stdout.read(&mut buf) {
+            if state.load(Ordering::Acquire) == PlaybackState::Paused as u8 {
+                thread::sleep(Duration::from_millis(25));
+                continue;
+            }
+            let interrupted =
+                || stop_flag.load(Ordering::Acquire) || seek_req.load(Ordering::Acquire) != NO_SEEK;
+            match decoder.read_aligned(&mut buf, 4, interrupted) {
                 Ok(0) => {
-                    let _ = child.wait();
+                    if written_frames == 0 && start_ms == 0 {
+                        return Err("No decodable audio frames".into());
+                    }
+                    sink.finish(stop_flag);
                     break 'outer;
                 }
                 Ok(n) => {
-                    let aligned = n & !3;
                     samples.clear();
-                    for c in buf[..aligned].chunks_exact(2) {
-                        samples.push(i16::from_le_bytes([c[0], c[1]]));
-                    }
+                    samples.extend(
+                        buf[..n]
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .copied()
+                            .map(i16::from_le_bytes),
+                    );
                     written_frames += (samples.len() / 2) as u64;
-                    let cur = start_ms + (written_frames * 1000) / PCM_SAMPLE_RATE as u64;
+                    let cur =
+                        start_ms.saturating_add((written_frames * 1000) / PCM_SAMPLE_RATE as u64);
                     pos_ms.store(cur, Ordering::Release);
                     compute_spectrum_24(&samples, &mut bars);
                     *spectrum.lock().unwrap() = bars;
-                    let _ = sink.write_stereo_i16(&samples);
+                    let _ = sink.write_interruptible(&samples, stop_flag);
                     wake();
                 }
-                Err(_) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break 'outer;
-                }
+                Err(_) if interrupted() => continue,
+                Err(err) => return Err(err),
             }
         }
     }
@@ -558,7 +544,21 @@ fn run_ffmpeg_audio_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
     use std::io::Write;
+
+    #[test]
+    fn playback_errors_do_not_advance_the_queue() {
+        let mut player = AudioPlayer::new(50, false);
+        player.play(PathBuf::from("/dev/null"), 0.0, || {});
+        player.worker.take().unwrap().join().unwrap();
+        assert!(player.state() == PlaybackState::Stopped);
+        assert!(player.error().is_some());
+        assert!(!player.take_ended());
+        player.ended.store(true, Ordering::Release);
+        player.stop();
+        assert!(!player.take_ended());
+    }
 
     #[test]
     fn probe_synthesized_wav_succeeds() {
