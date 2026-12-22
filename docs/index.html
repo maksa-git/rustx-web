@@ -432,7 +432,7 @@
   <section id="quickstart">
     <div class="sec-head">
       <h2>Installation</h2>
-      <p>Run these commands from a reviewed <a href="https://github.com/maksa-git/rustx-web#installation">repository checkout</a>. Restrict network access before starting: anyone who reaches a passwordless desktop can run commands.</p>
+      <p>One-line installers download and run directly without cloning the repo (you can inspect the scripts first via <a href="https://github.com/maksa-git/rustx-web#installation">GitHub</a>). Restrict network access before starting: anyone who reaches a passwordless desktop can run commands.</p>
     </div>
 
     <div class="install-box">
@@ -446,16 +446,16 @@
       <div id="pane-pve" class="install-pane">
         <p class="pane-desc">Run as <code>root</code> on the Proxmox VE host:</p>
         <div class="cmd-row">
-          <code id="cmd-pve">bash pve-install.sh</code>
+          <code id="cmd-pve">bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/pve-install.sh)"</code>
           <button class="copy-btn" data-copy="cmd-pve" type="button">Copy</button>
         </div>
-        <p class="pane-note">Creates an unprivileged Debian LXC by default, asks for a browser password and writes the portal URL to CT Notes. Use <code>pct enter</code> for administration. Host ZRAM is opt-in.</p>
+        <p class="pane-note">Creates an unprivileged Debian LXC by default, asks for a browser password (4+ characters) and writes the portal URL to CT Notes. Use <code>pct enter</code> for administration. Host ZRAM is opt-in.</p>
       </div>
 
       <div id="pane-ct" class="install-pane" hidden>
         <p class="pane-desc">Run as <code>root</code> on Debian, Ubuntu, Arch, Fedora, openSUSE, or Alpine:</p>
         <div class="cmd-row">
-          <code id="cmd-ct">bash install.sh --tls</code>
+          <code id="cmd-ct">curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/install.sh | bash -s -- --tls</code>
           <button class="copy-btn" data-copy="cmd-ct" type="button">Copy</button>
         </div>
         <p class="pane-note">Use <code>--password-file PATH</code> to set a browser password before first access. The service account gets scoped sudo rules for Store operations, update apply and container reboot; <code>--allow-sudo</code> grants unrestricted root. ARM64 requires a checksummed release or local build.</p>
@@ -464,7 +464,7 @@
       <div id="pane-arch" class="install-pane" hidden>
         <p class="pane-desc">Install on Arch Linux / CachyOS without touching your primary desktop session:</p>
         <div class="cmd-row">
-          <code id="cmd-arch">bash arch-install.sh</code>
+          <code id="cmd-arch">curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/arch-install.sh | bash</code>
           <button class="copy-btn" data-copy="cmd-arch" type="button">Copy</button>
         </div>
         <p class="pane-note">Launch as your regular user with <code>rustx --tls --password-file PATH</code>. Use <code>--bg</code> for background sessions and <code>rustx stop</code> to close them.</p>
@@ -473,7 +473,7 @@
       <div id="pane-docker" class="install-pane" hidden>
         <p class="pane-desc">Clone the repository and start with Docker Compose:</p>
         <div class="cmd-row">
-          <code id="cmd-docker">docker compose up -d --build</code>
+          <code id="cmd-docker">git clone https://github.com/maksa-git/rustx-web.git &amp;&amp; cd rustx-web &amp;&amp; docker compose up -d --build</code>
           <button class="copy-btn" data-copy="cmd-docker" type="button">Copy</button>
         </div>
         <p class="pane-note">Open <code>http://127.0.0.1:8080</code>. Compose binds to loopback and persists configuration and home data in named volumes. First-start settings include <code>MODE</code> and <code>AUTH_PASSWORD_FILE</code>.</p>

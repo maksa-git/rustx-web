@@ -60,7 +60,11 @@ while [ $# -gt 0 ]; do
         --user) DESK_USER="$2"; shift 2 ;;
         --password) AUTH_PASSWORD="$2"; shift 2 ;;
         --password-file)
-            AUTH_PASSWORD="$(cat -- "$2")"
+            if [[ "$2" == /dev/stdin || "$2" == - ]]; then
+                AUTH_PASSWORD="$(cat)"
+            else
+                AUTH_PASSWORD="$(cat -- "$2")"
+            fi
             [[ -n "$AUTH_PASSWORD" ]] || die "Empty password file"
             shift 2 ;;
         --allow-sudo) ALLOW_SUDO=1; shift ;;
