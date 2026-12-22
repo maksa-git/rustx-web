@@ -17,35 +17,31 @@ A lightweight, pure-Rust Linux desktop and browser app portal for headless serve
 
 Use a dedicated container or VM. **Anyone who can reach a passwordless session can run commands as the desktop user.** The Linux service and CLI listen on all IPv4 interfaces. Restrict access to the main and app ports before starting, including during setup. See [Security and upgrades](SECURITY.md) if you installed an older version.
 
-The commands below run from a reviewed checkout:
-
-```bash
-git clone https://github.com/maksa-git/rustx-web.git
-cd rustx-web
-```
+One-liners download and run directly without cloning the repo (you can also download and inspect each script first or clone the repository).
 
 ### Proxmox VE (LXC Container)
 
 Run on the Proxmox host to create a Debian LXC container. **Unprivileged** is the default; choose **Hardware / Privileged** only for trusted tools such as LACT that require GPU device passthrough or sysfs write access.
 
 ```bash
-sudo bash pve-install.sh
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/pve-install.sh)"
 ```
 
-The wizard asks for a browser password. Use `pct enter <CTID>` on the host for administration. The guest downloads the installer from GitHub (`RUSTX_REPO` and `RUSTX_BRANCH` select the source). Host ZRAM is opt-in and persists after deleting the guest.
+The wizard asks for a browser password (4+ characters). Use `pct enter <CTID>` on the host for administration. The guest downloads the installer from GitHub (`RUSTX_REPO` and `RUSTX_BRANCH` select the source). Host ZRAM is opt-in and persists after deleting the guest.
 
 ### Existing Linux Container or VM
 
-The installer uses apt, pacman, dnf, zypper or apk. Install Bash and curl first. On Alpine enable the community repository; on Arch start from an up-to-date system. The checkout includes x86_64 binaries. On aarch64 the installer needs a tagged ARM64 release with `SHA256SUMS` or a [local build](#building-from-source).
+The installer uses apt, pacman, dnf, zypper or apk. Install Bash and curl first. On Alpine enable the community repository; on Arch start from an up-to-date system. GitHub hosts prebuilt x86_64 binaries; on aarch64 the installer needs a tagged ARM64 release with `SHA256SUMS` or a [local build](#building-from-source).
 
 ```bash
-sudo bash install.sh --tls
+curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/install.sh | sudo bash -s -- --tls
 ```
 
-For unattended installs, provision a private password file first. The installer strips trailing newlines. `--tls` creates a self-signed certificate; verify it before entering credentials.
+Omit `sudo` if you are already running as `root`. For unattended installs, provision a private password file first. The installer strips trailing newlines. `--tls` creates a self-signed certificate; verify it before entering credentials.
 
 ```bash
-sudo bash install.sh -y --mode portal --res 1920x1080 --port 8080 \
+curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/install.sh \
+  | sudo bash -s -- -y --mode portal --res 1920x1080 --port 8080 \
   --fps 60 --quality 78 --password-file /root/rustx-password --tls
 ```
 
@@ -56,7 +52,7 @@ New service accounts have locked Linux passwords. By default, the installer adds
 Installs the `rustx` CLI launcher without modifying your primary desktop session:
 
 ```bash
-bash arch-install.sh
+curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/arch-install.sh | bash
 rustx --tls --password-file "$HOME/.config/rustx-password"
 ```
 
@@ -64,9 +60,11 @@ Create the private password file before launching. Run the launcher as your regu
 
 ### Docker
 
-Docker Compose v2 and BuildKit compile the checkout for the target CPU. The initial build needs a Rust toolchain download, network access and enough memory for release linking.
+Docker Compose v2 and BuildKit compile a checkout for the target CPU. The initial build needs a Rust toolchain download, network access and enough memory for release linking.
 
 ```bash
+git clone https://github.com/maksa-git/rustx-web.git
+cd rustx-web
 docker compose up -d --build
 ```
 

@@ -484,9 +484,9 @@ run_wizard() {
     fi
     while true; do
         CT_PASSWORD=$(wt --title "Browser Login" --passwordbox \
-            "Set a browser password (12+ characters). Use pct enter for CT administration. HTTP requires a trusted network." 11 68) || abort_cancel
-        (( ${#CT_PASSWORD} >= 12 )) && break
-        wt_box --title "Password Too Short" --msgbox "Enter at least 12 characters." 9 56 || true
+            "Set a browser password (4+ characters — digits, letters, or symbols). Use pct enter for CT administration. HTTP requires a trusted network." 11 68) || abort_cancel
+        (( ${#CT_PASSWORD} >= 4 )) && break
+        wt_box --title "Password Too Short" --msgbox "Enter at least 4 characters." 9 56 || true
     done
 
     local ip_label="DHCP"
@@ -680,17 +680,25 @@ create_and_provision_ct() {
         FPS_TARGET="$FPS_TARGET" \
         JPEG_QUALITY="$JPEG_QUALITY" \
         bash -euc '
+            work=$(mktemp -d)
+            trap "rm -rf -- \"\$work\"" EXIT
+            pw_file="$work/password"
+            IFS= read -r -d "" pw || true
+            ( umask 077; printf "%s" "$pw" > "$pw_file" )
+            unset pw
+            if [ ! -s "$pw_file" ]; then
+                echo "Empty password received from host." >&2
+                exit 1
+            fi
             if ! command -v curl >/dev/null 2>&1 || ! test -s /etc/ssl/certs/ca-certificates.crt; then
                 export DEBIAN_FRONTEND=noninteractive
                 apt-get update -y </dev/null
                 apt-get install -y --no-install-recommends curl ca-certificates </dev/null
             fi
-            work=$(mktemp -d)
             installer="$work/install.sh"
-            trap "rm -rf $work" EXIT
             curl -q -fsSL --proto "=https" --max-time 60 "https://raw.githubusercontent.com/${RUSTX_REPO}/${RUSTX_BRANCH}/install.sh" \
                 -o "$installer" </dev/null
-            bash "$installer" -y --mode "$RUSTX_MODE" --res "$RESOLUTION" --port "$HTTP_PORT" --fps "$FPS_TARGET" --quality "$JPEG_QUALITY" --user desk --password-file /dev/stdin
+            bash "$installer" -y --mode "$RUSTX_MODE" --res "$RESOLUTION" --port "$HTTP_PORT" --fps "$FPS_TARGET" --quality "$JPEG_QUALITY" --user desk --password-file "$pw_file" </dev/null
         '
     unset CT_PASSWORD
 

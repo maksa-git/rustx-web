@@ -32,7 +32,7 @@ jobs:
         run: |
           docker compose up -d --build
           trap 'docker compose logs; docker compose down -v' EXIT
-          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/control >/dev/null
+          curl -fsS --retry 10 --retry-all-errors --retry-delay 1 http://127.0.0.1:8080/control >/dev/null
           docker compose exec -T rustx-web test -w /var/lib/rustx-web/config.conf
           docker compose exec -T rustx-web grep -qx '# Docker initialized' /var/lib/rustx-web/config.conf
       - uses: actions/upload-artifact@v4
