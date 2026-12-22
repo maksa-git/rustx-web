@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # rustx-web — Proxmox VE Host TUI LXC Provisioner
-# Spins up a Debian LXC (unprivileged by default, nesting=1) with rustx-shell +
-# rustx-wm + TurboJPEG browser streaming ready out of the box.
+# Spins up a Debian LXC (unprivileged by default, nesting=1) with rustx-web
+# (Control Panel, App Portal, and full desktop with TurboJPEG streaming).
 #
 # Run on Proxmox VE host as root:
 #   bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/pve-install.sh)"
@@ -53,7 +53,7 @@ PROVISIONED_IP=""
 SVC_STATUS="active"
 
 # Default provisioning parameters
-HOSTNAME="rustx-desktop"
+HOSTNAME="rustx-web"
 ROOTFS_STORAGE=""
 TMPL_STORAGE=""
 DISK_GB="8"
@@ -226,44 +226,11 @@ choose_storage_menu() {
     SELECTED_STORAGE="$chosen"
 }
 
-choose_resolution_menu() {
-    local title="$1"
-    local choice=""
-    if ! choice=$(wt --title "$title" --menu \
-        "Select default virtual display resolution:" 15 66 5 \
-        "1920x1080" "Full HD — Crisp 60 FPS desktop (Recommended)" \
-        "1280x720"  "HD      — Lowest CPU & slow Wi-Fi bandwidth" \
-        "1366x768"  "Laptop  — Compact 16:9 widescreen" \
-        "2560x1440" "QHD     — High-DPI workspace" \
-        "custom"    "Custom  — Enter WIDTHxHEIGHT manually"); then
-        abort_cancel
-    fi
-
-    if [ "$choice" = "custom" ]; then
-        while true; do
-            local custom_res=""
-            if ! custom_res=$(wt --title "${title} · Custom" --inputbox \
-                "Enter WIDTHxHEIGHT (3-4 digits each, e.g. 1600x900):" 10 58 "1600x900"); then
-                abort_cancel
-            fi
-            if [[ "$custom_res" =~ ^[1-9][0-9]{2,3}x[1-9][0-9]{2,3}$ ]] &&
-                (( ${custom_res%x*} <= 3840 && ${custom_res#*x} <= 2160 )); then
-                RESOLUTION="$custom_res"
-                break
-            fi
-            wt_box --title "Invalid Resolution" --msgbox \
-                "Expected WIDTHxHEIGHT up to 3840x2160 (e.g. 1600x900)." 9 60 || true
-        done
-    else
-        RESOLUTION="$choice"
-    fi
-}
-
 run_wizard() {
     CURRENT_STEP="Interactive configuration"
 
     if ! wt_box --title "rustx-web · Proxmox VE Setup" --yesno \
-        "Create a Debian LXC for the rustx-web App Portal or Desktop.\n\nThe native browser Control Panel manages GUI apps on dedicated ports and can launch a full RustX desktop. Unprivileged isolation is the default. A privileged hardware option is available for tools such as LACT. Nesting is enabled.\n\nProceed?" 16 74; then
+        "Create a Debian LXC for the rustx-web App Portal or Desktop.\n\nThe native browser Control Panel manages GUI apps on dedicated ports and can launch a full rustx-web desktop. Unprivileged isolation is the default. A privileged hardware option is available for tools such as LACT. Nesting is enabled.\n\nProceed?" 16 74; then
         abort_cancel
     fi
 
@@ -279,7 +246,7 @@ run_wizard() {
         "Choose what opens on the main web port:" 15 72 3 \
         "setup" "First-run setup wizard (default)" \
         "portal" "App Portal with on-demand GUI sessions" \
-        "desktop" "Full RustX desktop"); then
+        "desktop" "Full rustx-web desktop"); then
         abort_cancel
     fi
 
@@ -302,7 +269,7 @@ run_wizard() {
     is_ctid_valid_and_free "$CTID" || { echo "No free cluster ID" >&2; return 1; }
 
     if [ "$setup_mode" = "default" ]; then
-        choose_storage_menu "[1/2] Target Disk Pool" \
+        choose_storage_menu "Target Disk Pool" \
             "Choose Proxmox storage pool for CT root disk (rootfs):" "rootdir" "auto"
         ROOTFS_STORAGE="$SELECTED_STORAGE"
         choose_storage_menu "Template Storage Pool" \
@@ -314,13 +281,11 @@ run_wizard() {
             [ -n "$b" ] && bridges+=("$b")
         done < <(list_bridges)
         BRIDGE="${bridges[0]}"
-
-        choose_resolution_menu "[2/2] Display Resolution"
     else
         # 1. CT ID
         while true; do
             local input_id=""
-            if ! input_id=$(wt --title "[1/10] Container ID" --inputbox \
+            if ! input_id=$(wt --title "[1/8] Container ID" --inputbox \
                 "Enter unused Proxmox CT ID (>= 100):" 10 58 "$CTID"); then
                 abort_cancel
             fi
@@ -335,7 +300,7 @@ run_wizard() {
         # 2. Hostname
         while true; do
             local input_host=""
-            if ! input_host=$(wt --title "[2/10] Hostname" --inputbox \
+            if ! input_host=$(wt --title "[2/8] Hostname" --inputbox \
                 "Enter container hostname:" 10 58 "$HOSTNAME"); then
                 abort_cancel
             fi
@@ -348,7 +313,7 @@ run_wizard() {
         done
 
         # 3. Rootfs Storage + Template Storage
-        choose_storage_menu "[3/10] Target Disk Pool" \
+        choose_storage_menu "[3/8] Target Disk Pool" \
             "Choose Proxmox storage pool for container root disk (rootfs):" "rootdir" "menu"
         ROOTFS_STORAGE="$SELECTED_STORAGE"
         choose_storage_menu "Template Cache Pool" \
@@ -358,7 +323,7 @@ run_wizard() {
         # 4. Disk Size (GB)
         while true; do
             local input_disk=""
-            if ! input_disk=$(wt --title "[4/10] Disk Size" --inputbox \
+            if ! input_disk=$(wt --title "[4/8] Disk Size" --inputbox \
                 "Enter root disk size in GB on '${ROOTFS_STORAGE}' (>= 4):" 10 60 "$DISK_GB"); then
                 abort_cancel
             fi
@@ -375,7 +340,7 @@ run_wizard() {
         max_cores=$(nproc 2>/dev/null || echo "4")
         while true; do
             local input_cores=""
-            if ! input_cores=$(wt --title "[5/10] CPU Cores / Threads" --inputbox \
+            if ! input_cores=$(wt --title "[5/8] CPU Cores / Threads" --inputbox \
                 "Enter vCPU cores to allocate (1..${max_cores}):" 10 58 "$CORES"); then
                 abort_cancel
             fi
@@ -390,7 +355,7 @@ run_wizard() {
         # 6. Memory (MB)
         while true; do
             local input_ram=""
-            if ! input_ram=$(wt --title "[6/10] Memory (RAM)" --inputbox \
+            if ! input_ram=$(wt --title "[6/8] Memory (RAM)" --inputbox \
                 "Enter container RAM in MB (>= 512):" 10 58 "$RAM_MB"); then
                 abort_cancel
             fi
@@ -402,17 +367,14 @@ run_wizard() {
                 "Please enter an integer >= 512 MB." 9 52 || true
         done
 
-        if ! ENABLE_ZRAM=$(wt --title "[6/10] Host ZRAM RAM Compression" --default-item "$ENABLE_ZRAM" --menu \
+        if ! ENABLE_ZRAM=$(wt --title "[6/8] Host ZRAM RAM Compression" --default-item "$ENABLE_ZRAM" --menu \
             "Install a persistent compressed swap service on the Proxmox HOST? It remains after deleting the CT." 12 68 2 \
             "0" "Disabled (standard LXC 512 MB swap)" \
             "1" "Enabled (host change, 1024 MB CT swap)"); then
             abort_cancel
         fi
 
-        # 7. Resolution
-        choose_resolution_menu "[7/10] Display Resolution"
-
-        # 8. Network Bridge & IP Mode
+        # 7. Network Bridge & IP Mode
         local bridges=()
         while IFS= read -r b; do
             [ -n "$b" ] && bridges+=("$b")
@@ -422,7 +384,7 @@ run_wizard() {
             for b in "${bridges[@]}"; do
                 br_args+=("$b" "Proxmox Linux Bridge")
             done
-            if ! BRIDGE=$(wt --title "[8/10] Network Bridge" --menu \
+            if ! BRIDGE=$(wt --title "[7/8] Network Bridge" --menu \
                 "Select Proxmox network bridge:" 14 58 6 "${br_args[@]}"); then
                 abort_cancel
             fi
@@ -430,7 +392,7 @@ run_wizard() {
             BRIDGE="${bridges[0]}"
         fi
 
-        if ! NET_MODE=$(wt --title "[8/10] IPv4 Configuration" --menu \
+        if ! NET_MODE=$(wt --title "[7/8] IPv4 Configuration" --menu \
             "Choose IPv4 assignment on ${BRIDGE}:" 12 62 2 \
             "dhcp"   "Automatic DHCP lease (Recommended)" \
             "static" "Static IPv4 CIDR + Gateway"); then
@@ -439,7 +401,7 @@ run_wizard() {
 
         if [ "$NET_MODE" = "static" ]; then
             while true; do
-                if ! STATIC_CIDR=$(wt --title "[8/10] Static IPv4" --inputbox \
+                if ! STATIC_CIDR=$(wt --title "[7/8] Static IPv4" --inputbox \
                     "Enter IPv4 CIDR (e.g. 192.168.1.90/24):" 10 60 ""); then
                     abort_cancel
                 fi
@@ -449,7 +411,7 @@ run_wizard() {
                 wt_box --title "Invalid IPv4 CIDR" --msgbox "Expected format like 192.168.1.90/24." 9 56 || true
             done
             while true; do
-                if ! GATEWAY_IP=$(wt --title "[8/10] Default Gateway" --inputbox \
+                if ! GATEWAY_IP=$(wt --title "[7/8] Default Gateway" --inputbox \
                     "Enter IPv4 gateway (e.g. 192.168.1.1):" 10 60 ""); then
                     abort_cancel
                 fi
@@ -461,16 +423,16 @@ run_wizard() {
         fi
 
         while true; do
-            VLAN_TAG=$(wt --title "[8/10] VLAN Tag (Optional)" --inputbox \
+            VLAN_TAG=$(wt --title "[7/8] VLAN Tag (Optional)" --inputbox \
                 "Enter VLAN tag 1–4094 (leave blank for untagged):" 10 58 "") || abort_cancel
             [[ -z "$VLAN_TAG" ]] && break
             if [[ "$VLAN_TAG" =~ ^[1-9][0-9]{0,3}$ ]] && (( VLAN_TAG <= 4094 )); then break; fi
         done
 
-        # 9. HTTP Port
+        # 8. HTTP Port
         while true; do
             local input_port=""
-            if ! input_port=$(wt --title "[9/10] Web Portal Port" --inputbox \
+            if ! input_port=$(wt --title "[8/8] Web Portal Port" --inputbox \
                 "Enter HTTP port for rustx-web portal:" 10 58 "$HTTP_PORT"); then
                 abort_cancel
             fi

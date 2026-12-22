@@ -158,31 +158,7 @@ echo -e "${BLUE}==============================================================${
 echo -e "  ${DIM}Debian · Ubuntu · Arch · Fedora · openSUSE · Alpine${NC}"
 echo ""
 
-if [ -z "$RESOLUTION" ]; then
-    if [ "$NON_INTERACTIVE" -eq 0 ] && [ -r /dev/tty ]; then
-        echo -e "${BOLD}Choose display resolution:${NC}"
-        echo -e "   ${GREEN}1)${NC} 1920x1080 ${DIM}(Full HD — default)${NC}"
-        echo -e "   ${GREEN}2)${NC} 1280x720  ${DIM}(HD — lowest CPU & bandwidth)${NC}"
-        echo -e "   ${GREEN}3)${NC} 1366x768  ${DIM}(Laptop)${NC}"
-        echo -e "   ${GREEN}4)${NC} 2560x1440 ${DIM}(QHD)${NC}"
-        echo -e "   ${GREEN}5)${NC} Custom    ${DIM}(type WIDTHxHEIGHT, e.g. 1600x900)${NC}"
-        echo ""
-        prompt_read "Select [1-5] or type WIDTHxHEIGHT (default 1): " RES_CHOICE
-        case "$RES_CHOICE" in
-            ""|1) RESOLUTION="1920x1080" ;;
-            2)    RESOLUTION="1280x720" ;;
-            3)    RESOLUTION="1366x768" ;;
-            4)    RESOLUTION="2560x1440" ;;
-            5|custom)
-                prompt_read "Enter custom resolution (e.g. 1600x900): " RESOLUTION
-                ;;
-            *)    RESOLUTION="$RES_CHOICE" ;;
-        esac
-        echo ""
-    else
-        RESOLUTION="1920x1080"
-    fi
-fi
+RESOLUTION="${RESOLUTION:-1920x1080}"
 
 if ! [[ "$RESOLUTION" =~ ^[1-9][0-9]{2,3}x[1-9][0-9]{2,3}$ ]] ||
     (( ${RESOLUTION%x*} > 3840 || ${RESOLUTION#*x} > 2160 )); then
@@ -270,7 +246,7 @@ case "$PKG_MGR" in
         ;;
 esac
 
-echo "[*] Staging and validating the RustX bundle..."
+echo "[*] Staging and validating the rustx-web bundle..."
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 if [[ -n "$SCRIPT_DIR" && ( -f "$SCRIPT_DIR/rustx-update" || -f "$SCRIPT_DIR/Cargo.toml" ) ]]; then
@@ -349,7 +325,7 @@ EndSection
 EOF
 
 if (( CLI_ONLY )); then
-    echo "Installed RustX. Run rustx as your regular desktop user."
+    echo "Installed rustx-web. Run rustx as your regular desktop user."
     exit 0
 fi
 
