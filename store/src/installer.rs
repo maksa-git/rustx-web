@@ -164,13 +164,11 @@ fn send_msg<'a>(tx: &Sender<WorkerMsg>, pipe: impl Into<Option<&'a SelfPipe>>, m
 }
 
 pub fn is_root() -> bool {
-    static ROOT: OnceLock<bool> = OnceLock::new();
-    *ROOT.get_or_init(|| {
-        Command::new("id")
-            .arg("-u")
-            .output()
-            .is_ok_and(|out| out.status.success() && out.stdout == b"0\n")
-    })
+    extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: geteuid(2) is always safe and returns the effective UID (u32 on Linux).
+    unsafe { geteuid() == 0 }
 }
 
 fn root_shell() -> Command {
@@ -338,6 +336,62 @@ pub fn run_privileged(input: &[u8]) -> Result<bool, String> {
     result.ok_or_else(|| "Privileged worker ended without a result".into())
 }
 
+const MAX_HELPER_LINE_BYTES: usize = 8192;
+
+fn spawn_stdin_writer(
+    stdin: Option<std::process::ChildStdin>,
+    input: Vec<u8>,
+) -> Option<thread::JoinHandle<std::io::Result<()>>> {
+    stdin.map(|mut stdin| thread::spawn(move || stdin.write_all(&input)))
+}
+
+fn join_stdin_writer(
+    handle: Option<thread::JoinHandle<std::io::Result<()>>>,
+) -> Option<std::io::Result<()>> {
+    handle.map(|h| {
+        h.join()
+            .unwrap_or_else(|_| Err(std::io::Error::other("stdin writer thread panicked")))
+    })
+}
+
+/// Reads at most `max_bytes` of a line ending in `\n` or EOF.
+/// Returns `Ok(None)` on EOF, `Ok(Some(true))` if the line exceeded `max_bytes`
+/// (with the remainder discarded up to the next `\n`), and `Ok(Some(false))` otherwise.
+fn read_bounded_line(
+    reader: &mut impl BufRead,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<Option<bool>> {
+    buf.clear();
+    let read = reader
+        .by_ref()
+        .take((max_bytes + 1) as u64)
+        .read_until(b'\n', buf)?;
+    if read == 0 {
+        return Ok(None);
+    }
+    if buf.len() > max_bytes {
+        let ended = buf.ends_with(b"\n");
+        buf.truncate(max_bytes);
+        if !ended {
+            loop {
+                let avail = reader.fill_buf()?;
+                if avail.is_empty() {
+                    break;
+                }
+                if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+                    reader.consume(pos + 1);
+                    break;
+                }
+                let n = avail.len();
+                reader.consume(n);
+            }
+        }
+        return Ok(Some(true));
+    }
+    Ok(Some(false))
+}
+
 fn run_helper_collect(request: &PrivilegedRequest) -> Result<(), String> {
     let input = encode_privileged_request(request)?;
     let mut command = helper_command()?;
@@ -348,10 +402,11 @@ fn run_helper_collect(request: &PrivilegedRequest) -> Result<(), String> {
     let mut child = command
         .spawn()
         .map_err(|error| format!("Cannot start privileged helper: {error}"))?;
-    let write_result = child.stdin.take().map(|mut stdin| stdin.write_all(&input));
+    let writer_handle = spawn_stdin_writer(child.stdin.take(), input);
     let output = child
         .wait_with_output()
         .map_err(|error| format!("Cannot wait for privileged helper: {error}"))?;
+    let write_result = join_stdin_writer(writer_handle);
     if let Some(Err(error)) = write_result {
         if output.status.success() {
             return Err(format!("Cannot write privileged request: {error}"));
@@ -428,7 +483,7 @@ fn run_helper_streaming(
             return;
         }
     };
-    let write_result = child.stdin.take().map(|mut stdin| stdin.write_all(&input));
+    let writer_handle = spawn_stdin_writer(child.stdin.take(), input);
     let stderr = child.stderr.take();
     let tx_err = tx.clone();
     let pipe_err = pipe.cloned();
@@ -443,10 +498,16 @@ fn run_helper_streaming(
         let mut reader = BufReader::new(stdout);
         let mut line = Vec::new();
         loop {
-            line.clear();
-            match reader.read_until(b'\n', &mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
+            match read_bounded_line(&mut reader, &mut line, MAX_HELPER_LINE_BYTES) {
+                Ok(None) | Err(_) => break,
+                Ok(Some(true)) => send_msg(
+                    tx,
+                    pipe,
+                    WorkerMsg::Log(format!(
+                        "Invalid privileged helper output: line exceeds {MAX_HELPER_LINE_BYTES} bytes"
+                    )),
+                ),
+                Ok(Some(false)) => {
                     if line.iter().all(|byte| byte.is_ascii_whitespace()) {
                         continue;
                     }
@@ -472,6 +533,7 @@ fn run_helper_streaming(
         }
     }
     let _ = err_handle.join();
+    let write_result = join_stdin_writer(writer_handle);
     let status = child.wait();
     let write_error = write_result.and_then(Result::err);
     match result {
@@ -570,11 +632,52 @@ pub fn package_meta<'a>(
     })
 }
 
-fn valid_name(name: &str) -> bool {
-    name.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && name
+fn is_valid_arch(arch: &str) -> bool {
+    matches!(
+        arch,
+        "all"
+            | "any"
+            | "native"
+            | "amd64"
+            | "i386"
+            | "arm64"
+            | "armhf"
+            | "armel"
+            | "ppc64el"
+            | "s390x"
+            | "riscv64"
+            | "mips64el"
+            | "mipsel"
+            | "loong64"
+            | "alpha"
+            | "hppa"
+            | "m68k"
+            | "powerpc"
+            | "ppc64"
+            | "sh4"
+            | "sparc64"
+            | "x32"
+            | "hurd-i386"
+            | "hurd-amd64"
+            | "kfreebsd-amd64"
+            | "kfreebsd-i386"
+    )
+}
+
+fn valid_pkg_stem(stem: &str) -> bool {
+    !stem.is_empty()
+        && stem.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && stem.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '+')
+        && stem
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.:+-".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b))
+}
+
+fn valid_name(name: &str) -> bool {
+    match name.split_once(':') {
+        Some((stem, arch)) => valid_pkg_stem(stem) && is_valid_arch(arch),
+        None => valid_pkg_stem(name),
+    }
 }
 
 fn validate_packages(pkgs: &[String], tx: &Sender<WorkerMsg>, pipe: Option<&SelfPipe>) -> bool {
@@ -1072,6 +1175,41 @@ pub fn launch_command(app: &StoreApp) -> String {
     }
 }
 
+fn reap_child(child: std::process::Child) {
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::Duration;
+
+    type Queue = Arc<(Mutex<Vec<std::process::Child>>, Condvar)>;
+    static REAPER: OnceLock<Queue> = OnceLock::new();
+    let queue = REAPER.get_or_init(|| {
+        let queue: Queue = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+        let bg = Arc::clone(&queue);
+        let _ = thread::Builder::new()
+            .name("store-reaper".into())
+            .spawn(move || loop {
+                let (lock, wake) = &*bg;
+                let mut children = match lock.lock() {
+                    Ok(g) => g,
+                    Err(e) => e.into_inner(),
+                };
+                children.retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_)) | Err(_)));
+                if children.is_empty() {
+                    drop(wake.wait(children));
+                } else {
+                    drop(wake.wait_timeout(children, Duration::from_millis(500)));
+                }
+            });
+        queue
+    });
+    let (lock, wake) = &**queue;
+    let mut children = match lock.lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    children.push(child);
+    wake.notify_one();
+}
+
 pub fn launch_app(app: &StoreApp) {
     let launch_cmd = launch_command(app);
     let full_cmd = if app.terminal {
@@ -1089,15 +1227,16 @@ pub fn launch_app(app: &StoreApp) {
         launch_cmd
     };
 
-    thread::spawn(move || {
-        let _ = Command::new("sh")
-            .arg("-c")
-            .arg(format!("exec nohup {full_cmd}"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    });
+    if let Ok(child) = Command::new("sh")
+        .arg("-c")
+        .arg(format!("exec nohup {full_cmd}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        reap_child(child);
+    }
 }
 
 #[cfg(test)]
@@ -1111,9 +1250,71 @@ mod tests {
                 assert!(names.iter().all(|s| valid_name(s)), "{names:?}");
             }
         }
-        for invalid in ["", "-option", "two names", "name;other", "../path", "a\nb"] {
-            assert!(!valid_name(invalid));
+        for valid in [
+            "g++",
+            "libsigc++-2.0",
+            "python3.12",
+            "libc6:i386",
+            "libstdc++6:amd64",
+            "foo:arm64",
+            "pkg:hurd-i386",
+        ] {
+            assert!(valid_name(valid), "expected valid: {valid}");
         }
+        for invalid in [
+            "",
+            "-option",
+            "two names",
+            "name;other",
+            "../path",
+            "a\nb",
+            "sudo-",
+            "openssh-server-",
+            "rustx-web-",
+            "pkg--",
+            "pkg.",
+            "pkg_",
+            "pkg:",
+            ":amd64",
+            "pkg:badarch",
+            "pkg:1.0",
+            "pkg:amd64-",
+            "pkg:amd64:i386",
+            "pkg-:amd64",
+        ] {
+            assert!(!valid_name(invalid), "expected invalid: {invalid}");
+        }
+    }
+
+    #[test]
+    fn bounded_helper_line_cap_truncates_and_discards_remainder() {
+        let mut input = vec![b'a'; MAX_HELPER_LINE_BYTES + 200];
+        input.push(b'\n');
+        input.extend_from_slice(b"{\"type\":\"log\",\"line\":\"ok\"}\n");
+        let mut reader = BufReader::new(input.as_slice());
+        let mut buf = Vec::new();
+        assert_eq!(
+            read_bounded_line(&mut reader, &mut buf, MAX_HELPER_LINE_BYTES).unwrap(),
+            Some(true)
+        );
+        assert_eq!(buf.len(), MAX_HELPER_LINE_BYTES);
+        assert_eq!(
+            read_bounded_line(&mut reader, &mut buf, MAX_HELPER_LINE_BYTES).unwrap(),
+            Some(false)
+        );
+        assert_eq!(buf, b"{\"type\":\"log\",\"line\":\"ok\"}\n");
+        assert_eq!(
+            read_bounded_line(&mut reader, &mut buf, MAX_HELPER_LINE_BYTES).unwrap(),
+            None
+        );
+
+        let exact = vec![b'b'; MAX_HELPER_LINE_BYTES];
+        let mut exact_reader = BufReader::new(exact.as_slice());
+        assert_eq!(
+            read_bounded_line(&mut exact_reader, &mut buf, MAX_HELPER_LINE_BYTES).unwrap(),
+            Some(false)
+        );
+        assert_eq!(buf.len(), MAX_HELPER_LINE_BYTES);
     }
 
     #[test]

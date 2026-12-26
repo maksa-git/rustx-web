@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Atomically refuse to overwrite existing destinations, including dangling symlinks.
@@ -38,69 +38,111 @@ pub fn delete_recursive(path: &Path) -> Result<(), String> {
 }
 
 fn copy_checked(src: &Path, dst: &Path, cancelled: &impl Fn() -> bool) -> io::Result<()> {
-    if cancelled() {
-        return Err(io::Error::other("Cancelled"));
+    enum WorkItem {
+        Copy {
+            src: PathBuf,
+            dst: PathBuf,
+        },
+        FinalizeDir {
+            src: PathBuf,
+            dst: PathBuf,
+            meta: fs::Metadata,
+        },
     }
-    let meta = fs::symlink_metadata(src)?;
-    if meta.is_symlink() {
-        std::os::unix::fs::symlink(fs::read_link(src)?, dst)?;
-    } else if meta.is_dir() {
-        fs::create_dir(dst)?;
-        for entry in fs::read_dir(src)? {
-            let entry = entry?;
-            copy_checked(&entry.path(), &dst.join(entry.file_name()), cancelled)?;
-        }
-        fs::set_permissions(dst, meta.permissions())?;
-    } else if meta.is_file() {
-        let mut source = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-            .open(src)?;
-        let opened = source.metadata()?;
-        if !opened.is_file() || (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) {
-            return Err(io::Error::other("Source file changed during copy"));
-        }
-        let mut target = fs::File::create_new(dst)?;
-        // Keep the buffer off recursive stack frames.
-        let mut buffer = vec![0; 64 * 1024];
-        loop {
-            if cancelled() {
-                return Err(io::Error::other("Cancelled"));
-            }
-            let count = source.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            target.write_all(&buffer[..count])?;
-        }
-        target.set_permissions(meta.permissions())?;
-    } else {
-        return Err(io::Error::other(format!(
-            "Unsupported file type: {}",
-            src.display()
-        )));
-    }
-    let current = fs::symlink_metadata(src)?;
+
     let identity = |m: &fs::Metadata| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec(), m.len());
-    if identity(&meta) != identity(&current) {
-        return Err(io::Error::other("Source changed during copy"));
+    let mut stack = vec![WorkItem::Copy {
+        src: src.to_path_buf(),
+        dst: dst.to_path_buf(),
+    }];
+    let mut buffer = vec![0u8; 64 * 1024];
+
+    while let Some(item) = stack.pop() {
+        match item {
+            WorkItem::FinalizeDir { src, dst, meta } => {
+                fs::set_permissions(&dst, meta.permissions())?;
+                let current = fs::symlink_metadata(&src)?;
+                if identity(&meta) != identity(&current) {
+                    return Err(io::Error::other("Source changed during copy"));
+                }
+            }
+            WorkItem::Copy { src, dst } => {
+                if cancelled() {
+                    return Err(io::Error::other("Cancelled"));
+                }
+                let meta = fs::symlink_metadata(&src)?;
+                if meta.is_symlink() {
+                    std::os::unix::fs::symlink(fs::read_link(&src)?, &dst)?;
+                    let current = fs::symlink_metadata(&src)?;
+                    if identity(&meta) != identity(&current) {
+                        return Err(io::Error::other("Source changed during copy"));
+                    }
+                } else if meta.is_dir() {
+                    fs::create_dir(&dst)?;
+                    let mut children = Vec::new();
+                    for entry in fs::read_dir(&src)? {
+                        let entry = entry?;
+                        children.push(WorkItem::Copy {
+                            src: entry.path(),
+                            dst: dst.join(entry.file_name()),
+                        });
+                    }
+                    stack.push(WorkItem::FinalizeDir { src, dst, meta });
+                    stack.extend(children);
+                } else if meta.is_file() {
+                    let mut source = fs::OpenOptions::new()
+                        .read(true)
+                        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+                        .open(&src)?;
+                    let opened = source.metadata()?;
+                    if !opened.is_file() || (opened.dev(), opened.ino()) != (meta.dev(), meta.ino())
+                    {
+                        return Err(io::Error::other("Source file changed during copy"));
+                    }
+                    let mut target = fs::File::create_new(&dst)?;
+                    loop {
+                        if cancelled() {
+                            return Err(io::Error::other("Cancelled"));
+                        }
+                        let count = source.read(&mut buffer)?;
+                        if count == 0 {
+                            break;
+                        }
+                        target.write_all(&buffer[..count])?;
+                    }
+                    target.set_permissions(meta.permissions())?;
+                    let current = fs::symlink_metadata(&src)?;
+                    if identity(&meta) != identity(&current) {
+                        return Err(io::Error::other("Source changed during copy"));
+                    }
+                } else {
+                    return Err(io::Error::other(format!(
+                        "Unsupported file type: {}",
+                        src.display()
+                    )));
+                }
+            }
+        }
     }
     Ok(())
 }
 
 fn make_staging_removable(path: &Path) {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return;
-    };
-    if !meta.is_dir() {
-        return;
-    }
-    let mut mode = meta.permissions();
-    mode.set_mode(mode.mode() | 0o700);
-    let _ = fs::set_permissions(path, mode);
-    if let Ok(entries) = fs::read_dir(path) {
-        for child in entries.flatten() {
-            make_staging_removable(&child.path());
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(meta) = fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
+        let mut mode = meta.permissions();
+        mode.set_mode(mode.mode() | 0o700);
+        let _ = fs::set_permissions(&dir, mode);
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for child in entries.flatten() {
+                stack.push(child.path());
+            }
         }
     }
 }
@@ -215,5 +257,39 @@ fn changed_source_is_not_published() {
     assert_eq!(fs::read(src).unwrap(), b"new");
     assert!(!dst.exists());
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn copy_checked_handles_deep_directory_tree() {
+    let dir = std::env::temp_dir().join(format!("rustx-copy-deep-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).unwrap();
+    let src = dir.join("src");
+    let dst = dir.join("dst");
+    let mut leaf = src.clone();
+    const DEPTH: usize = 600;
+    for _ in 0..DEPTH {
+        leaf.push("d");
+    }
+    fs::create_dir_all(&leaf).unwrap();
+    let leaf_file = leaf.join("leaf.txt");
+    fs::write(&leaf_file, b"deep-ok").unwrap();
+
+    let src_t = src.clone();
+    let dst_t = dst.clone();
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || copy_checked(&src_t, &dst_t, &|| false))
+        .unwrap()
+        .join()
+        .unwrap()
+        .unwrap();
+
+    let mut copied_leaf = dst.clone();
+    for _ in 0..DEPTH {
+        copied_leaf.push("d");
+    }
+    assert_eq!(fs::read(copied_leaf.join("leaf.txt")).unwrap(), b"deep-ok");
     fs::remove_dir_all(dir).unwrap();
 }

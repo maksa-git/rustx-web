@@ -515,7 +515,8 @@ pub fn list_archive(path: &Path) -> Result<(ArchiveStats, Vec<ArchiveEntry>), St
             if kind == ArcKind::Rar {
                 if let Some(unrar) = find_unrar_bin() {
                     let arg = if unrar == "unrar" { "l" } else { "-t" };
-                    if let Some(stdout) = external_listing(Command::new(unrar).arg(arg).arg(path))? {
+                    let abs_path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+                    if let Some(stdout) = external_listing(Command::new(unrar).arg(arg).arg("--").arg(&abs_path))? {
                         let entries = parse_unrar_list(&stdout);
                         let total = entries.iter().fold(0u64, |n, e| n.saturating_add(e.size));
                         return Ok((
@@ -533,7 +534,10 @@ pub fn list_archive(path: &Path) -> Result<(ArchiveStats, Vec<ArchiveEntry>), St
             }
             if command_exists("bsdtar") || (kind == ArcKind::TarExt && command_exists("tar")) {
                 let bin = if command_exists("bsdtar") { "bsdtar" } else { "tar" };
-                if let Some(stdout) = external_listing(Command::new(bin).arg("-tvf").arg(path))? {
+                let abs_path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+                // `-f` consumes the next argv slot, so pass an absolute path (never starts with `-`)
+                // and place `--` after it to terminate option parsing.
+                if let Some(stdout) = external_listing(Command::new(bin).arg("-tvf").arg(&abs_path).arg("--"))? {
                     let entries = parse_tar_tvf(&stdout);
                     let total = entries.iter().fold(0u64, |n, e| n.saturating_add(e.size));
                     return Ok((
@@ -646,14 +650,15 @@ pub fn extract_archive(
             if kind == ArcKind::TarExt && command_exists("tar") {
                 on_progress(1, 1, "Extracting via tar...");
                 cmd = Command::new("tar");
-                cmd.args(["--no-same-owner", "--no-same-permissions", "-xf"]).arg(&archive);
+                // `-f` consumes the next argv slot; `archive` is already absolute (starts with `/`).
+                cmd.args(["--no-same-owner", "--no-same-permissions", "-xf"]).arg(&archive).arg("--");
             } else if let Some(unrar) = find_unrar_bin().filter(|_| kind == ArcKind::Rar) {
                 on_progress(1, 1, "Extracting RAR...");
                 cmd = Command::new(unrar);
-                cmd.args(if unrar == "unrar" { ["x", "-o-"] } else { ["-x", "-f"] }).arg(&archive);
+                cmd.args(if unrar == "unrar" { ["x", "-o-", "--"] } else { ["-x", "-f", "--"] }).arg(&archive);
             } else if command_exists("bsdtar") {
                 cmd = Command::new("bsdtar");
-                cmd.arg("-xf").arg(&archive);
+                cmd.arg("-xf").arg(&archive).arg("--");
             } else if let Some(bin7z) = find_7z_bin() {
                 on_progress(1, 1, "Extracting via 7-Zip...");
                 cmd = Command::new(bin7z);
@@ -665,7 +670,7 @@ pub fn extract_archive(
                 .status().map_err(|e| e.to_string())?;
             if !status.success() { return Err(format!("Extraction failed ({status})")); }
             let mut entries = Vec::new();
-            walk_dir_rel(&stage, Path::new(""), &mut entries)?;
+            walk_dir_rel_inner(&stage, Path::new(""), &mut entries, true)?;
             let mut count = 0;
             for (path, name, is_dir) in entries.into_iter().skip(1) {
                 let clean = name.trim_end_matches('/');
@@ -709,6 +714,15 @@ fn walk_dir_rel(
     rel: &Path,
     out: &mut Vec<(PathBuf, String, bool)>,
 ) -> Result<(), String> {
+    walk_dir_rel_inner(abs, rel, out, false)
+}
+
+fn walk_dir_rel_inner(
+    abs: &Path,
+    rel: &Path,
+    out: &mut Vec<(PathBuf, String, bool)>,
+    skip_special: bool,
+) -> Result<(), String> {
     if rel.components().count() > 128 { return Err("Directory tree too deep".into()); }
     out.push((abs.to_path_buf(), format!("{}/", rel.to_string_lossy()), true));
     for item in fs::read_dir(abs).map_err(|e| e.to_string())? {
@@ -717,9 +731,11 @@ fn walk_dir_rel(
         let p = item.path();
         let next_rel = rel.join(item.file_name());
         if kind.is_dir() {
-            walk_dir_rel(&p, &next_rel, out)?;
+            walk_dir_rel_inner(&p, &next_rel, out, skip_special)?;
         } else if kind.is_file() {
             out.push((p, next_rel.to_string_lossy().into_owned(), false));
+        } else if skip_special {
+            eprintln!("Skipping unsupported link or special file: {}", p.display());
         } else {
             return Err(format!("Unsupported link or special file: {}", p.display()));
         }
@@ -956,7 +972,8 @@ pub fn test_archive(archive: &Path) -> Result<String, String> {
                 return Err("Archive test reported errors".to_string());
             }
             if let Some(unrar) = find_unrar_bin() {
-                let out = Command::new(unrar).arg("t").arg(archive).output().map_err(|e| e.to_string())?;
+                let abs_archive = std::path::absolute(archive).unwrap_or_else(|_| archive.to_path_buf());
+                let out = Command::new(unrar).args(["t", "--"]).arg(&abs_archive).output().map_err(|e| e.to_string())?;
                 if out.status.success() {
                     return Ok("RAR integrity OK".to_string());
                 }
@@ -1051,6 +1068,24 @@ mod tests {
         assert_eq!(count, 1);
         assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
         assert_eq!(fs::read_to_string(out.join("a.txt")).unwrap(), "a");
+    }
+
+    #[test]
+    fn walk_dir_rel_skips_special_files_only_when_extracting() {
+        use std::os::unix::fs::symlink;
+        let dir = ScratchDir::create(&std::env::temp_dir()).unwrap();
+        let stage = dir.0.join("stage");
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("ok.txt"), "safe").unwrap();
+        symlink(dir.0.join("nonexistent"), stage.join("link")).unwrap();
+
+        let mut extracted = Vec::new();
+        walk_dir_rel_inner(&stage, Path::new(""), &mut extracted, true).unwrap();
+        assert!(extracted.iter().any(|(_, name, is_dir)| !is_dir && name == "ok.txt"));
+        assert!(!extracted.iter().any(|(_, name, _)| name == "link"));
+
+        let mut strict = Vec::new();
+        assert!(walk_dir_rel(&stage, Path::new(""), &mut strict).is_err());
     }
 
     #[test]

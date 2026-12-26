@@ -559,7 +559,7 @@ SIZE_MB=$(( MEM_KB / 4096 ))
 ALGO="zstd"
 [ "$(nproc 2>/dev/null || echo 4)" -le 2 ] && ALGO="lz4"
 if [ -f "/sys/block/${ZNAME}/comp_algorithm" ]; then
-    grep -q "$ALGO" "/sys/block/${ZNAME}/comp_algorithm" && echo "$ALGO" > "/sys/block/${ZNAME}/comp_algorithm" || true
+    tr ' []' '\n' < "/sys/block/${ZNAME}/comp_algorithm" | grep -qxF "$ALGO" && echo "$ALGO" > "/sys/block/${ZNAME}/comp_algorithm" || true
 fi
 echo "$((SIZE_MB * 1024 * 1024))" > "/sys/block/${ZNAME}/disksize"
 mkswap "$DEV" >/dev/null

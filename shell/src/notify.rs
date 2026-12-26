@@ -307,83 +307,277 @@ fn build_dbus_message(
 struct DbusHeader {
     msg_type: u8,
     serial: u32,
+    big_endian: bool,
     member: String,
     sender: String,
 }
 
-fn read_dbus_str_at(buf: &[u8], off: &mut usize) -> Option<String> {
-    *off = (*off + 3) & !3;
-    if *off + 4 > buf.len() {
+fn align_up(off: &mut usize, align: usize) -> Option<()> {
+    let rem = *off % align;
+    if rem != 0 {
+        *off = off.checked_add(align - rem)?;
+    }
+    Some(())
+}
+
+fn read_u32_be_le(bytes: [u8; 4], big_endian: bool) -> u32 {
+    if big_endian {
+        u32::from_be_bytes(bytes)
+    } else {
+        u32::from_le_bytes(bytes)
+    }
+}
+
+fn read_dbus_str_at(buf: &[u8], off: &mut usize, big_endian: bool) -> Option<String> {
+    align_up(off, 4)?;
+    let len_end = off.checked_add(4)?;
+    if len_end > buf.len() {
         return None;
     }
-    let len = u32::from_le_bytes([buf[*off], buf[*off + 1], buf[*off + 2], buf[*off + 3]]) as usize;
-    *off += 4;
-    if *off + len + 1 > buf.len() {
+    let len = read_u32_be_le([buf[*off], buf[*off + 1], buf[*off + 2], buf[*off + 3]], big_endian)
+        as usize;
+    *off = len_end;
+    let str_end = off.checked_add(len)?;
+    let nul_end = str_end.checked_add(1)?;
+    if nul_end > buf.len() {
         return None;
     }
-    let s = String::from_utf8_lossy(&buf[*off..*off + len]).into_owned();
-    *off += len + 1;
+    let s = String::from_utf8_lossy(&buf[*off..str_end]).into_owned();
+    *off = nul_end;
     Some(s)
 }
 
-fn read_dbus_u32_at(buf: &[u8], off: &mut usize) -> Option<u32> {
-    *off = (*off + 3) & !3;
-    if *off + 4 > buf.len() {
+fn read_dbus_u32_at(buf: &[u8], off: &mut usize, big_endian: bool) -> Option<u32> {
+    align_up(off, 4)?;
+    let end = off.checked_add(4)?;
+    if end > buf.len() {
         return None;
     }
-    let v = u32::from_le_bytes([buf[*off], buf[*off + 1], buf[*off + 2], buf[*off + 3]]);
-    *off += 4;
+    let v = read_u32_be_le([buf[*off], buf[*off + 1], buf[*off + 2], buf[*off + 3]], big_endian);
+    *off = end;
     Some(v)
 }
 
-fn skip_dbus_val(buf: &[u8], off: &mut usize, sig: &str) -> Option<()> {
-    match sig {
-        "u" | "i" | "h" => {
-            *off = (*off + 3) & !3;
-            *off += 4;
+fn read_dbus_i32_at(buf: &[u8], off: &mut usize, big_endian: bool) -> Option<i32> {
+    read_dbus_u32_at(buf, off, big_endian).map(|v| v as i32)
+}
+
+fn read_dbus_sig_bytes_at<'a>(buf: &'a [u8], off: &mut usize) -> Option<&'a [u8]> {
+    if *off >= buf.len() {
+        return None;
+    }
+    let len = buf[*off] as usize;
+    let start = off.checked_add(1)?;
+    let str_end = start.checked_add(len)?;
+    let nul_end = str_end.checked_add(1)?;
+    if nul_end > buf.len() {
+        return None;
+    }
+    *off = nul_end;
+    Some(&buf[start..str_end])
+}
+
+fn parse_single_type(sig: &[u8]) -> Option<(&[u8], &[u8])> {
+    let first = *sig.first()?;
+    match first {
+        b'y' | b'b' | b'n' | b'q' | b'i' | b'u' | b'x' | b't' | b'd' | b's' | b'o' | b'g'
+        | b'h' | b'v' => Some((&sig[..1], &sig[1..])),
+        b'a' => {
+            let (_elem, rest) = parse_single_type(&sig[1..])?;
+            let consumed = sig.len() - rest.len();
+            Some((&sig[..consumed], rest))
         }
-        "s" | "o" => {
-            let _ = read_dbus_str_at(buf, off)?;
+        b'(' => {
+            let mut rest = &sig[1..];
+            let mut count = 0usize;
+            while let Some(&b) = rest.first() {
+                if b == b')' {
+                    if count == 0 {
+                        return None;
+                    }
+                    let rest = &rest[1..];
+                    let consumed = sig.len() - rest.len();
+                    return Some((&sig[..consumed], rest));
+                }
+                let (_field, next) = parse_single_type(rest)?;
+                rest = next;
+                count += 1;
+            }
+            None
         }
-        "g" => {
-            if *off >= buf.len() {
+        b'{' => {
+            let (_key, rest) = parse_single_type(&sig[1..])?;
+            let (_val, rest) = parse_single_type(rest)?;
+            if rest.first() != Some(&b'}') {
                 return None;
             }
-            let len = buf[*off] as usize;
-            *off += 1 + len + 1;
+            let rest = &rest[1..];
+            let consumed = sig.len() - rest.len();
+            Some((&sig[..consumed], rest))
         }
-        "y" => *off += 1,
-        "b" => {
-            *off = (*off + 3) & !3;
-            *off += 4;
+        _ => None,
+    }
+}
+
+fn dbus_type_align(sig: &[u8]) -> Option<usize> {
+    match *sig.first()? {
+        b'y' | b'g' | b'v' => Some(1),
+        b'n' | b'q' => Some(2),
+        b'b' | b'i' | b'u' | b'h' | b's' | b'o' | b'a' => Some(4),
+        b'x' | b't' | b'd' | b'(' | b'{' => Some(8),
+        _ => None,
+    }
+}
+
+fn skip_dbus_type(buf: &[u8], off: &mut usize, sig: &[u8], big_endian: bool, depth: usize) -> Option<()> {
+    if depth > 64 {
+        return None;
+    }
+    let first = *sig.first()?;
+    match first {
+        b'y' => *off = off.checked_add(1)?,
+        b'n' | b'q' => {
+            align_up(off, 2)?;
+            *off = off.checked_add(2)?;
         }
-        "n" | "q" => {
-            *off = (*off + 1) & !1;
-            *off += 2;
+        b'u' | b'i' | b'h' | b'b' => {
+            align_up(off, 4)?;
+            *off = off.checked_add(4)?;
         }
-        "x" | "t" | "d" => {
-            *off = (*off + 7) & !7;
-            *off += 8;
+        b'x' | b't' | b'd' => {
+            align_up(off, 8)?;
+            *off = off.checked_add(8)?;
+        }
+        b's' | b'o' => {
+            let _ = read_dbus_str_at(buf, off, big_endian)?;
+        }
+        b'g' => {
+            let _ = read_dbus_sig_bytes_at(buf, off)?;
+        }
+        b'v' => {
+            let inner = read_dbus_sig_bytes_at(buf, off)?;
+            let (ty, rest) = parse_single_type(inner)?;
+            if !rest.is_empty() {
+                return None;
+            }
+            skip_dbus_type(buf, off, ty, big_endian, depth + 1)?;
+        }
+        b'a' => {
+            let elem_sig = &sig[1..];
+            let (_, rest) = parse_single_type(elem_sig)?;
+            if !rest.is_empty() {
+                return None;
+            }
+            let arr_len = read_dbus_u32_at(buf, off, big_endian)? as usize;
+            let elem_align = dbus_type_align(elem_sig)?;
+            align_up(off, elem_align)?;
+            *off = off.checked_add(arr_len)?;
+        }
+        b'(' if sig.last() == Some(&b')') => {
+            align_up(off, 8)?;
+            let mut rest = &sig[1..sig.len() - 1];
+            while !rest.is_empty() {
+                let (field, next) = parse_single_type(rest)?;
+                skip_dbus_type(buf, off, field, big_endian, depth + 1)?;
+                rest = next;
+            }
+        }
+        b'{' if sig.last() == Some(&b'}') => {
+            align_up(off, 8)?;
+            let rest = &sig[1..sig.len() - 1];
+            let (key, next) = parse_single_type(rest)?;
+            let (val, next) = parse_single_type(next)?;
+            if !next.is_empty() {
+                return None;
+            }
+            skip_dbus_type(buf, off, key, big_endian, depth + 1)?;
+            skip_dbus_type(buf, off, val, big_endian, depth + 1)?;
         }
         _ => return None,
     }
     (*off <= buf.len()).then_some(())
 }
 
-fn read_dbus_msg(stream: &mut UnixStream) -> Option<(DbusHeader, Vec<u8>)> {
-    let mut fixed = [0u8; 16];
-    stream.read_exact(&mut fixed).ok()?;
-    let msg_type = fixed[1];
-    let body_len = u32::from_le_bytes([fixed[4], fixed[5], fixed[6], fixed[7]]) as usize;
-    let serial = u32::from_le_bytes([fixed[8], fixed[9], fixed[10], fixed[11]]);
-    let fields_len = u32::from_le_bytes([fixed[12], fixed[13], fixed[14], fixed[15]]) as usize;
-    if fields_len > 65536 || body_len > 1024 * 1024 {
+fn skip_dbus_val(buf: &[u8], off: &mut usize, sig: &str, big_endian: bool) -> Option<()> {
+    let bytes = sig.as_bytes();
+    let (ty, rest) = parse_single_type(bytes)?;
+    if !rest.is_empty() {
         return None;
+    }
+    skip_dbus_type(buf, off, ty, big_endian, 0)
+}
+
+struct ParsedNotify {
+    app_name: String,
+    replaces_id: u32,
+    app_icon: String,
+    summary: String,
+    body: String,
+    expire_timeout: i32,
+}
+
+fn sanitize_toast_text(s: &str, max_chars: usize) -> String {
+    s.replace(['\n', '\r', '\t'], " ")
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+fn parse_notify_body(body: &[u8], big_endian: bool) -> ParsedNotify {
+    let mut off = 0usize;
+    let app_name = read_dbus_str_at(body, &mut off, big_endian).unwrap_or_default();
+    let replaces_id = read_dbus_u32_at(body, &mut off, big_endian).unwrap_or(0);
+    let app_icon = read_dbus_str_at(body, &mut off, big_endian).unwrap_or_default();
+    let summary = read_dbus_str_at(body, &mut off, big_endian).unwrap_or_else(|| app_name.clone());
+    let nbody = read_dbus_str_at(body, &mut off, big_endian).unwrap_or_default();
+    let expire_timeout = skip_dbus_val(body, &mut off, "as", big_endian)
+        .and_then(|()| skip_dbus_val(body, &mut off, "a{sv}", big_endian))
+        .and_then(|()| read_dbus_i32_at(body, &mut off, big_endian))
+        .unwrap_or(4500);
+    ParsedNotify {
+        app_name,
+        replaces_id,
+        app_icon,
+        summary,
+        body: nbody,
+        expire_timeout,
+    }
+}
+
+enum ReadMsg {
+    Msg(DbusHeader, Vec<u8>),
+    Timeout,
+    Closed,
+}
+
+fn read_dbus_msg(stream: &mut UnixStream) -> ReadMsg {
+    let mut fixed = [0u8; 16];
+    if let Err(e) = stream.read_exact(&mut fixed) {
+        return if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) {
+            ReadMsg::Timeout
+        } else {
+            ReadMsg::Closed
+        };
+    }
+    let big_endian = match fixed[0] {
+        b'l' => false,
+        b'B' => true,
+        _ => return ReadMsg::Closed,
+    };
+    let msg_type = fixed[1];
+    let body_len = read_u32_be_le([fixed[4], fixed[5], fixed[6], fixed[7]], big_endian) as usize;
+    let serial = read_u32_be_le([fixed[8], fixed[9], fixed[10], fixed[11]], big_endian);
+    let fields_len =
+        read_u32_be_le([fixed[12], fixed[13], fixed[14], fixed[15]], big_endian) as usize;
+    if fields_len > 65536 || body_len > 1024 * 1024 {
+        return ReadMsg::Closed;
     }
 
     let padded_fields = (fields_len + 7) & !7;
     let mut rest = vec![0u8; padded_fields + body_len];
-    stream.read_exact(&mut rest).ok()?;
+    if stream.read_exact(&mut rest).is_err() {
+        return ReadMsg::Closed;
+    }
 
     let fields_slice = &rest[..fields_len];
     let mut off = 0usize;
@@ -391,8 +585,7 @@ fn read_dbus_msg(stream: &mut UnixStream) -> Option<(DbusHeader, Vec<u8>)> {
     let mut sender = String::new();
 
     while off < fields_slice.len() {
-        off = (off + 7) & !7;
-        if off + 2 > fields_slice.len() {
+        if align_up(&mut off, 8).is_none() || off + 2 > fields_slice.len() {
             break;
         }
         let code = fields_slice[off];
@@ -405,210 +598,261 @@ fn read_dbus_msg(stream: &mut UnixStream) -> Option<(DbusHeader, Vec<u8>)> {
         let sig = String::from_utf8_lossy(&fields_slice[off..off + slen]).into_owned();
         off += slen + 1;
         if code == 3 && sig == "s" {
-            if let Some(m) = read_dbus_str_at(fields_slice, &mut off) {
-                member = m;
-            }
+            let Some(m) = read_dbus_str_at(fields_slice, &mut off, big_endian) else {
+                break;
+            };
+            member = m;
         } else if code == 7 && sig == "s" {
-            if let Some(s) = read_dbus_str_at(fields_slice, &mut off) {
-                sender = s;
-            }
-        } else if skip_dbus_val(fields_slice, &mut off, &sig).is_none() {
+            let Some(s) = read_dbus_str_at(fields_slice, &mut off, big_endian) else {
+                break;
+            };
+            sender = s;
+        } else if skip_dbus_val(fields_slice, &mut off, &sig, big_endian).is_none() {
             break;
         }
     }
 
     let body = rest[padded_fields..].to_vec();
-    Some((
+    ReadMsg::Msg(
         DbusHeader {
             msg_type,
             serial,
+            big_endian,
             member,
             sender,
         },
         body,
-    ))
+    )
 }
 
 fn run_dbus_server(tx: SyncSender<ToastEvent>, wake: UnixDatagram) {
     if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
         return;
     }
-    // The session runner starts dbus-daemon concurrently with the shell.
-    let Some(mut stream) = (0..20).find_map(|attempt| {
-        if attempt != 0 { std::thread::sleep(Duration::from_millis(200)); }
-        connect_dbus_session()
-    }) else {
-        return;
-    };
-    if !dbus_sasl_auth(&mut stream) {
-        return;
-    }
+    let mut backoff = Duration::from_millis(200);
+    let max_backoff = Duration::from_secs(15);
 
-    let mut serial = 1u32;
-    let hello = build_dbus_message(
-        1,
-        serial,
-        Some("/org/freedesktop/DBus"),
-        Some("org.freedesktop.DBus"),
-        Some("Hello"),
-        Some("org.freedesktop.DBus"),
-        None,
-        None,
-        &[],
-    );
-    serial += 1;
-    let _ = stream.write_all(&hello);
-
-    let mut req_body = Vec::new();
-    push_dbus_str(&mut req_body, "org.freedesktop.Notifications");
-    pad_to(&mut req_body, 4);
-    req_body.extend_from_slice(&0u32.to_le_bytes());
-    let req_name = build_dbus_message(
-        1,
-        serial,
-        Some("/org/freedesktop/DBus"),
-        Some("org.freedesktop.DBus"),
-        Some("RequestName"),
-        Some("org.freedesktop.DBus"),
-        None,
-        Some("su"),
-        &req_body,
-    );
-    serial += 1;
-    let _ = stream.write_all(&req_name);
-
-    while let Some((hdr, body)) = read_dbus_msg(&mut stream) {
-        if hdr.msg_type != 1 {
+    loop {
+        let Some(mut stream) = connect_dbus_session() else {
+            std::thread::sleep(backoff);
+            backoff = (backoff * 2).min(max_backoff);
+            continue;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+        if !dbus_sasl_auth(&mut stream) {
+            std::thread::sleep(backoff);
+            backoff = (backoff * 2).min(max_backoff);
             continue;
         }
-        let dest = if hdr.sender.is_empty() {
-            None
-        } else {
-            Some(hdr.sender.as_str())
-        };
-        match hdr.member.as_str() {
-            "GetServerInformation" => {
-                let mut rb = Vec::new();
-                push_dbus_str(&mut rb, "rustx-notify");
-                push_dbus_str(&mut rb, "rustx-web");
-                push_dbus_str(&mut rb, "1.0");
-                push_dbus_str(&mut rb, "1.2");
-                let rep = build_dbus_message(
-                    2,
-                    serial,
-                    None,
-                    None,
-                    None,
-                    dest,
-                    Some(hdr.serial),
-                    Some("ssss"),
-                    &rb,
-                );
-                serial += 1;
-                let _ = stream.write_all(&rep);
-            }
-            "GetCapabilities" => {
-                let mut arr = Vec::new();
-                push_dbus_str(&mut arr, "body");
-                push_dbus_str(&mut arr, "icon-static");
-                let mut rb = Vec::new();
-                rb.extend_from_slice(&(arr.len() as u32).to_le_bytes());
-                rb.extend_from_slice(&arr);
-                let rep = build_dbus_message(
-                    2,
-                    serial,
-                    None,
-                    None,
-                    None,
-                    dest,
-                    Some(hdr.serial),
-                    Some("as"),
-                    &rb,
-                );
-                serial += 1;
-                let _ = stream.write_all(&rep);
-            }
-            "Notify" => {
-                let mut off = 0usize;
-                let app_name = read_dbus_str_at(&body, &mut off).unwrap_or_default();
-                let replaces_id = read_dbus_u32_at(&body, &mut off).unwrap_or(0);
-                let app_icon = read_dbus_str_at(&body, &mut off).unwrap_or_default();
-                let summary = read_dbus_str_at(&body, &mut off).unwrap_or_else(|| app_name.clone());
-                let nbody = read_dbus_str_at(&body, &mut off).unwrap_or_default();
-                let expire = if body.len() >= 4 {
-                    i32::from_le_bytes([
-                        body[body.len() - 4],
-                        body[body.len() - 3],
-                        body[body.len() - 2],
-                        body[body.len() - 1],
-                    ])
-                } else {
-                    4500
-                };
-                let timeout_ms = if expire <= 0 { 5000 } else { (expire as u64).clamp(1500, 15000) };
-                let id = if replaces_id != 0 { replaces_id } else { next_id() };
-                let icon_name = if !app_icon.is_empty() {
-                    app_icon
-                } else if !app_name.is_empty() {
-                    app_name.to_lowercase()
-                } else {
-                    "rustx-logo".to_string()
-                };
-                let _ = tx.try_send(ToastEvent {
-                    id,
-                    close_only: false,
-                    icon_name: icon_name.chars().take(512).collect(),
-                    summary: summary.chars().take(512).collect(),
-                    body: nbody.chars().take(2048).collect(),
-                    timeout_ms,
-                });
-                let _ = wake.send(&[1]);
 
-                let rb = id.to_le_bytes();
-                let rep = build_dbus_message(
-                    2,
-                    serial,
-                    None,
-                    None,
-                    None,
-                    dest,
-                    Some(hdr.serial),
-                    Some("u"),
-                    &rb,
-                );
-                serial += 1;
-                let _ = stream.write_all(&rep);
-            }
-            "CloseNotification" => {
-                let mut off = 0usize;
-                let id = read_dbus_u32_at(&body, &mut off).unwrap_or(0);
-                if id != 0 {
-                    let _ = tx.try_send(ToastEvent {
-                        id,
-                        close_only: true,
-                        icon_name: String::new(),
-                        summary: String::new(),
-                        body: String::new(),
-                        timeout_ms: 0,
-                    });
-                    let _ = wake.send(&[1]);
-                }
-                let rep = build_dbus_message(
-                    2,
-                    serial,
-                    None,
-                    None,
-                    None,
-                    dest,
-                    Some(hdr.serial),
-                    None,
-                    &[],
-                );
-                serial += 1;
-                let _ = stream.write_all(&rep);
-            }
-            _ => {}
+        let connected_at = Instant::now();
+        let mut serial = 1u32;
+        let hello = build_dbus_message(
+            1,
+            serial,
+            Some("/org/freedesktop/DBus"),
+            Some("org.freedesktop.DBus"),
+            Some("Hello"),
+            Some("org.freedesktop.DBus"),
+            None,
+            None,
+            &[],
+        );
+        serial += 1;
+        if stream.write_all(&hello).is_err() {
+            std::thread::sleep(backoff);
+            backoff = (backoff * 2).min(max_backoff);
+            continue;
         }
+
+        let mut req_body = Vec::new();
+        push_dbus_str(&mut req_body, "org.freedesktop.Notifications");
+        pad_to(&mut req_body, 4);
+        req_body.extend_from_slice(&0u32.to_le_bytes());
+        let req_name = build_dbus_message(
+            1,
+            serial,
+            Some("/org/freedesktop/DBus"),
+            Some("org.freedesktop.DBus"),
+            Some("RequestName"),
+            Some("org.freedesktop.DBus"),
+            None,
+            Some("su"),
+            &req_body,
+        );
+        serial += 1;
+        if stream.write_all(&req_name).is_err() {
+            std::thread::sleep(backoff);
+            backoff = (backoff * 2).min(max_backoff);
+            continue;
+        }
+
+        let mut disconnected = false;
+        loop {
+            let (hdr, body) = match read_dbus_msg(&mut stream) {
+                ReadMsg::Msg(h, b) => (h, b),
+                ReadMsg::Timeout => continue,
+                ReadMsg::Closed => break,
+            };
+            if hdr.msg_type != 1 {
+                continue;
+            }
+            let dest = if hdr.sender.is_empty() {
+                None
+            } else {
+                Some(hdr.sender.as_str())
+            };
+            match hdr.member.as_str() {
+                "GetServerInformation" => {
+                    let mut rb = Vec::new();
+                    push_dbus_str(&mut rb, "rustx-notify");
+                    push_dbus_str(&mut rb, "rustx-web");
+                    push_dbus_str(&mut rb, "1.0");
+                    push_dbus_str(&mut rb, "1.2");
+                    let rep = build_dbus_message(
+                        2,
+                        serial,
+                        None,
+                        None,
+                        None,
+                        dest,
+                        Some(hdr.serial),
+                        Some("ssss"),
+                        &rb,
+                    );
+                    serial += 1;
+                    if stream.write_all(&rep).is_err() {
+                        break;
+                    }
+                }
+                "GetCapabilities" => {
+                    let mut arr = Vec::new();
+                    push_dbus_str(&mut arr, "body");
+                    push_dbus_str(&mut arr, "icon-static");
+                    let mut rb = Vec::new();
+                    rb.extend_from_slice(&(arr.len() as u32).to_le_bytes());
+                    rb.extend_from_slice(&arr);
+                    let rep = build_dbus_message(
+                        2,
+                        serial,
+                        None,
+                        None,
+                        None,
+                        dest,
+                        Some(hdr.serial),
+                        Some("as"),
+                        &rb,
+                    );
+                    serial += 1;
+                    if stream.write_all(&rep).is_err() {
+                        break;
+                    }
+                }
+                "Notify" => {
+                    let n = parse_notify_body(&body, hdr.big_endian);
+                    let timeout_ms = if n.expire_timeout <= 0 {
+                        5000
+                    } else {
+                        (n.expire_timeout as u64).clamp(1500, 15000)
+                    };
+                    let id = if n.replaces_id != 0 {
+                        n.replaces_id
+                    } else {
+                        next_id()
+                    };
+                    let icon_name = if !n.app_icon.is_empty() {
+                        n.app_icon
+                    } else if !n.app_name.is_empty() {
+                        n.app_name.to_lowercase()
+                    } else {
+                        "rustx-logo".to_string()
+                    };
+                    match tx.try_send(ToastEvent {
+                        id,
+                        close_only: false,
+                        icon_name: sanitize_toast_text(&icon_name, 512),
+                        summary: sanitize_toast_text(&n.summary, 512),
+                        body: sanitize_toast_text(&n.body, 2048),
+                        timeout_ms,
+                    }) {
+                        Ok(()) => {
+                            let _ = wake.send(&[1]);
+                        }
+                        Err(mpsc::TrySendError::Disconnected(_)) => {
+                            disconnected = true;
+                            break;
+                        }
+                        Err(mpsc::TrySendError::Full(_)) => {}
+                    }
+
+                    let rb = id.to_le_bytes();
+                    let rep = build_dbus_message(
+                        2,
+                        serial,
+                        None,
+                        None,
+                        None,
+                        dest,
+                        Some(hdr.serial),
+                        Some("u"),
+                        &rb,
+                    );
+                    serial += 1;
+                    if stream.write_all(&rep).is_err() {
+                        break;
+                    }
+                }
+                "CloseNotification" => {
+                    let mut off = 0usize;
+                    let id = read_dbus_u32_at(&body, &mut off, hdr.big_endian).unwrap_or(0);
+                    if id != 0 {
+                        match tx.try_send(ToastEvent {
+                            id,
+                            close_only: true,
+                            icon_name: String::new(),
+                            summary: String::new(),
+                            body: String::new(),
+                            timeout_ms: 0,
+                        }) {
+                            Ok(()) => {
+                                let _ = wake.send(&[1]);
+                            }
+                            Err(mpsc::TrySendError::Disconnected(_)) => {
+                                disconnected = true;
+                                break;
+                            }
+                            Err(mpsc::TrySendError::Full(_)) => {}
+                        }
+                    }
+                    let rep = build_dbus_message(
+                        2,
+                        serial,
+                        None,
+                        None,
+                        None,
+                        dest,
+                        Some(hdr.serial),
+                        None,
+                        &[],
+                    );
+                    serial += 1;
+                    if stream.write_all(&rep).is_err() {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if disconnected {
+            return;
+        }
+        if connected_at.elapsed() >= Duration::from_secs(5) {
+            backoff = Duration::from_millis(200);
+        }
+        std::thread::sleep(backoff);
+        backoff = (backoff * 2).min(max_backoff);
     }
 }
 
@@ -668,5 +912,114 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
         let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
         out.push('…');
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push_str_be(buf: &mut Vec<u8>, s: &str) {
+        pad_to(buf, 4);
+        buf.extend_from_slice(&(s.len() as u32).to_be_bytes());
+        buf.extend_from_slice(s.as_bytes());
+        buf.push(0);
+    }
+
+    fn build_notify_body(big_endian: bool, timeout: i32) -> Vec<u8> {
+        let mut body = Vec::new();
+        let push_s = |b: &mut Vec<u8>, s: &str| {
+            if big_endian {
+                push_str_be(b, s);
+            } else {
+                push_dbus_str(b, s);
+            }
+        };
+        let push_u = |b: &mut Vec<u8>, v: u32| {
+            pad_to(b, 4);
+            let bytes = if big_endian { v.to_be_bytes() } else { v.to_le_bytes() };
+            b.extend_from_slice(&bytes);
+        };
+
+        push_s(&mut body, "TestApp");
+        push_u(&mut body, 42);
+        push_s(&mut body, "dialog-info");
+        push_s(&mut body, "Hello\nWorld\t!");
+        push_s(&mut body, "Line1\r\nLine2");
+
+        // actions: as = ["default", "Open"]
+        let mut actions = Vec::new();
+        push_s(&mut actions, "default");
+        push_s(&mut actions, "Open");
+        push_u(&mut body, actions.len() as u32);
+        body.extend_from_slice(&actions);
+
+        // hints: a{sv} = {"urgency": variant(byte(2))}
+        let mut hints = Vec::new();
+        push_s(&mut hints, "urgency");
+        hints.push(1);
+        hints.push(b'y');
+        hints.push(0);
+        hints.push(2);
+        push_u(&mut body, hints.len() as u32);
+        pad_to(&mut body, 8);
+        body.extend_from_slice(&hints);
+
+        // expire_timeout: i
+        push_u(&mut body, timeout as u32);
+        body
+    }
+
+    #[test]
+    fn parse_notify_body_reads_real_timeout_both_endiannesses() {
+        for be in [false, true] {
+            let mut body = build_notify_body(be, 3210);
+            // Trailing extra bytes must not fool timeout parsing (old code read body[len-4..]).
+            body.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+            let parsed = parse_notify_body(&body, be);
+            assert_eq!(parsed.app_name, "TestApp");
+            assert_eq!(parsed.replaces_id, 42);
+            assert_eq!(parsed.app_icon, "dialog-info");
+            assert_eq!(parsed.expire_timeout, 3210);
+            assert_eq!(sanitize_toast_text(&parsed.summary, 512), "Hello World !");
+            assert_eq!(sanitize_toast_text(&parsed.body, 2048), "Line1  Line2");
+        }
+    }
+
+    #[test]
+    fn skip_dbus_val_handles_containers_and_depth_limit() {
+        // Struct (ys) with 8-byte alignment
+        let mut buf = vec![0x00, 0x00];
+        pad_to(&mut buf, 8);
+        buf.push(7); // y
+        push_dbus_str(&mut buf, "ok"); // s
+        let mut off = 2usize;
+        assert!(skip_dbus_val(&buf, &mut off, "(ys)", false).is_some());
+        assert_eq!(off, buf.len());
+
+        // Variant holding an array of strings
+        let mut vbuf = Vec::new();
+        vbuf.push(2);
+        vbuf.extend_from_slice(b"as\0");
+        let mut arr = Vec::new();
+        push_dbus_str(&mut arr, "one");
+        pad_to(&mut vbuf, 4);
+        vbuf.extend_from_slice(&(arr.len() as u32).to_le_bytes());
+        vbuf.extend_from_slice(&arr);
+        let mut voff = 0usize;
+        assert!(skip_dbus_val(&vbuf, &mut voff, "v", false).is_some());
+        assert_eq!(voff, vbuf.len());
+
+        // Empty array of structs still aligns to 8 after u32 length.
+        let mut ebuf = vec![0, 0, 0, 0, 0, 0, 0, 0];
+        ebuf[0..4].copy_from_slice(&0u32.to_le_bytes());
+        let mut eoff = 0usize;
+        assert!(skip_dbus_val(&ebuf, &mut eoff, "a(ii)", false).is_some());
+        assert_eq!(eoff, 8);
+
+        // Excessively nested signature is rejected instead of overflowing the stack.
+        let deep = format!("{}y{}", "(".repeat(80), ")".repeat(80));
+        let mut doff = 0usize;
+        assert!(skip_dbus_val(&[0u8; 64], &mut doff, &deep, false).is_none());
     }
 }

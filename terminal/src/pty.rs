@@ -1,8 +1,10 @@
 use std::collections::VecDeque;
+use std::ffi::{CStr, OsStr};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::{fs::OpenOptionsExt, process::CommandExt};
+use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt, process::CommandExt};
+use std::path::PathBuf;
 use std::process::{Child, Command};
 
 const MAX_PENDING: usize = 1024 * 1024;
@@ -12,9 +14,37 @@ fn is_utf8_locale(val: &str) -> bool {
     lower.contains("utf-8") || lower.contains("utf8")
 }
 
+fn pts_slave_path(master_fd: libc::c_int) -> io::Result<PathBuf> {
+    let mut buf = vec![0u8; 128];
+    loop {
+        let rc = unsafe { libc::ptsname_r(master_fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if rc == 0 {
+            let cstr = CStr::from_bytes_until_nul(&buf).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "ptsname_r returned unterminated path",
+                )
+            })?;
+            return Ok(PathBuf::from(OsStr::from_bytes(cstr.to_bytes())));
+        }
+        let err = if rc > 0 {
+            rc
+        } else {
+            io::Error::last_os_error()
+                .raw_os_error()
+                .unwrap_or(libc::EIO)
+        };
+        if err == libc::ERANGE && buf.len() < 4096 {
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        return Err(io::Error::from_raw_os_error(err));
+    }
+}
+
 pub struct Pty {
     master: File,
-    child: Child,
+    child: Option<Child>,
     pending: VecDeque<u8>,
 }
 
@@ -36,16 +66,12 @@ impl Pty {
             return Err(io::Error::last_os_error());
         }
 
-        let mut ptn: libc::c_int = 0;
-        if unsafe { libc::ioctl(master_fd, libc::TIOCGPTN as _, &mut ptn) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-
+        let slave_path = pts_slave_path(master_fd)?;
         let slave = OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(libc::O_NOCTTY)
-            .open(format!("/dev/pts/{ptn}"))?;
+            .open(slave_path)?;
 
         let ws = libc::winsize {
             ws_row: rows.max(1),
@@ -124,7 +150,7 @@ impl Pty {
         }
         Ok(Self {
             master,
-            child: cmd.spawn()?,
+            child: Some(cmd.spawn()?),
             pending: VecDeque::new(),
         })
     }
@@ -184,10 +210,11 @@ impl Pty {
     /// Returns the name of a foreground or child process running inside the PTY, if any.
     /// Returns `None` when only an idle interactive shell prompt is active.
     pub fn active_child_process(&mut self) -> Option<String> {
-        if self.child.try_wait().ok()?.is_some() {
+        let child = self.child.as_mut()?;
+        if child.try_wait().ok()?.is_some() {
             return None;
         }
-        let pid = self.child.id() as i32;
+        let pid = child.id() as i32;
         let child_comm = read_proc_comm(pid).unwrap_or_else(|| "process".to_string());
         if !is_shell_comm(&child_comm) {
             return Some(child_comm);
@@ -211,28 +238,55 @@ impl Pty {
 
 impl Drop for Pty {
     fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
         // Child remembers successful waits. Never signal a reaped PID.
-        if !matches!(self.child.try_wait(), Ok(None)) {
+        if !matches!(child.try_wait(), Ok(None)) {
             return;
         }
-        let pid = self.child.id() as i32;
-        let signal = |sig| unsafe {
-            let fg = libc::tcgetpgrp(self.master.as_raw_fd());
-            if fg > 1 && fg != pid {
-                libc::kill(-fg, sig);
+        let pid = child.id() as i32;
+        let own_pgid = unsafe { libc::getpgrp() };
+        let fg = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        let fg_target = (fg > 1 && fg != pid && fg != own_pgid).then_some(fg);
+        let pid_target = (pid > 1 && pid != own_pgid).then_some(pid);
+        let send_sig = |sig| unsafe {
+            if let Some(fg_pgid) = fg_target {
+                libc::kill(-fg_pgid, sig);
             }
-            libc::kill(-pid, sig);
+            if let Some(p) = pid_target {
+                libc::kill(-p, sig);
+            }
         };
-        signal(libc::SIGHUP);
-        signal(libc::SIGTERM);
-        for _ in 0..5 {
-            if !matches!(self.child.try_wait(), Ok(None)) {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        send_sig(libc::SIGHUP);
+        send_sig(libc::SIGTERM);
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
         }
-        signal(libc::SIGKILL);
-        let _ = self.child.wait();
+        // Reap on a background thread so Drop never stalls the UI thread.
+        let spawn_res = std::thread::Builder::new()
+            .name("pty-reap".into())
+            .spawn(move || {
+                for _ in 0..5 {
+                    if !matches!(child.try_wait(), Ok(None)) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                unsafe {
+                    if let Some(fg_pgid) = fg_target {
+                        libc::kill(-fg_pgid, libc::SIGKILL);
+                    }
+                    if let Some(p) = pid_target {
+                        libc::kill(-p, libc::SIGKILL);
+                    }
+                }
+                let _ = child.wait();
+            });
+        if spawn_res.is_err() {
+            // Fall back to direct kill if spawning a reaper thread fails.
+            send_sig(libc::SIGKILL);
+        }
     }
 }
 
@@ -305,7 +359,7 @@ mod tests {
     #[test]
     fn backpressure_is_bounded_and_drop_reaps_child() {
         let mut pty = Pty::spawn(80, 25, Some(&["/bin/sleep".into(), "30".into()])).unwrap();
-        let pid = pty.child.id() as i32;
+        let pid = pty.child.as_ref().unwrap().id() as i32;
         assert_eq!(unsafe { libc::tcgetpgrp(pty.master.as_raw_fd()) }, pid);
         pty.queue(&vec![b'x'; MAX_PENDING]);
         pty.queue(b"overflow");
@@ -313,14 +367,18 @@ mod tests {
         pty.flush_pending().unwrap();
         assert_ne!(pty.poll_fd().events & libc::POLLOUT, 0);
         drop(pty);
-        assert_eq!(
-            unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) },
-            -1
-        );
-        assert_eq!(
-            io::Error::last_os_error().raw_os_error(),
-            Some(libc::ECHILD)
-        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let rc = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+            if rc == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "child {pid} was not reaped after Drop (last waitpid rc={rc})"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     #[test]

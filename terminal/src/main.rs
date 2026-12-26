@@ -1166,11 +1166,11 @@ fn encode_mouse(btn_code: u8, col: usize, row: usize, press: bool, sgr: bool) ->
             if press { 'M' } else { 'm' }
         )
         .into_bytes()
-    } else if col < 223 && row < 223 {
-        let cb = if press { btn_code } else { 3 };
-        vec![0x1B, b'[', b'M', 32 + cb, 33 + col as u8, 33 + row as u8]
     } else {
-        Vec::new()
+        let cb = if press { btn_code } else { 3 };
+        let x = col.min(222) as u8;
+        let y = row.min(222) as u8;
+        vec![0x1B, b'[', b'M', 32u8.saturating_add(cb), 33 + x, 33 + y]
     }
 }
 
@@ -1937,4 +1937,14 @@ fn main() {
 fn pasted_controls_cannot_end_bracketed_paste() {
     assert_eq!(paste_input("a\x1b[201~\x03\nβ", true), "\x1b[200~a[201~\nβ\x1b[201~".as_bytes());
     assert_eq!(paste_input("a\tb\0", false), b"a\tb");
+}
+
+#[test]
+fn encode_mouse_clamps_x10_coords_without_dropping() {
+    assert_eq!(encode_mouse(0, 10, 20, true, false), vec![0x1B, b'[', b'M', 32, 43, 53]);
+    assert_eq!(encode_mouse(0, 222, 222, true, false), vec![0x1B, b'[', b'M', 32, 255, 255]);
+    assert_eq!(encode_mouse(0, 500, 999, true, false), vec![0x1B, b'[', b'M', 32, 255, 255]);
+    assert_eq!(encode_mouse(0, 500, 999, false, false), vec![0x1B, b'[', b'M', 35, 255, 255]);
+    assert_eq!(encode_mouse(250, 300, 300, true, false), vec![0x1B, b'[', b'M', 255, 255, 255]);
+    assert_eq!(encode_mouse(0, 500, 999, true, true), b"\x1b[<0;501;1000M");
 }

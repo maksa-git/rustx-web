@@ -344,6 +344,7 @@ pub fn open_file_in_rustx(path: &Path) {
 
 fn valid_package_name(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '+')
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_.:+-".contains(&b))
@@ -458,20 +459,29 @@ pub fn spawn_pkg_install(
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed to invoke privileged Store helper: {e}"))?;
-        let write_result = child
+        let stdin_writer = child
             .stdin
             .take()
-            .map(|mut stdin| stdin.write_all(request.as_bytes()));
+            .map(|mut stdin| thread::spawn(move || stdin.write_all(request.as_bytes())));
         let output = child
             .wait_with_output()
             .map_err(|e| format!("Failed to wait for privileged Store helper: {e}"))?;
-        if let Some(Err(error)) = write_result {
-            return Err(format!("Failed to send privileged request: {error}"));
-        }
+        let write_err = stdin_writer
+            .and_then(|handle| handle.join().ok())
+            .and_then(Result::err);
         if output.status.success() {
+            if let Some(error) = write_err {
+                return Err(format!("Failed to send privileged request: {error}"));
+            }
             Ok(())
         } else {
-            Err(privileged_install_error(&output))
+            let msg = privileged_install_error(&output);
+            if msg == "Package installation failed" {
+                if let Some(error) = write_err {
+                    return Err(format!("Failed to send privileged request: {error}"));
+                }
+            }
+            Err(msg)
         }
     })
 }
@@ -500,7 +510,9 @@ mod tests {
     fn package_helper_rejects_bad_names_and_reads_error_summary() {
         assert!(valid_package_name("poppler-utils"));
         assert!(valid_package_name("python3.12"));
+        assert!(valid_package_name("g++"));
         assert!(!valid_package_name("-rf"));
+        assert!(!valid_package_name("pkg-"));
         assert!(!valid_package_name("bad name"));
         assert_eq!(
             json_summary(r#"{"type":"done","ok":false,"summary":"failed: \"quoted\""}"#).as_deref(),

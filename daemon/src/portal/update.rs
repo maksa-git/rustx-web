@@ -8,6 +8,8 @@ use tokio::process::Command;
 const UPDATER: &str = "/usr/local/bin/rustx-update";
 const UPDATE_UNIT: &str = "rustx-web-update.service";
 const START_MARKER: &str = "rustx-update-started";
+const APPLY_TIMEOUT: Duration = Duration::from_secs(600);
+const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,11 +29,30 @@ pub(super) struct Update {
     phase: Phase,
     check_output: String,
     apply_error: Option<String>,
+    task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Update {
     pub(super) fn applying(&self) -> bool {
         self.phase == Phase::Applying
+    }
+
+    pub(super) fn take_task(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        self.task.take()
+    }
+
+    fn finish_apply(&mut self, result: Result<(), String>) {
+        self.task = None;
+        match result {
+            Ok(()) => {
+                self.phase = Phase::Applied;
+                self.apply_error = None;
+            }
+            Err(error) => {
+                self.phase = Phase::Error;
+                self.apply_error = Some(error);
+            }
+        }
     }
 }
 
@@ -44,8 +65,11 @@ fn check_result(code: Option<i32>) -> Phase {
 }
 
 pub(super) async fn status(State(portal): State<Shared>) -> Json<Value> {
+    let version = tokio::task::spawn_blocking(|| fs::read_to_string("/etc/rustx-web/version").ok())
+        .await
+        .ok()
+        .flatten();
     let update = portal.update.lock().await;
-    let version = fs::read_to_string("/etc/rustx-web/version").ok();
     Json(json!({
         "state": update.phase,
         "local_version": version.as_deref().map(str::trim).filter(|value| !value.is_empty()),
@@ -72,8 +96,8 @@ pub(super) async fn check(
     }
     update.phase = Phase::Checking;
     update.apply_error = None;
-    let portal = portal.clone();
-    tokio::spawn(async move {
+    let portal_task = portal.clone();
+    let handle = tokio::spawn(async move {
         let mut cmd = Command::new(UPDATER);
         cmd.arg("--check").stdin(Stdio::null()).kill_on_drop(true);
         let result = tokio::time::timeout(Duration::from_secs(30), cmd.output()).await;
@@ -92,10 +116,14 @@ pub(super) async fn check(
             Ok(Err(error)) => (Phase::Error, format!("Cannot run rustx-update: {error}")),
             Err(_) => (Phase::Error, "Update check timed out".into()),
         };
-        let mut update = portal.update.lock().await;
+        let mut update = portal_task.update.lock().await;
         update.phase = phase;
         update.check_output = output;
+        update.task = None;
     });
+    if !handle.is_finished() {
+        update.task = Some(handle);
+    }
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -134,9 +162,23 @@ fn detach(command: &mut Command) {
     }
 }
 
+async fn run_apply_with_timeout<F>(future: F, timeout: Duration) -> Result<(), String>
+where
+    F: std::future::Future<Output = Result<(), String>>,
+{
+    tokio::time::timeout(timeout, future)
+        .await
+        .map_err(|_| "Update timed out. See the service log.".to_owned())?
+}
+
 async fn run_apply() -> Result<(), String> {
-    if unsafe { libc::geteuid() } == 0 && Path::new("/run/systemd/system").is_dir() {
+    let has_systemd = unsafe { libc::geteuid() } == 0
+        && tokio::task::spawn_blocking(|| Path::new("/run/systemd/system").is_dir())
+            .await
+            .unwrap_or(false);
+    if has_systemd {
         let mut launcher = systemd_command();
+        launcher.kill_on_drop(true);
         detach(&mut launcher);
         match launcher.output().await {
             Ok(output) if output.status.success() => return Ok(()),
@@ -150,11 +192,16 @@ async fn run_apply() -> Result<(), String> {
                 };
                 // A launch can also be rejected because the fixed unit name is
                 // already in use by an update started by a previous daemon.
-                let active = Command::new("/usr/bin/systemctl")
+                let mut check_active = Command::new("/usr/bin/systemctl");
+                check_active
                     .args(["show", "--property=ActiveState", "--value", UPDATE_UNIT])
-                    .output()
+                    .stdin(Stdio::null())
+                    .kill_on_drop(true);
+                let active = tokio::time::timeout(SYSTEMCTL_TIMEOUT, check_active.output())
                     .await
-                    .is_ok_and(|out| matches!(
+                    .ok()
+                    .and_then(Result::ok)
+                    .is_some_and(|out| matches!(
                         String::from_utf8_lossy(&out.stdout).trim(),
                         "active" | "activating" | "reloading" | "deactivating"
                     ));
@@ -169,7 +216,7 @@ async fn run_apply() -> Result<(), String> {
     // This stays in the original cgroup on systemd. rustx-update finishes
     // writing files and cleaning up before handing off its restart request.
     let mut command = Command::new(UPDATER);
-    command.arg("--apply");
+    command.arg("--apply").kill_on_drop(true);
     detach(&mut command);
     let status = command.status().await.map_err(|error| format!("Cannot run rustx-update: {error}"))?;
     if status.success() {
@@ -183,6 +230,9 @@ pub(super) async fn apply(
     State(portal): State<Shared>,
     Extension(auth): Extension<auth::Grant>,
 ) -> ApiResult<StatusCode> {
+    let updater_exists = tokio::task::spawn_blocking(|| Path::new(UPDATER).is_file())
+        .await
+        .unwrap_or(false);
     let state = portal.state.lock().await;
     check_auth(&state, &auth)?;
     let mut update = portal.update.lock().await;
@@ -192,22 +242,20 @@ pub(super) async fn apply(
     if portal.store_job.lock().await.running() {
         return Err(ApiError(StatusCode::CONFLICT, "A Store job is running".into()));
     }
-    if !Path::new(UPDATER).is_file() {
+    if !updater_exists {
         return Err(ApiError::internal("rustx-update is not installed"));
     }
     update.phase = Phase::Applying;
     update.apply_error = None;
-    let portal = portal.clone();
-    tokio::spawn(async move {
-        let result = run_apply().await;
-        let mut update = portal.update.lock().await;
-        if let Err(error) = result {
-            update.phase = Phase::Error;
-            update.apply_error = Some(error);
-        } else {
-            update.phase = Phase::Applied;
-        }
+    let portal_task = portal.clone();
+    let handle = tokio::spawn(async move {
+        let result = run_apply_with_timeout(run_apply(), APPLY_TIMEOUT).await;
+        let mut update = portal_task.update.lock().await;
+        update.finish_apply(result);
     });
+    if !handle.is_finished() {
+        update.task = Some(handle);
+    }
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -236,5 +284,19 @@ mod tests {
         }
         assert!(!Update::default().applying());
         assert!(Update { phase: Phase::Applying, ..Update::default() }.applying());
+    }
+
+    #[tokio::test]
+    async fn apply_timeout_clears_applying_phase() {
+        let mut update = Update {
+            phase: Phase::Applying,
+            ..Update::default()
+        };
+        let result = run_apply_with_timeout(std::future::pending(), Duration::from_millis(20)).await;
+        assert!(result.is_err());
+        update.finish_apply(result);
+        assert!(!update.applying());
+        assert_eq!(json!(update.phase), "error");
+        assert!(update.apply_error.as_deref().unwrap().contains("timed out"));
     }
 }

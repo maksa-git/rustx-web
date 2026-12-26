@@ -314,6 +314,12 @@ impl AudioPlayer {
     }
 }
 
+fn needed_samples(frames: usize, ch: usize) -> Result<usize, String> {
+    frames
+        .checked_mul(ch)
+        .ok_or_else(|| "Audio frame size overflow".to_string())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_symphonia_loop(
     path: &Path,
@@ -424,9 +430,10 @@ fn run_symphonia_loop(
             continue;
         }
 
+        let needed = needed_samples(frames, ch)?;
         let sb = sample_buf
             .get_or_insert_with(|| SampleBuffer::<i16>::new(decoded.capacity() as u64, spec));
-        if sb.capacity() < frames * ch {
+        if sb.capacity() < needed {
             *sb = SampleBuffer::<i16>::new(decoded.capacity() as u64, spec);
         }
         sb.copy_interleaved_ref(decoded);
@@ -595,5 +602,11 @@ mod tests {
         assert!((meta.duration_secs - 0.25).abs() < 0.05);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn needed_samples_checks_multiplication_overflow() {
+        assert_eq!(needed_samples(1024, 2).unwrap(), 2048);
+        assert!(needed_samples(usize::MAX, 2).is_err());
     }
 }

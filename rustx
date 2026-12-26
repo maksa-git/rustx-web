@@ -167,9 +167,10 @@ if session_alive; then
     echo "A rustx CLI session is already running. Use rustx status or rustx stop." >&2
     exit 1
 fi
-if [ -n "$AUTH_PASSWORD" ] && ! [[ "$AUTH_PASSWORD" =~ ^sha256:[[:xdigit:]]{64}$ ]]; then
-    hash="$(printf '%s' "$AUTH_PASSWORD" | sha256sum)"
-    AUTH_PASSWORD="sha256:${hash%% *}"
+if [ -n "$AUTH_PASSWORD" ] && ! [[ "$AUTH_PASSWORD" =~ ^sha256:[[:xdigit:]]{64}$ || "$AUTH_PASSWORD" =~ ^pbkdf2-sha256:[0-9]+:[[:xdigit:]]{32}:[[:xdigit:]]{64}$ ]]; then
+    hash="$(printf '%s' "$AUTH_PASSWORD" | rustx-web-daemon --hash-password)"
+    [[ "$hash" =~ ^pbkdf2-sha256:[0-9]+:[[:xdigit:]]{32}:[[:xdigit:]]{64}$ ]] || { echo "Failed to hash browser password" >&2; exit 1; }
+    AUTH_PASSWORD="$hash"
 fi
 
 if [ "$BACKGROUND" -eq 1 ]; then
@@ -219,16 +220,6 @@ if port_in_use "$HTTP_PORT"; then
 fi
 
 DISP_NUM=""
-for d in $(seq 10 60); do
-    if [ ! -e "/tmp/.X11-unix/X${d}" ] && [ ! -e "/tmp/.X${d}-lock" ]; then
-        DISP_NUM=":${d}"
-        break
-    fi
-done
-if [ -z "$DISP_NUM" ]; then
-    echo -e "${RED}[ERROR] No free X11 display found (:10-:60).${NC}" >&2
-    exit 1
-fi
 
 mkdir -p "$RUNTIME_DIR" "${HOME}/.config/rustx-shell" "${HOME}/Downloads" "${HOME}/Pictures"
 AUDIO_FIFO="${RUNTIME_DIR}/audio.fifo"
@@ -244,13 +235,19 @@ if [ "$ENABLE_TLS" -eq 1 ]; then
     TLS_CERT="${RUNTIME_DIR}/cert.pem"
     TLS_KEY="${RUNTIME_DIR}/key.pem"
     if [ ! -f "$TLS_CERT" ] || [ ! -f "$TLS_KEY" ]; then
-        openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
-            -subj "/CN=rustx-web" -keyout "$TLS_KEY" -out "$TLS_CERT" 2>/dev/null
+        (
+            umask 077
+            openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
+                -subj "/CN=rustx-web" -keyout "$TLS_KEY" -out "$TLS_CERT" 2>/dev/null
+        )
+        chmod 0644 "$TLS_CERT" 2>/dev/null || true
     fi
 fi
 
-temp_config="$(mktemp "$RUNTIME_DIR/.config.XXXXXX")"
-cat << EOF > "$temp_config"
+write_runtime_config() {
+    local temp_config
+    temp_config="$(mktemp "$RUNTIME_DIR/.config.XXXXXX")"
+    cat << EOF > "$temp_config"
 DESKTOP="rustx-shell"
 DISPLAY_NUM="${DISP_NUM}"
 RESOLUTION="${RESOLUTION}"
@@ -263,7 +260,8 @@ TLS_KEY="${TLS_KEY}"
 AUDIO_FIFO="${AUDIO_FIFO}"
 FILES_ROOT="${HOME}"
 EOF
-mv -fT "$temp_config" "$CONF_FILE"
+    mv -fT "$temp_config" "$CONF_FILE"
+}
 
 X_PID=""
 SHELL_PID=""
@@ -272,6 +270,7 @@ PA_PID=""
 DBUS_PID=""
 PACTL_MOD=""
 SESSION_AUTH=""
+DISP_FD_FILE=""
 # Save the original desktop environment for xdg-open.
 HOST_ENV=()
 for key in DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS PULSE_SINK XDG_CURRENT_DESKTOP XDG_SESSION_TYPE; do
@@ -293,8 +292,10 @@ cleanup() {
     [ -n "$SHELL_PID" ] && kill -KILL "$SHELL_PID" 2>/dev/null || true
     [ -n "$X_PID" ] && kill -KILL "$X_PID" 2>/dev/null || true
     [ -n "$PA_PID" ] && kill -KILL "$PA_PID" 2>/dev/null || true
+    [ -n "$DBUS_PID" ] && kill -KILL "$DBUS_PID" 2>/dev/null || true
     rm -f "$PID_FILE" "$INFO_FILE" "$AUDIO_FIFO" "$CONF_FILE"
     if [ -n "$SESSION_AUTH" ]; then rm -f "$SESSION_AUTH"; fi
+    if [ -n "$DISP_FD_FILE" ]; then rm -f "$DISP_FD_FILE"; fi
 }
 trap cleanup EXIT
 trap 'exit 0' INT TERM
@@ -325,7 +326,8 @@ PAEOF
     export PULSE_SINK="rustx_sink"
 fi
 
-# Start virtual display on free display :N (Xorg dummy preferred, Xvfb fallback)
+# Start virtual display atomically via -displayfd when supported, falling back
+# to retrying candidate displays :10-:60 on collisions.
 SESSION_AUTH="$(mktemp "$RUNTIME_DIR/.Xauthority.XXXXXX")"
 # Same FamilyWild record as the portal runner, scoped to this private file.
 {
@@ -333,23 +335,67 @@ SESSION_AUTH="$(mktemp "$RUNTIME_DIR/.Xauthority.XXXXXX")"
     openssl rand 16
 } > "$SESSION_AUTH"
 export XAUTHORITY="$SESSION_AUTH"
+DISP_FD_FILE="$(mktemp "$RUNTIME_DIR/.displayfd.XXXXXX")"
 DISP_ID="${DISP_NUM#:}"
 X_STARTED=0
-if command -v Xorg >/dev/null 2>&1 && [ -f /etc/X11/xorg-rustx-dummy.conf ]; then
-    Xorg "${DISP_NUM}" -config /etc/X11/xorg-rustx-dummy.conf -auth "$SESSION_AUTH" -nolisten tcp -noreset -logfile "${RUNTIME_DIR}/xorg.log" >"${RUNTIME_DIR}/xorg.out" 2>&1 &
-    X_PID=$!
+
+wait_displayfd() {
+    local got=""
     for _ in $(seq 1 30); do
-        if [ -e "/tmp/.X11-unix/X${DISP_ID}" ]; then
-            X_STARTED=1
-            break
+        if [ -s "$DISP_FD_FILE" ]; then
+            read -r got < "$DISP_FD_FILE" || true
+            if [[ "$got" =~ ^[0-9]+$ ]] && [ -e "/tmp/.X11-unix/X${got}" ]; then
+                DISP_ID="$got"
+                DISP_NUM=":${DISP_ID}"
+                X_STARTED=1
+                return 0
+            fi
         fi
-        kill -0 "$X_PID" 2>/dev/null || break
+        kill -0 "$X_PID" 2>/dev/null || return 1
         sleep 0.1
     done
-    if [ "$X_STARTED" -eq 0 ]; then
+    return 1
+}
+
+try_start_explicit_display() {
+    local mode="$1" d log_file
+    for d in $(seq 10 60); do
+        if [ -e "/tmp/.X11-unix/X${d}" ] || [ -e "/tmp/.X${d}-lock" ]; then
+            continue
+        fi
+        DISP_ID="$d"
+        DISP_NUM=":${d}"
+        if [ "$mode" = "xorg" ]; then
+            log_file="${RUNTIME_DIR}/xorg.out"
+            Xorg "${DISP_NUM}" -config /etc/X11/xorg-rustx-dummy.conf -auth "$SESSION_AUTH" -nolisten tcp -noreset -logfile "${RUNTIME_DIR}/xorg.log" >"$log_file" 2>&1 &
+        else
+            log_file="${RUNTIME_DIR}/xvfb.log"
+            Xvfb "${DISP_NUM}" -screen 0 "${RESOLUTION}x24" -auth "$SESSION_AUTH" -nolisten tcp +extension GLX +extension RANDR +extension RENDER >"$log_file" 2>&1 &
+        fi
+        X_PID=$!
+        for _ in $(seq 1 30); do
+            if [ -e "/tmp/.X11-unix/X${d}" ] && kill -0 "$X_PID" 2>/dev/null; then
+                X_STARTED=1
+                return 0
+            fi
+            kill -0 "$X_PID" 2>/dev/null || break
+            sleep 0.1
+        done
         kill "$X_PID" 2>/dev/null || true
         X_PID=""
-        rm -f "/tmp/.X${DISP_ID}-lock" "/tmp/.X11-unix/X${DISP_ID}" 2>/dev/null || true
+        # Retry next display on collision; do not remove sockets we may not own.
+    done
+    return 1
+}
+
+if command -v Xorg >/dev/null 2>&1 && [ -f /etc/X11/xorg-rustx-dummy.conf ]; then
+    : > "$DISP_FD_FILE"
+    Xorg -displayfd 3 -config /etc/X11/xorg-rustx-dummy.conf -auth "$SESSION_AUTH" -nolisten tcp -noreset -logfile "${RUNTIME_DIR}/xorg.log" 3>"$DISP_FD_FILE" >"${RUNTIME_DIR}/xorg.out" 2>&1 &
+    X_PID=$!
+    if ! wait_displayfd; then
+        kill "$X_PID" 2>/dev/null || true
+        X_PID=""
+        try_start_explicit_display xorg || true
     fi
 fi
 
@@ -358,20 +404,20 @@ if [ "$X_STARTED" -eq 0 ]; then
         echo -e "${RED}[ERROR] Neither Xorg dummy nor Xvfb could start. Check ${RUNTIME_DIR}/xorg.log${NC}" >&2
         exit 1
     fi
-    Xvfb "${DISP_NUM}" -screen 0 "${RESOLUTION}x24" -auth "$SESSION_AUTH" -nolisten tcp +extension GLX +extension RANDR +extension RENDER >"${RUNTIME_DIR}/xvfb.log" 2>&1 &
+    : > "$DISP_FD_FILE"
+    Xvfb -displayfd 3 -screen 0 "${RESOLUTION}x24" -auth "$SESSION_AUTH" -nolisten tcp +extension GLX +extension RANDR +extension RENDER 3>"$DISP_FD_FILE" >"${RUNTIME_DIR}/xvfb.log" 2>&1 &
     X_PID=$!
-    for _ in $(seq 1 30); do
-        if [ -e "/tmp/.X11-unix/X${DISP_ID}" ]; then
-            X_STARTED=1
-            break
-        fi
-        kill -0 "$X_PID" 2>/dev/null || break
-        sleep 0.1
-    done
+    if ! wait_displayfd; then
+        kill "$X_PID" 2>/dev/null || true
+        X_PID=""
+        try_start_explicit_display xvfb || true
+    fi
 fi
+rm -f "$DISP_FD_FILE"
+DISP_FD_FILE=""
 
 if [ "$X_STARTED" -eq 0 ]; then
-    echo -e "${RED}[ERROR] Failed to start virtual X11 display ${DISP_NUM}.${NC}" >&2
+    echo -e "${RED}[ERROR] Failed to start virtual X11 display.${NC}" >&2
     exit 1
 fi
 
@@ -395,17 +441,43 @@ rustx-shell >"${RUNTIME_DIR}/shell.log" 2>&1 &
 SHELL_PID=$!
 sleep 0.4
 
-rustx-web-daemon >"${RUNTIME_DIR}/daemon.log" 2>&1 &
-DAEMON_PID=$!
+DAEMON_READY=0
+MAX_PORT_TRIES=20
+[ "$PORT_FORCED" -eq 1 ] && MAX_PORT_TRIES=1
+for _try in $(seq 1 "$MAX_PORT_TRIES"); do
+    write_runtime_config
+    rustx-web-daemon >"${RUNTIME_DIR}/daemon.log" 2>&1 &
+    DAEMON_PID=$!
 
-# Wait briefly for HTTP port to bind
-for _ in $(seq 1 30); do
-    port_in_use "$HTTP_PORT" && break
-    kill -0 "$DAEMON_PID" 2>/dev/null || break
-    sleep 0.1
+    # Wait briefly for HTTP port to bind
+    for _ in $(seq 1 30); do
+        if kill -0 "$DAEMON_PID" 2>/dev/null && port_in_use "$HTTP_PORT"; then
+            DAEMON_READY=1
+            break
+        fi
+        kill -0 "$DAEMON_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+
+    if [ "$DAEMON_READY" -eq 1 ]; then
+        break
+    fi
+    if [ "$PORT_FORCED" -eq 1 ] || [ "$HTTP_PORT" -ge 8199 ]; then
+        break
+    fi
+    if grep -qiE 'address already in use|AddrInUse|bind.*in use' "${RUNTIME_DIR}/daemon.log" 2>/dev/null || port_in_use "$HTTP_PORT"; then
+        kill "$DAEMON_PID" 2>/dev/null || true
+        DAEMON_PID=""
+        HTTP_PORT=$((HTTP_PORT + 1))
+        while port_in_use "$HTTP_PORT" && [ "$HTTP_PORT" -lt 8199 ]; do
+            HTTP_PORT=$((HTTP_PORT + 1))
+        done
+        continue
+    fi
+    break
 done
 
-if ! kill -0 "$DAEMON_PID" 2>/dev/null || ! port_in_use "$HTTP_PORT"; then
+if [ "$DAEMON_READY" -ne 1 ] || ! kill -0 "$DAEMON_PID" 2>/dev/null; then
     echo -e "${RED}[ERROR] rustx-web-daemon failed to listen. Log:${NC}" >&2
     cat "${RUNTIME_DIR}/daemon.log" >&2 || true
     exit 1

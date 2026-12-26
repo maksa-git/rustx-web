@@ -170,7 +170,12 @@ pub fn capture_root_region(
                     if dx < 0 || dx >= w as i32 {
                         continue;
                     }
-                    let argb = c_rep.cursor_image[(py as usize) * (c_rep.width as usize) + (px as usize)];
+                    let idx = (py as usize)
+                        .checked_mul(c_rep.width as usize)
+                        .and_then(|row| row.checked_add(px as usize));
+                    let Some(&argb) = idx.and_then(|i| c_rep.cursor_image.get(i)) else {
+                        continue;
+                    };
                     let a = (argb >> 24) & 0xFF;
                     if a == 0 {
                         continue;
@@ -318,9 +323,28 @@ fn make_overlay_window(
     cursor_glyph: u16,
     cursor_name: &[u8],
 ) -> Result<(Window, Gcontext, KeymapCache), String> {
+    struct TempCursor<'a> {
+        conn: &'a RustConnection,
+        font: Font,
+        cursor: Cursor,
+    }
+    impl Drop for TempCursor<'_> {
+        fn drop(&mut self) {
+            if self.cursor != 0 {
+                let _ = self.conn.free_cursor(self.cursor);
+            }
+            let _ = self.conn.close_font(self.font);
+        }
+    }
+
     let cur_font = conn.generate_id().map_err(|e| e.to_string())?;
     let _ = conn.open_font(cur_font, b"cursor");
     let cur = conn.generate_id().unwrap_or(0);
+    let temp_cursor = TempCursor {
+        conn,
+        font: cur_font,
+        cursor: cur,
+    };
     if cur != 0 {
         let _ = conn.create_glyph_cursor(
             cur,
@@ -363,6 +387,9 @@ fn make_overlay_window(
             ),
     )
     .map_err(|e| format!("Overlay window failed: {}", e))?;
+
+    // X11 keeps the cursor glyph alive for the window after FreeCursor/CloseFont.
+    drop(temp_cursor);
 
     let gc = conn.generate_id().map_err(|e| e.to_string())?;
     let _ = conn.create_gc(gc, win, &CreateGCAux::new());
@@ -409,6 +436,18 @@ fn draw_loupe(
     my: i32,
     accent: AccentPalette,
 ) {
+    let Some(expected) = (frozen.width as usize)
+        .checked_mul(frozen.height as usize)
+        .and_then(|n| n.checked_mul(4))
+    else {
+        return;
+    };
+    if frozen.width == 0 || frozen.height == 0 || frozen.rgba.len() < expected {
+        return;
+    }
+    let max_x = (frozen.width - 1).min(i32::MAX as u32) as i32;
+    let max_y = (frozen.height - 1).min(i32::MAX as u32) as i32;
+
     let lw = 112;
     let lh = 136;
     let lx = if mx + 24 + lw > canvas.width as i32 - 8 {
@@ -432,9 +471,9 @@ fn draw_loupe(
     let bx = lx + 4;
     let by = ly + 4;
     for dy in 0..box_sz {
-        let sy = (my - 13 + dy / 4).clamp(0, frozen.height as i32 - 1) as u32;
+        let sy = (my - 13 + dy / 4).clamp(0, max_y) as u32;
         for dx in 0..box_sz {
-            let sx = (mx - 13 + dx / 4).clamp(0, frozen.width as i32 - 1) as u32;
+            let sx = (mx - 13 + dx / 4).clamp(0, max_x) as u32;
             let idx = ((sy * frozen.width + sx) * 4) as usize;
             canvas.blend_pixel(
                 bx + dx,
@@ -447,8 +486,8 @@ fn draw_loupe(
         }
     }
     canvas.stroke_rounded_rect(bx + 50, by + 50, 5, 5, 0, accent.border, 255);
-    let sx = mx.clamp(0, frozen.width as i32 - 1) as u32;
-    let sy = my.clamp(0, frozen.height as i32 - 1) as u32;
+    let sx = mx.clamp(0, max_x) as u32;
+    let sy = my.clamp(0, max_y) as u32;
     let (r, g, b, hex) = sample_pixel_hex(frozen, sx, sy);
     let sw_col = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
     canvas.fill_rounded_rect(lx + 6, ly + 113, 16, 16, 8, sw_col, 255);

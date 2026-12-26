@@ -116,9 +116,9 @@ pub fn merge_dirty_rects(raw: &[(u16, u16, u16, u16)], sw: u16, sh: u16) -> Vec<
                 let a = rects[i];
                 let b = rects[j];
                 let u = a.union(b);
-                let sum_area = a.area().saturating_add(b.area());
-                let waste = u.area().saturating_sub(sum_area);
-                if a.intersects_expanded(b, 32) || waste * 4 < sum_area {
+                let sum_area = (a.area() as u64).saturating_add(b.area() as u64);
+                let waste = (u.area() as u64).saturating_sub(sum_area);
+                if a.intersects_expanded(b, 32) || waste.saturating_mul(4) < sum_area {
                     rects[i] = u;
                     rects.swap_remove(j);
                     merged_any = true;
@@ -241,11 +241,23 @@ impl ScreenCapture {
         })
     }
 
+    fn checked_shm_size(width: u16, height: u16) -> Option<usize> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        const MAX_SHM_PIXELS: usize = 64 * 1024 * 1024;
+        let pixels = (width as usize).checked_mul(height as usize)?;
+        if pixels > MAX_SHM_PIXELS {
+            return None;
+        }
+        pixels.checked_mul(4)
+    }
+
     fn try_init_shm(conn: &RustConnection, width: u16, height: u16) -> Option<ShmContext> {
         let ver = conn.shm_query_version().ok()?.reply().ok()?;
         info!("X11 MIT-SHM Version: {}.{}", ver.major_version, ver.minor_version);
 
-        let size = (width as usize) * (height as usize) * 4;
+        let size = Self::checked_shm_size(width, height)?;
         let shmid = unsafe { libc::shmget(libc::IPC_PRIVATE, size, libc::IPC_CREAT | 0o600) };
         if shmid < 0 {
             warn!("shmget failed, falling back to X11 GetImage");
@@ -253,19 +265,35 @@ impl ScreenCapture {
         }
 
         let addr = unsafe { libc::shmat(shmid, std::ptr::null(), 0) };
-        unsafe { libc::shmctl(shmid, libc::IPC_RMID, std::ptr::null_mut()) };
-
         if addr == (-1isize) as *mut libc::c_void {
             warn!("shmat failed, falling back to X11 GetImage");
+            unsafe { libc::shmctl(shmid, libc::IPC_RMID, std::ptr::null_mut()) };
             return None;
         }
 
-        let seg = conn.generate_id().ok()?;
-        if conn.shm_attach(seg, shmid as u32, false).is_err() {
+        let seg = match conn.generate_id() {
+            Ok(id) => id,
+            Err(_) => {
+                unsafe {
+                    libc::shmdt(addr);
+                    libc::shmctl(shmid, libc::IPC_RMID, std::ptr::null_mut());
+                }
+                return None;
+            }
+        };
+
+        let attached = conn
+            .shm_attach(seg, shmid as u32, false)
+            .ok()
+            .and_then(|cookie| cookie.check().ok())
+            .is_some();
+        // Mark for removal only after the X server processes shm_attach (or for cleanup on failure).
+        unsafe { libc::shmctl(shmid, libc::IPC_RMID, std::ptr::null_mut()) };
+        if !attached {
+            warn!("shm_attach failed, falling back to X11 GetImage");
             unsafe { libc::shmdt(addr) };
             return None;
         }
-        let _ = conn.flush();
 
         Some(ShmContext {
             seg,
@@ -319,10 +347,10 @@ impl ScreenCapture {
         while let Some(ev) = conn.poll_for_event()? {
             match ev {
                 Event::DamageNotify(d) => {
-                    let x0 = d.area.x.max(0) as u16;
-                    let y0 = d.area.y.max(0) as u16;
-                    if d.area.width > 0 && d.area.height > 0 {
-                        raw.push((x0, y0, d.area.width, d.area.height));
+                    if let Some(rect) =
+                        clip_damage_area(d.area.x, d.area.y, d.area.width, d.area.height)
+                    {
+                        raw.push(rect);
                     }
                 }
                 Event::RandrScreenChangeNotify(_) => {
@@ -410,7 +438,8 @@ impl ScreenCapture {
         F: FnOnce(&[u8]) -> Result<R>,
     {
         let conn = self.conn.lock().unwrap();
-        let rect_bytes = (rect.w as usize) * (rect.h as usize) * 4;
+        let rect_bytes = Self::checked_shm_size(rect.w, rect.h)
+            .ok_or_else(|| anyhow!("Capture rect {}x{} invalid or oversized", rect.w, rect.h))?;
 
         if let Some(ref shm) = self.shm {
             let cookie = conn.shm_get_image(
@@ -464,6 +493,27 @@ impl ScreenCapture {
         *last_serial = reply.cursor_serial;
         let name = String::from_utf8_lossy(&reply.name).to_lowercase();
         Some(map_x11_cursor_to_css(&name))
+    }
+}
+
+fn clip_damage_area(x: i16, y: i16, width: u16, height: u16) -> Option<(u16, u16, u16, u16)> {
+    let x0 = x as i32;
+    let y0 = y as i32;
+    let x1 = x0 + width as i32;
+    let y1 = y0 + height as i32;
+    let cx0 = x0.max(0);
+    let cy0 = y0.max(0);
+    let cw = x1.saturating_sub(cx0);
+    let ch = y1.saturating_sub(cy0);
+    if cw > 0 && ch > 0 {
+        Some((
+            cx0.min(u16::MAX as i32) as u16,
+            cy0.min(u16::MAX as i32) as u16,
+            cw.min(u16::MAX as i32) as u16,
+            ch.min(u16::MAX as i32) as u16,
+        ))
+    } else {
+        None
     }
 }
 
@@ -536,5 +586,32 @@ mod tests {
                     && m.y + m.h >= ry + rh
             }));
         }
+    }
+
+    #[test]
+    fn negative_damage_origin_clips_width_and_height() {
+        assert_eq!(clip_damage_area(-10, -5, 30, 20), Some((0, 0, 20, 15)));
+        assert_eq!(clip_damage_area(-30, 0, 20, 20), None);
+        assert_eq!(clip_damage_area(10, -20, 50, 20), None);
+        assert_eq!(clip_damage_area(10, 20, 30, 40), Some((10, 20, 30, 40)));
+    }
+
+    #[test]
+    fn checked_shm_size_rejects_zero_and_oversized_dimensions() {
+        assert_eq!(ScreenCapture::checked_shm_size(0, 100), None);
+        assert_eq!(ScreenCapture::checked_shm_size(100, 0), None);
+        assert_eq!(ScreenCapture::checked_shm_size(u16::MAX, u16::MAX), None);
+        assert_eq!(
+            ScreenCapture::checked_shm_size(1920, 1080),
+            Some(1920 * 1080 * 4)
+        );
+    }
+
+    #[test]
+    fn large_rect_merge_does_not_overflow_u32_waste() {
+        // Two large distant rects whose union waste * 4 exceeds u32::MAX.
+        let raw = [(0, 0, 100, 100), (u16::MAX - 100, u16::MAX - 100, 100, 100)];
+        let merged = merge_dirty_rects(&raw, u16::MAX, u16::MAX);
+        assert_eq!(merged.len(), 2);
     }
 }

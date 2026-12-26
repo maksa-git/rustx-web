@@ -1140,23 +1140,34 @@ fn parse_rtf_bytes(raw: &[u8]) -> Vec<DocBlock> {
         }
     };
 
+    const MAX_RTF_DEPTH: usize = 128;
     let mut i = 0usize;
     let mut skip_chars = 0usize;
+    let mut ignored_depth = 0usize;
     while i < raw.len() {
         let b = raw[i];
-        let st = *stack.last().unwrap_or(&State {
+        let mut st = *stack.last().unwrap_or(&State {
             bold: false,
             italic: false,
             skip: false,
             fs: 24,
         });
+        if ignored_depth > 0 {
+            st.skip = true;
+        }
         match b {
             b'{' => {
-                stack.push(st);
+                if stack.len() < MAX_RTF_DEPTH {
+                    stack.push(st);
+                } else {
+                    ignored_depth = ignored_depth.saturating_add(1);
+                }
                 i += 1;
             }
             b'}' => {
-                if stack.len() > 1 {
+                if ignored_depth > 0 {
+                    ignored_depth -= 1;
+                } else if stack.len() > 1 {
                     stack.pop();
                 }
                 i += 1;
@@ -1186,8 +1197,10 @@ fn parse_rtf_bytes(raw: &[u8]) -> Vec<DocBlock> {
                     }
                     i += 1;
                 } else if next == b'*' {
-                    if let Some(top) = stack.last_mut() {
-                        top.skip = true;
+                    if ignored_depth == 0 {
+                        if let Some(top) = stack.last_mut() {
+                            top.skip = true;
+                        }
                     }
                     i += 1;
                 } else if next == b'~' {
@@ -1234,8 +1247,10 @@ fn parse_rtf_bytes(raw: &[u8]) -> Vec<DocBlock> {
                     }
                     match word {
                         "fonttbl" | "colortbl" | "stylesheet" | "info" | "pict" | "object" | "header" | "footer" => {
-                            if let Some(top) = stack.last_mut() {
-                                top.skip = true;
+                            if ignored_depth == 0 {
+                                if let Some(top) = stack.last_mut() {
+                                    top.skip = true;
+                                }
                             }
                         }
                         "par" | "line" if !st.skip => {
@@ -1247,22 +1262,30 @@ fn parse_rtf_bytes(raw: &[u8]) -> Vec<DocBlock> {
                         "endash" if !st.skip => append_span(&mut cur_spans, InlineSpan::plain("–")),
                         "bullet" if !st.skip => append_span(&mut cur_spans, InlineSpan::plain("•")),
                         "b" => {
-                            if let Some(top) = stack.last_mut() {
-                                top.bold = param.unwrap_or(1) != 0;
+                            if ignored_depth == 0 {
+                                if let Some(top) = stack.last_mut() {
+                                    top.bold = param.unwrap_or(1) != 0;
+                                }
                             }
                         }
                         "i" => {
-                            if let Some(top) = stack.last_mut() {
-                                top.italic = param.unwrap_or(1) != 0;
+                            if ignored_depth == 0 {
+                                if let Some(top) = stack.last_mut() {
+                                    top.italic = param.unwrap_or(1) != 0;
+                                }
                             }
                         }
                         "fs" => {
-                            if let Some(p) = param {
-                                let sz = p.clamp(12, 96) as u16;
-                                if let Some(top) = stack.last_mut() {
-                                    top.fs = sz;
+                            if ignored_depth == 0 {
+                                if let Some(p) = param {
+                                    let sz = p.clamp(12, 96) as u16;
+                                    if let Some(top) = stack.last_mut() {
+                                        top.fs = sz;
+                                    }
+                                    if !st.skip {
+                                        max_fs = max_fs.max(sz);
+                                    }
                                 }
-                                max_fs = max_fs.max(sz);
                             }
                         }
                         "uc" => uc_skip = param.unwrap_or(1).max(0) as usize,
@@ -1599,5 +1622,24 @@ mod tests {
         let csv = load_csv(&csv_p).unwrap();
         let DocContent::Spreadsheet { sheets } = csv.content else { panic!("expected sheet"); };
         assert_eq!(sheets[0].rows[1][1], "Hi, there");
+    }
+
+    #[test]
+    fn rtf_caps_group_nesting_depth() {
+        let mut raw = String::from(r"{\rtf1\b Outer ");
+        raw.push_str(&"{".repeat(300));
+        raw.push_str(r"\b0 TooDeep");
+        raw.push_str(&"}".repeat(300));
+        raw.push_str(" After}");
+        let blocks = parse_rtf_bytes(raw.as_bytes());
+        assert_eq!(blocks.len(), 1);
+        let DocBlock::Paragraph(spans) = &blocks[0] else {
+            panic!("expected paragraph");
+        };
+        let combined: String = spans.iter().map(|s| s.text.as_str()).collect();
+        assert!(combined.contains("Outer"));
+        assert!(combined.contains("After"));
+        assert!(!combined.contains("TooDeep"));
+        assert!(spans.iter().all(|s| s.bold));
     }
 }

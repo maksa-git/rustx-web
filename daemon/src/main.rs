@@ -39,7 +39,7 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, O
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::io::unix::AsyncFd;
-use tokio::sync::{broadcast, Notify};
+use tokio::sync::{broadcast, watch, Notify, Semaphore};
 use tower::Service;
 use tracing::{info, warn};
 use turbo::{
@@ -87,6 +87,15 @@ fn config_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/etc/rustx-web/config.conf"))
 }
 
+fn strip_outer_quotes(s: &str) -> &str {
+    let s = s.trim();
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
 fn parse_jpeg_quality(contents: &str) -> Option<u8> {
     contents
         .lines()
@@ -99,8 +108,7 @@ fn parse_jpeg_quality(contents: &str) -> Option<u8> {
             if k.trim() != "JPEG_QUALITY" {
                 return None;
             }
-            v.trim()
-                .trim_matches('"')
+            strip_outer_quotes(v)
                 .parse::<u32>()
                 .ok()
                 .map(|q| q.clamp(40, 95) as u8)
@@ -170,6 +178,34 @@ fn read_theme_seed_from_settings(settings_path: &Path) -> u32 {
     rustx_common::theme::load_saved_theme_seed().unwrap_or(0x7BA3FF)
 }
 
+async fn apply_theme_if_changed(settings_path: &Path, state: &AppState) {
+    let p = settings_path.to_path_buf();
+    let Ok(new_seed) = tokio::task::spawn_blocking(move || read_theme_seed_from_settings(&p)).await
+    else {
+        return;
+    };
+    let old_seed = state.theme_seed.load(Ordering::Relaxed);
+    if new_seed != old_seed {
+        state.theme_seed.store(new_seed, Ordering::Relaxed);
+        let _ = state.theme_tx.send(new_seed);
+        info!(
+            "Live portal theme synced: #{:06x} -> #{:06x}",
+            old_seed, new_seed
+        );
+    }
+}
+
+async fn read_file_meta(path: PathBuf) -> Option<(Option<SystemTime>, u64)> {
+    tokio::task::spawn_blocking(move || {
+        fs::metadata(&path)
+            .ok()
+            .map(|m| (m.modified().ok(), m.len()))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 fn spawn_theme_watcher(
     settings_path: PathBuf,
     state: Arc<AppState>,
@@ -183,31 +219,13 @@ fn spawn_theme_watcher(
         .file_name()
         .map(|name| name.as_bytes().to_vec());
 
-    let push_if_changed = |path: &Path, st: &AppState| {
-        let new_seed = read_theme_seed_from_settings(path);
-        let old_seed = st.theme_seed.load(Ordering::Relaxed);
-        if new_seed != old_seed {
-            st.theme_seed.store(new_seed, Ordering::Relaxed);
-            let payload = serde_json::json!({
-                "type": "theme",
-                "seed": format!("#{:06x}", new_seed),
-            })
-            .to_string();
-            let _ = st.cursor_tx.send(payload);
-            info!(
-                "Live portal theme synced: #{:06x} -> #{:06x}",
-                old_seed, new_seed
-            );
-        }
-    };
-
     tokio::spawn(async move {
         if let Some(target_name) = target_name {
             if parent.is_dir() {
                 if let Ok(owned_fd) = open_parent_inotify(&parent) {
                     // SAFETY: `owned_fd` owns a valid non-blocking inotify fd owned by `AsyncFd`.
                     if let Ok(async_fd) = unsafe { AsyncFd::register(owned_fd) } {
-                        push_if_changed(&settings_path, &state);
+                        apply_theme_if_changed(&settings_path, &state).await;
                         let mut buf = [0u8; 4096];
                         loop {
                             let Ok(mut guard) = async_fd.readable().await else {
@@ -229,7 +247,7 @@ fn spawn_theme_watcher(
                                 }
                             }
                             if matched {
-                                push_if_changed(&settings_path, &state);
+                                apply_theme_if_changed(&settings_path, &state).await;
                             }
                         }
                         return;
@@ -238,17 +256,13 @@ fn spawn_theme_watcher(
             }
         }
 
-        let mut last_meta: Option<(Option<SystemTime>, u64)> = fs::metadata(&settings_path)
-            .ok()
-            .map(|m| (m.modified().ok(), m.len()));
+        let mut last_meta = read_file_meta(settings_path.clone()).await;
         loop {
             tokio::time::sleep(Duration::from_millis(1500)).await;
-            let meta = fs::metadata(&settings_path)
-                .ok()
-                .map(|m| (m.modified().ok(), m.len()));
+            let meta = read_file_meta(settings_path.clone()).await;
             if meta != last_meta {
                 last_meta = meta;
-                push_if_changed(&settings_path, &state);
+                apply_theme_if_changed(&settings_path, &state).await;
             }
         }
     })
@@ -430,7 +444,7 @@ fn parse_config(contents: &str) -> Result<AppConfig> {
         }
         if let Some((k, v)) = line.split_once('=') {
             let key = k.trim();
-            let val = v.trim().trim_matches('"');
+            let val = strip_outer_quotes(v);
             match key {
                 "DISPLAY_NUM" => config.display = val.to_string(),
                 "HTTP_PORT" => {
@@ -530,7 +544,12 @@ pub struct AppState {
     pub clipboard: Arc<ClipboardManager>,
     pub files_root: PathBuf,
     pub frame_tx: broadcast::Sender<Bytes>,
-    pub cursor_tx: broadcast::Sender<String>,
+    pub clipboard_tx: broadcast::Sender<String>,
+    pub cursor_css_tx: watch::Sender<&'static str>,
+    pub theme_tx: watch::Sender<u32>,
+    pub screen_size_tx: watch::Sender<(u16, u16)>,
+    pub idle_tx: watch::Sender<u64>,
+    pub resize_tx: watch::Sender<Option<(u16, u16)>>,
     pub audio_tx: broadcast::Sender<Bytes>,
     pub need_keyframe: AtomicBool,
     pub need_fast_keyframe: AtomicBool,
@@ -640,6 +659,26 @@ fn main() -> Result<()> {
     })
 }
 
+fn spawn_resize_worker(
+    display: String,
+    mut rx: watch::Receiver<Option<(u16, u16)>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while rx.changed().await.is_ok() {
+            let Some((width, height)) = *rx.borrow_and_update() else {
+                continue;
+            };
+            let disp = display.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(e) = apply_xrandr_resize(&disp, width, height) {
+                    warn!("Live XRandR resize {}x{} skipped: {}", width, height, e);
+                }
+            })
+            .await;
+        }
+    })
+}
+
 async fn run_stream(mut config: AppConfig, worker_secret: Option<String>) -> Result<()> {
     let internal = worker_secret.is_some();
     let listener = if internal {
@@ -658,26 +697,35 @@ async fn run_stream(mut config: AppConfig, worker_secret: Option<String>) -> Res
 
     let tls_acceptor = auth::tls_acceptor(&config.tls_cert, &config.tls_key)?;
 
+    let files_root =
+        fs::canonicalize(&config.files_root).unwrap_or_else(|_| PathBuf::from(&config.files_root));
+    let settings_path = files_root.join(".config/rustx-shell/settings.conf");
+    let init_theme_seed = read_theme_seed_from_settings(&settings_path);
+
     let (frame_tx, _) = broadcast::channel::<Bytes>(16);
-    let (cursor_tx, _) = broadcast::channel::<String>(16);
+    // Dedicated reliable broadcast channel passed solely to ClipboardManager so
+    // cursor bursts, theme updates, or resize notifications never drop clipboard events.
+    let (clipboard_tx, _) = broadcast::channel::<String>(64);
+    let (cursor_css_tx, _) = watch::channel::<&'static str>("default");
+    let (theme_tx, _) = watch::channel::<u32>(init_theme_seed);
+    let (screen_size_tx, _) = watch::channel::<(u16, u16)>((1920, 1080));
+    let (idle_tx, _) = watch::channel::<u64>(0);
+    let (resize_tx, resize_rx) = watch::channel::<Option<(u16, u16)>>(None);
     let (audio_tx, _) = broadcast::channel::<Bytes>(32);
 
     let input = Arc::new(InputManager::new(&config.display));
     let clipboard = Arc::new(ClipboardManager::start(
         config.display.clone(),
-        cursor_tx.clone(),
+        clipboard_tx.clone(),
     ));
     audio::spawn_audio_capture(config.audio_fifo.clone(), audio_tx.clone());
+    let _resize_worker = spawn_resize_worker(config.display.clone(), resize_rx);
 
     let auth = Arc::new(AuthManager::new(
         &config.auth_password,
         tls_acceptor.is_some(),
     ));
     config.auth_password.clear();
-    let files_root =
-        fs::canonicalize(&config.files_root).unwrap_or_else(|_| PathBuf::from(&config.files_root));
-    let settings_path = files_root.join(".config/rustx-shell/settings.conf");
-    let init_theme_seed = read_theme_seed_from_settings(&settings_path);
 
     let state = Arc::new(AppState {
         config: config.clone(),
@@ -685,7 +733,12 @@ async fn run_stream(mut config: AppConfig, worker_secret: Option<String>) -> Res
         clipboard,
         files_root,
         frame_tx: frame_tx.clone(),
-        cursor_tx: cursor_tx.clone(),
+        clipboard_tx,
+        cursor_css_tx,
+        theme_tx,
+        screen_size_tx,
+        idle_tx,
+        resize_tx,
         audio_tx: audio_tx.clone(),
         need_keyframe: AtomicBool::new(true),
         need_fast_keyframe: AtomicBool::new(false),
@@ -737,6 +790,15 @@ async fn run_stream(mut config: AppConfig, worker_secret: Option<String>) -> Res
 
         state_clone.width.store(capture.width, Ordering::Relaxed);
         state_clone.height.store(capture.height, Ordering::Relaxed);
+        state_clone.screen_size_tx.send_if_modified(|cur| {
+            let next = (capture.width, capture.height);
+            if *cur != next {
+                *cur = next;
+                true
+            } else {
+                false
+            }
+        });
         if let Some(ready) = capture_ready.take() {
             let _ = ready.send(());
         }
@@ -832,8 +894,7 @@ async fn run_stream(mut config: AppConfig, worker_secret: Option<String>) -> Res
             if let Some(css) = capture.poll_cursor_css(&mut last_cursor_serial) {
                 if css != last_cursor_css {
                     last_cursor_css = css;
-                    let msg = format!(r#"{{"type":"cursor","cursor":"{}"}}"#, css);
-                    let _ = state_clone.cursor_tx.send(msg);
+                    let _ = state_clone.cursor_css_tx.send(css);
                 }
             }
 
@@ -848,16 +909,7 @@ async fn run_stream(mut config: AppConfig, worker_secret: Option<String>) -> Res
                     }
                 }
                 refine_dirty = None;
-                let preset = state_clone.stream_preset.load(Ordering::Relaxed);
-                let msg = serde_json::json!({
-                    "type": "init",
-                    "width": nw,
-                    "height": nh,
-                    "fps": fps,
-                    "preset": preset_name(preset),
-                })
-                .to_string();
-                let _ = state_clone.cursor_tx.send(msg);
+                state_clone.screen_size_tx.send_replace((nw, nh));
                 state_clone.need_keyframe.store(true, Ordering::SeqCst);
                 continue;
             }
@@ -1162,7 +1214,7 @@ async fn run_stream(mut config: AppConfig, worker_secret: Option<String>) -> Res
                     } else if now.duration_since(last_idle_sent) >= idle_keepalive
                         && refine_dirty.is_none()
                     {
-                        let _ = state_clone.cursor_tx.send(r#"{"type":"idle"}"#.to_string());
+                        state_clone.idle_tx.send_modify(|n| *n = n.wrapping_add(1));
                         last_idle_sent = now;
                     }
 
@@ -1305,6 +1357,9 @@ async fn serve(
         let _ = builder.serve_connection_with_upgrades(io, hyper_svc).await;
     }
 
+    const MAX_CONCURRENT_CONNECTIONS: usize = 256;
+    let conn_limit = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
+    let mut last_limit_warn: Option<Instant> = None;
     let mut connections = tokio::task::JoinSet::new();
     loop {
         let (tcp_stream, peer) = tokio::select! {
@@ -1318,11 +1373,20 @@ async fn serve(
             },
             Some(_) = connections.join_next() => continue,
         };
+        let Ok(permit) = conn_limit.clone().try_acquire_owned() else {
+            if last_limit_warn.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+                warn!("Connection limit ({MAX_CONCURRENT_CONNECTIONS}) reached; dropping {peer}");
+                last_limit_warn = Some(Instant::now());
+            }
+            drop(tcp_stream);
+            continue;
+        };
         let _ = tcp_stream.set_nodelay(true);
         let svc = app.clone();
         if let Some(ref acceptor) = tls_acceptor {
             let tls = acceptor.clone();
             connections.spawn(async move {
+                let _permit = permit;
                 if let Ok(Ok(tls_stream)) =
                     tokio::time::timeout(Duration::from_secs(10), tls.accept(tcp_stream)).await
                 {
@@ -1331,6 +1395,7 @@ async fn serve(
             });
         } else {
             connections.spawn(async move {
+                let _permit = permit;
                 serve_io(TokioIo::new(tcp_stream), svc, peer).await;
             });
         }
@@ -1512,19 +1577,32 @@ fn extract_v2_frame_header(pkt: &[u8]) -> Option<(u32, u8)> {
     }
 }
 
+const MAX_PASTE_BYTES: usize = 64 * 1024;
+
+fn track_client_connect(active: &AtomicU32) -> bool {
+    active.fetch_add(1, Ordering::AcqRel) == 0
+}
+
+fn track_client_disconnect(active: &AtomicU32) -> bool {
+    active.fetch_sub(1, Ordering::AcqRel) == 1
+}
+
 struct ClientGuard(Arc<AppState>);
 
 impl ClientGuard {
     fn new(state: Arc<AppState>) -> Self {
-        state.active_clients.fetch_add(1, Ordering::AcqRel);
+        if track_client_connect(&state.active_clients) {
+            state.input.reset_state();
+        }
         Self(state)
     }
 }
 
 impl Drop for ClientGuard {
     fn drop(&mut self) {
-        if self.0.active_clients.fetch_sub(1, Ordering::AcqRel) <= 1 {
+        if track_client_disconnect(&self.0.active_clients) {
             self.0.has_acked_any.store(false, Ordering::Release);
+            self.0.input.reset_state();
         }
     }
 }
@@ -1537,23 +1615,31 @@ async fn handle_ws(
 ) {
     info!("New browser client connected to stream");
     let _client_guard = ClientGuard::new(state.clone());
-    // Subscribe before waking the encoder so we cannot miss the initial keyframe.
+    // Subscribe before waking the encoder so we cannot miss the initial keyframe
+    // or any concurrent theme/resize/clipboard update.
     let mut frame_rx = state.frame_tx.subscribe();
-    let mut cursor_rx = state.cursor_tx.subscribe();
-    state.input.reset_state();
+    let mut clipboard_rx = state.clipboard_tx.subscribe();
+    let mut cursor_css_rx = state.cursor_css_tx.subscribe();
+    let mut theme_rx = state.theme_tx.subscribe();
+    let mut screen_size_rx = state.screen_size_tx.subscribe();
+    let mut idle_rx = state.idle_tx.subscribe();
     state.need_keyframe.store(true, Ordering::SeqCst);
     state.wake_capture();
 
     let (mut sender, mut receiver) = socket.split();
 
+    let (init_w, init_h) = *screen_size_rx.borrow_and_update();
+    let init_seed = *theme_rx.borrow_and_update();
+    let _ = cursor_css_rx.borrow_and_update();
+    let _ = idle_rx.borrow_and_update();
     let init_msg = serde_json::json!({
         "type": "init",
-        "width": state.width.load(Ordering::Relaxed),
-        "height": state.height.load(Ordering::Relaxed),
+        "width": init_w,
+        "height": init_h,
         "fps": state.config.fps,
         "preset": preset_name(state.stream_preset.load(Ordering::Relaxed)),
         "auth_enabled": protection.0,
-        "theme_seed": format!("#{:06x}", state.theme_seed.load(Ordering::Relaxed)),
+        "theme_seed": format!("#{:06x}", init_seed),
     });
     if let Ok(msg_str) = serde_json::to_string(&init_msg) {
         let _ = sender.send(Message::Text(msg_str.into())).await;
@@ -1614,14 +1700,68 @@ async fn handle_ws(
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
-                res = cursor_rx.recv() => match res {
-                    Ok(cursor_msg) => {
-                        if sender.send(Message::Text(cursor_msg.into())).await.is_err() {
+                res = clipboard_rx.recv() => match res {
+                    Ok(clip_msg) => {
+                        if sender.send(Message::Text(clip_msg.into())).await.is_err() {
                             break;
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        warn!("Clipboard stream lagged for client; skipped {skipped} messages");
+                        continue;
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
+                },
+                res = screen_size_rx.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                    let (nw, nh) = *screen_size_rx.borrow_and_update();
+                    let preset = state_for_send.stream_preset.load(Ordering::Relaxed);
+                    let msg = serde_json::json!({
+                        "type": "init",
+                        "width": nw,
+                        "height": nh,
+                        "fps": state_for_send.config.fps,
+                        "preset": preset_name(preset),
+                    })
+                    .to_string();
+                    if sender.send(Message::Text(msg.into())).await.is_err() {
+                        break;
+                    }
+                },
+                res = theme_rx.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                    let seed = *theme_rx.borrow_and_update();
+                    let msg = serde_json::json!({
+                        "type": "theme",
+                        "seed": format!("#{:06x}", seed),
+                    })
+                    .to_string();
+                    if sender.send(Message::Text(msg.into())).await.is_err() {
+                        break;
+                    }
+                },
+                res = cursor_css_rx.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                    let css = *cursor_css_rx.borrow_and_update();
+                    let msg = format!(r#"{{"type":"cursor","cursor":"{}"}}"#, css);
+                    if sender.send(Message::Text(msg.into())).await.is_err() {
+                        break;
+                    }
+                },
+                res = idle_rx.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                    let _ = idle_rx.borrow_and_update();
+                    if sender.send(Message::Text(r#"{"type":"idle"}"#.into())).await.is_err() {
+                        break;
+                    }
                 }
             }
         }
@@ -1639,7 +1779,9 @@ async fn handle_ws(
                         let y = u16::from_be_bytes([data[3], data[4]]).min(i16::MAX as u16) as i16;
                         input.handle_mouse_move(x, y);
                     } else if data.len() == 3 && data[0] == 2 {
-                        input.handle_mouse_button(data[1], data[2] != 0);
+                        if (1..=9).contains(&data[1]) {
+                            input.handle_mouse_button(data[1], data[2] != 0);
+                        }
                     } else if data.len() == 3 && data[0] == 3 {
                         input.handle_key(data[1], data[2] != 0);
                     } else if data.len() == 2 && data[0] == 4 {
@@ -1667,7 +1809,9 @@ async fn handle_ws(
                                 input.handle_mouse_move(x, y);
                             }
                             ClientInputMessage::MouseButton { button, down } => {
-                                input.handle_mouse_button(button, down);
+                                if (1..=9).contains(&button) {
+                                    input.handle_mouse_button(button, down);
+                                }
                             }
                             ClientInputMessage::Key { keycode, down } => {
                                 input.handle_key(keycode, down);
@@ -1676,23 +1820,21 @@ async fn handle_ws(
                                 input.handle_gamepad(&axes, &buttons);
                             }
                             ClientInputMessage::Paste { text } => {
-                                input.handle_paste(&text);
+                                if !text.is_empty() && text.len() <= MAX_PASTE_BYTES {
+                                    input.handle_paste(&text);
+                                } else if text.len() > MAX_PASTE_BYTES {
+                                    warn!(
+                                        "Ignoring oversized paste payload ({} bytes > {})",
+                                        text.len(),
+                                        MAX_PASTE_BYTES
+                                    );
+                                }
                             }
                             ClientInputMessage::ClipboardSet { text } => {
                                 clipboard.set_text(text);
                             }
                             ClientInputMessage::Resize { width, height } => {
-                                let disp = state_for_recv.config.display.clone();
-                                tokio::task::spawn_blocking(move || {
-                                    if let Err(e) = apply_xrandr_resize(&disp, width, height) {
-                                        warn!(
-                                            "Live XRandR resize {}x{} skipped: {}",
-                                            width, height, e
-                                        );
-                                    }
-                                })
-                                .await
-                                .ok();
+                                state_for_recv.resize_tx.send_replace(Some((width, height)));
                             }
                             ClientInputMessage::SetQuality { preset } => {
                                 let code = match preset.as_str() {
@@ -1718,7 +1860,6 @@ async fn handle_ws(
         _ = recv => {}
     };
 
-    state.input.reset_state();
     info!("Browser client disconnected");
 }
 
@@ -1839,5 +1980,43 @@ mod tests {
 
         handle.abort();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strip_outer_quotes_removes_only_one_balanced_pair() {
+        assert_eq!(strip_outer_quotes(" \"secret\" "), "secret");
+        assert_eq!(strip_outer_quotes("\"\"secret\"\""), "\"secret\"");
+        assert_eq!(strip_outer_quotes("\"secret"), "\"secret");
+        assert_eq!(strip_outer_quotes("secret\""), "secret\"");
+        assert_eq!(strip_outer_quotes("\""), "\"");
+        assert_eq!(strip_outer_quotes("\"\""), "");
+
+        let cfg = parse_config("AUTH_PASSWORD=\"\"quoted\"\"").unwrap();
+        assert_eq!(cfg.auth_password, "\"quoted\"");
+        let cfg = parse_config("AUTH_PASSWORD=\"leading").unwrap();
+        assert_eq!(cfg.auth_password, "\"leading");
+        let cfg = parse_config("AUTH_PASSWORD=trailing\"").unwrap();
+        assert_eq!(cfg.auth_password, "trailing\"");
+    }
+
+    #[test]
+    fn active_clients_resets_only_on_edge_transitions() {
+        let active = AtomicU32::new(0);
+        assert!(track_client_connect(&active)); // 0 -> 1
+        assert!(!track_client_connect(&active)); // 1 -> 2
+        assert!(!track_client_disconnect(&active)); // 2 -> 1
+        assert!(track_client_disconnect(&active)); // 1 -> 0
+        assert!(track_client_connect(&active)); // 0 -> 1
+        assert_eq!(active.load(Ordering::Acquire), 1);
+    }
+
+    #[tokio::test]
+    async fn resize_watch_coalesces_to_latest_value() {
+        let (tx, mut rx) = watch::channel::<Option<(u16, u16)>>(None);
+        tx.send_replace(Some((1000, 700)));
+        tx.send_replace(Some((1100, 750)));
+        tx.send_replace(Some((1280, 720)));
+        rx.changed().await.unwrap();
+        assert_eq!(*rx.borrow_and_update(), Some((1280, 720)));
     }
 }

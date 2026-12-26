@@ -223,26 +223,86 @@ pub(super) fn settings_path(contents: &str) -> PathBuf {
 }
 
 pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
-    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let file_name = path
+        .file_name()
+        .context("Target path has no filename")?;
+    let file_name_c =
+        CString::new(file_name.as_bytes()).context("Target filename contains NUL byte")?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
-    let temp = parent.join(format!(".rustx-{}.tmp", super::auth::random_token()?));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp)?;
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
+        .open(parent)
+        .context("Open parent directory for atomic write")?;
+    let dir_fd = dir.as_raw_fd();
+
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    let mode = if unsafe {
+        libc::fstatat(
+            dir_fd,
+            file_name_c.as_ptr(),
+            &mut stat,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } == 0
+    {
+        let kind = stat.st_mode & libc::S_IFMT;
+        if kind == libc::S_IFLNK {
+            bail!("Refusing to overwrite symlink: {}", path.display());
+        }
+        if kind != libc::S_IFREG {
+            bail!("Target path is not a regular file: {}", path.display());
+        }
+        stat.st_mode & 0o777
+    } else {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::ENOENT) {
+            return Err(err).context("Inspect destination file");
+        }
+        0o600
+    };
+
+    let temp_name = format!(".rustx-{}.tmp", super::auth::random_token()?);
+    let temp_name_c =
+        CString::new(temp_name.as_bytes()).context("Temp filename contains NUL byte")?;
+    let fd = unsafe {
+        libc::openat(
+            dir_fd,
+            temp_name_c.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            mode,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error()).context("Create temporary file");
+    }
+    let mut file = unsafe { fs::File::from_raw_fd(fd) };
     let result = (|| {
+        // Ensure exact preserved mode regardless of process umask.
+        if unsafe { libc::fchmod(file.as_raw_fd(), mode) } == -1 {
+            return Err(std::io::Error::last_os_error()).context("Set file mode");
+        }
         file.write_all(bytes)?;
         file.sync_all()?;
-        fs::rename(&temp, &path)?;
+        drop(file);
+        if unsafe { libc::renameat(dir_fd, temp_name_c.as_ptr(), dir_fd, file_name_c.as_ptr()) }
+            == -1
+        {
+            return Err(std::io::Error::last_os_error()).context("Replace destination file");
+        }
+        dir.sync_all().context("Sync parent directory")?;
         Ok(())
     })();
     if result.is_err() {
-        let _ = fs::remove_file(&temp);
+        unsafe { libc::unlinkat(dir_fd, temp_name_c.as_ptr(), 0) };
     }
     result
 }
@@ -327,6 +387,29 @@ fn desktop_exec(exec: &str, name: &str, icon: Option<&str>, path: &Path) -> Opti
     (!expanded.is_empty()).then(|| format!("exec {}", expanded.join(" ")))
 }
 
+fn parse_desktop_entry(text: &str, path: &Path) -> Option<InstalledApp> {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let (_, entry) = normalized.split_once("[Desktop Entry]")?;
+    let entry = entry.split("\n[").next().unwrap_or_default();
+    if value(entry, "Type") != Some("Application")
+        || ["Hidden", "NoDisplay", "Terminal"]
+            .iter()
+            .any(|key| value(entry, key) == Some("true"))
+    {
+        return None;
+    }
+    let (Some(name), Some(exec)) = (value(entry, "Name"), raw_value(entry, "Exec")) else {
+        return None;
+    };
+    let icon = value(entry, "Icon");
+    let command = desktop_exec(exec, name, icon, path)?;
+    Some(InstalledApp {
+        name: name.into(),
+        command,
+        icon: icon.map(str::to_owned),
+    })
+}
+
 pub(super) fn discover() -> Vec<InstalledApp> {
     let home = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -383,28 +466,8 @@ pub(super) fn discover() -> Vec<InstalledApp> {
                 if !seen.insert(id) {
                     continue;
                 }
-                let Some((_, entry)) = text.split_once("[Desktop Entry]") else {
-                    continue;
-                };
-                let entry = entry.split("\n[").next().unwrap_or_default();
-                if value(entry, "Type") != Some("Application")
-                    || ["Hidden", "NoDisplay", "Terminal"]
-                        .iter()
-                        .any(|key| value(entry, key) == Some("true"))
-                {
-                    continue;
-                }
-                let (Some(name), Some(exec)) = (value(entry, "Name"), raw_value(entry, "Exec"))
-                else {
-                    continue;
-                };
-                let icon = value(entry, "Icon");
-                if let Some(command) = desktop_exec(exec, name, icon, &path) {
-                    apps.push(InstalledApp {
-                        name: name.into(),
-                        command,
-                        icon: icon.map(str::to_owned),
-                    });
+                if let Some(app) = parse_desktop_entry(&text, &path) {
+                    apps.push(app);
                 }
             }
         }
@@ -423,6 +486,7 @@ fn raw_value<'a>(contents: &'a str, key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn validates_reserved_ports_and_ids() {
@@ -466,5 +530,41 @@ mod tests {
             .unwrap(),
             "exec '/path with spaces/app' '$(anything)' '%' 'A'\\''s App'"
         );
+    }
+
+    #[test]
+    fn parse_desktop_entry_handles_crlf_sections() {
+        let crlf = "[Desktop Entry]\r\nType=Application\r\nName=CRLF App\r\nExec=/usr/bin/demo\r\nIcon=demo\r\n[Desktop Action Alt]\r\nName=Ignored\r\nHidden=true\r\nExec=/bin/false\r\n";
+        let app = parse_desktop_entry(crlf, Path::new("/tmp/demo.desktop")).unwrap();
+        assert_eq!(app.name, "CRLF App");
+        assert_eq!(app.command, "exec '/usr/bin/demo'");
+        assert_eq!(app.icon.as_deref(), Some("demo"));
+    }
+
+    #[test]
+    fn atomic_write_preserves_mode_and_rejects_symlinks() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustx-cfg-test-{}",
+            super::super::auth::random_token().unwrap()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("config.conf");
+        atomic_write(&file_path, b"first").unwrap();
+        assert_eq!(
+            fs::metadata(&file_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::set_permissions(&file_path, fs::Permissions::from_mode(0o640)).unwrap();
+        atomic_write(&file_path, b"second").unwrap();
+        assert_eq!(fs::read(&file_path).unwrap(), b"second");
+        assert_eq!(
+            fs::metadata(&file_path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        let link_path = dir.join("link.conf");
+        std::os::unix::fs::symlink(&file_path, &link_path).unwrap();
+        assert!(atomic_write(&link_path, b"clobber").is_err());
+        assert_eq!(fs::read(&file_path).unwrap(), b"second");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

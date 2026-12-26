@@ -18,6 +18,20 @@ pub struct TrashEntry {
     pub is_dir: bool,
 }
 
+impl TrashEntry {
+    /// Returns `true` when `.trashinfo` supplied a valid absolute original path.
+    /// Entries without metadata must not be restored automatically.
+    pub fn is_restorable(&self) -> bool {
+        self.orig_path.is_absolute()
+            && self.orig_path.file_name().is_some()
+            && !self
+                .orig_path
+                .components()
+                .any(|c| c == Component::ParentDir)
+            && !self.orig_path.as_os_str().as_bytes().contains(&0)
+    }
+}
+
 /// Returns the base XDG Trash directory (`$XDG_DATA_HOME/Trash` or `~/.local/share/Trash`).
 pub fn trash_dir() -> PathBuf {
     if let Some(xdg) = std::env::var_os("XDG_DATA_HOME")
@@ -35,6 +49,113 @@ pub fn trash_dir() -> PathBuf {
         })
 }
 
+fn is_exclusive_primary_upg(gid: u32) -> bool {
+    use std::ffi::CStr;
+    let euid = unsafe { libc::geteuid() };
+    let egid = unsafe { libc::getegid() };
+    if gid != egid {
+        return false;
+    }
+
+    let mut pw_buf = vec![0u8; 4096];
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut pw_ptr: *mut libc::passwd = std::ptr::null_mut();
+    let user_name = loop {
+        let rc = unsafe {
+            libc::getpwuid_r(
+                euid,
+                &mut pw,
+                pw_buf.as_mut_ptr() as *mut libc::c_char,
+                pw_buf.len(),
+                &mut pw_ptr,
+            )
+        };
+        if rc == libc::ERANGE && pw_buf.len() < 1024 * 1024 {
+            pw_buf.resize(pw_buf.len() * 2, 0);
+            continue;
+        }
+        if rc != 0 || pw_ptr.is_null() || pw.pw_gid != egid || pw.pw_name.is_null() {
+            return false;
+        }
+        break unsafe { CStr::from_ptr(pw.pw_name) }.to_bytes().to_vec();
+    };
+
+    let mut gr_buf = vec![0u8; 4096];
+    let mut gr: libc::group = unsafe { std::mem::zeroed() };
+    let mut gr_ptr: *mut libc::group = std::ptr::null_mut();
+    loop {
+        let rc = unsafe {
+            libc::getgrgid_r(
+                egid,
+                &mut gr,
+                gr_buf.as_mut_ptr() as *mut libc::c_char,
+                gr_buf.len(),
+                &mut gr_ptr,
+            )
+        };
+        if rc == libc::ERANGE && gr_buf.len() < 1024 * 1024 {
+            gr_buf.resize(gr_buf.len() * 2, 0);
+            continue;
+        }
+        if rc != 0 || gr_ptr.is_null() || gr.gr_name.is_null() {
+            return false;
+        }
+        let gr_name = unsafe { CStr::from_ptr(gr.gr_name) }.to_bytes();
+        if gr_name != user_name.as_slice() {
+            return false;
+        }
+        if !gr.gr_mem.is_null() {
+            let mut idx = 0usize;
+            loop {
+                let member = unsafe { *gr.gr_mem.add(idx) };
+                if member.is_null() {
+                    break;
+                }
+                let member_bytes = unsafe { CStr::from_ptr(member) }.to_bytes();
+                if !member_bytes.is_empty() && member_bytes != user_name.as_slice() {
+                    return false;
+                }
+                idx += 1;
+            }
+        }
+        break;
+    }
+
+    // Ensure no other passwd account shares this primary GID.
+    let Ok(passwd) = fs::read_to_string("/etc/passwd") else {
+        return false;
+    };
+    for line in passwd.lines() {
+        let mut fields = line.split(':');
+        let (Some(name), Some(_pw), Some(uid_s), Some(gid_s)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if gid_s.parse::<u32>().ok() == Some(egid)
+            && (uid_s.parse::<u32>().ok() != Some(euid) || name.as_bytes() != user_name.as_slice())
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_safe_trash_dir_meta(m: &fs::Metadata) -> bool {
+    if !m.is_dir() || m.uid() != unsafe { libc::geteuid() } {
+        return false;
+    }
+    let mode = m.mode();
+    if mode & 0o002 != 0 {
+        return false;
+    }
+    if mode & 0o020 == 0 {
+        return true;
+    }
+    // Allow 0o775 / group-writable Trash dirs only when group-owned exclusively by primary UPG.
+    is_exclusive_primary_upg(m.gid())
+}
+
 // Never walk through redirected files/ or info/ directories, even when emptying.
 fn check_layout(root: &Path, create: bool) -> io::Result<()> {
     for path in [root.to_owned(), root.join("files"), root.join("info")] {
@@ -45,9 +166,7 @@ fn check_layout(root: &Path, create: bool) -> io::Result<()> {
                 .create(&path)?;
         }
         match fs::symlink_metadata(&path) {
-            Ok(m)
-                if m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o022 == 0 => {
-            }
+            Ok(m) if is_safe_trash_dir_meta(&m) => {}
             Ok(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -69,9 +188,18 @@ fn lock_root(root: &Path) -> Result<fs::File, String> {
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(root)
         .map_err(|e| e.to_string())?;
-    dir.try_lock()
-        .map_err(|e| format!("Cannot lock Trash: {e}"))?;
-    Ok(dir)
+    const BACKOFF_MS: &[u64] = &[5, 10, 20, 40, 80, 100, 100, 100];
+    let mut attempt = 0usize;
+    loop {
+        match dir.try_lock() {
+            Ok(()) => return Ok(dir),
+            Err(fs::TryLockError::WouldBlock) if attempt < BACKOFF_MS.len() => {
+                std::thread::sleep(std::time::Duration::from_millis(BACKOFF_MS[attempt]));
+                attempt += 1;
+            }
+            Err(e) => return Err(format!("Cannot lock Trash: {e}")),
+        }
+    }
 }
 
 /// Returns the XDG Trash `files/` directory.
@@ -218,7 +346,11 @@ fn lock_entry(entry: &TrashEntry) -> Result<fs::File, String> {
     check_layout(root, false).map_err(|e| e.to_string())?;
     let lock = lock_root(root)?;
     let (orig, date) = parse_trashinfo(&entry.info_path);
-    if orig.is_some_and(|p| p != entry.orig_path) || date != entry.deleted_at {
+    let matches_orig = match orig {
+        Some(ref p) => *p == entry.orig_path,
+        None => entry.orig_path.as_os_str().is_empty(),
+    };
+    if !matches_orig || date != entry.deleted_at {
         return Err("Trash entry changed; refresh and retry".into());
     }
     Ok(lock)
@@ -274,9 +406,6 @@ pub fn trash_list_in(root: &Path) -> Vec<TrashEntry> {
     let Ok(rd) = fs::read_dir(&files_dir) else {
         return Vec::new();
     };
-    let home_fallback = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute());
 
     let mut out = Vec::new();
     for item in rd.flatten() {
@@ -284,13 +413,9 @@ pub fn trash_list_in(root: &Path) -> Vec<TrashEntry> {
         let trash_name = item.file_name().to_string_lossy().into_owned();
         let info_path = info_for(root, &item.file_name());
         let (parsed_orig, deleted_at) = parse_trashinfo(&info_path);
-        let orig_path = parsed_orig
-            .or_else(|| {
-                home_fallback
-                    .as_ref()
-                    .map(|home| home.join(item.file_name()))
-            })
-            .unwrap_or_default();
+        // Never fabricate $HOME/<name> when .trashinfo is missing; leave empty
+        // so the entry is marked un-restorable without an explicit target picker.
+        let orig_path = parsed_orig.unwrap_or_default();
         let meta = fs::symlink_metadata(&file_path).ok();
         let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
         let size = if is_dir {
@@ -424,8 +549,11 @@ pub fn trash_restore(entry: &TrashEntry) -> Result<PathBuf, String> {
 
 pub fn trash_restore_in(entry: &TrashEntry, notify: bool) -> Result<PathBuf, String> {
     let _lock = lock_entry(entry)?;
-    if !entry.orig_path.is_absolute() || entry.orig_path.file_name().is_none() {
-        return Err("Trash entry has no valid original path".to_string());
+    if !entry.is_restorable() {
+        return Err(
+            "Trash entry is missing metadata and cannot be restored without an explicit destination"
+                .to_string(),
+        );
     }
     if fs::symlink_metadata(&entry.file_path).is_err() {
         return Err("Trashed file no longer exists".to_string());
@@ -669,5 +797,68 @@ mod tests {
         assert_eq!(trash_count_in(&trash), 0);
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn trash_mode_checks_upg_0775_and_rejects_world_writable() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = temp_workspace("modes");
+        let trash = base.join("Trash");
+        check_layout(&trash, true).unwrap();
+
+        fs::set_permissions(&trash, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(check_layout(&trash, false).is_err());
+
+        fs::set_permissions(&trash, fs::Permissions::from_mode(0o775)).unwrap();
+        let meta = fs::symlink_metadata(&trash).unwrap();
+        let expected_ok = is_exclusive_primary_upg(meta.gid());
+        assert_eq!(check_layout(&trash, false).is_ok(), expected_ok);
+
+        fs::set_permissions(&trash, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(check_layout(&trash, false).is_ok());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn missing_trashinfo_is_not_restorable_and_never_fabricates_home() {
+        let base = temp_workspace("orphan");
+        let trash = base.join("Trash");
+        check_layout(&trash, true).unwrap();
+        let orphan = trash.join("files/orphan.txt");
+        fs::write(&orphan, b"data").unwrap();
+
+        let listed = trash_list_in(&trash);
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].orig_path.as_os_str().is_empty());
+        assert!(!listed[0].is_restorable());
+        assert!(trash_restore_in(&listed[0], false).is_err());
+        assert!(orphan.exists());
+
+        // Even a crafted orig_path must be rejected when .trashinfo is absent.
+        let mut forged = listed[0].clone();
+        forged.orig_path = base.join("target.txt");
+        assert!(trash_restore_in(&forged, false).is_err());
+        assert!(!forged.orig_path.exists());
+
+        // Permanent deletion of orphan entries remains allowed.
+        trash_delete_permanent_in(&listed[0], false).unwrap();
+        assert!(!orphan.exists());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn lock_root_retries_briefly_for_concurrent_ops() {
+        let base = temp_workspace("lock_retry");
+        let trash = base.join("Trash");
+        check_layout(&trash, true).unwrap();
+        let held = lock_root(&trash).unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            drop(held);
+        });
+        let reacquired = lock_root(&trash);
+        releaser.join().unwrap();
+        assert!(reacquired.is_ok());
+        fs::remove_dir_all(base).unwrap();
     }
 }

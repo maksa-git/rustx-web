@@ -24,6 +24,13 @@ const MAX_ITEM: usize = 32 * 1024 * 1024;
 const MAX_HISTORY: usize = 64 * 1024 * 1024;
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
 
+fn max_chunk(conn: &RustConnection) -> usize {
+    conn.maximum_request_bytes()
+        .saturating_sub(32)
+        .min(CHUNK)
+        .max(1)
+}
+
 #[derive(Clone)]
 struct Item {
     target: Atom,
@@ -379,8 +386,9 @@ impl Clipboard {
                     .iter()
                     .position(|t| t.requestor == e.window && t.property == e.atom)
                 {
+                    let chunk = max_chunk(conn);
                     let transfer = &mut self.outgoing[index];
-                    let end = (transfer.offset + CHUNK).min(transfer.item.bytes.len());
+                    let end = (transfer.offset + chunk).min(transfer.item.bytes.len());
                     let _ = conn.change_property8(
                         PropMode::REPLACE,
                         e.window,
@@ -408,79 +416,85 @@ impl Clipboard {
         } else {
             e.property
         };
-        let accepted = self.active.as_ref().is_some_and(|item| {
-            if e.target == self.targets {
-                let targets = [self.targets, item.target, self.text_plain];
-                let count = if item.target == self.utf8 { 3 } else { 2 };
-                conn.change_property32(
-                    PropMode::REPLACE,
-                    e.requestor,
-                    property,
-                    AtomEnum::ATOM,
-                    &targets[..count],
-                )
-                .is_ok()
-            } else if e.target != item.target
-                && !(item.target == self.utf8 && e.target == self.text_plain)
-            {
-                false
-            } else if item.bytes.len()
-                <= conn
-                    .maximum_request_bytes()
-                    .saturating_sub(32)
-                    .min(256 * 1024)
-            {
-                conn.change_property8(
-                    PropMode::REPLACE,
-                    e.requestor,
-                    property,
-                    e.target,
-                    &item.bytes,
-                )
-                .is_ok()
-            } else if self.outgoing.len() < 8
-                && e.requestor != self.window
-                && !self
-                    .outgoing
-                    .iter()
-                    .any(|t| t.requestor == e.requestor && t.property == property)
-            {
-                // Preserve any event mask the shell already selected on this window.
-                let Some(attrs) = conn
-                    .get_window_attributes(e.requestor)
-                    .ok()
-                    .and_then(|c| c.reply().ok())
-                else {
-                    return false;
-                };
-                let needed = EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY;
-                if !attrs.your_event_mask.contains(needed) {
-                    self.requestor_masks.entry(e.requestor).or_insert(attrs.your_event_mask);
-                    let _ = conn.change_window_attributes(
+        let accepted = e.requestor != self.window
+            && self.active.as_ref().is_some_and(|item| {
+                if e.target == self.targets {
+                    let targets = [self.targets, item.target, self.text_plain];
+                    let count = if item.target == self.utf8 { 3 } else { 2 };
+                    conn.change_property32(
+                        PropMode::REPLACE,
                         e.requestor,
-                        &ChangeWindowAttributesAux::new().event_mask(attrs.your_event_mask | needed),
+                        property,
+                        AtomEnum::ATOM,
+                        &targets[..count],
+                    )
+                    .is_ok()
+                } else if e.target != item.target
+                    && !(item.target == self.utf8 && e.target == self.text_plain)
+                {
+                    false
+                } else if item.bytes.len()
+                    <= conn
+                        .maximum_request_bytes()
+                        .saturating_sub(32)
+                        .min(256 * 1024)
+                {
+                    conn.change_property8(
+                        PropMode::REPLACE,
+                        e.requestor,
+                        property,
+                        e.target,
+                        &item.bytes,
+                    )
+                    .is_ok()
+                } else if self.outgoing.len() < 8
+                    && !self
+                        .outgoing
+                        .iter()
+                        .any(|t| t.requestor == e.requestor && t.property == property)
+                {
+                    // Record only the mask bits serve() adds so release_requestor never clobbers shell changes.
+                    let Some(attrs) = conn
+                        .get_window_attributes(e.requestor)
+                        .ok()
+                        .and_then(|c| c.reply().ok())
+                    else {
+                        return false;
+                    };
+                    let needed = EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY;
+                    let added = EventMask::from(u32::from(needed) & !u32::from(attrs.your_event_mask));
+                    if added != EventMask::NO_EVENT {
+                        let entry = self
+                            .requestor_masks
+                            .entry(e.requestor)
+                            .or_insert(EventMask::NO_EVENT);
+                        *entry |= added;
+                        let _ = conn.change_window_attributes(
+                            e.requestor,
+                            &ChangeWindowAttributesAux::new()
+                                .event_mask(attrs.your_event_mask | added),
+                        );
+                    }
+                    let _ = conn.change_property32(
+                        PropMode::REPLACE,
+                        e.requestor,
+                        property,
+                        self.incr,
+                        &[item.bytes.len() as u32],
                     );
+                    self.outgoing.push(Outgoing {
+                        requestor: e.requestor,
+                        property,
+                        target: e.target,
+                        item: item.clone(),
+                        offset: 0,
+                        deadline: Instant::now() + TRANSFER_TIMEOUT,
+                    });
+                    true
+                } else {
+                    false
                 }
-                let _ = conn.change_property32(
-                    PropMode::REPLACE,
-                    e.requestor,
-                    property,
-                    self.incr,
-                    &[item.bytes.len() as u32],
-                );
-                self.outgoing.push(Outgoing {
-                    requestor: e.requestor,
-                    property,
-                    target: e.target,
-                    item: item.clone(),
-                    offset: 0,
-                    deadline: Instant::now() + TRANSFER_TIMEOUT,
-                });
-                true
-            } else {
-                false
-            }
-        });
+            });
         let _ = conn.send_event(
             false,
             e.requestor,
@@ -499,11 +513,18 @@ impl Clipboard {
 
     fn release_requestor(&mut self, conn: &RustConnection, requestor: Window) {
         if !self.outgoing.iter().any(|t| t.requestor == requestor) {
-            if let Some(mask) = self.requestor_masks.remove(&requestor) {
-                let _ = conn.change_window_attributes(
-                    requestor,
-                    &ChangeWindowAttributesAux::new().event_mask(mask),
-                );
+            if let Some(added) = self.requestor_masks.remove(&requestor) {
+                if let Some(attrs) = conn
+                    .get_window_attributes(requestor)
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                {
+                    let mask = EventMask::from(u32::from(attrs.your_event_mask) & !u32::from(added));
+                    let _ = conn.change_window_attributes(
+                        requestor,
+                        &ChangeWindowAttributesAux::new().event_mask(mask),
+                    );
+                }
             }
         }
     }

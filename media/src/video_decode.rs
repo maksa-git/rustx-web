@@ -548,7 +548,14 @@ fn run_video_coordinator(
             None
         };
 
-        let frame_bytes = (dw as usize) * (dh as usize) * 4;
+        let Some(frame_bytes) = (dw as usize)
+            .checked_mul(dh as usize)
+            .and_then(|n| n.checked_mul(4))
+        else {
+            *error.lock().unwrap() = Some("Video frame too large".into());
+            break;
+        };
+        let mut frame_pool: Vec<Arc<VideoFrame>> = Vec::with_capacity(3);
         let mut frame_idx = 0u64;
         let mut clock_anchor = Instant::now();
         let mut clock_base_ms = 0.0f64;
@@ -591,9 +598,25 @@ fn run_video_coordinator(
                 continue;
             }
 
-            let mut bgra = vec![0u8; frame_bytes];
-            let result = video.read_aligned(&mut bgra, frame_bytes, interrupted);
+            let mut frame = frame_pool
+                .iter()
+                .position(|f| Arc::strong_count(f) == 1)
+                .map(|i| frame_pool.swap_remove(i))
+                .unwrap_or_else(|| {
+                    Arc::new(VideoFrame {
+                        width: dw,
+                        height: dh,
+                        bgra: vec![0u8; frame_bytes],
+                    })
+                });
+            let result = {
+                let slot = Arc::get_mut(&mut frame).expect("pooled frame is uniquely owned");
+                video.read_aligned(&mut slot.bgra, frame_bytes, interrupted)
+            };
             if interrupted() {
+                if frame_pool.len() < 3 {
+                    frame_pool.push(frame);
+                }
                 continue;
             }
             if let Err(err) = result {
@@ -631,14 +654,22 @@ fn run_video_coordinator(
                 thread::sleep(remaining.min(Duration::from_millis(20)));
             }
             if interrupted() {
+                if frame_pool.len() < 3 {
+                    frame_pool.push(frame);
+                }
                 continue;
             }
 
-            *latest_frame.lock().unwrap() = Some(Arc::new(VideoFrame {
-                width: dw,
-                height: dh,
-                bgra,
-            }));
+            let prev = latest_frame.lock().unwrap().replace(frame);
+            if let Some(prev) = prev {
+                if frame_pool.len() < 3
+                    && prev.width == dw
+                    && prev.height == dh
+                    && prev.bgra.len() == frame_bytes
+                {
+                    frame_pool.push(prev);
+                }
+            }
             pos_ms.store(
                 start_ms.saturating_add(frame_media_ms.round() as u64),
                 Ordering::Release,

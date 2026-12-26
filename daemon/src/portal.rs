@@ -28,12 +28,12 @@ use std::{
     fs, io,
     net::SocketAddr,
     path::PathBuf,
-    sync::{Arc, Mutex as SyncMutex},
+    sync::{Arc, Mutex as SyncMutex, OnceLock},
     time::{Duration, Instant},
 };
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::Mutex,
+    sync::{watch, Mutex},
     task::JoinHandle,
 };
 use tokio_rustls::TlsAcceptor;
@@ -41,10 +41,68 @@ use tokio_rustls::TlsAcceptor;
 const CONTROL: &str = "/control";
 const START_LIMIT: Duration = Duration::from_secs(25);
 const RESTART_DELAY: Duration = Duration::from_secs(5);
+const HTTP_PROXY_TIMEOUT: Duration = Duration::from_secs(30);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const WORKER_HEADER: &str = "x-rustx-worker";
 pub(crate) const PROTECTION_HEADER: &str = "x-rustx-auth-enabled";
 
 type Shared = Arc<Portal>;
+
+static CONFIG_WRITER: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn config_writer() -> &'static Mutex<()> {
+    CONFIG_WRITER.get_or_init(|| Mutex::new(()))
+}
+
+struct RelayGroup {
+    shutdown: watch::Sender<bool>,
+    tasks: SyncMutex<Vec<JoinHandle<()>>>,
+}
+
+impl Default for RelayGroup {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RelayGroup {
+    fn new() -> Self {
+        let (shutdown, _) = watch::channel(false);
+        Self {
+            shutdown,
+            tasks: SyncMutex::new(Vec::new()),
+        }
+    }
+
+    fn subscribe(&self) -> watch::Receiver<bool> {
+        self.shutdown.subscribe()
+    }
+
+    fn spawn(&self, fut: impl std::future::Future<Output = ()> + Send + 'static) {
+        let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        tasks.retain(|handle| !handle.is_finished());
+        if *self.shutdown.borrow() {
+            return;
+        }
+        tasks.push(tokio::spawn(fut));
+    }
+
+    async fn shutdown(&self) {
+        let _ = self.shutdown.send(true);
+        let tasks = {
+            let mut guard = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *guard)
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+        for mut task in tasks {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if tokio::time::timeout(remaining, &mut task).await.is_err() {
+                task.abort();
+                let _ = task.await;
+            }
+        }
+    }
+}
 
 struct Portal {
     state: Mutex<Supervisor>,
@@ -72,6 +130,7 @@ struct Supervisor {
 struct Instance {
     session: Option<Session>,
     stopping: Option<JoinHandle<()>>,
+    starting: bool,
     error: Option<String>,
     retry_at: Option<Instant>,
     failures: u8,
@@ -85,18 +144,28 @@ impl Instance {
             .is_some_and(|task| !task.is_finished())
     }
 
-    fn start(&mut self, app: &App, resolution: &str) {
-        if self.session.is_some() {
-            return;
+    fn prepare_start(&mut self) -> bool {
+        if self.session.is_some() || self.starting {
+            return false;
         }
         self.held = false;
         if self.stopping() {
             self.retry_at = Some(Instant::now());
             self.error = None;
-            return;
+            return false;
         }
         self.stopping = None;
         self.retry_at = None;
+        self.starting = true;
+        true
+    }
+
+    #[cfg(test)]
+    fn start(&mut self, app: &App, resolution: &str) {
+        if !self.prepare_start() {
+            return;
+        }
+        self.starting = false;
         match Session::start(app, resolution) {
             Ok(session) => {
                 self.session = Some(session);
@@ -132,12 +201,11 @@ impl Instance {
         self.error = None;
     }
 
-    fn tick(&mut self, app: &App, resolution: &str) {
-        if self.stopping() {
-            return;
+    fn tick_with_ready(&mut self, app: &App, ready: bool) -> bool {
+        if self.stopping() || self.starting {
+            return false;
         }
         if let Some(session) = self.session.as_mut() {
-            let ready = session.ready();
             if ready && session.started.elapsed() >= Duration::from_secs(60) {
                 self.failures = 0;
             }
@@ -165,7 +233,7 @@ impl Instance {
             {
                 self.reset();
             }
-            return;
+            return false;
         }
         if !self.held
             && (self.retry_at.is_some_and(|time| Instant::now() >= time)
@@ -173,9 +241,68 @@ impl Instance {
                     && self.error.is_none()
                     && self.retry_at.is_none()))
         {
-            self.start(app, resolution);
+            return self.prepare_start();
+        }
+        false
+    }
+
+    #[cfg(test)]
+    fn tick(&mut self, app: &App, resolution: &str) {
+        let ready = self.session.as_ref().is_some_and(Session::ready);
+        if self.tick_with_ready(app, ready) {
+            self.starting = false;
+            match Session::start(app, resolution) {
+                Ok(session) => {
+                    self.session = Some(session);
+                    self.error = None;
+                }
+                Err(error) => self.failed(app, format!("{error:#}")),
+            }
         }
     }
+}
+
+async fn start_session(app: App, resolution: String) -> Result<Session> {
+    let handle = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        let _guard = handle.enter();
+        Session::start(&app, &resolution)
+    })
+    .await
+    .context("Session start worker failed")?
+}
+
+async fn finish_start(portal: &Portal, app: &App, result: Result<Session>) -> Option<String> {
+    let (discard, error) = {
+        let mut state = portal.state.lock().await;
+        let allowed = (app.id == PRIMARY && state.mode == Mode::Desktop)
+            || (state.mode != Mode::Setup
+                && state.settings.all().any(|cfg| {
+                    cfg.enabled && cfg.id == app.id && state.listeners.contains_key(&cfg.port)
+                }));
+        let instance = state.instances.entry(app.id.clone()).or_default();
+        instance.starting = false;
+        match result {
+            Ok(session) => {
+                if allowed && instance.session.is_none() && !instance.stopping() && !instance.held {
+                    instance.session = Some(session);
+                    instance.error = None;
+                    (None, None)
+                } else {
+                    (Some(session), None)
+                }
+            }
+            Err(error) => {
+                let message = format!("{error:#}");
+                instance.failed(app, message.clone());
+                (None, Some(message))
+            }
+        }
+    };
+    if let Some(session) = discard {
+        tokio::spawn(session.stop());
+    }
+    error
 }
 
 fn primary(port: u16) -> App {
@@ -190,12 +317,22 @@ async fn bind(port: u16) -> io::Result<TcpListener> {
 }
 
 impl Portal {
-    fn listen(self: &Arc<Self>, listener: TcpListener, port: u16) -> JoinHandle<Result<()>> {
-        let router = self.router(port);
+    fn listen(
+        self: &Arc<Self>,
+        listener: TcpListener,
+        port: u16,
+        relays: Arc<RelayGroup>,
+    ) -> JoinHandle<Result<()>> {
+        let router = self.router_with_relays(port, relays);
         tokio::spawn(super::serve(listener, router, self.tls.clone()))
     }
 
+    #[cfg(test)]
     fn router(self: &Arc<Self>, port: u16) -> Router {
+        self.router_with_relays(port, Arc::new(RelayGroup::new()))
+    }
+
+    fn router_with_relays(self: &Arc<Self>, port: u16, relays: Arc<RelayGroup>) -> Router {
         let main = port == self.main_port;
         let mut router = Router::new()
             .route("/portal.css", get(portal_css))
@@ -234,75 +371,157 @@ impl Portal {
             router = router.route(CONTROL, get(control_redirect));
         }
         let portal = self.clone();
+        let proxy_relays = relays.clone();
         router
-            .fallback(move |req| proxy(portal.clone(), port, req))
+            .fallback(move |req| proxy(portal.clone(), port, proxy_relays.clone(), req))
+            .layer(axum::Extension(relays))
             .layer(middleware::from_fn_with_state(self.clone(), request_guard))
             .layer(middleware::from_fn(auth::no_store_api))
             .with_state(self.clone())
     }
 
-    async fn tick(self: &Arc<Self>) {
-        let mut state = self.state.lock().await;
-        let Supervisor {
-            instances,
-            settings,
-            mode,
-            ..
-        } = &mut *state;
-        instances.retain(|id, instance| {
-            instance.stopping()
-                || (id == PRIMARY && *mode == Mode::Desktop)
-                || settings.all().any(|app| app.enabled && app.id == *id)
-        });
-        state.listeners.retain(|_, task| !task.is_finished());
-        let missing: Vec<_> = state
-            .settings
-            .all()
-            .filter(|app| app.enabled && !state.listeners.contains_key(&app.port))
-            .map(|app| app.port)
-            .collect();
+    async fn tick(self: &Arc<Self>, relays: &Arc<RelayGroup>) {
+        let missing: Vec<_> = {
+            let mut state = self.state.lock().await;
+            let Supervisor {
+                instances,
+                settings,
+                mode,
+                ..
+            } = &mut *state;
+            instances.retain(|id, instance| {
+                instance.stopping()
+                    || instance.starting
+                    || (id == PRIMARY && *mode == Mode::Desktop)
+                    || settings.all().any(|app| app.enabled && app.id == *id)
+            });
+            state.listeners.retain(|_, task| !task.is_finished());
+            state
+                .settings
+                .all()
+                .filter(|app| app.enabled && !state.listeners.contains_key(&app.port))
+                .map(|app| app.port)
+                .collect()
+        };
+        let mut bound = Vec::new();
         for port in missing {
             if let Ok(listener) = bind(port).await {
-                state.listeners.insert(port, self.listen(listener, port));
-                tracing::info!("Recovered app listener on port {port}");
+                bound.push((port, listener));
             }
         }
-        if state.mode == Mode::Setup {
-            return;
-        }
-        let mut configured: Vec<App> = state
-            .settings
-            .all()
-            .filter(|app| app.enabled && state.listeners.contains_key(&app.port))
-            .cloned()
-            .collect();
-        if state.mode == Mode::Desktop {
-            configured.push(primary(self.main_port));
-        }
-        for app in configured {
-            state
-                .instances
-                .entry(app.id.clone())
-                .or_default()
-                .tick(&app, &self.resolution);
+        let (configured, ready_paths) = {
+            let mut state = self.state.lock().await;
+            for (port, listener) in bound {
+                let still_needed = state
+                    .settings
+                    .all()
+                    .any(|app| app.enabled && app.port == port)
+                    && !state.listeners.contains_key(&port);
+                if still_needed {
+                    state
+                        .listeners
+                        .insert(port, self.listen(listener, port, relays.clone()));
+                    tracing::info!("Recovered app listener on port {port}");
+                }
+            }
+            if state.mode == Mode::Setup {
+                return;
+            }
+            let mut configured: Vec<App> = state
+                .settings
+                .all()
+                .filter(|app| app.enabled && state.listeners.contains_key(&app.port))
+                .cloned()
+                .collect();
+            if state.mode == Mode::Desktop {
+                configured.push(primary(self.main_port));
+            }
+            let ready_paths: Vec<(String, PathBuf)> = configured
+                .iter()
+                .filter_map(|app| {
+                    let session = state.instances.get(&app.id)?.session.as_ref()?;
+                    Some((app.id.clone(), session.ready_path()))
+                })
+                .collect();
+            (configured, ready_paths)
+        };
+        let ready_map = if ready_paths.is_empty() {
+            HashMap::new()
+        } else {
+            tokio::task::spawn_blocking(move || {
+                ready_paths
+                    .into_iter()
+                    .map(|(id, path)| (id, path.is_file()))
+                    .collect::<HashMap<String, bool>>()
+            })
+            .await
+            .unwrap_or_default()
+        };
+        let to_start: Vec<App> = {
+            let mut state = self.state.lock().await;
+            if state.mode == Mode::Setup {
+                return;
+            }
+            let mut starts = Vec::new();
+            for app in configured {
+                let still_active = (app.id == PRIMARY && state.mode == Mode::Desktop)
+                    || state
+                        .settings
+                        .all()
+                        .any(|cfg| cfg.enabled && cfg.id == app.id && state.listeners.contains_key(&cfg.port));
+                if !still_active {
+                    continue;
+                }
+                let ready = ready_map.get(&app.id).copied().unwrap_or(false);
+                if state
+                    .instances
+                    .entry(app.id.clone())
+                    .or_default()
+                    .tick_with_ready(&app, ready)
+                {
+                    starts.push(app);
+                }
+            }
+            starts
+        };
+        for app in to_start {
+            let result = start_session(app.clone(), self.resolution.clone()).await;
+            let _ = finish_start(self, &app, result).await;
         }
     }
 
-    async fn save_apps(
+    async fn save_apps_with<F>(
         self: &Arc<Self>,
-        state: &mut Supervisor,
-        settings: Settings,
-    ) -> ApiResult<()> {
+        auth: &auth::Grant,
+        relays: &Arc<RelayGroup>,
+        mutate: F,
+    ) -> ApiResult<()>
+    where
+        F: FnOnce(Settings) -> ApiResult<Settings>,
+    {
+        let _write_guard = config_writer().lock().await;
+        let (old_settings, existing_listeners) = {
+            let state = self.state.lock().await;
+            check_auth(&state, auth)?;
+            (
+                state.settings.clone(),
+                state
+                    .listeners
+                    .keys()
+                    .copied()
+                    .collect::<std::collections::HashSet<_>>(),
+            )
+        };
+        let settings = mutate(old_settings.clone())?;
         settings
             .validate(self.main_port)
             .map_err(ApiError::invalid)?;
         let mut new_listeners = Vec::new();
         for app in settings
             .all()
-            .filter(|app| app.enabled && !state.listeners.contains_key(&app.port))
+            .filter(|app| app.enabled && !existing_listeners.contains(&app.port))
         {
-            let was_enabled = state
-                .settings
+            let was_enabled = old_settings
                 .all()
                 .any(|old| old.enabled && old.id == app.id && old.port == app.port);
             if was_enabled {
@@ -317,7 +536,12 @@ impl Portal {
             new_listeners.push((app.port, listener));
         }
         let data = serde_json::to_vec_pretty(&settings).map_err(ApiError::internal)?;
-        config::atomic_write(&self.settings_path, &data).map_err(ApiError::internal)?;
+        let path = self.settings_path.clone();
+        tokio::task::spawn_blocking(move || config::atomic_write(&path, &data))
+            .await
+            .map_err(ApiError::internal)?
+            .map_err(ApiError::internal)?;
+        let mut state = self.state.lock().await;
         state.listeners.retain(|port, task| {
             let keep = settings.all().any(|app| app.enabled && app.port == *port);
             if !keep {
@@ -325,18 +549,25 @@ impl Portal {
             }
             keep
         });
-        for (id, instance) in &mut state.instances {
+        let Supervisor {
+            instances,
+            settings: current_settings,
+            ..
+        } = &mut *state;
+        for (id, instance) in instances {
             if id == PRIMARY {
                 continue;
             }
-            let before = state.settings.all().find(|app| app.id == *id);
+            let before = current_settings.all().find(|app| app.id == *id);
             let after = settings.all().find(|app| app.id == *id);
             if !matches!((before, after), (Some(old), Some(new)) if old.same_runner(new)) {
                 instance.reset();
             }
         }
         for (port, listener) in new_listeners {
-            state.listeners.insert(port, self.listen(listener, port));
+            state
+                .listeners
+                .insert(port, self.listen(listener, port, relays.clone()));
         }
         state.settings = settings;
         Ok(())
@@ -368,6 +599,7 @@ pub(crate) async fn run(config: AppConfig, contents: String) -> Result<()> {
     };
     settings.validate(config.port)?;
     let main_listener = bind(config.port).await?;
+    let relays = Arc::new(RelayGroup::new());
     let portal = Arc::new(Portal {
         state: Mutex::new(Supervisor {
             mode,
@@ -387,22 +619,24 @@ pub(crate) async fn run(config: AppConfig, contents: String) -> Result<()> {
         store_job: Mutex::default(),
         boot_id: auth::random_token()?,
     });
-    let mut main = portal.listen(main_listener, config.port);
-    {
+    let mut main = portal.listen(main_listener, config.port, relays.clone());
+    let mut bound = Vec::new();
+    for app in settings.all().filter(|app| app.enabled) {
+        match bind(app.port).await {
+            Ok(listener) => bound.push((app.port, listener)),
+            Err(error) => tracing::warn!(
+                "Could not listen for {} on port {}: {error}",
+                app.id,
+                app.port
+            ),
+        }
+    }
+    if !bound.is_empty() {
         let mut state = portal.state.lock().await;
-        for app in settings.all().filter(|app| app.enabled) {
-            match bind(app.port).await {
-                Ok(listener) => {
-                    state
-                        .listeners
-                        .insert(app.port, portal.listen(listener, app.port));
-                }
-                Err(error) => tracing::warn!(
-                    "Could not listen for {} on port {}: {error}",
-                    app.id,
-                    app.port
-                ),
-            }
+        for (port, listener) in bound {
+            state
+                .listeners
+                .insert(port, portal.listen(listener, port, relays.clone()));
         }
     }
     tracing::info!("rustx-web {} mode on port {}", mode.name(), config.port);
@@ -413,23 +647,37 @@ pub(crate) async fn run(config: AppConfig, contents: String) -> Result<()> {
     let result = loop {
         tokio::select! {
             result = &mut main => break result.context("Control Panel listener stopped").and_then(|result| result),
-            _ = tick.tick() => portal.tick().await,
+            _ = tick.tick() => portal.tick(&relays).await,
             _ = terminate.recv() => break Ok(()),
             _ = interrupt.recv() => break Ok(()),
         }
     };
     main.abort();
-    let mut state = portal.state.lock().await;
-    for (_, task) in state.listeners.drain() {
-        task.abort();
-    }
-    for (_, instance) in state.instances.iter_mut() {
-        instance.stop();
-    }
-    for (_, instance) in state.instances.drain() {
-        if let Some(task) = instance.stopping {
-            let _ = task.await;
+    let stopping_instances = {
+        let mut state = portal.state.lock().await;
+        for (_, task) in state.listeners.drain() {
+            task.abort();
         }
+        for (_, instance) in state.instances.iter_mut() {
+            instance.stop();
+        }
+        state
+            .instances
+            .drain()
+            .filter_map(|(_, instance)| instance.stopping)
+            .collect::<Vec<_>>()
+    };
+    relays.shutdown().await;
+    if let Some(task) = portal.store_job.lock().await.take_task() {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some(task) = portal.update.lock().await.take_task() {
+        task.abort();
+        let _ = task.await;
+    }
+    for task in stopping_instances {
+        let _ = task.await;
     }
     result
 }
@@ -595,25 +843,49 @@ async fn set_mode(
         Some(value) => Some(password_spec(value).await?),
         None => None,
     };
-    let mut state = portal.state.lock().await;
-    check_auth(&state, auth)?;
-    state
-        .mode
-        .transition(mode, setup)
-        .map_err(ApiError::invalid)?;
-    config::persist_mode(&portal.config_path, mode, password.as_deref())
-        .map_err(ApiError::internal)?;
-    state.mode = mode;
-    if mode == Mode::Desktop {
+    let _write_guard = config_writer().lock().await;
+    {
+        let state = portal.state.lock().await;
+        check_auth(&state, auth)?;
         state
-            .instances
-            .entry(PRIMARY.into())
-            .or_default()
-            .start(&primary(portal.main_port), &portal.resolution);
-    } else if let Some(instance) = state.instances.get_mut(PRIMARY) {
-        instance.reset();
+            .mode
+            .transition(mode, setup)
+            .map_err(ApiError::invalid)?;
     }
-    Ok(update_auth(&mut state, password, json!({ "mode": mode })))
+    let config_path = portal.config_path.clone();
+    let password_copy = password.clone();
+    tokio::task::spawn_blocking(move || {
+        config::persist_mode(&config_path, mode, password_copy.as_deref())
+    })
+    .await
+    .map_err(ApiError::internal)?
+    .map_err(ApiError::internal)?;
+    let (response, should_start) = {
+        let mut state = portal.state.lock().await;
+        state.mode = mode;
+        let should_start = if mode == Mode::Desktop {
+            state
+                .instances
+                .entry(PRIMARY.into())
+                .or_default()
+                .prepare_start()
+        } else {
+            if let Some(instance) = state.instances.get_mut(PRIMARY) {
+                instance.reset();
+            }
+            false
+        };
+        (
+            update_auth(&mut state, password, json!({ "mode": mode })),
+            should_start,
+        )
+    };
+    if should_start {
+        let app = primary(portal.main_port);
+        let result = start_session(app.clone(), portal.resolution.clone()).await;
+        let _ = finish_start(portal, &app, result).await;
+    }
+    Ok(response)
 }
 
 async fn change_password(
@@ -622,10 +894,21 @@ async fn change_password(
     Json(body): Json<Password>,
 ) -> ApiResult<Response> {
     let password = password_spec(body.password).await?;
+    let _write_guard = config_writer().lock().await;
+    let mode = {
+        let state = portal.state.lock().await;
+        check_auth(&state, &auth)?;
+        state.mode
+    };
+    let config_path = portal.config_path.clone();
+    let password_copy = password.clone();
+    tokio::task::spawn_blocking(move || {
+        config::persist_mode(&config_path, mode, Some(&password_copy))
+    })
+    .await
+    .map_err(ApiError::internal)?
+    .map_err(ApiError::internal)?;
     let mut state = portal.state.lock().await;
-    check_auth(&state, &auth)?;
-    config::persist_mode(&portal.config_path, state.mode, Some(&password))
-        .map_err(ApiError::internal)?;
     Ok(update_auth(
         &mut state,
         Some(password),
@@ -671,25 +954,32 @@ async fn next_app_port(State(portal): State<Shared>) -> ApiResult<Json<u16>> {
 }
 
 async fn apps(State(portal): State<Shared>) -> Json<Value> {
-    let running = portal
-        .state
-        .lock()
-        .await
-        .instances
-        .values()
-        .any(|instance| instance.session.is_some());
-    let rss = if running {
-        tokio::task::spawn_blocking(|| {
+    let ready_paths: Vec<(String, PathBuf)> = {
+        let state = portal.state.lock().await;
+        state
+            .instances
+            .iter()
+            .filter_map(|(id, instance)| {
+                Some((id.clone(), instance.session.as_ref()?.ready_path()))
+            })
+            .collect()
+    };
+    let (rss, ready_map) = if !ready_paths.is_empty() {
+        tokio::task::spawn_blocking(move || {
             let mut rss = BTreeMap::<i32, u64>::new();
             for process in session::processes() {
                 *rss.entry(process.sid).or_default() += process.rss;
             }
-            rss
+            let ready_map: HashMap<String, bool> = ready_paths
+                .into_iter()
+                .map(|(id, path)| (id, path.is_file()))
+                .collect();
+            (rss, ready_map)
         })
         .await
         .unwrap_or_default()
     } else {
-        BTreeMap::new()
+        (BTreeMap::new(), HashMap::new())
     };
     let state = portal.state.lock().await;
     Json(json!(state.settings.all().map(|app| {
@@ -701,12 +991,13 @@ async fn apps(State(portal): State<Shared>) -> Json<Value> {
         } else {
             instance.and_then(|instance| instance.error.as_deref())
         };
+        let ready = ready_map.get(&app.id).copied().unwrap_or(false);
         let status = match session {
-            Some(session) if session.ready() => "running",
+            Some(_) if ready => "running",
             Some(_) => "starting",
             None if !app.enabled => "disabled",
             None if error.is_some() => "error",
-            None if instance.is_some_and(|i| i.retry_at.is_some()) => "starting",
+            None if instance.is_some_and(|i| i.retry_at.is_some() || i.starting) => "starting",
             None if instance.is_some_and(Instance::stopping) => "stopping",
             None => "stopped",
         };
@@ -719,56 +1010,62 @@ async fn apps(State(portal): State<Shared>) -> Json<Value> {
 async fn create_app(
     State(portal): State<Shared>,
     axum::Extension(auth): axum::Extension<auth::Grant>,
+    axum::Extension(relays): axum::Extension<Arc<RelayGroup>>,
     Json(app): Json<App>,
 ) -> ApiResult<StatusCode> {
-    let mut state = portal.state.lock().await;
-    check_auth(&state, &auth)?;
-    let mut settings = state.settings.clone();
-    settings.apps.push(app);
-    portal.save_apps(&mut state, settings).await?;
+    portal
+        .save_apps_with(&auth, &relays, move |mut settings| {
+            settings.apps.push(app);
+            Ok(settings)
+        })
+        .await?;
     Ok(StatusCode::CREATED)
 }
 
 async fn update_app(
     State(portal): State<Shared>,
     axum::Extension(auth): axum::Extension<auth::Grant>,
+    axum::Extension(relays): axum::Extension<Arc<RelayGroup>>,
     RoutePath(id): RoutePath<String>,
     Json(app): Json<App>,
 ) -> ApiResult<StatusCode> {
     if app.id != id {
         return Err(ApiError::invalid("App ID cannot be changed"));
     }
-    let mut state = portal.state.lock().await;
-    check_auth(&state, &auth)?;
-    let mut settings = state.settings.clone();
-    if id == DESKTOP {
-        settings.desktop = app;
-    } else {
-        *settings
-            .apps
-            .iter_mut()
-            .find(|app| app.id == id)
-            .ok_or_else(ApiError::missing)? = app;
-    }
-    portal.save_apps(&mut state, settings).await?;
+    portal
+        .save_apps_with(&auth, &relays, move |mut settings| {
+            if id == DESKTOP {
+                settings.desktop = app;
+            } else {
+                *settings
+                    .apps
+                    .iter_mut()
+                    .find(|app| app.id == id)
+                    .ok_or_else(ApiError::missing)? = app;
+            }
+            Ok(settings)
+        })
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn delete_app(
     State(portal): State<Shared>,
     axum::Extension(auth): axum::Extension<auth::Grant>,
+    axum::Extension(relays): axum::Extension<Arc<RelayGroup>>,
     RoutePath(id): RoutePath<String>,
 ) -> ApiResult<StatusCode> {
-    let mut state = portal.state.lock().await;
-    check_auth(&state, &auth)?;
-    let mut settings = state.settings.clone();
-    let index = settings
-        .apps
-        .iter()
-        .position(|app| app.id == id)
-        .ok_or_else(ApiError::missing)?;
-    settings.apps.remove(index);
-    portal.save_apps(&mut state, settings).await?;
+    portal
+        .save_apps_with(&auth, &relays, move |mut settings| {
+            let index = settings
+                .apps
+                .iter()
+                .position(|app| app.id == id)
+                .ok_or_else(ApiError::missing)?;
+            settings.apps.remove(index);
+            Ok(settings)
+        })
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -777,43 +1074,64 @@ async fn app_action(
     axum::Extension(auth): axum::Extension<auth::Grant>,
     RoutePath((id, action)): RoutePath<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    let mut state = portal.state.lock().await;
-    check_auth(&state, &auth)?;
-    let app = state
-        .settings
-        .all()
-        .find(|app| app.id == id)
-        .cloned()
-        .ok_or_else(ApiError::missing)?;
-    if state.mode == Mode::Setup || !app.enabled || !state.listeners.contains_key(&app.port) {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Session is unavailable".into(),
-        ));
-    }
-    let instance = state.instances.entry(id).or_default();
-    match action.as_str() {
-        "stop" => {
-            instance.reset();
-            instance.held = true;
+    let (app_to_start, status) = {
+        let mut state = portal.state.lock().await;
+        check_auth(&state, &auth)?;
+        let app = state
+            .settings
+            .all()
+            .find(|app| app.id == id)
+            .cloned()
+            .ok_or_else(ApiError::missing)?;
+        if state.mode == Mode::Setup || !app.enabled || !state.listeners.contains_key(&app.port) {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Session is unavailable".into(),
+            ));
         }
-        "start" | "restart" => {
-            if action == "restart" {
+        let instance = state.instances.entry(id).or_default();
+        match action.as_str() {
+            "stop" => {
                 instance.reset();
+                instance.held = true;
+                (
+                    None,
+                    if instance.stopping() {
+                        StatusCode::ACCEPTED
+                    } else {
+                        StatusCode::NO_CONTENT
+                    },
+                )
             }
-            instance.failures = 0;
-            instance.start(&app, &portal.resolution);
-            if let Some(error) = &instance.error {
-                return Err(ApiError::internal(error));
+            "start" | "restart" => {
+                if action == "restart" {
+                    instance.reset();
+                }
+                instance.failures = 0;
+                let start = instance.prepare_start();
+                if start {
+                    (Some(app), StatusCode::NO_CONTENT)
+                } else {
+                    (
+                        None,
+                        if instance.stopping() {
+                            StatusCode::ACCEPTED
+                        } else {
+                            StatusCode::NO_CONTENT
+                        },
+                    )
+                }
             }
+            _ => return Err(ApiError::missing()),
         }
-        _ => return Err(ApiError::missing()),
+    };
+    if let Some(app) = app_to_start {
+        let result = start_session(app.clone(), portal.resolution.clone()).await;
+        if let Some(error) = finish_start(&portal, &app, result).await {
+            return Err(ApiError::internal(error));
+        }
     }
-    Ok(if instance.stopping() {
-        StatusCode::ACCEPTED
-    } else {
-        StatusCode::NO_CONTENT
-    })
+    Ok(status)
 }
 
 fn cpu_ticks() -> Option<(u64, u64)> {
@@ -831,8 +1149,16 @@ fn cpu_ticks() -> Option<(u64, u64)> {
 }
 
 async fn stats(State(portal): State<Shared>) -> Json<Value> {
-    let hostname = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-    let memory = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let (hostname, memory, current, logical_cpus) = tokio::task::spawn_blocking(|| {
+        (
+            fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default(),
+            fs::read_to_string("/proc/meminfo").unwrap_or_default(),
+            cpu_ticks(),
+            std::thread::available_parallelism().map_or(1, usize::from),
+        )
+    })
+    .await
+    .unwrap_or_else(|_| (String::new(), String::new(), None, 1));
     let read_memory = |field: &str| {
         memory
             .lines()
@@ -846,8 +1172,10 @@ async fn stats(State(portal): State<Shared>) -> Json<Value> {
             .unwrap_or(0)
             * 1024
     };
-    let current = cpu_ticks();
-    let previous = std::mem::replace(&mut *portal.cpu.lock().unwrap(), current);
+    let previous = std::mem::replace(
+        &mut *portal.cpu.lock().unwrap_or_else(|e| e.into_inner()),
+        current,
+    );
     let cpu_percent =
         current
             .zip(previous)
@@ -861,7 +1189,7 @@ async fn stats(State(portal): State<Shared>) -> Json<Value> {
     Json(json!({
         "hostname": hostname.trim(),
         "cpu_percent": cpu_percent,
-        "logical_cpus": std::thread::available_parallelism().map_or(1, usize::from),
+        "logical_cpus": logical_cpus.max(1),
         "ram_total_bytes": read_memory("MemTotal:"),
         "ram_available_bytes": read_memory("MemAvailable:"),
     }))
@@ -910,6 +1238,18 @@ async fn portal_js() -> impl IntoResponse {
     )
 }
 
+fn format_control_redirect(scheme: &str, host: &str, port: u16) -> String {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(host);
+    if bare.parse::<std::net::Ipv6Addr>().is_ok() || bare.contains(':') {
+        format!("{scheme}://[{bare}]:{port}{CONTROL}")
+    } else {
+        format!("{scheme}://{bare}:{port}{CONTROL}")
+    }
+}
+
 async fn control_redirect(State(portal): State<Shared>, headers: HeaderMap, uri: Uri) -> Response {
     let host = authority(&headers, &uri)
         .and_then(|value| value.parse::<axum::http::uri::Authority>().ok());
@@ -921,21 +1261,33 @@ async fn control_redirect(State(portal): State<Shared>, headers: HeaderMap, uri:
     } else {
         "http"
     };
-    Redirect::temporary(&format!(
-        "{scheme}://{}:{}{CONTROL}",
+    Redirect::temporary(&format_control_redirect(
+        scheme,
         host.host(),
-        portal.main_port
+        portal.main_port,
     ))
     .into_response()
 }
 
-async fn proxy(portal: Shared, port: u16, req: Request) -> Response {
+enum ProxyPlan {
+    Start(App),
+    ReadyCheck {
+        app_name: String,
+        addr: SocketAddr,
+        secret: String,
+        ready_path: PathBuf,
+        client: Option<(session::Client, auth::Grant)>,
+        protected: bool,
+    },
+}
+
+async fn proxy(portal: Shared, port: u16, relays: Arc<RelayGroup>, req: Request) -> Response {
     let root = req.uri().path() == "/" && matches!(*req.method(), Method::GET | Method::HEAD);
     let upgrade = req
         .headers()
         .get(header::UPGRADE)
         .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"));
-    let (addr, secret, client, protected) = {
+    let plan = {
         let mut state = portal.state.lock().await;
         let main = port == portal.main_port;
         if main && state.mode != Mode::Desktop {
@@ -985,44 +1337,93 @@ async fn proxy(portal: Shared, port: u16, req: Request) -> Response {
             if retry {
                 instance.failures = 0;
             }
-            if retry || (instance.error.is_none() && instance.retry_at.is_none()) {
-                instance.start(&app, &portal.resolution);
+            if (retry || (instance.error.is_none() && instance.retry_at.is_none()))
+                && instance.prepare_start()
+            {
+                ProxyPlan::Start(app)
+            } else {
+                return {
+                    let view = if instance.retry_at.is_some() || instance.starting {
+                        "starting"
+                    } else {
+                        "failed"
+                    };
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        native_page(view, &app.name),
+                    )
+                        .into_response()
+                };
+            }
+        } else {
+            let Some(session) = instance.session.as_ref() else {
+                return if root {
+                    let view = if instance.retry_at.is_some() || instance.starting {
+                        "starting"
+                    } else {
+                        "failed"
+                    };
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        native_page(view, &app.name),
+                    )
+                        .into_response()
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE.into_response()
+                };
+            };
+            if root {
+                session.touch();
+            }
+            ProxyPlan::ReadyCheck {
+                app_name: app.name,
+                addr: session.addr,
+                secret: session.secret.clone(),
+                ready_path: session.ready_path(),
+                client: upgrade.then(|| (session.client(req.uri().path() == "/ws"), grant)),
+                protected,
             }
         }
-        let Some(session) = instance.session.as_ref() else {
-            return if root {
-                let view = if instance.retry_at.is_some() {
-                    "starting"
-                } else {
-                    "failed"
-                };
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    native_page(view, &app.name),
-                )
-                    .into_response()
-            } else {
-                StatusCode::SERVICE_UNAVAILABLE.into_response()
-            };
-        };
-        if root {
-            session.touch();
-        }
-        if !session.ready() {
-            return if root {
-                native_page("starting", &app.name)
-            } else {
-                StatusCode::SERVICE_UNAVAILABLE.into_response()
-            };
-        }
-        (
-            session.addr,
-            session.secret.clone(),
-            upgrade.then(|| (session.client(req.uri().path() == "/ws"), grant)),
-            protected,
-        )
     };
-    match forward(req, addr, secret, client, protected).await {
+    let (addr, secret, client, protected) = match plan {
+        ProxyPlan::Start(app) => {
+            let app_name = app.name.clone();
+            let result = start_session(app.clone(), portal.resolution.clone()).await;
+            let error = finish_start(&portal, &app, result).await;
+            let view = if error.is_some() {
+                "failed"
+            } else {
+                "starting"
+            };
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                native_page(view, &app_name),
+            )
+                .into_response();
+        }
+        ProxyPlan::ReadyCheck {
+            app_name,
+            addr,
+            secret,
+            ready_path,
+            client,
+            protected,
+        } => {
+            let ready = tokio::task::spawn_blocking(move || ready_path.is_file())
+                .await
+                .unwrap_or(false);
+            if !ready {
+                drop(client);
+                return if root {
+                    native_page("starting", &app_name)
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE.into_response()
+                };
+            }
+            (addr, secret, client, protected)
+        }
+    };
+    match forward(req, addr, secret, client, protected, relays).await {
         Ok(response) => response,
         Err(error) => {
             tracing::debug!("Stream proxy error: {error:#}");
@@ -1072,6 +1473,7 @@ async fn forward(
     secret: String,
     client: Option<(session::Client, auth::Grant)>,
     protected: bool,
+    relays: Arc<RelayGroup>,
 ) -> Result<Response> {
     let upgrade = client.is_some();
     let downstream = upgrade.then(|| hyper::upgrade::on(&mut req));
@@ -1096,32 +1498,40 @@ async fn forward(
     *req.version_mut() = axum::http::Version::HTTP_11;
     let stream = tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(addr)).await??;
     stream.set_nodelay(true)?;
-    let (mut sender, connection) =
-        hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
+    let (mut sender, connection) = tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        hyper::client::conn::http1::handshake(TokioIo::new(stream)),
+    )
+    .await??;
     tokio::spawn(connection.with_upgrades());
-    let mut response = if upgrade {
-        tokio::time::timeout(Duration::from_secs(10), sender.send_request(req)).await??
+    let timeout = if upgrade {
+        Duration::from_secs(10)
     } else {
-        sender.send_request(req).await?
+        HTTP_PROXY_TIMEOUT
     };
+    let mut response = tokio::time::timeout(timeout, sender.send_request(req)).await??;
     let switching = response.status() == StatusCode::SWITCHING_PROTOCOLS;
     if switching {
         let (Some(downstream), Some((client, grant))) = (downstream, client) else {
             bail!("Unexpected worker upgrade");
         };
         let upstream = hyper::upgrade::on(&mut response);
-        tokio::spawn(async move {
+        let mut shutdown = relays.subscribe();
+        relays.spawn(async move {
             let _client = client;
-            if let Ok(Ok((downstream, upstream))) =
-                tokio::time::timeout(Duration::from_secs(10), async {
+            let connected = tokio::select! {
+                biased;
+                _ = shutdown.changed() => None,
+                result = tokio::time::timeout(Duration::from_secs(10), async {
                     tokio::try_join!(downstream, upstream)
-                })
-                .await
-            {
+                }) => result.ok().and_then(std::result::Result::ok),
+            };
+            if let Some((downstream, upstream)) = connected {
                 let mut downstream = TokioIo::new(downstream);
                 let mut upstream = TokioIo::new(upstream);
                 tokio::select! {
                     biased;
+                    _ = shutdown.changed() => {}
                     _ = grant.revoked() => {}
                     _ = tokio::io::copy_bidirectional(&mut downstream, &mut upstream) => {}
                 }
@@ -1130,4 +1540,48 @@ async fn forward(
     }
     strip_hop_headers(response.headers_mut(), switching);
     Ok(response.map(Body::new))
+}
+
+#[cfg(test)]
+mod local_tests {
+    use super::*;
+
+    #[test]
+    fn control_redirect_brackets_ipv6_literals() {
+        assert_eq!(
+            format_control_redirect("http", "localhost", 8080),
+            "http://localhost:8080/control"
+        );
+        assert_eq!(
+            format_control_redirect("http", "127.0.0.1", 8080),
+            "http://127.0.0.1:8080/control"
+        );
+        assert_eq!(
+            format_control_redirect("http", "::1", 8080),
+            "http://[::1]:8080/control"
+        );
+        assert_eq!(
+            format_control_redirect("https", "[::1]", 8443),
+            "https://[::1]:8443/control"
+        );
+        assert_eq!(
+            format_control_redirect("https", "2001:db8::1", 8443),
+            "https://[2001:db8::1]:8443/control"
+        );
+    }
+
+    #[tokio::test]
+    async fn relay_group_cancels_active_tasks_on_shutdown() {
+        let relays = RelayGroup::new();
+        let mut rx = relays.subscribe();
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_flag = done.clone();
+        relays.spawn(async move {
+            let _ = rx.changed().await;
+            done_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        tokio::task::yield_now().await;
+        relays.shutdown().await;
+        assert!(done.load(std::sync::atomic::Ordering::SeqCst));
+    }
 }

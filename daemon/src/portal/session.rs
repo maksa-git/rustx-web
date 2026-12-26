@@ -25,6 +25,8 @@ pub(super) struct Session {
     child: Child,
     sid: i32,
     dir: PathBuf,
+    stopped: bool,
+    leader_reaped: bool,
     pub addr: SocketAddr,
     pub secret: String,
     pub started: Instant,
@@ -92,18 +94,35 @@ impl Session {
                 Ok(())
             });
         }
-        let child = match command.spawn() {
+        let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
                 let _ = fs::remove_dir(&dir);
                 return Err(error).context("Launch session runner");
             }
         };
+        let Some(raw_id) = child.id() else {
+            let _ = child.start_kill();
+            let _ = child.try_wait();
+            let _ = fs::remove_dir(&dir);
+            bail!("Spawned session runner did not expose a PID");
+        };
+        let sid = match i32::try_from(raw_id) {
+            Ok(sid) => sid,
+            Err(error) => {
+                let _ = child.start_kill();
+                let _ = child.try_wait();
+                let _ = fs::remove_dir(&dir);
+                return Err(error).context("Session runner PID out of range");
+            }
+        };
         let now = Instant::now();
         Ok(Self {
-            sid: child.id().unwrap() as i32,
+            sid,
             child,
             dir,
+            stopped: false,
+            leader_reaped: false,
             addr,
             secret,
             started: now,
@@ -115,14 +134,22 @@ impl Session {
         })
     }
 
+    pub fn ready_path(&self) -> PathBuf {
+        self.dir.join("ready")
+    }
+
+    #[cfg(test)]
     pub fn ready(&self) -> bool {
-        self.dir.join("ready").is_file()
+        self.ready_path().is_file()
     }
 
     pub fn exit_code(&mut self) -> Option<i32> {
         match self.child.try_wait() {
             Ok(None) => None,
-            Ok(Some(status)) => Some(status.code().unwrap_or(1)),
+            Ok(Some(status)) => {
+                self.leader_reaped = true;
+                Some(status.code().unwrap_or(1))
+            }
             Err(_) => Some(1),
         }
     }
@@ -149,30 +176,42 @@ impl Session {
     }
 
     pub async fn stop(mut self) {
-        signal_session(self.sid, libc::SIGTERM);
-        let _ = tokio::time::timeout(Duration::from_millis(500), self.child.wait()).await;
-        let deadline = Instant::now() + Duration::from_millis(300);
-        while Instant::now() < deadline
-            && processes().any(|process| process.sid == self.sid && process.live)
-        {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        if self.stopped {
+            return;
         }
-        signal_session(self.sid, libc::SIGKILL);
+        // Keep the session leader unreaped while signaling so the kernel cannot
+        // recycle self.sid before SIGTERM/SIGKILL finishes.
+        if !self.leader_reaped || processes().any(|process| process.sid == self.sid && process.live)
+        {
+            signal_session(self.sid, libc::SIGTERM);
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < deadline
+                && processes().any(|process| process.sid == self.sid && process.live)
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if processes().any(|process| process.sid == self.sid && process.live) {
+                signal_session(self.sid, libc::SIGKILL);
+            }
+        }
         // The runner still belongs to us even if /proc is restricted. Don't
         // leave a restart pending forever if group discovery missed it.
-        let _ = self.child.start_kill();
-        if tokio::time::timeout(Duration::from_secs(1), self.child.wait())
-            .await
-            .is_err()
-        {
-            tracing::warn!("Timed out waiting for session runner {}", self.sid);
+        if !self.leader_reaped {
+            let _ = self.child.start_kill();
+            if tokio::time::timeout(Duration::from_secs(1), self.child.wait())
+                .await
+                .is_ok()
+            {
+                self.leader_reaped = true;
+            } else {
+                tracing::warn!("Timed out waiting for session runner {}", self.sid);
+            }
         }
         // Give the kernel time to close the X server's listening socket.
         let deadline = Instant::now() + Duration::from_millis(300);
         while Instant::now() < deadline
             && processes().any(|process| process.sid == self.sid && process.live)
         {
-            signal_session(self.sid, libc::SIGKILL);
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         // Tokio has already waited on the runner. Only reap adopted descendants
@@ -180,12 +219,15 @@ impl Session {
         for process in processes().filter(|process| process.sid == self.sid && !process.live) {
             unsafe { libc::waitpid(process.pid, std::ptr::null_mut(), libc::WNOHANG) };
         }
+        self.stopped = true;
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        signal_session(self.sid, libc::SIGKILL);
+        if !self.stopped && !self.leader_reaped {
+            signal_session(self.sid, libc::SIGKILL);
+        }
         clean_display(&self.dir);
         let _ = fs::remove_dir_all(&self.dir);
     }
@@ -258,10 +300,30 @@ fn clean_display(dir: &Path) {
 }
 
 fn clean_x_socket(display: u32, pid: i32) {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
     let lock = format!("/tmp/.X{display}-lock");
-    if fs::read_to_string(&lock).is_ok_and(|owner| owner.trim().parse() == Ok(pid)) {
-        let _ = fs::remove_file(format!("/tmp/.X11-unix/X{display}"));
-        let _ = fs::remove_file(lock);
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&lock)
+    else {
+        return;
+    };
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return;
+    }
+    let mut owner = String::new();
+    if file.take(64).read_to_string(&mut owner).is_err() || owner.trim().parse() != Ok(pid) {
+        return;
+    }
+    for path in [format!("/tmp/.X11-unix/X{display}"), lock] {
+        if let Err(err) = fs::remove_file(&path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                tracing::debug!("Could not remove {path}: {err}");
+            }
+        }
     }
 }
 
@@ -283,12 +345,21 @@ pub(crate) fn inherited_listener() -> Result<TcpListener> {
 }
 
 fn write_xauthority(path: &Path) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
     // FamilyWild, empty address/display, MIT-MAGIC-COOKIE-1, 16 random bytes.
     let mut record = vec![255, 255, 0, 0, 0, 0, 0, 18];
     record.extend_from_slice(b"MIT-MAGIC-COOKIE-1");
     record.extend_from_slice(&[0, 16]);
     record.extend_from_slice(&auth::random_bytes::<16>()?);
-    fs::write(path, record)?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(&record)?;
+    file.sync_all()?;
     Ok(())
 }
 
@@ -310,8 +381,21 @@ async fn start_x(dir: &Path, resolution: &str, dummy: bool) -> Result<(Child, St
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
-    let pid = child.id().unwrap();
-    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let pid = match child.id().and_then(|id| i32::try_from(id).ok()) {
+        Some(pid) => pid,
+        None => {
+            let _ = child.kill().await;
+            bail!("X server did not expose a valid PID");
+        }
+    };
+    let stdout = match child.stdout.take() {
+        Some(stdout) => stdout,
+        None => {
+            let _ = child.kill().await;
+            bail!("Missing X server stdout");
+        }
+    };
+    let mut output = BufReader::new(stdout);
     let mut line = String::new();
     let display =
         match tokio::time::timeout(Duration::from_secs(5), output.read_line(&mut line)).await {
@@ -326,7 +410,7 @@ async fn start_x(dir: &Path, resolution: &str, dummy: bool) -> Result<(Child, St
                 .to_str()
                 .and_then(|name| name.strip_prefix(".X")?.strip_suffix("-lock")?.parse().ok())
             {
-                clean_x_socket(display, pid as i32);
+                clean_x_socket(display, pid);
             }
         }
         bail!("X server did not report a display");
@@ -502,5 +586,27 @@ mod tests {
         assert_eq!(activity.lock().unwrap().connections, 1);
         drop(audio);
         assert_eq!(activity.lock().unwrap().connections, 0);
+    }
+
+    #[test]
+    fn write_xauthority_uses_0600_mode_and_cookie_record() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "rustx-xauth-test-{}",
+            auth::random_token().unwrap()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Xauthority");
+        write_xauthority(&path).unwrap();
+        let meta = fs::metadata(&path).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(meta.len(), 44);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clean_x_socket_ignores_missing_files() {
+        clean_x_socket(999_999, 123_456);
     }
 }

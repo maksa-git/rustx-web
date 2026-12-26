@@ -1209,13 +1209,16 @@ fn load_cbr(path: &Path) -> Result<LoadedDoc, String> {
     let title = path.file_name().and_then(|s| s.to_str()).unwrap_or("Comic.cbr").to_string();
     let temp = TempSessionDir::create("rustx-cbr")?;
     if let Some(cmd) = first_available_cmd(&["unrar", "bsdtar", "7z"]) {
+        let abs_path = std::path::absolute(path).map_err(|e| e.to_string())?;
         let mut extractor = Command::new(&cmd);
         match cmd.as_str() {
-            "unrar" => extractor.args(["x", "-inul", "-y"]),
-            "7z" => extractor.args(["x", "-y", "--"]),
-            _ => extractor.arg("-xf"),
+            "unrar" => extractor.args(["x", "-inul", "-y", "--"]).arg(&abs_path),
+            "7z" => extractor.args(["x", "-y", "--"]).arg(&abs_path),
+            // `-f` consumes the immediately following argv slot, so pass an absolute path
+            // (never starts with `-`) and place `--` after it to end option parsing.
+            _ => extractor.arg("-xf").arg(&abs_path).arg("--"),
         };
-        convert(extractor.current_dir(&temp.path).arg(path))?;
+        convert(extractor.current_dir(&temp.path))?;
     } else {
         return Ok(LoadedDoc {
             path: path.to_path_buf(),

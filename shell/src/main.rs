@@ -62,16 +62,117 @@ use x11rb::protocol::xproto::*;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
 
-fn capture_fullscreen() -> Result<(std::path::PathBuf, Vec<u8>), String> {
-    let shot = std::env::current_exe().ok().map(|exe| exe.with_file_name("rustx-shot"))
-        .filter(|path| path.is_file()).unwrap_or_else(|| "rustx-shot".into());
-    let output = Command::new(shot).arg("--quick-full").output()
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+const MAX_SCREENSHOT_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_CMD_OUTPUT_BYTES: u64 = 1024 * 1024;
+const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(15);
+const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+const UPDATE_APPLY_TIMEOUT: Duration = Duration::from_secs(300);
+const WALLPAPER_RESIZE_DEBOUNCE: Duration = Duration::from_millis(120);
+const RETIRED_PIXMAP_GRACE: Duration = Duration::from_secs(2);
+const MAX_RETIRED_PIXMAPS: usize = 4;
+
+fn read_bounded_output<R: std::io::Read + Send + 'static>(
+    mut r: R,
+    limit: u64,
+) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let _ = (&mut r).take(limit).read_to_end(&mut buf);
+        String::from_utf8_lossy(&buf).into_owned()
+    })
+}
+
+enum CmdExecError {
+    Spawn(std::io::Error),
+    Timeout(Duration),
+    Cancelled,
+    Wait(std::io::Error),
+}
+
+fn run_command_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> Result<(std::process::ExitStatus, String, String), CmdExecError> {
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(CmdExecError::Spawn)?;
+    let out_h = child.stdout.take().map(|s| read_bounded_output(s, MAX_CMD_OUTPUT_BYTES));
+    let err_h = child.stderr.take().map(|s| read_bounded_output(s, MAX_CMD_OUTPUT_BYTES));
+    let deadline = Instant::now() + timeout;
+    loop {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(CmdExecError::Cancelled);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = out_h.and_then(|h| h.join().ok()).unwrap_or_default();
+                let stderr = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
+                return Ok((status, stdout, stderr));
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(CmdExecError::Timeout(timeout));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(CmdExecError::Wait(e));
+            }
+        }
     }
-    let path = std::path::PathBuf::from(String::from_utf8_lossy(&output.stdout).trim_end_matches('\n'));
-    let png = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+}
+
+fn resolve_rustx_shot() -> Result<std::path::PathBuf, String> {
+    if let Ok(exe) = std::env::current_exe() {
+        let sibling = exe.with_file_name("rustx-shot");
+        if sibling.is_file() {
+            return Ok(sibling);
+        }
+    }
+    let system = std::path::PathBuf::from("/usr/local/bin/rustx-shot");
+    if system.is_file() {
+        return Ok(system);
+    }
+    Err("rustx-shot not found alongside rustx-shell or in /usr/local/bin".to_string())
+}
+
+fn capture_fullscreen(cancel: &AtomicBool) -> Result<(std::path::PathBuf, Vec<u8>), String> {
+    let shot = resolve_rustx_shot()?;
+    let mut cmd = Command::new(shot);
+    cmd.arg("--quick-full");
+    let (status, stdout, stderr) = run_command_with_timeout(&mut cmd, SCREENSHOT_TIMEOUT, Some(cancel))
+        .map_err(|err| match err {
+            CmdExecError::Spawn(e) => e.to_string(),
+            CmdExecError::Timeout(d) => format!("rustx-shot timed out after {}s", d.as_secs()),
+            CmdExecError::Cancelled => "screenshot cancelled".to_string(),
+            CmdExecError::Wait(e) => e.to_string(),
+        })?;
+    if !status.success() {
+        return Err(stderr.trim().to_owned());
+    }
+    let path = std::path::PathBuf::from(stdout.trim_end_matches('\n'));
+    if path.as_os_str().is_empty() {
+        return Err("rustx-shot returned an empty path".to_string());
+    }
+    let sym = fs::symlink_metadata(&path)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    if !sym.file_type().is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    let png = rustx_common::shell_files::read_regular(&path, MAX_SCREENSHOT_BYTES)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
     Ok((path, png))
 }
 
@@ -158,6 +259,7 @@ fn set_root_wallpaper(
     preset: usize,
     custom_wp: Option<&str>,
     prev_pixmap: &mut Option<Pixmap>,
+    retired_pixmaps: &mut Vec<(Pixmap, Instant)>,
 ) -> (BackdropBlur, u32) {
     let mut wp = Canvas::new(w, h);
     let loaded_custom = custom_wp
@@ -200,10 +302,17 @@ fn set_root_wallpaper(
         );
     }
     let _ = conn.clear_area(false, root, 0, 0, w as u16, h as u16);
-    if let Some(old) = prev_pixmap.replace(pixmap) {
-        let _ = conn.free_pixmap(old);
-    }
+    // Publish the new root background and _XROOTPMAP_ID before freeing the old pixmap
+    // so external apps reading the root pixmap do not race into BadDrawable.
     let _ = conn.flush();
+    if let Some(old) = prev_pixmap.replace(pixmap) {
+        retired_pixmaps.push((old, Instant::now() + RETIRED_PIXMAP_GRACE));
+        while retired_pixmaps.len() > MAX_RETIRED_PIXMAPS {
+            let (oldest, _) = retired_pixmaps.remove(0);
+            let _ = conn.free_pixmap(oldest);
+        }
+        let _ = conn.flush();
+    }
     (backdrop, seed)
 }
 
@@ -327,6 +436,47 @@ fn set_win_cursor(conn: &RustConnection, win: Window, cursor: Cursor) {
     let _ = conn.flush();
 }
 
+fn acquire_pointer_grab(
+    conn: &RustConnection,
+    grab_owner: &mut Option<Window>,
+    win: Window,
+    owner_events: bool,
+    event_mask: EventMask,
+    cursor: Cursor,
+) -> bool {
+    let ok = conn
+        .grab_pointer(
+            owner_events,
+            win,
+            event_mask,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+            x11rb::NONE,
+            cursor,
+            x11rb::CURRENT_TIME,
+        )
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .is_some_and(|r| r.status == GrabStatus::SUCCESS);
+    if ok {
+        *grab_owner = Some(win);
+    }
+    ok
+}
+
+fn release_pointer_grab(conn: &RustConnection, grab_owner: &mut Option<Window>, win: Window) {
+    if *grab_owner == Some(win) {
+        let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
+        *grab_owner = None;
+    }
+}
+
+fn release_any_pointer_grab(conn: &RustConnection, grab_owner: &mut Option<Window>) {
+    if grab_owner.take().is_some() {
+        let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn save_current_settings(
     wp: usize,
@@ -337,6 +487,7 @@ fn save_current_settings(
     kbd_layouts: &[String],
     accent: usize,
     theme_seed: Option<u32>,
+    transparency: bool,
 ) {
     save_shell_settings(&ShellSettings {
         wallpaper: wp,
@@ -347,7 +498,7 @@ fn save_current_settings(
         keyboard_layouts: kbd_layouts.to_vec(),
         accent,
         theme_seed,
-        transparency: load_shell_settings().transparency,
+        transparency,
     });
 }
 
@@ -363,6 +514,7 @@ fn open_rustx_trash(launches: &mut apps::Launches) {
 #[allow(clippy::too_many_arguments)]
 fn refresh_desktop_backdrop(
     conn: &RustConnection,
+    gc: Gcontext,
     root: Window,
     depth: u8,
     sw: u32,
@@ -371,6 +523,7 @@ fn refresh_desktop_backdrop(
     active_wp: usize,
     custom_wp: Option<&str>,
     prev_wp_pixmap: &mut Option<Pixmap>,
+    retired_wp_pixmaps: &mut Vec<(Pixmap, Instant)>,
     fonts: &mut FontCache,
     icons: &mut IconCache,
     live_toasts: &mut [LiveToast],
@@ -390,6 +543,7 @@ fn refresh_desktop_backdrop(
         active_wp,
         custom_wp,
         prev_wp_pixmap,
+        retired_wp_pixmaps,
     );
     *wp_seed = seed;
     *active_theme = resolve_active_theme(active_accent, seed);
@@ -398,6 +552,7 @@ fn refresh_desktop_backdrop(
     let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
     redraw_toasts_at(
         conn,
+        gc,
         depth,
         fonts,
         icons,
@@ -458,6 +613,7 @@ fn layout_toasts(
 #[allow(clippy::too_many_arguments)]
 fn redraw_toasts_at(
     conn: &RustConnection,
+    gc: Gcontext,
     depth: u8,
     fonts: &mut FontCache,
     icons: &mut IconCache,
@@ -469,13 +625,7 @@ fn redraw_toasts_at(
     for &idx in indices {
         if let Some(t) = toasts.get_mut(idx) {
             draw_toast(t, fonts, icons, backdrop, accent);
-            if let Ok(gc) = conn.generate_id() {
-                if gc != 0 {
-                    let _ = conn.create_gc(gc, t.win, &CreateGCAux::new());
-                    t.canvas.put_to_x11(conn, t.win, gc, depth);
-                    let _ = conn.free_gc(gc);
-                }
-            }
+            t.canvas.put_to_x11(conn, t.win, gc, depth);
         }
     }
     let _ = conn.flush();
@@ -484,6 +634,7 @@ fn redraw_toasts_at(
 #[allow(clippy::too_many_arguments)]
 fn push_toast(
     conn: &RustConnection,
+    gc: Gcontext,
     screen: &Screen,
     fonts: &mut FontCache,
     icons: &mut IconCache,
@@ -500,7 +651,7 @@ fn push_toast(
             let t = toasts.remove(pos);
             let _ = conn.destroy_window(t.win);
             let moved = layout_toasts(conn, toasts, sw, bar_h, scale);
-            redraw_toasts_at(conn, screen.root_depth, fonts, icons, backdrop, toasts, &moved, accent);
+            redraw_toasts_at(conn, gc, screen.root_depth, fonts, icons, backdrop, toasts, &moved, accent);
         }
         return;
     }
@@ -511,7 +662,7 @@ fn push_toast(
         t.body = ev.body;
         t.icon_name = ev.icon_name;
         t.expires_at = Instant::now() + Duration::from_millis(ev.timeout_ms);
-        redraw_toasts_at(conn, screen.root_depth, fonts, icons, backdrop, toasts, &[index], accent);
+        redraw_toasts_at(conn, gc, screen.root_depth, fonts, icons, backdrop, toasts, &[index], accent);
         return;
     }
     while toasts.len() >= 3 {
@@ -567,7 +718,7 @@ fn push_toast(
         to_draw.push(last_idx);
     }
     let _ = conn.map_window(win);
-    redraw_toasts_at(conn, screen.root_depth, fonts, icons, backdrop, toasts, &to_draw, accent);
+    redraw_toasts_at(conn, gc, screen.root_depth, fonts, icons, backdrop, toasts, &to_draw, accent);
 }
 
 enum UpdateWorkerMsg {
@@ -577,23 +728,24 @@ enum UpdateWorkerMsg {
 
 fn spawn_update_cmd(apply: bool, tx: mpsc::Sender<UpdateWorkerMsg>) {
     std::thread::spawn(move || {
-        let arg = if apply { "--apply" } else { "--check" };
-        let res = Command::new("/usr/local/bin/rustx-update").arg(arg).output();
-        match res {
-            Ok(out) => {
-                let txt = format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&out.stdout),
-                    String::from_utf8_lossy(&out.stderr)
-                )
-                .lines()
-                .last()
-                .unwrap_or("")
-                .trim()
-                .to_string();
-                let code = out.status.code().unwrap_or(-1);
+        let (arg, timeout) = if apply {
+            ("--apply", UPDATE_APPLY_TIMEOUT)
+        } else {
+            ("--check", UPDATE_CHECK_TIMEOUT)
+        };
+        let mut cmd = Command::new("/usr/local/bin/rustx-update");
+        cmd.arg(arg);
+        match run_command_with_timeout(&mut cmd, timeout, None) {
+            Ok((status, stdout, stderr)) => {
+                let txt = format!("{stdout}{stderr}")
+                    .lines()
+                    .last()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let code = status.code().unwrap_or(-1);
                 if apply {
-                    if out.status.success() {
+                    if status.success() {
                         let _ = tx.send(UpdateWorkerMsg::Applied(Ok(if txt.is_empty() {
                             "Update installed! Restarting...".to_string()
                         } else {
@@ -611,7 +763,7 @@ fn spawn_update_cmd(apply: bool, tx: mpsc::Sender<UpdateWorkerMsg>) {
                         true,
                         if txt.is_empty() { "Update available!".to_string() } else { txt },
                     ))));
-                } else if out.status.success() {
+                } else if status.success() {
                     let _ = tx.send(UpdateWorkerMsg::Checked(Ok((
                         false,
                         if txt.is_empty() { "rustx-web is up to date".to_string() } else { txt },
@@ -624,8 +776,18 @@ fn spawn_update_cmd(apply: bool, tx: mpsc::Sender<UpdateWorkerMsg>) {
                     })));
                 }
             }
-            Err(e) => {
-                let _ = tx.send(UpdateWorkerMsg::Checked(Err(format!("rustx-update unavailable: {}", e))));
+            Err(err) => {
+                let msg = match err {
+                    CmdExecError::Spawn(e) => format!("rustx-update unavailable: {e}"),
+                    CmdExecError::Timeout(d) => format!("rustx-update timed out after {}s", d.as_secs()),
+                    CmdExecError::Cancelled => "rustx-update cancelled".to_string(),
+                    CmdExecError::Wait(e) => format!("rustx-update failed: {e}"),
+                };
+                let _ = tx.send(if apply {
+                    UpdateWorkerMsg::Applied(Err(msg))
+                } else {
+                    UpdateWorkerMsg::Checked(Err(msg))
+                });
             }
         }
     });
@@ -741,6 +903,8 @@ fn main() {
     apply_keyboard_layout(&active_kbd);
     let mut keymap_cache = KeymapCache::load(&conn);
     let mut prev_wp_pixmap: Option<Pixmap> = None;
+    let mut retired_wp_pixmaps: Vec<(Pixmap, Instant)> = Vec::new();
+    let mut wp_resize_due: Option<Instant> = None;
     let (mut backdrop, mut wp_seed) = set_root_wallpaper(
         &conn,
         screen.root,
@@ -751,6 +915,7 @@ fn main() {
         active_wp,
         custom_wp.as_deref(),
         &mut prev_wp_pixmap,
+        &mut retired_wp_pixmaps,
     );
     let mut active_theme = resolve_active_theme(active_accent, wp_seed);
     publish_x11_resources(&conn, screen.root, ui_scale, active_theme.seed);
@@ -764,6 +929,7 @@ fn main() {
             &kbd_layouts,
             active_accent,
             Some(active_theme.seed),
+            transparency,
         );
     }
 
@@ -1097,6 +1263,8 @@ fn main() {
     let mut settings_expose: Option<(i32, i32, i32, i32)> = None;
     let mut force_dock_sync = false;
 
+    let mut grab_owner: Option<Window> = None;
+
     let hide_tooltip = |conn: &RustConnection,
                         tooltip_win: Window,
                         tooltip_slot: &mut Option<usize>,
@@ -1125,6 +1293,7 @@ fn main() {
                          launch_scale: f32,
                          launcher_open: &mut bool,
                          launcher_pin_hover: &mut Option<usize>,
+                         launch_canvas: &mut Option<Canvas>,
                          launch_scroll: &mut usize,
                          launch_sb_drag: &mut bool,
                          launch_sb_hover: &mut bool,
@@ -1136,6 +1305,8 @@ fn main() {
                          dock_dirty: &mut bool,
                          launch_dirty: &mut bool,
                          force_dock_sync: &mut bool,
+                         grab_owner: &mut Option<Window>,
+                         wm: &WindowManager,
                          cur_default: Cursor| {
         let cur_mtime = apps_dirs_mtime();
         if cur_mtime != *apps_mtime {
@@ -1153,15 +1324,6 @@ fn main() {
             phys_launch_w,
             phys_launch_h,
         );
-        *lx_ref = nlx;
-        *ly_ref = nly;
-        query.clear();
-        *selected = 0;
-        *launch_scroll = 0;
-        *launch_sb_drag = false;
-        *launch_sb_hover = false;
-        *launcher_pin_hover = None;
-        *launcher_open = true;
         let _ = conn.configure_window(
             launch_win,
             &ConfigureWindowAux::new()
@@ -1179,16 +1341,35 @@ fn main() {
         let _ = conn.map_window(launch_win);
         let _ = conn.configure_window(launch_win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
         let _ = conn.set_input_focus(InputFocus::POINTER_ROOT, launch_win, x11rb::CURRENT_TIME);
-        let _ = conn.grab_pointer(
-            true,
+        if !acquire_pointer_grab(
+            conn,
+            grab_owner,
             launch_win,
+            true,
             EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION,
-            GrabMode::ASYNC,
-            GrabMode::ASYNC,
-            x11rb::NONE,
             cur_default,
-            x11rb::CURRENT_TIME,
-        );
+        ) {
+            release_pointer_grab(conn, grab_owner, launch_win);
+            let _ = conn.unmap_window(launch_win);
+            wm.restore_input_focus(conn);
+            *launcher_open = false;
+            *launcher_pin_hover = None;
+            *launch_canvas = None;
+            *launch_dirty = false;
+            *bar_dirty = true;
+            *dock_dirty = true;
+            let _ = conn.flush();
+            return;
+        }
+        *lx_ref = nlx;
+        *ly_ref = nly;
+        query.clear();
+        *selected = 0;
+        *launch_scroll = 0;
+        *launch_sb_drag = false;
+        *launch_sb_hover = false;
+        *launcher_pin_hover = None;
+        *launcher_open = true;
         let _ = conn.flush();
         *bar_dirty = true;
         *dock_dirty = true;
@@ -1202,11 +1383,12 @@ fn main() {
                           launch_canvas: &mut Option<Canvas>,
                           bar_dirty: &mut bool,
                           dock_dirty: &mut bool,
+                          grab_owner: &mut Option<Window>,
                           wm: &WindowManager| {
         if !*launcher_open {
             return;
         }
-        let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
+        release_pointer_grab(conn, grab_owner, launch_win);
         *launcher_open = false;
         *launcher_pin_hover = None;
         *launch_canvas = None;
@@ -1222,11 +1404,12 @@ fn main() {
                           ctx_menu: &mut Option<CtxMenuState>,
                           ctx_canvas: &mut Option<Canvas>,
                           ctx_dirty: &mut bool,
+                          grab_owner: &mut Option<Window>,
                           wm: &WindowManager| {
         if ctx_menu.take().is_some() {
             *ctx_canvas = None;
             *ctx_dirty = false;
-            let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
+            release_pointer_grab(conn, grab_owner, ctx_win);
             let _ = conn.unmap_window(ctx_win);
             wm.restore_input_focus(conn);
             let _ = conn.flush();
@@ -1239,12 +1422,13 @@ fn main() {
                        popup_canvas: &mut Option<Canvas>,
                        popup_dirty: &mut bool,
                        bar_dirty: &mut bool,
+                       grab_owner: &mut Option<Window>,
                        wm: &WindowManager| {
         let previous = std::mem::replace(active_popup, TopPopup::None);
         if !matches!(previous, TopPopup::None) {
             *popup_canvas = None;
             *popup_dirty = false;
-            let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
+            release_pointer_grab(conn, grab_owner, popup_win);
             let _ = conn.unmap_window(popup_win);
             wm.restore_input_focus(conn);
             *bar_dirty = true;
@@ -1257,6 +1441,7 @@ fn main() {
     let open_popup_at = |conn: &RustConnection,
                          popup_win: Window,
                          active_popup: &mut TopPopup,
+                         popup_canvas: &mut Option<Canvas>,
                          popup_scale_ref: &mut f32,
                          popup_x_ref: &mut i32,
                          popup_y_ref: &mut i32,
@@ -1264,6 +1449,8 @@ fn main() {
                          popup_h_ref: &mut u32,
                          popup_dirty: &mut bool,
                          bar_dirty: &mut bool,
+                         grab_owner: &mut Option<Window>,
+                         wm: &WindowManager,
                          new_popup: TopPopup,
                          anchor_x: i32,
                          anchor_y: i32,
@@ -1296,16 +1483,24 @@ fn main() {
         let _ = conn.map_window(popup_win);
         let _ = conn.configure_window(popup_win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
         let _ = conn.set_input_focus(InputFocus::POINTER_ROOT, popup_win, x11rb::CURRENT_TIME);
-        let _ = conn.grab_pointer(
-            false,
+        if !acquire_pointer_grab(
+            conn,
+            grab_owner,
             popup_win,
+            false,
             EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION,
-            GrabMode::ASYNC,
-            GrabMode::ASYNC,
-            x11rb::NONE,
             cur_default,
-            x11rb::CURRENT_TIME,
-        );
+        ) {
+            release_pointer_grab(conn, grab_owner, popup_win);
+            let _ = conn.unmap_window(popup_win);
+            wm.restore_input_focus(conn);
+            *active_popup = TopPopup::None;
+            *popup_canvas = None;
+            *popup_dirty = false;
+            *bar_dirty = true;
+            let _ = conn.flush();
+            return;
+        }
         let _ = conn.flush();
         *active_popup = new_popup;
         *popup_scale_ref = pscale;
@@ -1321,9 +1516,11 @@ fn main() {
     let open_ctx_menu = |conn: &RustConnection,
                          ctx_win: Window,
                          ctx_menu: &mut Option<CtxMenuState>,
+                         ctx_canvas: &mut Option<Canvas>,
                          ctx_x_ref: &mut i32,
                          ctx_y_ref: &mut i32,
                          ctx_dirty: &mut bool,
+                         grab_owner: &mut Option<Window>,
                          slot: &DockSlot,
                          slot_x: i32,
                          dock_x: i32,
@@ -1453,16 +1650,23 @@ fn main() {
         let _ = conn.map_window(ctx_win);
         let _ = conn.configure_window(ctx_win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
         let _ = conn.set_input_focus(InputFocus::POINTER_ROOT, ctx_win, x11rb::CURRENT_TIME);
-        let _ = conn.grab_pointer(
-            false,
+        if !acquire_pointer_grab(
+            conn,
+            grab_owner,
             ctx_win,
+            false,
             EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION,
-            GrabMode::ASYNC,
-            GrabMode::ASYNC,
-            x11rb::NONE,
             cur_default,
-            x11rb::CURRENT_TIME,
-        );
+        ) {
+            release_pointer_grab(conn, grab_owner, ctx_win);
+            let _ = conn.unmap_window(ctx_win);
+            wm.restore_input_focus(conn);
+            *ctx_menu = None;
+            *ctx_canvas = None;
+            *ctx_dirty = false;
+            let _ = conn.flush();
+            return;
+        }
         let _ = conn.flush();
         *ctx_x_ref = mx;
         *ctx_y_ref = my;
@@ -1495,10 +1699,10 @@ fn main() {
     let mut carry_over: Option<x11rb::protocol::Event> = None;
     let mut event_batch: Vec<x11rb::protocol::Event> = Vec::with_capacity(32);
 
-    loop {
+    'main: loop {
         let (reload, notifications) = notify_srv.drain();
         if stop.load(Ordering::Relaxed) {
-            return;
+            break 'main;
         }
         launches.reap();
         if reload_signal.swap(false, Ordering::SeqCst) || reload {
@@ -1520,8 +1724,10 @@ fn main() {
                 custom_wp = reloaded.custom_wallpaper;
                 custom_wp_saved = reloaded.custom_wallpapers;
                 custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
+                wp_resize_due = None;
                 backdrop = refresh_desktop_backdrop(
                     &conn,
+                    gc,
                     screen.root,
                     depth,
                     sw,
@@ -1530,6 +1736,7 @@ fn main() {
                     active_wp,
                     custom_wp.as_deref(),
                     &mut prev_wp_pixmap,
+                    &mut retired_wp_pixmaps,
                     &mut fonts,
                     &mut icons,
                     &mut live_toasts,
@@ -1548,6 +1755,7 @@ fn main() {
                     &kbd_layouts,
                     active_accent,
                     Some(active_theme.seed),
+                    transparency,
                 );
                 bar_dirty = true;
                 dock_dirty = true;
@@ -1559,8 +1767,8 @@ fn main() {
 
         if toggle_signal.swap(false, Ordering::SeqCst) {
             hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
-            close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &wm);
-            close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &wm);
+            close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &mut grab_owner, &wm);
+            close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &mut grab_owner, &wm);
             if launcher_open {
                 close_launcher(
                     &conn,
@@ -1570,6 +1778,7 @@ fn main() {
                     &mut launch_canvas,
                     &mut bar_dirty,
                     &mut dock_dirty,
+                    &mut grab_owner,
                     &wm,
                 );
             } else {
@@ -1589,6 +1798,7 @@ fn main() {
                     launch_scale,
                     &mut launcher_open,
                     &mut launcher_pin_hover,
+                    &mut launch_canvas,
                     &mut launch_scroll,
                     &mut launch_sb_drag,
                     &mut launch_sb_hover,
@@ -1600,6 +1810,8 @@ fn main() {
                     &mut dock_dirty,
                     &mut launch_dirty,
                     &mut force_dock_sync,
+                    &mut grab_owner,
+                    &wm,
                     cur_default,
                 );
             }
@@ -1685,10 +1897,10 @@ fn main() {
                                 .map(|r| r.focus).filter(|&win| win > 1 && win != screen.root)
                                 .or(wm.active)
                         };
-                        close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &wm);
-                        let previous_popup = close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &wm);
+                        close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &mut grab_owner, &wm);
+                        let previous_popup = close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &mut grab_owner, &wm);
                         if launcher_open {
-                            close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &wm);
+                            close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &mut grab_owner, &wm);
                         }
                         hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
                         if hit == BarHit::Screenshot && !screenshot_running {
@@ -1700,8 +1912,9 @@ fn main() {
                             screenshot_running = true;
                             bar_dirty = true;
                             let tx = shot_tx.clone();
+                            let cancel = Arc::clone(&stop);
                             std::thread::spawn(move || {
-                                let _ = tx.send(capture_fullscreen());
+                                let _ = tx.send(capture_fullscreen(&cancel));
                             });
                         } else if hit == BarHit::Clipboard && !was_open {
                             if let Some(clipboard) = clipboard.as_mut() {
@@ -1709,9 +1922,9 @@ fn main() {
                                 clipboard.focus = focus.zip(wm.active);
                                 let (_, anchor) = panel::capture_buttons_x(width);
                                 open_popup_at(
-                                    &conn, popup_win, &mut active_popup, &mut popup_scale,
+                                    &conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_scale,
                                     &mut popup_x, &mut popup_y, &mut popup_w, &mut popup_h,
-                                    &mut popup_dirty, &mut bar_dirty, TopPopup::Clipboard,
+                                    &mut popup_dirty, &mut bar_dirty, &mut grab_owner, &wm, TopPopup::Clipboard,
                                     scale_i32(anchor + 32, bar_scale) - scale_i32(clipboard::WIDTH, ui_scale),
                                     bar_h as i32 + 6, sw, sh, work_h, ui_scale,
                                 );
@@ -1754,6 +1967,7 @@ fn main() {
                             &mut launch_canvas,
                             &mut bar_dirty,
                             &mut dock_dirty,
+                            &mut grab_owner,
                             &wm,
                         );
                         launch_sb_drag = false;
@@ -1774,7 +1988,7 @@ fn main() {
                     root_x,
                     root_y,
                 } => {
-                    close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &wm);
+                    close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &mut grab_owner, &wm);
                     hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
                     let title = wm
                         .clients
@@ -1786,6 +2000,7 @@ fn main() {
                         &conn,
                         popup_win,
                         &mut active_popup,
+                        &mut popup_canvas,
                         &mut popup_scale,
                         &mut popup_x,
                         &mut popup_y,
@@ -1793,6 +2008,8 @@ fn main() {
                         &mut popup_h,
                         &mut popup_dirty,
                         &mut bar_dirty,
+                        &mut grab_owner,
+                        &wm,
                         TopPopup::WinMenu {
                             client,
                             title,
@@ -1933,11 +2150,13 @@ fn main() {
                         if changed {
                             let cur = if pointer_cur { cur_pointer } else { cur_default };
                             set_win_cursor(&conn, popup_win, cur);
-                            let _ = conn.change_active_pointer_grab(
-                                cur,
-                                x11rb::CURRENT_TIME,
-                                EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION,
-                            );
+                            if grab_owner == Some(popup_win) {
+                                let _ = conn.change_active_pointer_grab(
+                                    cur,
+                                    x11rb::CURRENT_TIME,
+                                    EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION,
+                                );
+                            }
                             let _ = conn.flush();
                             popup_dirty = true;
                         }
@@ -1960,11 +2179,13 @@ fn main() {
                                 menu.hover = new_hover;
                                 let cur = if menu.hover.is_some() { cur_pointer } else { cur_default };
                                 set_win_cursor(&conn, ctx_win, cur);
-                                let _ = conn.change_active_pointer_grab(
-                                    cur,
-                                    x11rb::CURRENT_TIME,
-                                    EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION,
-                                );
+                                if grab_owner == Some(ctx_win) {
+                                    let _ = conn.change_active_pointer_grab(
+                                        cur,
+                                        x11rb::CURRENT_TIME,
+                                        EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION,
+                                    );
+                                }
                                 let _ = conn.flush();
                                 ctx_dirty = true;
                             }
@@ -2184,6 +2405,7 @@ fn main() {
                         t.close_hover = false;
                         draw_toast(t, &mut fonts, &mut icons, &backdrop, active_theme);
                         t.canvas.put_to_x11(&conn, t.win, gc, depth);
+                        let _ = conn.flush();
                     }
                 }
                 x11rb::protocol::Event::ButtonPress(e) if e.event == popup_win => {
@@ -2212,11 +2434,11 @@ fn main() {
                         }
                     }
                     if !inside {
-                        close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &wm);
+                        close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &mut grab_owner, &wm);
                     } else if matches!(active_popup, TopPopup::Clipboard) {
                         if let Some(clipboard) = clipboard.as_mut() {
                             if matches!(clipboard.click(&conn, px, py, e.detail, e.time), clipboard::Click::Paste) {
-                                close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &wm);
+                                close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &mut grab_owner, &wm);
                                 if let Some((focus, client)) = clipboard.focus.take().filter(|&(_, w)| wm.active == Some(w)) {
                                     clipboard::paste(&conn, &keymap_cache, screen.root, focus, client);
                                 }
@@ -2322,7 +2544,7 @@ fn main() {
                             TopPopup::None | TopPopup::Clipboard => {}
                         }
                         if !matches!(act, PopExec::None) {
-                            close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &wm);
+                            close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &mut grab_owner, &wm);
                         }
                         match act {
                             PopExec::None | PopExec::CloseOnly => {}
@@ -2357,6 +2579,7 @@ fn main() {
                                     launch_scale,
                                     &mut launcher_open,
                                     &mut launcher_pin_hover,
+                                    &mut launch_canvas,
                                     &mut launch_scroll,
                                     &mut launch_sb_drag,
                                     &mut launch_sb_hover,
@@ -2368,6 +2591,8 @@ fn main() {
                                     &mut dock_dirty,
                                     &mut launch_dirty,
                                     &mut force_dock_sync,
+                                    &mut grab_owner,
+                                    &wm,
                                     cur_default,
                                 );
                             }
@@ -2384,6 +2609,7 @@ fn main() {
                                     &kbd_layouts,
                                     active_accent,
                                     Some(active_theme.seed),
+                                    transparency,
                                 );
                                 bar_dirty = true;
                                 if settings_open {
@@ -2402,8 +2628,10 @@ fn main() {
                                     current_trash_count = trash_count();
                                     apps_mtime = (None, None);
                                     all_apps = load_all_apps();
+                                    wp_resize_due = None;
                                     backdrop = refresh_desktop_backdrop(
                                         &conn,
+                                        gc,
                                         screen.root,
                                         depth,
                                         sw,
@@ -2412,6 +2640,7 @@ fn main() {
                                         active_wp,
                                         custom_wp.as_deref(),
                                         &mut prev_wp_pixmap,
+                                        &mut retired_wp_pixmaps,
                                         &mut fonts,
                                         &mut icons,
                                         &mut live_toasts,
@@ -2429,7 +2658,7 @@ fn main() {
                                     // Exiting cleanly makes the supervisor restart this
                                     // always-on desktop session without needing sudo.
                                     stop.store(true, Ordering::Relaxed);
-                                    return;
+                                    break 'main;
                                 }
                                 4 => {
                                     launches.spawn_shell("sudo -n /usr/bin/systemctl reboot || sudo -n /sbin/reboot || sudo -n /usr/sbin/reboot || reboot");
@@ -2468,7 +2697,7 @@ fn main() {
                         false
                     };
                     if !inside {
-                        close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &wm);
+                        close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &mut grab_owner, &wm);
                         if e.detail == 3 {
                             let rx = e.root_x as i32;
                             let ry = e.root_y as i32;
@@ -2484,9 +2713,11 @@ fn main() {
                                                     &conn,
                                                     ctx_win,
                                                     &mut ctx_menu,
+                                                    &mut ctx_canvas,
                                                     &mut ctx_x,
                                                     &mut ctx_y,
                                                     &mut ctx_dirty,
+                                                    &mut grab_owner,
                                                     slot,
                                                     slot_x,
                                                     dock_x,
@@ -2514,7 +2745,7 @@ fn main() {
                                 None
                             }
                         });
-                        close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &wm);
+                        close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &mut grab_owner, &wm);
                         if let Some((slot, act)) = picked {
                             match act {
                                 CtxAction::FocusOrRestore(w) => {
@@ -2587,23 +2818,25 @@ fn main() {
                 }
                 x11rb::protocol::Event::ButtonPress(e) if e.detail == 3 && e.event == dock_win => {
                     hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
-                    close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &wm);
-                    close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &wm);
+                    close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &mut grab_owner, &wm);
+                    close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &mut grab_owner, &wm);
                     let mx = to_logical_i32(e.event_x, ui_scale);
                     if let Some(idx) = hit_dock_slot(&dock_layout, mx) {
                         if let Some(slot) = dock_slots.get(idx) {
                             if slot.kind == DockSlotKind::App || slot.kind == DockSlotKind::Trash {
                                 if launcher_open {
-                                    close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &wm);
+                                    close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &mut grab_owner, &wm);
                                 }
                                 if let Some(slot_x) = dock_layout.item_xs.get(idx).copied().flatten() {
                                     open_ctx_menu(
                                         &conn,
                                         ctx_win,
                                         &mut ctx_menu,
+                                        &mut ctx_canvas,
                                         &mut ctx_x,
                                         &mut ctx_y,
                                         &mut ctx_dirty,
+                                        &mut grab_owner,
                                         slot,
                                         slot_x,
                                         dock_x,
@@ -2674,8 +2907,8 @@ fn main() {
                     }
                 }
                 x11rb::protocol::Event::ButtonPress(e) if e.detail == 1 => {
-                    close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &wm);
-                    close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &wm);
+                    close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &mut grab_owner, &wm);
+                    close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &mut grab_owner, &wm);
 
                     if let Some(pos) = live_toasts.iter().position(|t| t.win == e.event) {
                         let t = live_toasts.remove(pos);
@@ -2683,6 +2916,7 @@ fn main() {
                         let moved = layout_toasts(&conn, &mut live_toasts, sw, bar_h, notification_scale);
                         redraw_toasts_at(
                             &conn,
+                            gc,
                             depth,
                             &mut fonts,
                             &mut icons,
@@ -2709,12 +2943,13 @@ fn main() {
                             BarHit::Activities => {
                                 hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
                                 if launcher_open {
-                                    close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &wm);
+                                    close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &mut grab_owner, &wm);
                                 }
                                 open_popup_at(
                                     &conn,
                                     popup_win,
                                     &mut active_popup,
+                                    &mut popup_canvas,
                                     &mut popup_scale,
                                     &mut popup_x,
                                     &mut popup_y,
@@ -2722,6 +2957,8 @@ fn main() {
                                     &mut popup_h,
                                     &mut popup_dirty,
                                     &mut bar_dirty,
+                                    &mut grab_owner,
+                                    &wm,
                                     TopPopup::Switcher {
                                         entries: wm.switcher_entries(),
                                         offset: 0,
@@ -2755,6 +2992,7 @@ fn main() {
                                     &conn,
                                     popup_win,
                                     &mut active_popup,
+                                    &mut popup_canvas,
                                     &mut popup_scale,
                                     &mut popup_x,
                                     &mut popup_y,
@@ -2762,6 +3000,8 @@ fn main() {
                                     &mut popup_h,
                                     &mut popup_dirty,
                                     &mut bar_dirty,
+                                    &mut grab_owner,
+                                    &wm,
                                     TopPopup::Calendar {
                                         year: now.year(),
                                         month: now.month(),
@@ -2783,7 +3023,7 @@ fn main() {
                             BarHit::Keyboard => {
                                 hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
                                 if launcher_open {
-                                    close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &wm);
+                                    close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &mut grab_owner, &wm);
                                 }
                                 let kbd_x = log_sw - 8 - TOP_POW_W - 6 - TOP_APPS_W - 6 - TOP_KBD_W;
                                 let px = scale_i32(kbd_x + TOP_KBD_W, bar_scale) - scale_i32(KBD_POPUP_W, ui_scale);
@@ -2791,6 +3031,7 @@ fn main() {
                                     &conn,
                                     popup_win,
                                     &mut active_popup,
+                                    &mut popup_canvas,
                                     &mut popup_scale,
                                     &mut popup_x,
                                     &mut popup_y,
@@ -2798,6 +3039,8 @@ fn main() {
                                     &mut popup_h,
                                     &mut popup_dirty,
                                     &mut bar_dirty,
+                                    &mut grab_owner,
+                                    &wm,
                                     TopPopup::Keyboard {
                                         layouts: kbd_layouts.clone(),
                                         active: active_kbd.clone(),
@@ -2815,7 +3058,7 @@ fn main() {
                             BarHit::Apps => {
                                 hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
                                 if launcher_open {
-                                    close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &wm);
+                                    close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &mut grab_owner, &wm);
                                 } else {
                                     open_launcher(
                                         &conn,
@@ -2833,6 +3076,7 @@ fn main() {
                                         launch_scale,
                                         &mut launcher_open,
                                         &mut launcher_pin_hover,
+                                        &mut launch_canvas,
                                         &mut launch_scroll,
                                         &mut launch_sb_drag,
                                         &mut launch_sb_hover,
@@ -2844,6 +3088,8 @@ fn main() {
                                         &mut dock_dirty,
                                         &mut launch_dirty,
                                         &mut force_dock_sync,
+                                        &mut grab_owner,
+                                        &wm,
                                         cur_default,
                                     );
                                 }
@@ -2855,6 +3101,7 @@ fn main() {
                                     &conn,
                                     popup_win,
                                     &mut active_popup,
+                                    &mut popup_canvas,
                                     &mut popup_scale,
                                     &mut popup_x,
                                     &mut popup_y,
@@ -2862,6 +3109,8 @@ fn main() {
                                     &mut popup_h,
                                     &mut popup_dirty,
                                     &mut bar_dirty,
+                                    &mut grab_owner,
+                                    &wm,
                                     TopPopup::Power { hover: None },
                                     px,
                                     bar_h as i32 + 6,
@@ -2881,7 +3130,7 @@ fn main() {
                                 match slot.kind {
                                     DockSlotKind::Launcher => {
                                         if launcher_open {
-                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &wm);
+                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &mut grab_owner, &wm);
                                         } else {
                                             open_launcher(
                                                 &conn,
@@ -2899,6 +3148,7 @@ fn main() {
                                                 launch_scale,
                                                 &mut launcher_open,
                                                 &mut launcher_pin_hover,
+                                                &mut launch_canvas,
                                                 &mut launch_scroll,
                                                 &mut launch_sb_drag,
                                                 &mut launch_sb_hover,
@@ -2910,19 +3160,21 @@ fn main() {
                                                 &mut dock_dirty,
                                                 &mut launch_dirty,
                                                 &mut force_dock_sync,
+                                                &mut grab_owner,
+                                                &wm,
                                                 cur_default,
                                             );
                                         }
                                     }
                                     DockSlotKind::Trash => {
                                         if launcher_open {
-                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &wm);
+                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &mut grab_owner, &wm);
                                         }
                                         open_rustx_trash(&mut launches);
                                     }
                                     DockSlotKind::App => {
                                         if launcher_open {
-                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &wm);
+                                            close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &mut grab_owner, &wm);
                                         }
                                         if slot.windows.is_empty() {
                                             if slot.id == "__rustx_settings__" {
@@ -2982,8 +3234,10 @@ fn main() {
                                     custom_wp_saved.insert(0, path_str);
                                     custom_wp_saved.truncate(6);
                                     custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
+                                    wp_resize_due = None;
                                     backdrop = refresh_desktop_backdrop(
                                         &conn,
+                                        gc,
                                         screen.root,
                                         depth,
                                         sw,
@@ -2992,6 +3246,7 @@ fn main() {
                                         active_wp,
                                         custom_wp.as_deref(),
                                         &mut prev_wp_pixmap,
+                                        &mut retired_wp_pixmaps,
                                         &mut fonts,
                                         &mut icons,
                                         &mut live_toasts,
@@ -3010,6 +3265,7 @@ fn main() {
                                         &kbd_layouts,
                                         active_accent,
                                         Some(active_theme.seed),
+                                        transparency,
                                     );
                                     bar_dirty = true;
                                     dock_dirty = true;
@@ -3042,7 +3298,9 @@ fn main() {
                         }
                         match hit {
                             SettingsHit::TabAppearance => {
-                                custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
+                                if settings_tab != SettingsTab::Appearance {
+                                    custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
+                                }
                                 settings_tab = SettingsTab::Appearance;
                                 kbd_add_open = false;
                                 settings_dirty = true;
@@ -3066,9 +3324,17 @@ fn main() {
                             }
                             SettingsHit::Transparency => {
                                 transparency = !transparency;
-                                let mut cfg = load_shell_settings();
-                                cfg.transparency = transparency;
-                                save_shell_settings(&cfg);
+                                save_current_settings(
+                                    active_wp,
+                                    &custom_wp,
+                                    &custom_wp_saved,
+                                    ui_scale,
+                                    &active_kbd,
+                                    &kbd_layouts,
+                                    active_accent,
+                                    Some(active_theme.seed),
+                                    transparency,
+                                );
                                 bar_dirty = true;
                                 dock_dirty = true;
                                 launch_dirty = true;
@@ -3089,6 +3355,7 @@ fn main() {
                                         &kbd_layouts,
                                         active_accent,
                                         Some(active_theme.seed),
+                                        transparency,
                                     );
                                     wm.set_accent(&conn, &mut fonts, active_theme);
                                     for t in &mut live_toasts {
@@ -3110,8 +3377,10 @@ fn main() {
                                 if custom_wp.is_some() || idx != active_wp {
                                     custom_wp = None;
                                     active_wp = idx;
+                                    wp_resize_due = None;
                                     backdrop = refresh_desktop_backdrop(
                                         &conn,
+                                        gc,
                                         screen.root,
                                         depth,
                                         sw,
@@ -3120,6 +3389,7 @@ fn main() {
                                         active_wp,
                                         None,
                                         &mut prev_wp_pixmap,
+                                        &mut retired_wp_pixmaps,
                                         &mut fonts,
                                         &mut icons,
                                         &mut live_toasts,
@@ -3138,6 +3408,7 @@ fn main() {
                                         &kbd_layouts,
                                         active_accent,
                                         Some(active_theme.seed),
+                                        transparency,
                                     );
                                     bar_dirty = true;
                                     dock_dirty = true;
@@ -3146,8 +3417,10 @@ fn main() {
                             }
                             SettingsHit::UseAurora => {
                                 if custom_wp.take().is_some() {
+                                    wp_resize_due = None;
                                     backdrop = refresh_desktop_backdrop(
                                         &conn,
+                                        gc,
                                         screen.root,
                                         depth,
                                         sw,
@@ -3156,6 +3429,7 @@ fn main() {
                                         active_wp,
                                         None,
                                         &mut prev_wp_pixmap,
+                                        &mut retired_wp_pixmaps,
                                         &mut fonts,
                                         &mut icons,
                                         &mut live_toasts,
@@ -3174,6 +3448,7 @@ fn main() {
                                         &kbd_layouts,
                                         active_accent,
                                         Some(active_theme.seed),
+                                        transparency,
                                     );
                                     bar_dirty = true;
                                     dock_dirty = true;
@@ -3200,8 +3475,10 @@ fn main() {
                             SettingsHit::CustomWallpaper(idx) => {
                                 if let Some((_, path, _)) = custom_wps.get(idx).cloned() {
                                     custom_wp = Some(path);
+                                    wp_resize_due = None;
                                     backdrop = refresh_desktop_backdrop(
                                         &conn,
+                                        gc,
                                         screen.root,
                                         depth,
                                         sw,
@@ -3210,6 +3487,7 @@ fn main() {
                                         active_wp,
                                         custom_wp.as_deref(),
                                         &mut prev_wp_pixmap,
+                                        &mut retired_wp_pixmaps,
                                         &mut fonts,
                                         &mut icons,
                                         &mut live_toasts,
@@ -3228,6 +3506,7 @@ fn main() {
                                         &kbd_layouts,
                                         active_accent,
                                         Some(active_theme.seed),
+                                        transparency,
                                     );
                                     bar_dirty = true;
                                     dock_dirty = true;
@@ -3243,8 +3522,10 @@ fn main() {
                                     }
                                     custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
                                     if was_active {
+                                        wp_resize_due = None;
                                         backdrop = refresh_desktop_backdrop(
                                             &conn,
+                                            gc,
                                             screen.root,
                                             depth,
                                             sw,
@@ -3253,6 +3534,7 @@ fn main() {
                                             active_wp,
                                             None,
                                             &mut prev_wp_pixmap,
+                                            &mut retired_wp_pixmaps,
                                             &mut fonts,
                                             &mut icons,
                                             &mut live_toasts,
@@ -3274,6 +3556,7 @@ fn main() {
                                         &kbd_layouts,
                                         active_accent,
                                         Some(active_theme.seed),
+                                        transparency,
                                     );
                                     settings_dirty = true;
                                 }
@@ -3297,6 +3580,7 @@ fn main() {
                                             &kbd_layouts,
                                             active_accent,
                                             Some(active_theme.seed),
+                                            transparency,
                                         );
                                         bar_dirty = true;
                                     }
@@ -3318,6 +3602,7 @@ fn main() {
                                         &kbd_layouts,
                                         active_accent,
                                         Some(active_theme.seed),
+                                        transparency,
                                     );
                                     bar_dirty = true;
                                     settings_dirty = true;
@@ -3335,6 +3620,7 @@ fn main() {
                                         &kbd_layouts,
                                         active_accent,
                                         Some(active_theme.seed),
+                                        transparency,
                                     );
                                     bar_dirty = true;
                                     settings_dirty = true;
@@ -3354,6 +3640,7 @@ fn main() {
                                         &kbd_layouts,
                                         active_accent,
                                         Some(active_theme.seed),
+                                        transparency,
                                     );
                                     bar_dirty = true;
                                     settings_dirty = true;
@@ -3429,7 +3716,7 @@ fn main() {
                                         } else {
                                             launches.launch(&app.exec, app.terminal);
                                         }
-                                        close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &wm);
+                                        close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &mut grab_owner, &wm);
                                     }
                                 }
                             }
@@ -3440,7 +3727,7 @@ fn main() {
                     let shift = u16::from(e.state) & u16::from(KeyButMask::SHIFT) != 0;
                     let (sym, ch) = keymap_cache.keycode_to_key(e.detail, shift);
                     if sym == 0xFF1B {
-                        close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &wm);
+                        close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &mut grab_owner, &wm);
                     } else if matches!(active_popup, TopPopup::Clipboard) {
                         if let Some(clipboard) = clipboard.as_mut() {
                             clipboard.key(sym, ch);
@@ -3450,7 +3737,7 @@ fn main() {
                 }
                 x11rb::protocol::Event::KeyPress(e) if ctx_menu.is_some() && e.event == ctx_win => {
                     if keymap_cache.lookup(e.detail, false) == 0xFF1B {
-                        close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &wm);
+                        close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &mut grab_owner, &wm);
                     }
                 }
                 x11rb::protocol::Event::KeyPress(e) if e.event == settings_win && settings_open => {
@@ -3470,8 +3757,10 @@ fn main() {
                                     custom_wp_saved.insert(0, path_str);
                                     custom_wp_saved.truncate(6);
                                     custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
+                                    wp_resize_due = None;
                                     backdrop = refresh_desktop_backdrop(
                                         &conn,
+                                        gc,
                                         screen.root,
                                         depth,
                                         sw,
@@ -3480,6 +3769,7 @@ fn main() {
                                         active_wp,
                                         custom_wp.as_deref(),
                                         &mut prev_wp_pixmap,
+                                        &mut retired_wp_pixmaps,
                                         &mut fonts,
                                         &mut icons,
                                         &mut live_toasts,
@@ -3498,6 +3788,7 @@ fn main() {
                                         &kbd_layouts,
                                         active_accent,
                                         Some(active_theme.seed),
+                                        transparency,
                                     );
                                     bar_dirty = true;
                                     dock_dirty = true;
@@ -3528,7 +3819,7 @@ fn main() {
                 x11rb::protocol::Event::KeyPress(e) if launcher_open && e.event == launch_win => {
                     let sym = keymap_cache.lookup(e.detail, false);
                     match sym {
-                        0xFF1B => close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &wm),
+                        0xFF1B => close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &mut grab_owner, &wm),
                         0xFF0D => {
                             let q = query.to_lowercase();
                             let filtered: Vec<&AppEntry> = all_apps
@@ -3546,7 +3837,7 @@ fn main() {
                                     launches.launch(&app.exec, app.terminal);
                                 }
                             }
-                            close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &wm);
+                            close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &mut grab_owner, &wm);
                         }
                         0xFF08 => {
                             query.pop();
@@ -3654,24 +3945,20 @@ fn main() {
         if resized.is_some() || scale_change.is_some() {
             if let Some(size) = resized {
                 (sw, sh) = size;
-                (backdrop, wp_seed) = set_root_wallpaper(
-                    &conn, screen.root, depth, sw, sh, xrootpmap_atom, active_wp,
-                    custom_wp.as_deref(), &mut prev_wp_pixmap,
-                );
-                active_theme = resolve_active_theme(active_accent, wp_seed);
-                wm.set_accent(&conn, &mut fonts, active_theme);
+                // Debounce full wallpaper re-renders during viewport drags while reflowing chrome immediately.
+                wp_resize_due = Some(Instant::now() + WALLPAPER_RESIZE_DEBOUNCE);
             }
             if let Some(new_scale) = scale_change {
                 ui_scale = new_scale;
                 scale_preview = ui_scale;
                 save_current_settings(
                     active_wp, &custom_wp, &custom_wp_saved, ui_scale, &active_kbd,
-                    &kbd_layouts, active_accent, Some(active_theme.seed),
+                    &kbd_layouts, active_accent, Some(active_theme.seed), transparency,
                 );
             }
             publish_x11_resources(&conn, screen.root, ui_scale, active_theme.seed);
-            close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &wm);
-            close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &wm);
+            close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &mut grab_owner, &wm);
+            close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &mut grab_owner, &wm);
             hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
             screenshot_popup = None;
 
@@ -3717,10 +4004,37 @@ fn main() {
             layout_toasts(&conn, &mut live_toasts, sw, bar_h, notification_scale);
             let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
             redraw_toasts_at(
-                &conn, depth, &mut fonts, &mut icons, &backdrop, &mut live_toasts,
+                &conn, gc, depth, &mut fonts, &mut icons, &backdrop, &mut live_toasts,
                 &all_idx, active_theme,
             );
             sys_info = SystemInfo::collect(sw, sh, ui_scale);
+        }
+
+        if wp_resize_due.is_some_and(|due| Instant::now() >= due) {
+            wp_resize_due = None;
+            backdrop = refresh_desktop_backdrop(
+                &conn, gc, screen.root, depth, sw, sh, xrootpmap_atom, active_wp,
+                custom_wp.as_deref(), &mut prev_wp_pixmap, &mut retired_wp_pixmaps,
+                &mut fonts, &mut icons, &mut live_toasts, ui_scale, active_accent,
+                &mut wp_seed, &mut active_theme, &mut wm,
+            );
+            bar_dirty = true;
+            dock_dirty = true;
+            launch_dirty |= launcher_open;
+            popup_dirty |= !matches!(active_popup, TopPopup::None);
+            settings_dirty |= settings_open;
+        }
+
+        if !retired_wp_pixmaps.is_empty() {
+            let now_pm = Instant::now();
+            retired_wp_pixmaps.retain(|&(pm, free_at)| {
+                if free_at <= now_pm {
+                    let _ = conn.free_pixmap(pm);
+                    false
+                } else {
+                    true
+                }
+            });
         }
 
         // Process incoming desktop notifications
@@ -3732,9 +4046,9 @@ fn main() {
             bar_dirty = true;
             if let Some((popup, x, y)) = screenshot_popup.take() {
                 open_popup_at(
-                    &conn, popup_win, &mut active_popup, &mut popup_scale,
+                    &conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_scale,
                     &mut popup_x, &mut popup_y, &mut popup_w, &mut popup_h,
-                    &mut popup_dirty, &mut bar_dirty, popup, x, y, sw, sh, work_h, ui_scale,
+                    &mut popup_dirty, &mut bar_dirty, &mut grab_owner, &wm, popup, x, y, sw, sh, work_h, ui_scale,
                 );
             }
             match result {
@@ -3754,6 +4068,7 @@ fn main() {
         for ev in notifications {
             push_toast(
                 &conn,
+                gc,
                 &screen,
                 &mut fonts,
                 &mut icons,
@@ -3783,6 +4098,7 @@ fn main() {
             let moved = layout_toasts(&conn, &mut live_toasts, sw, bar_h, notification_scale);
             redraw_toasts_at(
                 &conn,
+                gc,
                 depth,
                 &mut fonts,
                 &mut icons,
@@ -4148,6 +4464,14 @@ fn main() {
             let rem = min_exp.saturating_duration_since(Instant::now()).as_millis() as i32;
             timeout_ms = timeout_ms.min(rem.max(20));
         }
+        if let Some(due) = wp_resize_due {
+            let rem = due.saturating_duration_since(Instant::now()).as_millis() as i32;
+            timeout_ms = timeout_ms.min(rem.max(10));
+        }
+        if let Some(min_free) = retired_wp_pixmaps.iter().map(|&(_, t)| t).min() {
+            let rem = min_free.saturating_duration_since(Instant::now()).as_millis() as i32;
+            timeout_ms = timeout_ms.min(rem.max(50));
+        }
         if let Some(deadline) = clipboard.as_ref().and_then(clipboard::Clipboard::next_deadline) {
             timeout_ms = timeout_ms.min((deadline.saturating_duration_since(Instant::now()).as_millis() + 1) as i32);
         }
@@ -4155,6 +4479,17 @@ fn main() {
             break;
         }
     }
+    // Release any active shell pointer grab, free retired root pixmaps, and reap
+    // already-exited launched children. Running GUI apps in `Launches` are
+    // intentionally left detached on clean exit/restart so user sessions survive
+    // shell restarts (adopted by PID 1 / subreaper).
+    release_any_pointer_grab(&conn, &mut grab_owner);
+    for (pm, _) in retired_wp_pixmaps.drain(..) {
+        let _ = conn.free_pixmap(pm);
+    }
+    let _ = conn.flush();
+    launches.reap();
+
     // An unexpected disconnect is a failed session; let the supervisor retry it.
     if !stop.load(Ordering::Relaxed) {
         drop(notify_srv);
@@ -4182,5 +4517,26 @@ mod tests {
             assert!(scale_i32(12, t) + 3 * scale_i32(TOAST_H, t) + 2 * scale_i32(10, t) <= work as i32);
             assert!(scale_i32(TOAST_W, t) + scale_i32(14, t) <= 640);
         }
+    }
+
+    #[test]
+    fn command_timeout_kills_hung_child_and_captures_output() {
+        let mut ok_cmd = Command::new("sh");
+        ok_cmd.args(["-c", "printf 'hello\\n'"]);
+        let (status, stdout, _) =
+            run_command_with_timeout(&mut ok_cmd, Duration::from_secs(5), None).ok().unwrap();
+        assert!(status.success());
+        assert_eq!(stdout, "hello\n");
+
+        let mut slow_cmd = Command::new("sh");
+        slow_cmd.args(["-c", "sleep 5"]);
+        let res = run_command_with_timeout(&mut slow_cmd, Duration::from_millis(120), None);
+        assert!(matches!(res, Err(CmdExecError::Timeout(_))));
+
+        let cancel = AtomicBool::new(true);
+        let mut cancel_cmd = Command::new("sh");
+        cancel_cmd.args(["-c", "sleep 5"]);
+        let res = run_command_with_timeout(&mut cancel_cmd, Duration::from_secs(5), Some(&cancel));
+        assert!(matches!(res, Err(CmdExecError::Cancelled)));
     }
 }

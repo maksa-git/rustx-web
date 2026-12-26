@@ -175,14 +175,40 @@ impl AppEntry {
 }
 
 pub struct IconCache {
-    entries: HashMap<(String, u32), Option<RgbaIcon>>,
+    entries: HashMap<(String, u32), (u64, Option<RgbaIcon>)>,
+    cap: usize,
+    clock: u64,
 }
 
 impl IconCache {
     pub fn new() -> Self {
+        Self::with_capacity(512)
+    }
+
+    fn with_capacity(cap: usize) -> Self {
         Self {
             entries: HashMap::new(),
+            cap,
+            clock: 0,
         }
+    }
+
+    fn insert_entry(&mut self, key: (String, u32), val: Option<RgbaIcon>) {
+        if self.cap == 0 {
+            return;
+        }
+        if self.entries.len() >= self.cap && !self.entries.contains_key(&key) {
+            if let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (used, _))| *used)
+                .map(|(k, _)| k.clone())
+            {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.entries.insert(key, (self.clock, val));
     }
 
     pub fn get(&mut self, icon_name: &str, size: u32) -> Option<&RgbaIcon> {
@@ -202,12 +228,13 @@ impl IconCache {
                 None => None,
             };
             // App classes, notification icons and scale changes can all create new keys.
-            if self.entries.len() >= 512 {
-                self.entries.clear();
-            }
-            self.entries.insert(key.clone(), loaded);
+            self.insert_entry(key.clone(), loaded);
         }
-        self.entries.get(&key).and_then(|v| v.as_ref())
+        self.clock = self.clock.wrapping_add(1);
+        let used = self.clock;
+        let entry = self.entries.get_mut(&key)?;
+        entry.0 = used;
+        entry.1.as_ref()
     }
 
     pub fn get_first(&mut self, names: &[&str], size: u32) -> Option<&RgbaIcon> {
@@ -218,7 +245,7 @@ impl IconCache {
                 break;
             }
         }
-        chosen.and_then(|name| self.entries.get(&(name, size)).and_then(|v| v.as_ref()))
+        chosen.and_then(|name| self.entries.get(&(name, size)).and_then(|(_, v)| v.as_ref()))
     }
 }
 
@@ -551,14 +578,44 @@ fn parse_desktop_file(path: &Path) -> Option<AppEntry> {
     })
 }
 
-fn desktop_args(raw: &str) -> Option<Vec<String>> {
-    let mut args = shlex::split(raw)?;
-    args.retain(|arg| !matches!(arg.as_str(),
-        "%f" | "%F" | "%u" | "%U" | "%d" | "%D" | "%n" | "%N" | "%i" | "%c" | "%k" | "%v" | "%m"
-    ));
-    for arg in &mut args {
-        *arg = arg.replace("%%", "%");
+fn expand_field_codes(arg: &str) -> Option<String> {
+    let mut out = String::with_capacity(arg.len());
+    let mut chars = arg.chars();
+    let mut stripped = false;
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            match chars.next() {
+                Some('%') => out.push('%'),
+                Some(code)
+                    if matches!(
+                        code,
+                        'f' | 'F' | 'u' | 'U' | 'd' | 'D' | 'n' | 'N' | 'i' | 'c' | 'k' | 'v' | 'm'
+                    ) =>
+                {
+                    stripped = true;
+                }
+                Some(other) => {
+                    out.push('%');
+                    out.push(other);
+                }
+                None => out.push('%'),
+            }
+        } else {
+            out.push(c);
+        }
     }
+    if stripped && out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn desktop_args(raw: &str) -> Option<Vec<String>> {
+    let args: Vec<String> = shlex::split(raw)?
+        .into_iter()
+        .filter_map(|arg| expand_field_codes(&arg))
+        .collect();
     args.first().is_some_and(|s| !s.is_empty()).then_some(args)
 }
 
@@ -828,6 +885,27 @@ mod tests {
         assert!(desktop_args("app \"unterminated").is_none());
         assert!(desktop_args("%F").is_none());
         assert_eq!(exec_binary_name(r#""/path with spaces/bin" %U"#), "bin");
+    }
+
+    #[test]
+    fn desktop_args_strips_embedded_field_codes_and_preserves_escaped_percent() {
+        let args = desktop_args(r#"app --url=%u file=%f %f%u prefix%Usuffix %%u %%%u %20"#).unwrap();
+        assert_eq!(args, ["app", "--url=", "file=", "prefixsuffix", "%u", "%", "%20"]);
+        assert!(desktop_args("%f%u").is_none());
+    }
+
+    #[test]
+    fn icon_cache_evicts_least_recently_used_entry() {
+        let mut cache = IconCache::with_capacity(2);
+        cache.insert_entry(("a".to_string(), 16), None);
+        cache.insert_entry(("b".to_string(), 16), None);
+        // Touch "a" so "b" becomes least recently used.
+        assert!(cache.get("a", 16).is_none());
+        cache.insert_entry(("c".to_string(), 16), None);
+        assert!(cache.entries.contains_key(&("a".to_string(), 16)));
+        assert!(cache.entries.contains_key(&("c".to_string(), 16)));
+        assert!(!cache.entries.contains_key(&("b".to_string(), 16)));
+        assert_eq!(cache.entries.len(), 2);
     }
 
     #[test]

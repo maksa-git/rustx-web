@@ -8,12 +8,18 @@ use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::time::Instant;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Default)]
 pub struct CpuTimes {
     pub total: u64,
     pub idle: u64,
+    // Parsed from /proc/stat fields 9 and 10 (already included in user/nice on Linux).
+    #[allow(dead_code)]
+    pub guest: u64,
+    #[allow(dead_code)]
+    pub guest_nice: u64,
 }
 
 #[derive(Clone, Default)]
@@ -122,20 +128,31 @@ fn command_preview(input: impl Read) -> std::io::Result<String> {
             .trim_start_matches('-')
             .to_ascii_lowercase()
             .replace('_', "-");
-        if (key.starts_with('-') || value.is_some())
-            && matches!(
+        let sensitive = if key == "-p" {
+            true
+        } else if key.starts_with('-') || value.is_some() {
+            matches!(
                 option.as_str(),
                 "password"
                     | "passwd"
+                    | "db-password"
                     | "auth-password"
                     | "token"
                     | "access-token"
+                    | "github-token"
                     | "api-key"
                     | "secret"
                     | "client-secret"
                     | "authorization"
-            )
-        {
+            ) || option.ends_with("-password")
+                || option.ends_with("-passwd")
+                || option.ends_with("-token")
+                || option.ends_with("-secret")
+                || option.ends_with("-api-key")
+        } else {
+            false
+        };
+        if sensitive {
             text.push_str(key);
             if value.is_some() {
                 text.push_str("=[hidden]");
@@ -180,16 +197,31 @@ pub fn parse_proc_stat_line(line: &str) -> Option<(String, CpuTimes)> {
         return None;
     }
     let vals = parts
-        .take(8)
+        .take(10)
         .map(str::parse::<u64>)
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
     if vals.len() < 4 {
         return None;
     }
-    let total = vals.iter().try_fold(0u64, |sum, v| sum.checked_add(*v))?;
+    // Linux /proc/stat already accounts for guest in user (vals[0]) and guest_nice in nice (vals[1]);
+    // parse fields 9 and 10 into CpuTimes without double-counting them in total.
+    let total = vals
+        .iter()
+        .take(8)
+        .try_fold(0u64, |sum, v| sum.checked_add(*v))?;
     let idle = vals[3].saturating_add(vals.get(4).copied().unwrap_or(0));
-    Some((label.to_string(), CpuTimes { total, idle }))
+    let guest = vals.get(8).copied().unwrap_or(0);
+    let guest_nice = vals.get(9).copied().unwrap_or(0);
+    Some((
+        label.to_string(),
+        CpuTimes {
+            total,
+            idle,
+            guest,
+            guest_nice,
+        },
+    ))
 }
 
 pub fn parse_meminfo(raw: &str) -> MemStats {
@@ -559,46 +591,64 @@ pub fn send_signal(process: &ProcEntry, sig: i32) -> Result<(), String> {
     }
 }
 
+#[derive(Clone)]
 pub struct CoreUsage {
     pub id: u32,
     pub history: History,
     times: CpuTimes,
 }
 
-pub struct SysMonitorState {
+const UID_MAP_REFRESH: Duration = Duration::from_secs(60);
+
+struct SampleSnapshot {
+    cpu_pct: f32,
+    cores: Vec<CoreUsage>,
+    mem: MemStats,
+    devices: Vec<Device>,
+    ips: HashMap<String, Vec<std::net::IpAddr>>,
+    cpu_ghz: Option<f32>,
+    temp_c: Option<f32>,
+    event_rates: [Option<f64>; 2],
+    memory_limit: Option<u64>,
+    procs: Vec<ProcEntry>,
+    summary: SystemSummary,
+    cpu_hist: History,
+    mem_hist: History,
+}
+
+struct Collector {
     prev_total_cpu: Option<CpuTimes>,
     prev_proc_jiffies: HashMap<i32, (u64, u64)>,
     prev_events: [Option<u64>; 2],
     last_sample_at: Instant,
     uid_map: HashMap<u32, String>,
-
-    pub cpu_pct: f32,
-    pub cores: Vec<CoreUsage>,
-    pub mem: MemStats,
-    pub devices: Vec<Device>,
-    pub ips: HashMap<String, Vec<std::net::IpAddr>>,
-    pub cpu_ghz: Option<f32>,
-    pub temp_c: Option<f32>,
-    pub event_rates: [Option<f64>; 2],
-    pub memory_limit: Option<u64>,
+    uid_map_refreshed_at: Instant,
+    cpu_pct: f32,
+    cores: Vec<CoreUsage>,
+    mem: MemStats,
+    devices: Vec<Device>,
+    ips: HashMap<String, Vec<std::net::IpAddr>>,
+    cpu_ghz: Option<f32>,
+    temp_c: Option<f32>,
+    event_rates: [Option<f64>; 2],
+    memory_limit: Option<u64>,
     cpuinfo_frequency: Option<f32>,
-    pub procs: Vec<ProcEntry>,
-    pub mounts: Vec<MountInfo>,
-    pub summary: SystemSummary,
-
-    pub cpu_hist: History,
-    pub mem_hist: History,
+    summary: SystemSummary,
+    cpu_hist: History,
+    mem_hist: History,
 }
 
-impl SysMonitorState {
-    pub fn new() -> Self {
+impl Collector {
+    fn new() -> Self {
         let cpuinfo = io::text("/proc/cpuinfo").unwrap_or_default();
-        let mut me = Self {
+        let now = Instant::now();
+        Self {
             prev_total_cpu: None,
             prev_proc_jiffies: HashMap::new(),
             prev_events: [None; 2],
-            last_sample_at: Instant::now(),
+            last_sample_at: now,
             uid_map: read_uid_map(),
+            uid_map_refreshed_at: now,
             cpu_pct: 0.0,
             cores: Vec::new(),
             mem: MemStats::default(),
@@ -612,23 +662,24 @@ impl SysMonitorState {
                 .and_then(|s| s.parse::<f32>().ok())
                 .filter(|v| v.is_finite() && *v > 0.)
                 .map(|v| v / 1000.),
-            procs: Vec::new(),
-            mounts: Vec::new(),
             summary: collect_system_summary(&cpuinfo),
             cpu_hist: History::new(),
             mem_hist: History::new(),
-        };
-        me.refresh();
-        me
+        }
     }
 
-    pub fn refresh(&mut self) {
+    fn sample(&mut self, mounts: &[MountInfo]) -> SampleSnapshot {
         let now = Instant::now();
         let dt = now
             .duration_since(self.last_sample_at)
             .as_secs_f64()
             .max(0.001);
         self.last_sample_at = now;
+
+        if now.duration_since(self.uid_map_refreshed_at) >= UID_MAP_REFRESH {
+            self.uid_map = read_uid_map();
+            self.uid_map_refreshed_at = now;
+        }
 
         let mut total_delta = 0u64;
         let mut host_cores = 0;
@@ -814,12 +865,10 @@ impl SysMonitorState {
             }
         }
         self.prev_proc_jiffies = next_jiffies;
-        self.procs = procs;
-        self.mounts = read_mounts();
         self.ips = io::addresses();
         self.devices = io::collect(
             std::mem::take(&mut self.devices),
-            &self.mounts,
+            mounts,
             &self.ips,
             now,
             dt,
@@ -852,6 +901,135 @@ impl SysMonitorState {
                 .then(|| fields.join(" · "))
             })
             .unwrap_or_default();
+
+        SampleSnapshot {
+            cpu_pct: self.cpu_pct,
+            cores: self.cores.clone(),
+            mem: self.mem.clone(),
+            devices: self.devices.clone(),
+            ips: self.ips.clone(),
+            cpu_ghz: self.cpu_ghz,
+            temp_c: self.temp_c,
+            event_rates: self.event_rates,
+            memory_limit: self.memory_limit,
+            procs,
+            summary: self.summary.clone(),
+            cpu_hist: self.cpu_hist.clone(),
+            mem_hist: self.mem_hist.clone(),
+        }
+    }
+}
+
+pub struct SysMonitorState {
+    sampler_tx: mpsc::SyncSender<()>,
+    mount_tx: mpsc::SyncSender<()>,
+    latest_snap: std::sync::Arc<std::sync::Mutex<Option<SampleSnapshot>>>,
+    latest_mounts: std::sync::Arc<std::sync::Mutex<Vec<MountInfo>>>,
+
+    pub cpu_pct: f32,
+    pub cores: Vec<CoreUsage>,
+    pub mem: MemStats,
+    pub devices: Vec<Device>,
+    pub ips: HashMap<String, Vec<std::net::IpAddr>>,
+    pub cpu_ghz: Option<f32>,
+    pub temp_c: Option<f32>,
+    pub event_rates: [Option<f64>; 2],
+    pub memory_limit: Option<u64>,
+    pub procs: Vec<ProcEntry>,
+    pub mounts: Vec<MountInfo>,
+    pub summary: SystemSummary,
+
+    pub cpu_hist: History,
+    pub mem_hist: History,
+}
+
+impl SysMonitorState {
+    pub fn new() -> Self {
+        let mut collector = Collector::new();
+        // Initial snapshot populates CPU/RAM/processes without blocking on statvfs (which can stall
+        // on hung NFS/FUSE mounts). Subsequent refreshes run completely off the UI thread.
+        let initial = collector.sample(&[]);
+        let latest_snap = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let latest_mounts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let (mount_tx, mount_rx) = mpsc::sync_channel::<()>(1);
+        let mounts_store = latest_mounts.clone();
+        let _ = std::thread::Builder::new()
+            .name("sysstat-mounts".into())
+            .spawn(move || {
+                while mount_rx.recv().is_ok() {
+                    let mounts = read_mounts();
+                    *mounts_store.lock().unwrap() = mounts;
+                }
+            });
+        let _ = mount_tx.try_send(());
+
+        let (sampler_tx, sampler_rx) = mpsc::sync_channel::<()>(1);
+        let snap_store = latest_snap.clone();
+        let mounts_read = latest_mounts.clone();
+        let _ = std::thread::Builder::new()
+            .name("sysstat-poll".into())
+            .spawn(move || {
+                while sampler_rx.recv().is_ok() {
+                    let mounts = mounts_read.lock().unwrap().clone();
+                    let snap = collector.sample(&mounts);
+                    *snap_store.lock().unwrap() = Some(snap);
+                }
+            });
+
+        let mut me = Self {
+            sampler_tx,
+            mount_tx,
+            latest_snap,
+            latest_mounts,
+            cpu_pct: 0.0,
+            cores: Vec::new(),
+            mem: MemStats::default(),
+            devices: Vec::new(),
+            ips: HashMap::new(),
+            cpu_ghz: None,
+            temp_c: None,
+            event_rates: [None; 2],
+            memory_limit: None,
+            procs: Vec::new(),
+            mounts: Vec::new(),
+            summary: initial.summary.clone(),
+            cpu_hist: History::new(),
+            mem_hist: History::new(),
+        };
+        me.apply(initial);
+        me
+    }
+
+    fn apply(&mut self, snap: SampleSnapshot) {
+        self.cpu_pct = snap.cpu_pct;
+        self.cores = snap.cores;
+        self.mem = snap.mem;
+        self.devices = snap.devices;
+        self.ips = snap.ips;
+        self.cpu_ghz = snap.cpu_ghz;
+        self.temp_c = snap.temp_c;
+        self.event_rates = snap.event_rates;
+        self.memory_limit = snap.memory_limit;
+        self.procs = snap.procs;
+        self.summary = snap.summary;
+        self.cpu_hist = snap.cpu_hist;
+        self.mem_hist = snap.mem_hist;
+    }
+
+    pub fn refresh(&mut self) {
+        if let Ok(guard) = self.latest_mounts.try_lock() {
+            if !guard.is_empty() || !self.mounts.is_empty() {
+                self.mounts = guard.clone();
+            }
+        }
+        let snap = self.latest_snap.try_lock().ok().and_then(|mut g| g.take());
+        if let Some(snap) = snap {
+            self.apply(snap);
+        }
+        // Trigger background workers without blocking the UI thread.
+        let _ = self.mount_tx.try_send(());
+        let _ = self.sampler_tx.try_send(());
     }
 }
 
@@ -861,10 +1039,10 @@ mod tests {
 
     #[test]
     fn command_preview_masks_credentials_and_bounds_reads() {
-        let raw = b"tool\0--password\0abc\0--api-key=xyz\0AUTH_PASSWORD=q\0more\ntext\0";
+        let raw = b"tool\0--password\0abc\0--api-key=xyz\0AUTH_PASSWORD=q\0-p\0s3cr3t\0--db-password=dbpw\0GITHUB_TOKEN=ghp_123\0more\ntext\0";
         assert_eq!(
             command_preview(&raw[..]).unwrap(),
-            "tool --password [hidden] --api-key=[hidden] AUTH_PASSWORD=[hidden] more text"
+            "tool --password [hidden] --api-key=[hidden] AUTH_PASSWORD=[hidden] -p [hidden] --db-password=[hidden] GITHUB_TOKEN=[hidden] more text"
         );
         let mut long = std::io::repeat(b'x');
         assert_eq!(
@@ -892,10 +1070,12 @@ mod tests {
 
     #[test]
     fn parses_proc_stat_and_comm_with_spaces() {
-        let (lbl, ct) = parse_proc_stat_line("cpu  100 20 30 500 50 0 0 0").unwrap();
+        let (lbl, ct) = parse_proc_stat_line("cpu  100 20 30 500 50 0 0 0 12 7").unwrap();
         assert_eq!(lbl, "cpu");
         assert_eq!(ct.total, 700);
         assert_eq!(ct.idle, 550);
+        assert_eq!(ct.guest, 12);
+        assert_eq!(ct.guest_nice, 7);
 
         let (name, state, ppid, jiff) = parse_pid_stat(
             "123 (Web Content (1)) S 100 123 123 0 -1 4194304 10 0 0 0 42 8 0 0 20 0 4",

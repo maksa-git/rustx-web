@@ -77,11 +77,61 @@ verify_sum() {
 # /usr/local. The archive root in older bundles was owned by the build user.
 unpack() {
     local archive="$1" dest="$2"
-    LC_ALL=C tar -tzvf "$archive" | awk '
-        /^d/ && $NF == "./" {next}
-        !/^-/ || $NF !~ /^(\.\/)?[a-zA-Z0-9_-]+(\.(svg|png|md))?$/ {exit 1}
-    ' || die "Invalid archive: ${archive##*/}"
-    tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$dest"
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$archive" "$dest" <<'PY' || die "Invalid archive: ${archive##*/}"
+import os
+import re
+import sys
+import tarfile
+
+archive, dest = sys.argv[1], sys.argv[2]
+allowed = re.compile(r"(?:\./)?[a-zA-Z0-9_-]+(?:\.(?:svg|png|md))?")
+seen = set()
+with tarfile.open(archive, "r:gz") as tf:
+    members = tf.getmembers()
+    for m in members:
+        name = m.name
+        if m.isdir() and name in (".", "./"):
+            continue
+        if not m.isreg() or not allowed.fullmatch(name):
+            sys.exit(1)
+        base = os.path.basename(name)
+        if base in seen:
+            sys.exit(1)
+        seen.add(base)
+    for m in members:
+        if m.isdir() and m.name in (".", "./"):
+            continue
+        base = os.path.basename(m.name)
+        src = tf.extractfile(m)
+        if src is None:
+            sys.exit(1)
+        out = os.path.join(dest, base)
+        with src, open(out, "wb") as dst:
+            while True:
+                chunk = src.read(65536)
+                if not chunk:
+                    break
+                dst.write(chunk)
+        os.chmod(out, 0o644)
+PY
+    else
+        local names_count verbose_count
+        names_count="$(LC_ALL=C tar -tzf "$archive" | awk '
+            /^\.\/?$/ {c++; next}
+            !/^(\.\/)?[a-zA-Z0-9_-]+(\.(svg|png|md))?$/ {exit 1}
+            {c++}
+            END {print c+0}
+        ')" || die "Invalid archive: ${archive##*/}"
+        verbose_count="$(LC_ALL=C tar -tzvf "$archive" | awk '
+            /^d/ && $0 ~ /[[:space:]]\.\/?$/ {c++; next}
+            /^-/ && $0 !~ / -> / && $0 !~ / link to / && $NF ~ /^(\.\/)?[a-zA-Z0-9_-]+(\.(svg|png|md))?$/ {c++; next}
+            {exit 1}
+            END {print c+0}
+        ')" || die "Invalid archive: ${archive##*/}"
+        [[ "$names_count" -eq "$verbose_count" ]] || die "Invalid archive: ${archive##*/}"
+        tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$dest"
+    fi
 }
 
 if [[ -n "$LOCAL_DIR" && ( "$ARCH" == x86_64 || -n "${RUSTX_BIN_DIR:-}" ) ]]; then
@@ -157,14 +207,63 @@ if [[ "$MODE" == verify ]]; then exit 0; fi
 
 # Stage on the destination filesystem. Each rename replaces the complete file,
 # including this updater, without truncating a running executable.
-mkdir -p /usr/local/bin /usr/share/applications
+mkdir -p /usr/local/bin /usr/local/share /usr/share/applications
+if [[ -L /usr/local/share/rustx-icons ]]; then
+    die "Refusing to replace symlinked /usr/local/share/rustx-icons"
+fi
 dest="$(mktemp -d /usr/local/bin/.rustx.XXXXXX)"
-trap 'rm -rf "$TMP_DIR" "$dest"' EXIT
+backup="$(mktemp -d /usr/local/bin/.rustx-bak.XXXXXX)"
+icons_stage="$(mktemp -d /usr/local/share/.rustx-icons.XXXXXX)"
+icons_bak="${icons_stage}.old"
+icons_swapped=0
+swapped=()
+cleanup_staging() {
+    rm -rf "$TMP_DIR" "$dest" "$backup" "$icons_stage" "$icons_bak"
+}
+rollback() {
+    local b
+    for b in "${swapped[@]}"; do
+        if [[ -e "$backup/$b" || -L "$backup/$b" ]]; then
+            mv -fT "$backup/$b" "/usr/local/bin/$b" || true
+        else
+            rm -f "/usr/local/bin/$b" || true
+        fi
+    done
+    if [[ "$icons_swapped" -eq 1 ]]; then
+        rm -rf /usr/local/share/rustx-icons || true
+        if [[ -e "$icons_bak" ]]; then
+            mv -T "$icons_bak" /usr/local/share/rustx-icons || true
+        fi
+    fi
+}
+trap cleanup_staging EXIT
 install -m 755 "$TMP_DIR"/{rustx,rustx-update} "$dest/"
 for b in "${BINS[@]}"; do install -m 755 "$TMP_DIR/bin/$b" "$dest/"; done
-install -d -o root -g root -m 755 /usr/local/share/rustx-icons
-install -m 644 "$TMP_DIR"/icons/* /usr/local/share/rustx-icons/
-for b in "${BINS[@]}" rustx rustx-update; do mv -fT "$dest/$b" "/usr/local/bin/$b"; done
+chown root:root "$icons_stage"
+chmod 755 "$icons_stage"
+install -o root -g root -m 644 "$TMP_DIR"/icons/* "$icons_stage/"
+
+# Atomically swap the icons directory so stale icons are removed cleanly.
+if [[ -d /usr/local/share/rustx-icons ]]; then
+    mv -T /usr/local/share/rustx-icons "$icons_bak"
+fi
+if ! mv -T "$icons_stage" /usr/local/share/rustx-icons; then
+    if [[ -d "$icons_bak" ]]; then mv -T "$icons_bak" /usr/local/share/rustx-icons || true; fi
+    die "Failed to install icons atomically"
+fi
+icons_swapped=1
+
+# Swap binaries one by one with hardlink backups and rollback on partial failure.
+for b in "${BINS[@]}" rustx rustx-update; do
+    if [[ -e "/usr/local/bin/$b" || -L "/usr/local/bin/$b" ]]; then
+        ln "/usr/local/bin/$b" "$backup/$b" 2>/dev/null || cp -aP "/usr/local/bin/$b" "$backup/$b"
+    fi
+    if ! mv -fT "$dest/$b" "/usr/local/bin/$b"; then
+        rollback
+        die "Failed to install $b; rolled back previous binaries and icons"
+    fi
+    swapped+=("$b")
+done
 
 write_desktop_entry() {
     local id="$1" name="$2" comment="$3" exec_cmd="$4" icon="$5" categories="$6" mime="${7:-}"
@@ -202,13 +301,32 @@ for exe in /proc/[0-9]*/exe; do
 done
 
 # Finish all updater work before a service restart can terminate this process.
-rm -rf "$TMP_DIR" "$dest"
+cleanup_staging
 trap - EXIT
 exec 9>&-
 echo "Updated rustx-web ($version)"
 
 if [ -d /run/systemd/system ] && [ -f /etc/systemd/system/rustx-web.service ]; then
-    exec systemctl --no-block restart rustx-web
+    # When invoked from inside rustx-web.service's cgroup (fallback path),
+    # blocking restart would kill this process before it can verify health.
+    if grep -q 'rustx-web\.service' /proc/self/cgroup 2>/dev/null; then
+        exec systemctl --no-block restart rustx-web
+    fi
+    systemctl restart rustx-web
+    for _ in $(seq 1 20); do
+        if systemctl is-active --quiet rustx-web; then
+            exit 0
+        fi
+        sleep 0.5
+    done
+    die "rustx-web.service did not become active after restart"
 elif [ -x /etc/init.d/rustx-web ] && command -v rc-service >/dev/null 2>&1; then
-    exec rc-service rustx-web restart
+    rc-service rustx-web restart
+    for _ in $(seq 1 20); do
+        if rc-service rustx-web status >/dev/null 2>&1; then
+            exit 0
+        fi
+        sleep 0.5
+    done
+    die "rustx-web service did not become active after restart"
 fi

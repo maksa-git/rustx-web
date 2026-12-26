@@ -14,6 +14,8 @@ pub const FLAG_UNDERLINE: u8 = 8;
 const MAX_SCROLLBACK: usize = 4000;
 const HOT_SCROLLBACK_ROWS: usize = 128;
 const CRAM_CHUNK_ROWS: usize = 32;
+const MAX_PENDING_REPLY: usize = 4096;
+const MAX_TITLE_CHARS: usize = 512;
 
 struct CramScrollChunk {
     rows: usize,
@@ -223,6 +225,12 @@ impl TermGrid {
     pub fn mark_all_dirty(&mut self) {
         self.dirty_rows.fill(true);
         self.full_redraw = true;
+    }
+
+    fn push_reply(&mut self, bytes: &[u8]) {
+        if self.pending_reply.len().saturating_add(bytes.len()) <= MAX_PENDING_REPLY {
+            self.pending_reply.extend_from_slice(bytes);
+        }
     }
 
     pub fn total_scrollback_len(&self) -> usize {
@@ -589,7 +597,13 @@ impl Perform for TermGrid {
 
     fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
         if params.len() >= 2 && (params[0] == b"0" || params[0] == b"2") {
-            let t = String::from_utf8_lossy(params[1]).trim().to_string();
+            let t: String = String::from_utf8_lossy(params[1])
+                .trim()
+                .chars()
+                .take(MAX_TITLE_CHARS)
+                .collect::<String>()
+                .trim_end()
+                .to_string();
             if !t.is_empty() && t != self.title {
                 self.title = t;
                 self.title_changed = true;
@@ -844,14 +858,14 @@ impl Perform for TermGrid {
             'n' => {
                 if p_raw(0, 0) == 6 {
                     let reply = format!("\x1b[{};{}R", self.cur_row + 1, self.cur_col + 1);
-                    self.pending_reply.extend_from_slice(reply.as_bytes());
+                    self.push_reply(reply.as_bytes());
                 } else if p_raw(0, 0) == 5 {
-                    self.pending_reply.extend_from_slice(b"\x1b[0n");
+                    self.push_reply(b"\x1b[0n");
                 }
             }
             'c' => {
                 if intermediates.is_empty() {
-                    self.pending_reply.extend_from_slice(b"\x1b[?62;c");
+                    self.push_reply(b"\x1b[?62;c");
                 }
             }
             'b' => {
@@ -928,5 +942,22 @@ mod tests {
         let mut grid = TermGrid::new(10, 4);
         vte::Parser::new().advance(&mut grid, b"abc\x1b[?1049h\x1b[2;2H\x1b[s\x1b[?1049l");
         assert_eq!((grid.cur_col, grid.cur_row), (3, 0));
+    }
+
+    #[test]
+    fn pending_reply_and_title_are_capped() {
+        let mut grid = TermGrid::new(80, 24);
+        let mut parser = vte::Parser::new();
+        let flood = "\x1b[6n".repeat(2000);
+        parser.advance(&mut grid, flood.as_bytes());
+        assert!(grid.pending_reply.len() <= MAX_PENDING_REPLY);
+        assert!(!grid.pending_reply.is_empty());
+        assert!(grid.pending_reply.ends_with(b"R"));
+
+        let long_title = "T".repeat(2000);
+        let osc = format!("\x1b]2;{long_title}\x07");
+        parser.advance(&mut grid, osc.as_bytes());
+        assert_eq!(grid.title.chars().count(), MAX_TITLE_CHARS);
+        assert!(grid.title_changed);
     }
 }

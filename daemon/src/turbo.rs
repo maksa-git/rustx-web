@@ -39,6 +39,77 @@ extern "C" {
     fn tjDestroy(handle: *mut c_void) -> c_int;
 }
 
+const MAX_RECT_PIXELS: usize = 64 * 1024 * 1024;
+
+fn validate_bgrx_rect(src_len: usize, pitch_bytes: usize, w: u16, h: u16) -> Result<usize> {
+    if w == 0 || h == 0 {
+        return Err(anyhow!("Invalid frame dimensions {}x{}", w, h));
+    }
+    let uw = w as usize;
+    let uh = h as usize;
+    let pixels = uw
+        .checked_mul(uh)
+        .ok_or_else(|| anyhow!("Frame pixel count overflow ({}x{})", w, h))?;
+    if pixels > MAX_RECT_PIXELS {
+        return Err(anyhow!(
+            "Frame dimensions {}x{} exceed maximum pixel limit",
+            w,
+            h
+        ));
+    }
+    let row_bytes = uw
+        .checked_mul(4)
+        .ok_or_else(|| anyhow!("Frame row byte count overflow ({}px)", w))?;
+    if pitch_bytes < row_bytes {
+        return Err(anyhow!(
+            "Source pitch {} smaller than row width {} bytes",
+            pitch_bytes,
+            row_bytes
+        ));
+    }
+    if pitch_bytes > c_int::MAX as usize {
+        return Err(anyhow!("Source pitch {} exceeds c_int::MAX", pitch_bytes));
+    }
+    let min_len = (uh - 1)
+        .checked_mul(pitch_bytes)
+        .and_then(|off| off.checked_add(row_bytes))
+        .ok_or_else(|| anyhow!("Source buffer size overflow"))?;
+    if src_len < min_len {
+        return Err(anyhow!(
+            "BGRX slice len {} smaller than required {} bytes",
+            src_len,
+            min_len
+        ));
+    }
+    Ok(pixels)
+}
+
+fn checked_tj_buf_size(w: u16, h: u16, subsamp: c_int) -> Result<usize> {
+    if w == 0 || h == 0 {
+        return Err(anyhow!("Invalid TurboJPEG dimensions {}x{}", w, h));
+    }
+    let pixels = (w as usize)
+        .checked_mul(h as usize)
+        .ok_or_else(|| anyhow!("TurboJPEG pixel count overflow ({}x{})", w, h))?;
+    if pixels > MAX_RECT_PIXELS {
+        return Err(anyhow!(
+            "TurboJPEG dimensions {}x{} exceed maximum pixel limit",
+            w,
+            h
+        ));
+    }
+    let raw = unsafe { tjBufSize(w as c_int, h as c_int, subsamp) };
+    if raw == 0 || raw == c_ulong::MAX {
+        return Err(anyhow!(
+            "tjBufSize rejected dimensions {}x{} (subsamp {})",
+            w,
+            h,
+            subsamp
+        ));
+    }
+    usize::try_from(raw).map_err(|_| anyhow!("tjBufSize result overflows usize"))
+}
+
 pub struct TurboJpegCompressor {
     handle: *mut c_void,
     buffer: Vec<u8>,
@@ -48,11 +119,11 @@ unsafe impl Send for TurboJpegCompressor {}
 
 impl TurboJpegCompressor {
     pub fn new(width: u16, height: u16) -> Result<Self> {
+        let max_size = checked_tj_buf_size(width, height, TJSAMP_444)?;
         let handle = unsafe { tjInitCompress() };
         if handle.is_null() {
             return Err(anyhow!("Failed to initialize TurboJPEG compressor"));
         }
-        let max_size = unsafe { tjBufSize(width as c_int, height as c_int, TJSAMP_444) } as usize;
         let buffer = vec![0u8; max_size.max(256 * 1024)];
         Ok(Self { handle, buffer })
     }
@@ -69,7 +140,8 @@ impl TurboJpegCompressor {
         subsamp: c_int,
         accurate_dct: bool,
     ) -> Result<&[u8]> {
-        let needed_size = unsafe { tjBufSize(w as c_int, h as c_int, subsamp) } as usize;
+        validate_bgrx_rect(src.len(), src_pitch_bytes, w, h)?;
+        let needed_size = checked_tj_buf_size(w, h, subsamp)?;
         if self.buffer.len() < needed_size {
             self.buffer.resize(needed_size, 0);
         }
@@ -102,7 +174,17 @@ impl TurboJpegCompressor {
             return Err(anyhow!("TurboJPEG compression failed (code {})", ret));
         }
 
-        Ok(&self.buffer[..jpeg_size as usize])
+        let out_len = usize::try_from(jpeg_size)
+            .map_err(|_| anyhow!("TurboJPEG output size overflows usize"))?;
+        if out_len > self.buffer.len() {
+            return Err(anyhow!(
+                "TurboJPEG output size {} exceeds buffer {}",
+                out_len,
+                self.buffer.len()
+            ));
+        }
+
+        Ok(&self.buffer[..out_len])
     }
 }
 
@@ -124,19 +206,21 @@ pub fn encode_png_bgrx(
     h: u16,
     rgb_scratch: &mut Vec<u8>,
 ) -> Result<Vec<u8>> {
+    let pixels = validate_bgrx_rect(src.len(), pitch_bytes, w, h)?;
     let uw = w as usize;
     let uh = h as usize;
-    let rgb_len = uw * uh * 3;
+    let rgb_len = pixels
+        .checked_mul(3)
+        .ok_or_else(|| anyhow!("PNG RGB buffer size overflow"))?;
     rgb_scratch.resize(rgb_len, 0);
 
+    let row_bytes = uw * 4;
+    let dst_row_bytes = uw * 3;
     for row in 0..uh {
         let src_off = row * pitch_bytes;
-        let dst_off = row * uw * 3;
-        if src_off + uw * 4 > src.len() {
-            return Err(anyhow!("BGRX slice smaller than requested PNG rect"));
-        }
-        let srow = &src[src_off..src_off + uw * 4];
-        let drow = &mut rgb_scratch[dst_off..dst_off + uw * 3];
+        let dst_off = row * dst_row_bytes;
+        let srow = &src[src_off..src_off + row_bytes];
+        let drow = &mut rgb_scratch[dst_off..dst_off + dst_row_bytes];
         for (px, dst_px) in srow.chunks_exact(4).zip(drow.chunks_exact_mut(3)) {
             dst_px[0] = px[2];
             dst_px[1] = px[1];
@@ -414,7 +498,10 @@ impl EncoderPool {
             let area = (r.w as u32) * (r.h as u32);
             if !r.try_lossless_png && r.h >= 384 && area >= 360_000 {
                 for (sx, sy, sw, sh) in split_strips(r.x, r.y, r.w, r.h, n_workers) {
-                    let row_off = (sy - r.y) as usize * r.pitch;
+                    let row_off = ((sy - r.y) as usize)
+                        .checked_mul(r.pitch)
+                        .filter(|&off| off <= r.bgrx.len())
+                        .ok_or_else(|| anyhow!("Strip row offset out of bounds"))?;
                     tasks.push(EncodeTask {
                         x: sx,
                         y: sy,
@@ -562,7 +649,10 @@ impl EncoderPool {
 
 fn run_encode_task(worker: &mut WorkerScratch, t: EncodeTask<'_>) -> Result<EncodedChunk> {
     if t.try_lossless_png {
-        let rgb_len = (t.w as usize) * (t.h as usize) * 3;
+        let rgb_len = (t.w as usize)
+            .checked_mul(t.h as usize)
+            .and_then(|p| p.checked_mul(3))
+            .ok_or_else(|| anyhow!("PNG RGB buffer size overflow"))?;
         if let Ok(png_bytes) = encode_png_bgrx(t.src, t.pitch, t.w, t.h, &mut worker.rgb) {
             // Fall back to 4:4:4 JPEG only if PNG compresses poorly (photographic/video noise)
             if png_bytes.len() <= rgb_len / 2 {
@@ -728,5 +818,30 @@ mod tests {
         assert!(!should_use_lossless_png(200, 200, 0, true, 0));
         assert!(!should_use_lossless_png(200, 200, 1, true, 0));
         assert!(should_use_lossless_png(200, 200, 0, false, 0));
+    }
+
+    #[test]
+    fn bgrx_rect_validation_rejects_invalid_geometry_and_short_buffers() {
+        assert!(validate_bgrx_rect(1024, 64, 0, 16).is_err());
+        assert!(validate_bgrx_rect(1024, 64, 16, 0).is_err());
+        // Pitch narrower than width * 4
+        assert!(validate_bgrx_rect(4096, 60, 16, 16).is_err());
+        // Pitch exceeds c_int::MAX
+        assert!(validate_bgrx_rect(usize::MAX, (c_int::MAX as usize) + 1, 16, 16).is_err());
+        // Last row only needs w * 4 bytes, not full pitch.
+        let min_ok = 3 * 128 + 16 * 4;
+        assert!(validate_bgrx_rect(min_ok, 128, 16, 4).is_ok());
+        assert!(validate_bgrx_rect(min_ok - 1, 128, 16, 4).is_err());
+        // Oversized dimensions exceed pixel budget
+        assert!(validate_bgrx_rect(usize::MAX, 65535 * 4, 65535, 65535).is_err());
+    }
+
+    #[test]
+    fn tj_buf_size_validation_rejects_zero_and_oversized_dimensions() {
+        assert!(checked_tj_buf_size(0, 64, TJSAMP_444).is_err());
+        assert!(checked_tj_buf_size(64, 0, TJSAMP_444).is_err());
+        assert!(checked_tj_buf_size(u16::MAX, u16::MAX, TJSAMP_444).is_err());
+        assert!(TurboJpegCompressor::new(0, 64).is_err());
+        assert!(checked_tj_buf_size(128, 128, TJSAMP_444).unwrap() > 0);
     }
 }

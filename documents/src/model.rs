@@ -475,9 +475,13 @@ struct RecentStore {
     paths: Vec<String>,
 }
 
+const MAX_BOOKMARKED_DOCS: usize = 500;
+
 #[derive(Default, Serialize, Deserialize)]
 struct BookmarkStore {
     items: HashMap<String, Vec<usize>>,
+    #[serde(default)]
+    order: Vec<String>,
 }
 
 pub fn load_recent_docs() -> Vec<String> {
@@ -516,6 +520,53 @@ pub fn load_bookmarks(path: &Path) -> Vec<usize> {
     store.items.get(&abs).cloned().unwrap_or_default()
 }
 
+fn apply_bookmark_toggle(store: &mut BookmarkStore, key: &str, target: usize) -> Vec<usize> {
+    store.order.retain(|k| store.items.contains_key(k));
+    if store.order.len() < store.items.len() {
+        let mut legacy: Vec<String> = store
+            .items
+            .keys()
+            .filter(|k| !store.order.contains(k))
+            .cloned()
+            .collect();
+        legacy.sort();
+        legacy.extend(std::mem::take(&mut store.order));
+        store.order = legacy;
+    }
+
+    let mut set: BTreeSet<usize> = store
+        .items
+        .get(key)
+        .map(|v| v.iter().copied().collect())
+        .unwrap_or_default();
+    if !set.insert(target) {
+        set.remove(&target);
+    }
+    let updated: Vec<usize> = set.into_iter().collect();
+    store.order.retain(|k| k != key);
+    if updated.is_empty() {
+        store.items.remove(key);
+    } else {
+        store.items.insert(key.to_string(), updated.clone());
+        store.order.push(key.to_string());
+    }
+    if store.items.len() > MAX_BOOKMARKED_DOCS {
+        let excess = store.items.len() - MAX_BOOKMARKED_DOCS;
+        let to_evict = excess.min(store.order.len());
+        for oldest in store.order.drain(..to_evict) {
+            store.items.remove(&oldest);
+        }
+        while store.items.len() > MAX_BOOKMARKED_DOCS {
+            if let Some(any) = store.items.keys().next().cloned() {
+                store.items.remove(&any);
+            } else {
+                break;
+            }
+        }
+    }
+    updated
+}
+
 pub fn toggle_bookmark(path: &Path, target: usize) -> Vec<usize> {
     let abs = fs::canonicalize(path)
         .unwrap_or_else(|_| path.to_path_buf())
@@ -528,20 +579,7 @@ pub fn toggle_bookmark(path: &Path, target: usize) -> Vec<usize> {
         .ok()
         .and_then(|s| serde_json::from_str::<BookmarkStore>(&s).ok())
         .unwrap_or_default();
-    let mut set: BTreeSet<usize> = store
-        .items
-        .get(&abs)
-        .map(|v| v.iter().copied().collect())
-        .unwrap_or_default();
-    if !set.insert(target) {
-        set.remove(&target);
-    }
-    let updated: Vec<usize> = set.into_iter().collect();
-    if updated.is_empty() {
-        store.items.remove(&abs);
-    } else {
-        store.items.insert(abs, updated.clone());
-    }
+    let updated = apply_bookmark_toggle(&mut store, &abs, target);
     if let Ok(json) = serde_json::to_string_pretty(&store) {
         let _ = write_config(&p, &json);
     }
@@ -587,5 +625,41 @@ mod tests {
         export_sheet_csv(&sheet, &out).unwrap();
         let got = fs::read_to_string(&out).unwrap();
         assert_eq!(got, "Name,Notes\nAlpha,\"Hello, \"\"RustX\"\"\"\n");
+    }
+
+    #[test]
+    fn bookmarks_store_caps_growth_and_evicts_oldest() {
+        let mut store = BookmarkStore::default();
+        for i in 0..(MAX_BOOKMARKED_DOCS + 5) {
+            let key = format!("/docs/file-{i}.pdf");
+            assert_eq!(apply_bookmark_toggle(&mut store, &key, 1), vec![1]);
+        }
+        assert_eq!(store.items.len(), MAX_BOOKMARKED_DOCS);
+        assert_eq!(store.order.len(), MAX_BOOKMARKED_DOCS);
+        for i in 0..5 {
+            assert!(!store.items.contains_key(&format!("/docs/file-{i}.pdf")));
+        }
+        assert!(store.items.contains_key("/docs/file-5.pdf"));
+        assert!(store
+            .items
+            .contains_key(&format!("/docs/file-{}.pdf", MAX_BOOKMARKED_DOCS + 4)));
+
+        // Refreshing an existing oldest entry keeps it alive on the next eviction.
+        assert_eq!(apply_bookmark_toggle(&mut store, "/docs/file-5.pdf", 2), vec![1, 2]);
+        apply_bookmark_toggle(&mut store, "/docs/newest.pdf", 1);
+        assert_eq!(store.items.len(), MAX_BOOKMARKED_DOCS);
+        assert!(store.items.contains_key("/docs/file-5.pdf"));
+        assert!(!store.items.contains_key("/docs/file-6.pdf"));
+
+        // Removing the last bookmark on a document drops it from both maps.
+        assert!(apply_bookmark_toggle(&mut store, "/docs/newest.pdf", 1).is_empty());
+        assert!(!store.items.contains_key("/docs/newest.pdf"));
+        assert!(!store.order.contains(&"/docs/newest.pdf".to_string()));
+
+        // Legacy bookmarks.json without `order` deserializes and migrates cleanly.
+        let mut legacy: BookmarkStore =
+            serde_json::from_str(r#"{"items":{"/a.pdf":[1],"/b.pdf":[2]}}"#).unwrap();
+        assert_eq!(apply_bookmark_toggle(&mut legacy, "/c.pdf", 3), vec![3]);
+        assert_eq!(legacy.order, vec!["/a.pdf", "/b.pdf", "/c.pdf"]);
     }
 }

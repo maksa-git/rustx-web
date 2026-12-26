@@ -275,7 +275,7 @@ impl SystemInfo {
             .ok()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "/etc/rustx-web/config.conf".to_string());
-        if let Ok(cfg) = fs::read_to_string(&cfg_path) {
+        if let Ok(cfg) = rustx_common::shell_files::read_config(Path::new(&cfg_path)) {
             for line in cfg.lines() {
                 if let Some(v) = line.trim().strip_prefix("FPS_TARGET=") {
                     fps = v.trim().trim_matches('"').to_string();
@@ -348,14 +348,14 @@ pub fn load_shell_settings_from(path: &Path) -> ShellSettings {
                 }
             } else if let Some(v) = line.strip_prefix("CUSTOM_WALLPAPER=") {
                 let trimmed = v.trim();
-                if !trimmed.is_empty() && Path::new(trimmed).is_file() {
+                if !trimmed.is_empty() && !trimmed.contains(['\r', '\n', '|']) {
                     cfg.custom_wallpaper = Some(trimmed.to_string());
                 }
             } else if let Some(v) = line.strip_prefix("CUSTOM_WALLPAPERS=") {
                 for part in v.split('|') {
                     let s = part.trim();
                     if !s.is_empty()
-                        && Path::new(s).is_file()
+                        && !s.contains(['\r', '\n', '|'])
                         && !cfg.custom_wallpapers.iter().any(|x| x == s)
                         && cfg.custom_wallpapers.len() < 6
                     {
@@ -429,7 +429,7 @@ pub fn save_shell_settings_to(path: &Path, cfg: &ShellSettings) {
         .custom_wallpapers
         .iter()
         .map(String::as_str)
-        .filter(|p| !p.is_empty() && !p.contains(['\r', '\n', '|']) && Path::new(p).is_file())
+        .filter(|p| !p.is_empty() && !p.contains(['\r', '\n', '|']))
         .take(6)
         .collect();
     if !clean_wps.is_empty() {
@@ -502,12 +502,12 @@ pub fn build_custom_wallpaper_list(
     saved: &[String],
 ) -> Vec<(String, String, bool)> {
     let mut out: Vec<(String, String, bool)> = Vec::new();
-    let mut push_path = |raw: &str, user_saved: bool| {
+    let mut push_path = |raw: &str, user_saved: bool, check_exists: bool| {
         if out.len() >= 6 || raw.is_empty() {
             return;
         }
         let p = Path::new(raw);
-        if !p.is_file() || out.iter().any(|(_, existing, _)| existing == raw) {
+        if (check_exists && !p.is_file()) || out.iter().any(|(_, existing, _)| existing == raw) {
             return;
         }
         let name = p
@@ -520,13 +520,13 @@ pub fn build_custom_wallpaper_list(
 
     if let Some(act) = active {
         let is_saved = saved.iter().any(|s| s == act);
-        push_path(act, is_saved);
+        push_path(act, is_saved, true);
     }
     for s in saved {
-        push_path(s, true);
+        push_path(s, true, true);
     }
     for (_, path) in discover_custom_wallpapers() {
-        push_path(&path, false);
+        push_path(&path, false, false);
     }
     out
 }
@@ -1414,6 +1414,32 @@ mod tests {
         let reloaded = load_shell_settings_from(&conf);
         assert_eq!(reloaded.keyboard_layouts, vec!["de", "fr"]);
         assert_eq!(reloaded.keyboard_layout, "fr");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_wallpaper_settings_roundtrip_without_fs_checks() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("rustx_settings_wp_test_{}", nanos));
+        fs::create_dir_all(&dir).unwrap();
+        let conf = dir.join("settings.conf");
+        let missing_a = "/nonexistent/mount/wall_a.png";
+        let missing_b = "/nonexistent/mount/wall_b.jpg";
+        fs::write(
+            &conf,
+            format!("CUSTOM_WALLPAPER={missing_a}\nCUSTOM_WALLPAPERS={missing_a}|{missing_b}\nTRANSPARENCY=0\n"),
+        )
+        .unwrap();
+        let loaded = load_shell_settings_from(&conf);
+        assert_eq!(loaded.custom_wallpaper.as_deref(), Some(missing_a));
+        assert_eq!(loaded.custom_wallpapers, vec![missing_a, missing_b]);
+        assert!(!loaded.transparency);
+
+        save_shell_settings_to(&conf, &loaded);
+        let reloaded = load_shell_settings_from(&conf);
+        assert_eq!(reloaded.custom_wallpaper.as_deref(), Some(missing_a));
+        assert_eq!(reloaded.custom_wallpapers, vec![missing_a, missing_b]);
+        assert!(!reloaded.transparency);
         let _ = fs::remove_dir_all(&dir);
     }
 }

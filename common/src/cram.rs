@@ -42,13 +42,30 @@ impl CramBlob {
         }
     }
 
-    /// Decompresses the stored bytes back into an owned `Vec<u8>`.
-    pub fn decompress(&self) -> Vec<u8> {
+    /// Decompresses the stored bytes back into an owned `Vec<u8>`, returning an
+    /// error if the LZ4 payload is corrupt, truncated, or mismatches `raw_len`.
+    pub fn try_decompress(&self) -> Result<Vec<u8>, String> {
         if !self.compressed {
-            return self.payload.clone();
+            return Ok(self.payload.clone());
         }
-        lz4_flex::decompress_size_prepended(&self.payload)
-            .unwrap_or_else(|_| vec![0u8; self.raw_len])
+        let out = lz4_flex::decompress_size_prepended(&self.payload)
+            .map_err(|e| format!("LZ4 decompression failed: {e}"))?;
+        if out.len() != self.raw_len {
+            return Err(format!(
+                "LZ4 decompression size mismatch: expected {}, got {}",
+                self.raw_len,
+                out.len()
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Decompresses the stored bytes back into an owned `Vec<u8>`.
+    ///
+    /// Prefer [`Self::try_decompress`] to observe decompression errors.
+    /// Returns an empty `Vec` on failure rather than zero-filled fabricated bytes.
+    pub fn decompress(&self) -> Vec<u8> {
+        self.try_decompress().unwrap_or_default()
     }
 
     pub fn raw_len(&self) -> usize {
@@ -199,6 +216,24 @@ mod tests {
     fn cram_blob_preserves_tiny_or_incompressible_inputs() {
         let tiny = b"abc";
         let blob = CramBlob::compress(tiny);
+        assert_eq!(blob.try_decompress().unwrap(), tiny);
         assert_eq!(blob.decompress(), tiny);
+    }
+
+    #[test]
+    fn cram_blob_reports_corrupt_lz4_error() {
+        let corrupt = CramBlob {
+            raw_len: 1024,
+            compressed: true,
+            payload: vec![0xFF, 0x01, 0x02],
+        };
+        assert!(corrupt.try_decompress().is_err());
+        assert!(corrupt.decompress().is_empty());
+
+        let raw = vec![0x2Au8; 1024];
+        let mut mismatch = CramBlob::compress(&raw);
+        mismatch.raw_len = 2048;
+        assert!(mismatch.try_decompress().is_err());
+        assert!(mismatch.decompress().is_empty());
     }
 }

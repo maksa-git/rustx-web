@@ -28,8 +28,15 @@ config_value() {
     if [ -f /etc/rustx-web/config.conf ]; then
         # Match the daemon's whitespace and last-assignment rules. Never source
         # a file writable by the desktop account in a privileged shell.
-        sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" /etc/rustx-web/config.conf |
-            tail -n 1 | sed 's/[[:space:]]*$//; s/^"*//; s/"*$//'
+        local raw
+        raw="$(sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" /etc/rustx-web/config.conf |
+            tail -n 1 | sed 's/[[:space:]]*$//')"
+        if [[ "$raw" == \"*\" && ${#raw} -ge 2 ]]; then
+            raw="${raw:1:${#raw}-2}"
+            raw="${raw//\\\"/\"}"
+            raw="${raw//\\\\/\\}"
+        fi
+        printf '%s' "$raw"
     fi
 }
 
@@ -382,26 +389,61 @@ fi
 install -d -m 0700 -o "$DESK_USER" -g "$DESK_GROUP" /var/lib/rustx-web
 CONFIG_TEMP="$(mktemp /var/lib/rustx-web-config.XXXXXX)"
 trap 'rm -rf "$WORK"; rm -f "$CONFIG_TEMP"' EXIT
+escape_config_value() {
+    local name="$1" value="$2"
+    if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
+        die "Config value for $name must not contain newlines"
+    fi
+    value="${value//\\/\\\\}"
+    value="${value//\"/\\\"}"
+    printf '%s' "$value"
+}
+
 if [ -n "$AUTH_PASSWORD" ] && ! [[ "$AUTH_PASSWORD" =~ ^sha256:[[:xdigit:]]{64}$ || "$AUTH_PASSWORD" =~ ^pbkdf2-sha256:[0-9]+:[[:xdigit:]]{32}:[[:xdigit:]]{64}$ ]]; then
-    PASSWORD_HASH="$(printf '%s' "$AUTH_PASSWORD" | sha256sum)"
-    AUTH_PASSWORD="sha256:${PASSWORD_HASH%% *}"
+    PASSWORD_HASH="$(printf '%s' "$AUTH_PASSWORD" | /usr/local/bin/rustx-web-daemon --hash-password)"
+    [[ "$PASSWORD_HASH" =~ ^pbkdf2-sha256:[0-9]+:[[:xdigit:]]{32}:[[:xdigit:]]{64}$ ]] || die "Failed to hash browser password"
+    AUTH_PASSWORD="$PASSWORD_HASH"
 fi
+
+# Validate and escape config strings in the main shell so die() aborts cleanly.
+CFG_MODE="$MODE"
+CFG_DESKTOP="$DESKTOP"
+CFG_RESOLUTION="$RESOLUTION"
+CFG_AUTH_PASSWORD="$AUTH_PASSWORD"
+CFG_TLS_CERT="$TLS_CERT"
+CFG_TLS_KEY="$TLS_KEY"
+CFG_FILES_ROOT="${FILES_ROOT:-}"
+CFG_PORTAL_CONFIG="${PORTAL_CONFIG:-}"
+CFG_PORTAL_HOSTS="${PORTAL_HOSTS:-}"
+for _cfg_pair in \
+    "MODE:CFG_MODE" "DESKTOP:CFG_DESKTOP" "RESOLUTION:CFG_RESOLUTION" \
+    "AUTH_PASSWORD:CFG_AUTH_PASSWORD" "TLS_CERT:CFG_TLS_CERT" "TLS_KEY:CFG_TLS_KEY" \
+    "FILES_ROOT:CFG_FILES_ROOT" "PORTAL_CONFIG:CFG_PORTAL_CONFIG" "PORTAL_HOSTS:CFG_PORTAL_HOSTS"; do
+    _cfg_name="${_cfg_pair%%:*}"
+    _cfg_var="${_cfg_pair#*:}"
+    if [[ "${!_cfg_var}" == *$'\n'* || "${!_cfg_var}" == *$'\r'* ]]; then
+        die "Config value for ${_cfg_name} must not contain newlines"
+    fi
+    _cfg_esc="$(escape_config_value "$_cfg_name" "${!_cfg_var}")"
+    printf -v "$_cfg_var" '%s' "$_cfg_esc"
+done
+
 cat << EOF > "$CONFIG_TEMP"
 # rustx-web configuration
-MODE="${MODE}"
-DESKTOP="${DESKTOP}"
-RESOLUTION="${RESOLUTION}"
+MODE="${CFG_MODE}"
+DESKTOP="${CFG_DESKTOP}"
+RESOLUTION="${CFG_RESOLUTION}"
 DISPLAY_NUM=":0"
 HTTP_PORT=${HTTP_PORT}
 FPS_TARGET=${FPS_TARGET}
 JPEG_QUALITY=${JPEG_QUALITY}
-AUTH_PASSWORD="${AUTH_PASSWORD}"
-TLS_CERT="${TLS_CERT}"
-TLS_KEY="${TLS_KEY}"
-FILES_ROOT="${FILES_ROOT:-}"
-PORTAL_CONFIG="${PORTAL_CONFIG:-}"
+AUTH_PASSWORD="${CFG_AUTH_PASSWORD}"
+TLS_CERT="${CFG_TLS_CERT}"
+TLS_KEY="${CFG_TLS_KEY}"
+FILES_ROOT="${CFG_FILES_ROOT}"
+PORTAL_CONFIG="${CFG_PORTAL_CONFIG}"
 # Additional allowed hostnames for passwordless access (comma-separated).
-PORTAL_HOSTS="${PORTAL_HOSTS:-}"
+PORTAL_HOSTS="${CFG_PORTAL_HOSTS}"
 EOF
 chown "${DESK_USER}:${DESK_GROUP}" "$CONFIG_TEMP"
 mv -fT "$CONFIG_TEMP" /var/lib/rustx-web/config.conf

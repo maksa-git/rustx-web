@@ -17,6 +17,7 @@ use rustx_common::{
 use std::{
     collections::{HashMap, HashSet},
     fs,
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -163,6 +164,7 @@ pub struct Processes {
     menu: Option<ContextMenu>,
     confirm: Option<(ProcEntry, i32)>,
     details: Option<Details>,
+    pending_details: Option<(Identity, mpsc::Receiver<Option<Vec<(&'static str, String)>>>)>,
     pub status: Option<String>,
 }
 
@@ -184,6 +186,7 @@ impl Default for Processes {
             menu: None,
             confirm: None,
             details: None,
+            pending_details: None,
             status: None,
         }
     }
@@ -324,6 +327,30 @@ impl Processes {
         });
     }
 
+    fn poll_details(&mut self) {
+        let Some((id, rx)) = self.pending_details.as_ref() else {
+            return;
+        };
+        let pid = id.0;
+        match rx.try_recv() {
+            Ok(Some(extra)) => {
+                if let Some(details) = &mut self.details {
+                    details.fields.extend(extra);
+                }
+                self.pending_details = None;
+            }
+            Ok(None) => {
+                self.details = None;
+                self.pending_details = None;
+                self.status = Some(format!("PID {pid} has exited or changed"));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.pending_details = None;
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
     fn action(&mut self, st: &SysMonitorState, action: usize) {
         let Some(p) = self.selected().cloned() else {
             return;
@@ -341,11 +368,16 @@ impl Processes {
             }
             3 => {
                 let details = process_details(st, &p);
-                if p.is_current() {
-                    self.details = Some(details);
-                } else {
-                    self.status = Some(format!("PID {} has exited or changed", p.pid));
-                }
+                let id = Identity(p.pid, p.start);
+                let (tx, rx) = mpsc::channel();
+                let _ = std::thread::Builder::new()
+                    .name("proc-details".into())
+                    .spawn(move || {
+                        let data = p.is_current().then(|| read_proc_io_and_fds(p.pid));
+                        let _ = tx.send(data);
+                    });
+                self.details = Some(details);
+                self.pending_details = Some((id, rx));
             }
             4 if p.can_signal() => self.signal(
                 &p,
@@ -381,6 +413,7 @@ impl Processes {
                     self.signal(&p, sig);
                 }
                 self.details = None;
+                self.pending_details = None;
             } else if button == 1 && buttons[0].contains(x, y) {
                 self.confirm = None;
             } else if let Some(details) = &mut self.details {
@@ -495,6 +528,7 @@ impl Processes {
             if sym == KEY_ESCAPE {
                 self.menu = None;
                 self.details = None;
+                self.pending_details = None;
                 self.confirm = None;
             }
             return;
@@ -842,6 +876,7 @@ impl Processes {
         size: (i32, i32),
         a: AccentPalette,
     ) {
+        self.poll_details();
         if let Some(menu) = &self.menu {
             menu.draw(sc, fonts, a);
         }
@@ -1008,7 +1043,16 @@ fn process_details(st: &SysMonitorState, p: &ProcEntry) -> Details {
     if p.has_rss {
         fields.push(("RSS", fmt_bytes(p.rss_kb.saturating_mul(1024))));
     }
-    if let Ok(raw) = fs::read_to_string(format!("/proc/{}/io", p.pid)) {
+    Details {
+        fields,
+        command: p.cmdline.clone(),
+        scroll: 0,
+    }
+}
+
+fn read_proc_io_and_fds(pid: i32) -> Vec<(&'static str, String)> {
+    let mut fields = Vec::new();
+    if let Ok(raw) = fs::read_to_string(format!("/proc/{pid}/io")) {
         for (key, label) in [
             ("read_bytes:", "Read bytes"),
             ("write_bytes:", "Write bytes"),
@@ -1021,16 +1065,12 @@ fn process_details(st: &SysMonitorState, p: &ProcEntry) -> Details {
             }
         }
     }
-    if let Ok(count) = fs::read_dir(format!("/proc/{}/fd", p.pid))
-        .and_then(|mut entries| entries.try_fold(0, |count, entry| entry.map(|_| count + 1)))
+    if let Ok(count) = fs::read_dir(format!("/proc/{pid}/fd"))
+        .and_then(|mut entries| entries.try_fold(0usize, |count, entry| entry.map(|_| count + 1)))
     {
         fields.push(("Open file descriptors", count.to_string()));
     }
-    Details {
-        fields,
-        command: p.cmdline.clone(),
-        scroll: 0,
-    }
+    fields
 }
 
 #[cfg(test)]

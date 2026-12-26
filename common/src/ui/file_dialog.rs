@@ -591,12 +591,26 @@ impl FileDialog {
     }
 }
 
+const MAX_DIALOG_ENTRIES: usize = 10_000;
+
 pub fn list_dialog_entries(dir: &Path, ext_filter: &[String], dirs_only: bool) -> Vec<DialogEntry> {
+    list_dialog_entries_capped(dir, ext_filter, dirs_only, MAX_DIALOG_ENTRIES)
+}
+
+fn list_dialog_entries_capped(
+    dir: &Path,
+    ext_filter: &[String],
+    dirs_only: bool,
+    max_entries: usize,
+) -> Vec<DialogEntry> {
     let mut out = Vec::new();
     let Ok(rd) = fs::read_dir(dir) else {
         return out;
     };
     for item in rd.flatten() {
+        if out.len() >= max_entries {
+            break;
+        }
         let name = item.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
@@ -693,6 +707,20 @@ mod tests {
         assert_eq!(dirs_only.len(), 1);
         assert_eq!(dirs_only[0].name, "sub");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_dialog_caps_listed_entries() {
+        assert_eq!(MAX_DIALOG_ENTRIES, 10_000);
+        let dir = PathBuf::from(format!("/tmp/rustx-dlg-cap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..10 {
+            fs::write(dir.join(format!("f{i}.txt")), b"x").unwrap();
+        }
+        let capped = list_dialog_entries_capped(&dir, &[], false, 4);
+        assert_eq!(capped.len(), 4);
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -9,9 +9,11 @@ use axum::{
 use bytes::Bytes;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use std::ffi::{CStr, CString};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const MAX_UPLOAD_BYTES: u64 = 512 * 1024 * 1024;
@@ -55,60 +57,197 @@ fn clean_rel_parts(rel: &str) -> Result<Vec<String>, StatusCode> {
     Ok(parts)
 }
 
-fn resolve_dir(root: &Path, raw_dir: Option<&str>) -> Result<(String, PathBuf), StatusCode> {
-    let rel = raw_dir.unwrap_or("Downloads");
-    let parts = clean_rel_parts(rel)?;
-    let mut target = root.to_path_buf();
-    for p in &parts {
-        target.push(p);
+fn map_open_err(err: &std::io::Error) -> StatusCode {
+    match err.raw_os_error() {
+        Some(libc::ENOENT) => StatusCode::NOT_FOUND,
+        Some(libc::ELOOP) | Some(libc::ENOTDIR) | Some(libc::EACCES) | Some(libc::EPERM) => {
+            StatusCode::FORBIDDEN
+        }
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
-
-    if parts.len() == 1 && parts[0] == "Downloads" && !target.exists() {
-        let _ = std::fs::create_dir_all(&target);
-    }
-
-    let canon_root = std::fs::canonicalize(root).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let canon_dir = std::fs::canonicalize(&target).map_err(|_| StatusCode::NOT_FOUND)?;
-    if !canon_dir.starts_with(&canon_root) || !canon_dir.is_dir() {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    let norm = parts.join("/");
-    Ok((norm, canon_dir))
 }
 
-fn resolve_file(root: &Path, raw_path: &str, deleting: bool) -> Result<PathBuf, StatusCode> {
-    let parts = clean_rel_parts(raw_path)?;
-    if parts.is_empty() {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let mut target = root.to_path_buf();
-    for p in &parts {
-        target.push(p);
-    }
+fn open_root_fd(root: &Path) -> Result<(PathBuf, OwnedFd), StatusCode> {
     let canon_root = std::fs::canonicalize(root).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if deleting {
-        // Delete the directory entry selected in the file browser, never the
-        // file to which a selected link points.
-        let parent = target
-            .parent()
-            .ok_or(StatusCode::BAD_REQUEST)?
-            .canonicalize()
-            .map_err(|_| StatusCode::NOT_FOUND)?;
-        if !parent.starts_with(&canon_root) {
-            return Err(StatusCode::FORBIDDEN);
-        }
-        let path = parent.join(target.file_name().ok_or(StatusCode::BAD_REQUEST)?);
-        let meta = path.symlink_metadata().map_err(|_| StatusCode::NOT_FOUND)?;
-        if !meta.is_file() && !meta.is_symlink() {
-            return Err(StatusCode::FORBIDDEN);
-        }
-        return Ok(path);
+    let c_root = CString::new(canon_root.as_os_str().as_bytes())
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let fd = unsafe {
+        libc::open(
+            c_root.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
     }
-    let canon_file = std::fs::canonicalize(&target).map_err(|_| StatusCode::NOT_FOUND)?;
-    if !canon_file.starts_with(&canon_root) || !canon_file.is_file() {
+    Ok((canon_root, unsafe { OwnedFd::from_raw_fd(fd) }))
+}
+
+fn open_dir_nofollow(parent: &OwnedFd, name: &str) -> Result<OwnedFd, StatusCode> {
+    let c_name = CString::new(name).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            c_name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(map_open_err(&std::io::Error::last_os_error()));
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn resolve_dir_fd(root: &Path, raw_dir: Option<&str>) -> Result<(String, OwnedFd), StatusCode> {
+    let rel = raw_dir.unwrap_or("Downloads");
+    let parts = clean_rel_parts(rel)?;
+    let (_canon_root, mut cur_fd) = open_root_fd(root)?;
+
+    for (i, part) in parts.iter().enumerate() {
+        match open_dir_nofollow(&cur_fd, part) {
+            Ok(next) => cur_fd = next,
+            Err(StatusCode::NOT_FOUND) if i == 0 && parts.len() == 1 && part == "Downloads" => {
+                let c_name = CString::new(part.as_str()).map_err(|_| StatusCode::BAD_REQUEST)?;
+                let rc = unsafe { libc::mkdirat(cur_fd.as_raw_fd(), c_name.as_ptr(), 0o755) };
+                if rc != 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.kind() != std::io::ErrorKind::AlreadyExists {
+                        return Err(map_open_err(&err));
+                    }
+                }
+                cur_fd = open_dir_nofollow(&cur_fd, part)?;
+            }
+            Err(code) => return Err(code),
+        }
+    }
+
+    Ok((parts.join("/"), cur_fd))
+}
+
+fn resolve_parent_fd(root: &Path, raw_path: &str) -> Result<(OwnedFd, String), StatusCode> {
+    let mut parts = clean_rel_parts(raw_path)?;
+    let file_name = parts.pop().ok_or(StatusCode::BAD_REQUEST)?;
+    let (_canon_root, mut cur_fd) = open_root_fd(root)?;
+    for part in &parts {
+        cur_fd = open_dir_nofollow(&cur_fd, part)?;
+    }
+    Ok((cur_fd, file_name))
+}
+
+fn open_file_for_download(root: &Path, raw_path: &str) -> Result<(String, std::fs::File), StatusCode> {
+    let (parent_fd, file_name) = resolve_parent_fd(root, raw_path)?;
+    let c_name = CString::new(file_name.as_str()).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let fd = unsafe {
+        libc::openat(
+            parent_fd.as_raw_fd(),
+            c_name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        )
+    };
+    if fd < 0 {
+        return Err(map_open_err(&std::io::Error::last_os_error()));
+    }
+    let file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let meta = file.metadata().map_err(|_| StatusCode::FORBIDDEN)?;
+    if !meta.is_file() {
         return Err(StatusCode::FORBIDDEN);
     }
-    Ok(canon_file)
+    Ok((file_name, file))
+}
+
+fn delete_entry(root: &Path, raw_path: &str) -> Result<(), (StatusCode, Option<String>)> {
+    let (parent_fd, file_name) = resolve_parent_fd(root, raw_path).map_err(|c| (c, None))?;
+    let c_name = CString::new(file_name.as_str()).map_err(|_| (StatusCode::BAD_REQUEST, None))?;
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::fstatat(
+            parent_fd.as_raw_fd(),
+            c_name.as_ptr(),
+            &mut st,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if rc != 0 {
+        return Err((map_open_err(&std::io::Error::last_os_error()), None));
+    }
+    let ftype = st.st_mode & libc::S_IFMT;
+    if ftype != libc::S_IFREG && ftype != libc::S_IFLNK {
+        return Err((StatusCode::FORBIDDEN, None));
+    }
+    let rc = unsafe { libc::unlinkat(parent_fd.as_raw_fd(), c_name.as_ptr(), 0) };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        let code = if err.kind() == std::io::ErrorKind::NotFound {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        return Err((code, Some(err.to_string())));
+    }
+    Ok(())
+}
+
+struct DirGuard(*mut libc::DIR);
+
+impl Drop for DirGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                libc::closedir(self.0);
+            }
+        }
+    }
+}
+
+fn list_dir_fd(dir_fd: OwnedFd) -> std::io::Result<Vec<FileEntry>> {
+    let raw_fd = dir_fd.into_raw_fd();
+    let dirp = unsafe { libc::fdopendir(raw_fd) };
+    if dirp.is_null() {
+        let err = std::io::Error::last_os_error();
+        unsafe { libc::close(raw_fd) };
+        return Err(err);
+    }
+    let _guard = DirGuard(dirp);
+    let fd = unsafe { libc::dirfd(dirp) };
+    let mut items = Vec::new();
+    loop {
+        let ent = unsafe { libc::readdir(dirp) };
+        if ent.is_null() {
+            break;
+        }
+        let c_name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+        let name_bytes = c_name.to_bytes();
+        if name_bytes == b"." || name_bytes == b".." {
+            continue;
+        }
+        let name = String::from_utf8_lossy(name_bytes).into_owned();
+        if name.starts_with('.') {
+            // Hide dotfiles in listing by default while keeping dotfile paths accessible.
+            continue;
+        }
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::fstatat(fd, c_name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+        if rc != 0 {
+            continue;
+        }
+        let is_dir = (st.st_mode & libc::S_IFMT) == libc::S_IFDIR;
+        items.push(FileEntry {
+            name,
+            is_dir,
+            size: if is_dir {
+                0
+            } else {
+                st.st_size.max(0) as u64
+            },
+            mtime: st.st_mtime.max(0) as u64,
+        });
+    }
+    items.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(items)
 }
 
 fn decode_percent(s: &str) -> String {
@@ -148,9 +287,64 @@ fn sanitize_filename(raw: &str) -> String {
     cleaned
 }
 
+fn rfc5987_encode(s: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        let is_attr_char = b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'!' | b'#'
+                    | b'$'
+                    | b'&'
+                    | b'+'
+                    | b'-'
+                    | b'.'
+                    | b'^'
+                    | b'_'
+                    | b'`'
+                    | b'|'
+                    | b'~'
+            );
+        if is_attr_char {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0F) as usize] as char);
+        }
+    }
+    out
+}
+
+fn format_content_disposition(raw_name: &str) -> String {
+    let mut cleaned: String = raw_name
+        .chars()
+        .filter(|c| !c.is_control() && *c != '"' && *c != '\\' && *c != '/')
+        .collect();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        cleaned = "download.bin".to_string();
+    }
+    let ascii: String = cleaned
+        .chars()
+        .map(|c| {
+            if c.is_ascii() && (' '..='~').contains(&c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let encoded = rfc5987_encode(&cleaned);
+    format!(
+        "attachment; filename=\"{}\"; filename*=UTF-8''{}",
+        ascii, encoded
+    )
+}
+
 struct PendingUpload {
     file: tokio::fs::File,
-    path: PathBuf,
+    parent_fd: OwnedFd,
     name: String,
     committed: bool,
 }
@@ -158,13 +352,16 @@ struct PendingUpload {
 impl Drop for PendingUpload {
     fn drop(&mut self) {
         if !self.committed {
-            let _ = std::fs::remove_file(&self.path);
+            if let Ok(c_name) = CString::new(self.name.as_str()) {
+                unsafe {
+                    libc::unlinkat(self.parent_fd.as_raw_fd(), c_name.as_ptr(), 0);
+                }
+            }
         }
     }
 }
 
-fn create_upload(dir: &Path, filename: &str) -> std::io::Result<PendingUpload> {
-    use std::os::unix::fs::OpenOptionsExt;
+fn create_upload_in_dir(parent_fd: OwnedFd, filename: &str) -> std::io::Result<PendingUpload> {
     let p = Path::new(filename);
     let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(filename);
     let ext = p.extension().and_then(|s| s.to_str());
@@ -174,44 +371,65 @@ fn create_upload(dir: &Path, filename: &str) -> std::io::Result<PendingUpload> {
             Some(e) if !e.is_empty() => format!("{} ({}).{}", stem, i, e),
             _ => format!("{} ({})", stem, i),
         };
-        let path = dir.join(&name);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-        {
-            Ok(file) => {
-                return Ok(PendingUpload {
-                    file: tokio::fs::File::from_std(file),
-                    path,
-                    name,
-                    committed: false,
-                })
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(err),
+        let c_name = CString::new(name.as_str())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        let fd = unsafe {
+            libc::openat(
+                parent_fd.as_raw_fd(),
+                c_name.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600 as libc::mode_t,
+            )
+        };
+        if fd >= 0 {
+            let std_file = unsafe { std::fs::File::from_raw_fd(fd) };
+            return Ok(PendingUpload {
+                file: tokio::fs::File::from_std(std_file),
+                parent_fd,
+                name,
+                committed: false,
+            });
         }
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::AlreadyExists {
+            continue;
+        }
+        return Err(err);
     }
     Err(std::io::ErrorKind::AlreadyExists.into())
 }
 
+#[cfg(test)]
+fn create_upload(dir: &Path, filename: &str) -> std::io::Result<PendingUpload> {
+    let c_dir = CString::new(dir.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let fd = unsafe {
+        libc::open(
+            c_dir.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let dir_fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    create_upload_in_dir(dir_fd, filename)
+}
+
 fn send_upload_toast(filename: &str, dir_rel: &str) {
-    let fname = filename.to_string();
     let dname = if dir_rel.is_empty() {
         "~".to_string()
     } else {
         format!("~/{}", dir_rel)
     };
-    tokio::task::spawn_blocking(move || {
-        rustx_common::notify::send_toast(
-            "rustx-web",
-            "cat-files",
-            "File Uploaded",
-            &format!("Saved {} to {}", fname, dname),
-            5000,
-        );
-    });
+    // rustx_common::notify::send_toast uses a non-blocking UnixDatagram socket directly.
+    rustx_common::notify::send_toast(
+        "rustx-web",
+        "cat-files",
+        "File Uploaded",
+        &format!("Saved {} to {}", filename, dname),
+        5000,
+    );
 }
 
 pub async fn list_files(
@@ -219,46 +437,21 @@ pub async fn list_files(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ListFilesResponse>, StatusCode> {
     let root = state.files_root.clone();
-    let (norm, dir_path) = resolve_dir(&root, q.dir.as_deref())?;
+    let dir_query = q.dir;
     let root_name = root
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("home")
         .to_string();
 
-    let entries = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<FileEntry>> {
-        let mut items = Vec::new();
-        for entry in std::fs::read_dir(&dir_path)? {
-            let Ok(entry) = entry else { continue };
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
-                // Hide dotfiles by default? No: let's keep dotfiles only if requested? Keep clean by hiding `.` files
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else { continue };
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            items.push(FileEntry {
-                name,
-                is_dir: meta.is_dir(),
-                size: if meta.is_dir() { 0 } else { meta.len() },
-                mtime,
-            });
-        }
-        items.sort_by(|a, b| {
-            b.is_dir
-                .cmp(&a.is_dir)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
-        Ok(items)
-    })
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let (norm, entries) =
+        tokio::task::spawn_blocking(move || -> Result<(String, Vec<FileEntry>), StatusCode> {
+            let (norm, dir_fd) = resolve_dir_fd(&root, dir_query.as_deref())?;
+            let entries = list_dir_fd(dir_fd).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            Ok((norm, entries))
+        })
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
 
     Ok(Json(ListFilesResponse {
         dir: norm,
@@ -287,28 +480,39 @@ pub async fn upload_file(
         }
     }
 
-    let (norm_dir, dir_path) = match resolve_dir(&state.files_root, q.dir.as_deref()) {
-        Ok(v) => v,
-        Err(code) => return (code, Json(serde_json::json!({ "ok": false }))).into_response(),
-    };
-
     let raw_name = headers
         .get("x-filename")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("upload.bin");
     let clean_name = sanitize_filename(raw_name);
-    let mut upload =
-        match tokio::task::spawn_blocking(move || create_upload(&dir_path, &clean_name)).await {
-            Ok(Ok(upload)) => upload,
-            Ok(Err(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                return (
-                    StatusCode::CONFLICT,
-                    Json(serde_json::json!({"ok":false,"error":"No unused filename available"})),
-                )
-                    .into_response()
-            }
-            _ => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-        };
+    let root = state.files_root.clone();
+    let dir_query = q.dir;
+
+    let (norm_dir, mut upload) = match tokio::task::spawn_blocking(
+        move || -> Result<(String, PendingUpload), (StatusCode, Option<&'static str>)> {
+            let (norm_dir, dir_fd) =
+                resolve_dir_fd(&root, dir_query.as_deref()).map_err(|c| (c, None))?;
+            let upload = create_upload_in_dir(dir_fd, &clean_name).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    (StatusCode::CONFLICT, Some("No unused filename available"))
+                } else {
+                    (StatusCode::INTERNAL_SERVER_ERROR, None)
+                }
+            })?;
+            Ok((norm_dir, upload))
+        },
+    )
+    .await
+    {
+        Ok(Ok(v)) => v,
+        Ok(Err((code, Some(msg)))) => {
+            return (code, Json(serde_json::json!({ "ok": false, "error": msg }))).into_response();
+        }
+        Ok(Err((code, None))) => {
+            return (code, Json(serde_json::json!({ "ok": false }))).into_response();
+        }
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
 
     let mut written: u64 = 0;
     let mut stream = body.into_data_stream();
@@ -359,21 +563,17 @@ pub async fn download_file(
     Query(q): Query<PathQuery>,
     State(state): State<Arc<AppState>>,
 ) -> Response {
-    let file_path = match resolve_file(&state.files_root, &q.path, false) {
-        Ok(p) => p,
-        Err(code) => return code.into_response(),
-    };
+    let root = state.files_root.clone();
+    let raw_path = q.path;
+    let (file_name, std_file) =
+        match tokio::task::spawn_blocking(move || open_file_for_download(&root, &raw_path)).await {
+            Ok(Ok(v)) => v,
+            Ok(Err(code)) => return code.into_response(),
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
 
-    let filename = file_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("download.bin")
-        .replace('"', "_");
-
-    let file = match tokio::fs::File::open(&file_path).await {
-        Ok(f) => f,
-        Err(_) => return StatusCode::NOT_FOUND.into_response(),
-    };
+    let disposition = format_content_disposition(&file_name);
+    let file = tokio::fs::File::from_std(std_file);
 
     let stream = futures_util::stream::unfold(file, |mut f| async move {
         let mut buf = vec![0u8; 64 * 1024];
@@ -390,10 +590,7 @@ pub async fn download_file(
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/octet-stream")
-        .header(
-            header::CONTENT_DISPOSITION,
-            format!("attachment; filename=\"{}\"", filename),
-        )
+        .header(header::CONTENT_DISPOSITION, disposition)
         .body(Body::from_stream(stream))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
@@ -402,17 +599,17 @@ pub async fn delete_file(
     Query(q): Query<PathQuery>,
     State(state): State<Arc<AppState>>,
 ) -> Response {
-    let file_path = match resolve_file(&state.files_root, &q.path, true) {
-        Ok(p) => p,
-        Err(code) => return code.into_response(),
-    };
-    match tokio::fs::remove_file(&file_path).await {
-        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+    let root = state.files_root.clone();
+    let raw_path = q.path;
+    match tokio::task::spawn_blocking(move || delete_entry(&root, &raw_path)).await {
+        Ok(Ok(())) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(Err((code, Some(err)))) => (
+            code,
+            Json(serde_json::json!({ "ok": false, "error": err })),
         )
             .into_response(),
+        Ok(Err((code, None))) => code.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -447,8 +644,46 @@ mod tests {
         let original = dir.join("file");
         fs::write(&original, "original").unwrap();
         symlink("file", dir.join("link")).unwrap();
-        fs::remove_file(resolve_file(&dir, "link", true).unwrap()).unwrap();
+        delete_entry(&dir, "link").unwrap();
         assert!(original.is_file());
+        assert!(!dir.join("link").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn content_disposition_strips_control_quotes_and_emits_rfc5987() {
+        let cd = format_content_disposition("evil\r\n\"\\name/café.txt");
+        assert!(!cd.contains('\r'));
+        assert!(!cd.contains('\n'));
+        assert!(!cd.contains('\\'));
+        assert!(cd.contains("filename=\"evilnamecaf_.txt\""));
+        assert!(cd.contains("filename*=UTF-8''evilnamecaf%C3%A9.txt"));
+        let fallback = format_content_disposition("\r\n\"\\/");
+        assert!(fallback.contains("filename=\"download.bin\""));
+    }
+
+    #[test]
+    fn clean_rel_parts_allows_dotfiles_and_rejects_traversal() {
+        assert_eq!(
+            clean_rel_parts(".config/app/.env").unwrap(),
+            vec![".config", "app", ".env"]
+        );
+        assert!(clean_rel_parts("../etc/passwd").is_err());
+        assert!(clean_rel_parts("a\0b").is_err());
+    }
+
+    #[test]
+    fn download_allows_dotfiles_and_refuses_symlinks() {
+        let dir = std::env::temp_dir().join(crate::auth::random_token().unwrap());
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(".env"), "KEY=1").unwrap();
+        symlink(".env", dir.join("env-link")).unwrap();
+        let (name, _f) = open_file_for_download(&dir, ".env").unwrap();
+        assert_eq!(name, ".env");
+        assert_eq!(
+            open_file_for_download(&dir, "env-link").unwrap_err(),
+            StatusCode::FORBIDDEN
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 }

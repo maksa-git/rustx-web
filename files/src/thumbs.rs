@@ -1,12 +1,187 @@
 use crate::fsops::FileItem;
 use rustx_common::{app::SelfPipe, gfx::ScaledCanvas};
-use rustx_media::{classify::FileKind, image_decode::decode_image_file};
+use rustx_media::classify::{command_exists, FileKind};
+use rustx_media::image_decode::decode_image_file;
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    collections::{HashMap, HashSet},
+    io::Read,
+    os::fd::AsRawFd,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
     sync::mpsc,
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
+
+const THUMB_MAX: u32 = 256;
+const CACHE_CAP: usize = 128;
+const MAX_PAM_BYTES: usize = 1024 * 1024;
+const FFMPEG_TIMEOUT: Duration = Duration::from_secs(10);
+
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn parse_pam_rgba(bytes: &[u8]) -> Option<Thumbnail> {
+    if !bytes.starts_with(b"P7\n") {
+        return None;
+    }
+    let marker = b"ENDHDR\n";
+    let hdr_end = bytes
+        .windows(marker.len())
+        .position(|w| w == marker)?
+        + marker.len();
+    let header = std::str::from_utf8(&bytes[..hdr_end]).ok()?;
+    let mut width: Option<u32> = None;
+    let mut height: Option<u32> = None;
+    let mut depth: Option<u32> = None;
+    let mut maxval: Option<u32> = None;
+    for line in header.lines() {
+        let mut parts = line.split_whitespace();
+        match (parts.next(), parts.next()) {
+            (Some("WIDTH"), Some(v)) => width = v.parse().ok(),
+            (Some("HEIGHT"), Some(v)) => height = v.parse().ok(),
+            (Some("DEPTH"), Some(v)) => depth = v.parse().ok(),
+            (Some("MAXVAL"), Some(v)) => maxval = v.parse().ok(),
+            _ => {}
+        }
+    }
+    let (w, h, d, m) = (width?, height?, depth?, maxval?);
+    if w == 0 || h == 0 || w > THUMB_MAX || h > THUMB_MAX || d != 4 || m != 255 {
+        return None;
+    }
+    let expected = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    let pixels = bytes.get(hdr_end..hdr_end.checked_add(expected)?)?;
+    Some(Thumbnail {
+        width: w,
+        height: h,
+        rgba: pixels.to_vec(),
+    })
+}
+
+fn decode_raster_thumb_ffmpeg(path: &Path, max_dim: u32) -> Option<Thumbnail> {
+    if !command_exists("ffmpeg") {
+        return None;
+    }
+    let abs = std::path::absolute(path).ok()?;
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-v", "error", "-noautorotate", "-protocol_whitelist", "file", "-i"])
+        .arg(abs)
+        .args([
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-vf",
+            &format!(
+                "scale='min({max_dim},iw)':'min({max_dim},ih)':force_original_aspect_ratio=decrease"
+            ),
+            "-pix_fmt",
+            "rgba",
+            "-f",
+            "image2pipe",
+            "-c:v",
+            "pam",
+            "-",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = ChildGuard(cmd.spawn().ok()?);
+    let stdout = child.0.stdout.as_mut()?;
+    let mut pollfd = libc::pollfd {
+        fd: stdout.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let deadline = Instant::now() + FFMPEG_TIMEOUT;
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 16384];
+    loop {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let ready = unsafe { libc::poll(&mut pollfd, 1, 25) };
+        if ready < 0 {
+            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                return None;
+            }
+            continue;
+        }
+        if ready == 0 {
+            continue;
+        }
+        match stdout.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if out.len().saturating_add(n) > MAX_PAM_BYTES {
+                    return None;
+                }
+                out.extend_from_slice(&chunk[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    let status = child.0.try_wait().ok().flatten().or_else(|| child.0.wait().ok())?;
+    if !status.success() {
+        return None;
+    }
+    parse_pam_rgba(&out)
+}
+
+fn decode_thumbnail(path: &Path) -> Option<Thumbnail> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let is_svg = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+    if !is_svg {
+        if let Some(thumb) = decode_raster_thumb_ffmpeg(path, THUMB_MAX) {
+            return Some(thumb);
+        }
+    }
+    let image = decode_image_file(path, THUMB_MAX).ok()?;
+    if image.width == 0 || image.height == 0 {
+        return None;
+    }
+    let longest = image.width.max(image.height);
+    if longest <= THUMB_MAX {
+        let expected = (image.width as usize)
+            .checked_mul(image.height as usize)?
+            .checked_mul(4)?;
+        if image.rgba.len() == expected {
+            return Some(Thumbnail {
+                width: image.width,
+                height: image.height,
+                rgba: image.rgba,
+            });
+        }
+    }
+    let width = (u64::from(THUMB_MAX) * u64::from(image.width) / u64::from(longest)).max(1) as u32;
+    let height = (u64::from(THUMB_MAX) * u64::from(image.height) / u64::from(longest)).max(1) as u32;
+    let mut rgba = Vec::with_capacity((width as usize) * (height as usize) * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let sx = u64::from(x) * u64::from(image.width) / u64::from(width);
+            let sy = u64::from(y) * u64::from(image.height) / u64::from(height);
+            let offset = ((sy * u64::from(image.width) + sx) * 4) as usize;
+            rgba.extend_from_slice(&image.rgba[offset..offset + 4]);
+        }
+    }
+    Some(Thumbnail {
+        width,
+        height,
+        rgba,
+    })
+}
 
 #[derive(Clone, Eq, PartialEq, Hash)]
 struct Key(PathBuf, Option<SystemTime>, u64);
@@ -22,7 +197,8 @@ pub struct Thumbnails {
     results: mpsc::Receiver<(Key, Option<Thumbnail>)>,
     pending: HashSet<Key>,
     cache: HashMap<Key, Option<Thumbnail>>,
-    lru: VecDeque<Key>,
+    last_used: HashMap<Key, u64>,
+    access_seq: u64,
 }
 
 impl Thumbnails {
@@ -31,32 +207,7 @@ impl Thumbnails {
         let (done, results) = mpsc::channel();
         std::thread::spawn(move || {
             while let Ok(key) = work.recv() {
-                let image = std::fs::metadata(&key.0)
-                    .ok()
-                    .filter(|meta| meta.is_file())
-                    .and_then(|_| decode_image_file(&key.0, 256).ok())
-                    .filter(|image| image.width > 0 && image.height > 0)
-                    .map(|image| {
-                        let longest = image.width.max(image.height);
-                        let width =
-                            (256 * u64::from(image.width) / u64::from(longest)).max(1) as u32;
-                        let height =
-                            (256 * u64::from(image.height) / u64::from(longest)).max(1) as u32;
-                        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
-                        for y in 0..height {
-                            for x in 0..width {
-                                let sx = u64::from(x) * u64::from(image.width) / u64::from(width);
-                                let sy = u64::from(y) * u64::from(image.height) / u64::from(height);
-                                let offset = ((sy * u64::from(image.width) + sx) * 4) as usize;
-                                rgba.extend_from_slice(&image.rgba[offset..offset + 4]);
-                            }
-                        }
-                        Thumbnail {
-                            width,
-                            height,
-                            rgba,
-                        }
-                    });
+                let image = decode_thumbnail(&key.0);
                 if done.send((key, image)).is_err() {
                     break;
                 }
@@ -68,7 +219,8 @@ impl Thumbnails {
             results,
             pending: HashSet::new(),
             cache: HashMap::new(),
-            lru: VecDeque::new(),
+            last_used: HashMap::new(),
+            access_seq: 0,
         }
     }
 
@@ -83,15 +235,31 @@ impl Thumbnails {
     }
 
     fn touch(&mut self, key: &Key) {
-        self.lru.retain(|entry| entry != key);
-        self.lru.push_back(key.clone());
+        self.access_seq = self.access_seq.wrapping_add(1);
+        if let Some(slot) = self.last_used.get_mut(key) {
+            *slot = self.access_seq;
+        } else {
+            self.last_used.insert(key.clone(), self.access_seq);
+        }
     }
 
     fn remember(&mut self, key: Key, image: Option<Thumbnail>) {
-        self.touch(&key);
+        self.access_seq = self.access_seq.wrapping_add(1);
+        let seq = self.access_seq;
+        if let Some(slot) = self.last_used.get_mut(&key) {
+            *slot = seq;
+        } else {
+            self.last_used.insert(key.clone(), seq);
+        }
         self.cache.insert(key, image);
-        if self.cache.len() > 128 {
-            if let Some(oldest) = self.lru.pop_front() {
+        if self.cache.len() > CACHE_CAP {
+            if let Some(oldest) = self
+                .last_used
+                .iter()
+                .min_by_key(|(_, &stamp)| stamp)
+                .map(|(k, _)| k.clone())
+            {
+                self.last_used.remove(&oldest);
                 self.cache.remove(&oldest);
             }
         }
@@ -190,5 +358,20 @@ mod tests {
         assert!(matches!(thumbs.cache.get(&key(0)), Some(None)));
         assert!(!thumbs.cache.contains_key(&key(1)));
         assert_eq!(thumbs.cache.len(), 128);
+    }
+
+    #[test]
+    fn parse_pam_rgba_validates_header_and_bounds() {
+        let mut valid = b"P7\nWIDTH 2\nHEIGHT 1\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n".to_vec();
+        valid.extend_from_slice(&[1, 2, 3, 255, 4, 5, 6, 128]);
+        let thumb = parse_pam_rgba(&valid).unwrap();
+        assert_eq!((thumb.width, thumb.height), (2, 1));
+        assert_eq!(thumb.rgba.len(), 8);
+
+        assert!(parse_pam_rgba(b"P6\n2 1\n255\n").is_none());
+        let oversized = b"P7\nWIDTH 300\nHEIGHT 1\nDEPTH 4\nMAXVAL 255\nENDHDR\n";
+        assert!(parse_pam_rgba(oversized).is_none());
+        let truncated = b"P7\nWIDTH 2\nHEIGHT 2\nDEPTH 4\nMAXVAL 255\nENDHDR\n1234";
+        assert!(parse_pam_rgba(truncated).is_none());
     }
 }

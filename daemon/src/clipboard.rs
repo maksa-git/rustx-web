@@ -1,4 +1,4 @@
-use std::os::unix::io::AsRawFd;
+use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -12,25 +12,29 @@ use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
 
 const MAX_CLIPBOARD_BYTES: usize = 256 * 1024;
 
+fn create_wake_pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [-1i32; 2];
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+}
+
 pub struct ClipboardManager {
     tx: Mutex<mpsc::Sender<String>>,
-    wake_wr: i32,
+    wake_wr: Option<OwnedFd>,
 }
 
 impl ClipboardManager {
     pub fn start(display_num: String, cursor_tx: broadcast::Sender<String>) -> Self {
         let (tx, rx) = mpsc::channel::<String>();
-        let mut fds = [0i32; 2];
-        unsafe {
-            if libc::pipe(fds.as_mut_ptr()) == 0 {
-                for fd in fds {
-                    let fl = libc::fcntl(fd, libc::F_GETFL);
-                    libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK | libc::O_CLOEXEC);
-                }
+        let (wake_rd, wake_wr) = match create_wake_pipe() {
+            Ok((rd, wr)) => (Some(rd), Some(wr)),
+            Err(e) => {
+                warn!("Failed to create clipboard wake pipe: {}", e);
+                (None, None)
             }
-        }
-        let wake_rd = fds[0];
-        let wake_wr = fds[1];
+        };
 
         std::thread::Builder::new()
             .name("rustx-clipboard".to_string())
@@ -49,10 +53,13 @@ impl ClipboardManager {
         if let Ok(guard) = self.tx.lock() {
             let _ = guard.send(text);
         }
-        if self.wake_wr >= 0 {
+        if let Some(ref wr) = self.wake_wr {
             let b = [1u8; 1];
-            unsafe {
-                libc::write(self.wake_wr, b.as_ptr() as *const libc::c_void, 1);
+            let fd = wr.as_raw_fd();
+            while unsafe { libc::write(fd, b.as_ptr() as *const libc::c_void, 1) } < 0 {
+                if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                    break;
+                }
             }
         }
     }
@@ -70,7 +77,7 @@ fn clipboard_thread(
     display_num: String,
     cursor_tx: broadcast::Sender<String>,
     rx: mpsc::Receiver<String>,
-    wake_rd: i32,
+    wake_rd: Option<OwnedFd>,
 ) {
     let mut owned_text = String::new();
     let mut last_broadcast = String::new();
@@ -264,6 +271,7 @@ fn clipboard_thread(
                 }
             }
 
+            let wake_rd_fd = wake_rd.as_ref().map(|f| f.as_raw_fd()).unwrap_or(-1);
             let mut pfds = [
                 libc::pollfd {
                     fd: x11_fd,
@@ -271,12 +279,12 @@ fn clipboard_thread(
                     revents: 0,
                 },
                 libc::pollfd {
-                    fd: wake_rd,
+                    fd: wake_rd_fd,
                     events: libc::POLLIN,
                     revents: 0,
                 },
             ];
-            let nfds = if wake_rd >= 0 { 2 } else { 1 };
+            let nfds = if wake_rd_fd >= 0 { 2 } else { 1 };
             let rc = unsafe { libc::poll(pfds.as_mut_ptr(), nfds, -1) };
             if rc < 0 {
                 let err = std::io::Error::last_os_error();
@@ -285,21 +293,50 @@ fn clipboard_thread(
                 }
                 break;
             }
-            if wake_rd >= 0 && (pfds[1].revents & libc::POLLIN) != 0 {
+            if wake_rd_fd >= 0 && (pfds[1].revents & libc::POLLIN) != 0 {
                 let mut drain = [0u8; 64];
                 loop {
                     let n = unsafe {
-                        libc::read(wake_rd, drain.as_mut_ptr() as *mut libc::c_void, drain.len())
+                        libc::read(
+                            wake_rd_fd,
+                            drain.as_mut_ptr() as *mut libc::c_void,
+                            drain.len(),
+                        )
                     };
+                    if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
                     if n <= 0 {
                         break;
                     }
                 }
+            }
+            if wake_rd_fd >= 0
+                && (pfds[1].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0
+            {
+                return;
             }
             if (pfds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
                 break;
             }
         }
         std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wake_pipe_sets_nonblock_and_cloexec_and_never_aliases_stdin() {
+        let (rd, wr) = create_wake_pipe().unwrap();
+        for fd in [rd.as_raw_fd(), wr.as_raw_fd()] {
+            assert!(fd > 2, "wake pipe fd {} must not alias stdio", fd);
+            let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            assert!(fl >= 0 && (fl & libc::O_NONBLOCK) != 0);
+            let fd_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            assert!(fd_flags >= 0 && (fd_flags & libc::FD_CLOEXEC) != 0);
+        }
     }
 }

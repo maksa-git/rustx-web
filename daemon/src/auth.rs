@@ -12,10 +12,10 @@ use ring::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::BufReader,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv6Addr, SocketAddr},
     num::NonZeroU32,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -152,11 +152,41 @@ impl Grant {
     }
 }
 
+const MAX_ATTEMPT_PEERS: usize = 1024;
+const ATTEMPT_WINDOW: Duration = Duration::from_secs(60);
+const MAX_ATTEMPTS_PER_WINDOW: u8 = 10;
+
+fn peer_bucket(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                IpAddr::V4(v4)
+            } else {
+                let s = v6.segments();
+                IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+            }
+        }
+    }
+}
+
+struct InFlightGuard {
+    auth: Arc<AuthManager>,
+    peer: IpAddr,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.auth.in_flight.lock().unwrap().remove(&self.peer);
+    }
+}
+
 pub struct AuthManager {
     password_spec: String,
     sessions: Mutex<HashMap<String, Session>>,
     anonymous: watch::Sender<()>,
     attempts: Mutex<HashMap<IpAddr, (Instant, u8)>>,
+    in_flight: Mutex<HashSet<IpAddr>>,
     pub tls_active: bool,
 }
 
@@ -167,6 +197,7 @@ impl AuthManager {
             sessions: Mutex::default(),
             anonymous: watch::channel(()).0,
             attempts: Mutex::default(),
+            in_flight: Mutex::default(),
             tls_active,
         }
     }
@@ -175,22 +206,41 @@ impl AuthManager {
         !self.password_spec.is_empty()
     }
 
+    fn try_begin_login(self: &Arc<Self>, peer: IpAddr) -> Option<InFlightGuard> {
+        let key = peer_bucket(peer);
+        let mut in_flight = self.in_flight.lock().unwrap();
+        if in_flight.insert(key) {
+            Some(InFlightGuard {
+                auth: self.clone(),
+                peer: key,
+            })
+        } else {
+            None
+        }
+    }
+
     // Shared across all portal ports. Do not trust client-supplied forwarding
     // headers. Bound both the number of peers and the work for a single peer.
     fn allow_attempt(&self, peer: IpAddr, now: Instant) -> bool {
-        const WINDOW: Duration = Duration::from_secs(60);
+        let key = peer_bucket(peer);
         let mut attempts = self.attempts.lock().unwrap();
-        if attempts.len() >= 1024 && !attempts.contains_key(&peer) {
-            attempts.retain(|_, (start, _)| now.duration_since(*start) < WINDOW);
-            if attempts.len() >= 1024 {
-                return false;
+        if attempts.len() >= MAX_ATTEMPT_PEERS && !attempts.contains_key(&key) {
+            attempts.retain(|_, (start, _)| now.duration_since(*start) < ATTEMPT_WINDOW);
+            if attempts.len() >= MAX_ATTEMPT_PEERS {
+                if let Some(oldest) = attempts
+                    .iter()
+                    .min_by_key(|(_, (start, _))| *start)
+                    .map(|(k, _)| *k)
+                {
+                    attempts.remove(&oldest);
+                }
             }
         }
-        let entry = attempts.entry(peer).or_insert((now, 0));
-        if now.duration_since(entry.0) >= WINDOW {
+        let entry = attempts.entry(key).or_insert((now, 0));
+        if now.duration_since(entry.0) >= ATTEMPT_WINDOW {
             *entry = (now, 0);
         }
-        if entry.1 >= 10 {
+        if entry.1 >= MAX_ATTEMPTS_PER_WINDOW {
             return false;
         }
         entry.1 += 1;
@@ -317,6 +367,21 @@ pub async fn auth_login(
     if !auth.enabled() {
         return Json(serde_json::json!({ "ok": true })).into_response();
     }
+    let Some(in_flight) = auth.try_begin_login(peer.ip()) else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({ "error": "Login already in progress; try again shortly" })),
+        )
+            .into_response();
+    };
+    let Ok(permit) = PASSWORD_JOBS.try_acquire() else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({ "error": "Login unavailable; try again shortly" })),
+        )
+            .into_response();
+    };
+    let peer_key = peer_bucket(peer.ip());
     if !auth.allow_attempt(peer.ip(), Instant::now()) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -325,9 +390,15 @@ pub async fn auth_login(
             .into_response();
     }
     let spec = auth.password_spec.clone();
-    match password_job(move || verify_password(&spec, &body.password)).await {
+    let verified = tokio::task::spawn_blocking(move || {
+        let _in_flight = in_flight;
+        let _permit = permit;
+        verify_password(&spec, &body.password)
+    })
+    .await;
+    match verified {
         Ok(true) => {
-            auth.attempts.lock().unwrap().remove(&peer.ip());
+            auth.attempts.lock().unwrap().remove(&peer_key);
             auth.session_response(serde_json::json!({ "ok": true }))
         }
         Ok(false) => (
@@ -335,8 +406,8 @@ pub async fn auth_login(
             Json(serde_json::json!({ "ok": false, "error": "Invalid password" })),
         )
             .into_response(),
-        Err(status) => (
-            status,
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": "Login unavailable; try again shortly" })),
         )
             .into_response(),
@@ -359,6 +430,25 @@ pub(crate) fn browser_hosts(extra: &str) -> Vec<String> {
         .filter(|host| !host.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+fn default_port(scheme: &str) -> Option<u16> {
+    if scheme.eq_ignore_ascii_case("http") {
+        Some(80)
+    } else if scheme.eq_ignore_ascii_case("https") {
+        Some(443)
+    } else {
+        None
+    }
+}
+
+fn authorities_match(
+    a: &axum::http::uri::Authority,
+    b: &axum::http::uri::Authority,
+    scheme: &str,
+) -> bool {
+    let default = default_port(scheme);
+    a.host().eq_ignore_ascii_case(b.host()) && a.port_u16().or(default) == b.port_u16().or(default)
 }
 
 pub(crate) fn check_origin(
@@ -391,8 +481,12 @@ pub(crate) fn check_origin(
         let origin = value.to_str().ok().and_then(|v| v.parse::<Uri>().ok());
         if origins.next().is_some()
             || !origin.is_some_and(|origin| {
-                origin.scheme_str() == Some(scheme)
-                    && origin.authority().is_some_and(|a| a == &authority)
+                origin
+                    .scheme_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
+                    && origin
+                        .authority()
+                        .is_some_and(|a| authorities_match(a, &authority, scheme))
                     && origin.path() == "/"
                     && origin.query().is_none()
             })
@@ -618,5 +712,102 @@ mod tests {
         assert!(tls_acceptor("", "").unwrap().is_none());
         assert!(tls_acceptor("", "key").is_err());
         assert!(tls_acceptor("cert", "").is_err());
+    }
+
+    #[test]
+    fn check_origin_normalizes_case_and_default_ports() {
+        let check = |host: &str, origin: &str, tls: bool| {
+            let req = axum::http::Request::builder()
+                .uri("/ws")
+                .header(header::HOST, host)
+                .header(header::ORIGIN, origin)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            check_origin(&req, &AuthManager::new("pw", tls), &["desk.test".into()]).is_ok()
+        };
+        assert!(check("Desk.Test:80", "http://desk.test", false));
+        assert!(check("desk.test", "HTTP://DESK.TEST:80", false));
+        assert!(check("[2001:DB8::1]:80", "http://[2001:db8::1]", false));
+        assert!(check("Desk.Test:443", "https://desk.test", true));
+        assert!(check("desk.test", "HTTPS://DESK.TEST:443", true));
+        assert!(!check("desk.test:443", "http://desk.test", false));
+        assert!(!check("desk.test:80", "https://desk.test", true));
+        assert!(!check("desk.test:8080", "http://desk.test:80", false));
+    }
+
+    #[test]
+    fn ipv6_peers_bucket_by_64_prefix_and_map_v4() {
+        let auth = AuthManager::new("test", false);
+        let now = Instant::now();
+        let a: IpAddr = "2001:db8:abcd:0001::1".parse().unwrap();
+        let b: IpAddr = "2001:db8:abcd:0001:ffff:ffff:ffff:9".parse().unwrap();
+        let other: IpAddr = "2001:db8:abcd:0002::1".parse().unwrap();
+        for i in 0..10 {
+            let peer = if i % 2 == 0 { a } else { b };
+            assert!(auth.allow_attempt(peer, now));
+        }
+        assert!(!auth.allow_attempt(a, now));
+        assert!(!auth.allow_attempt(b, now));
+        assert!(auth.allow_attempt(other, now));
+
+        let v4: IpAddr = "192.0.2.10".parse().unwrap();
+        let mapped: IpAddr = "::ffff:192.0.2.10".parse().unwrap();
+        let mapped_other: IpAddr = "::ffff:192.0.2.11".parse().unwrap();
+        assert_eq!(peer_bucket(v4), peer_bucket(mapped));
+        assert_ne!(peer_bucket(mapped), peer_bucket(mapped_other));
+    }
+
+    #[test]
+    fn rate_limiter_prunes_and_evicts_oldest_on_cap() {
+        let auth = AuthManager::new("test", false);
+        let base = Instant::now();
+        let oldest = IpAddr::from([10, 0, 0, 0]);
+        for i in 0..MAX_ATTEMPT_PEERS {
+            let ip = IpAddr::from([10, 0, (i / 256) as u8, (i % 256) as u8]);
+            assert!(auth.allow_attempt(ip, base + Duration::from_millis(i as u64)));
+        }
+        assert_eq!(auth.attempts.lock().unwrap().len(), MAX_ATTEMPT_PEERS);
+
+        // New peer beyond cap evicts oldest entry instead of locking out everyone.
+        let new_peer = IpAddr::from([192, 168, 1, 1]);
+        assert!(auth.allow_attempt(new_peer, base + Duration::from_secs(5)));
+        let map = auth.attempts.lock().unwrap();
+        assert_eq!(map.len(), MAX_ATTEMPT_PEERS);
+        assert!(!map.contains_key(&oldest));
+        assert!(map.contains_key(&new_peer));
+    }
+
+    #[tokio::test]
+    async fn busy_password_jobs_and_duplicate_peer_do_not_debit_budget() {
+        let auth = Arc::new(AuthManager::new("secret", false));
+        let peer_a = SocketAddr::from(([127, 0, 0, 10], 1234));
+        let peer_b = SocketAddr::from(([127, 0, 0, 11], 1234));
+
+        // Duplicate concurrent attempt from same peer gets 429 without debiting budget.
+        let _guard_a = auth.try_begin_login(peer_a.ip()).unwrap();
+        let resp = auth_login(
+            State(auth.clone()),
+            axum::Extension(peer_a),
+            Json(LoginRequest {
+                password: "wrong".into(),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(auth.attempts.lock().unwrap().is_empty());
+
+        // Saturate both global permits; peer_b gets 429 without debiting budget.
+        let _p1 = PASSWORD_JOBS.try_acquire().unwrap();
+        let _p2 = PASSWORD_JOBS.try_acquire().unwrap();
+        let resp = auth_login(
+            State(auth.clone()),
+            axum::Extension(peer_b),
+            Json(LoginRequest {
+                password: "wrong".into(),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(auth.attempts.lock().unwrap().is_empty());
     }
 }

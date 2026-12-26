@@ -1,12 +1,95 @@
-use std::sync::Mutex;
+use std::process::{Command, Stdio};
+use std::sync::{mpsc, Mutex};
+use std::time::{Duration, Instant};
 use tracing::{info, warn};
 use x11rb::connection::Connection;
 use x11rb::protocol::xtest::ConnectionExt as XTestExt;
 use x11rb::rust_connection::RustConnection;
 
+const MAX_PASTE_BYTES: usize = 64 * 1024;
+const MAX_PENDING_PASTES: usize = 4;
+const PASTE_TIMEOUT: Duration = Duration::from_secs(15);
+const MIN_MOUSE_BUTTON: u8 = 1;
+const MAX_MOUSE_BUTTON: u8 = 9;
+
+fn is_valid_mouse_button(button: u8) -> bool {
+    (MIN_MOUSE_BUTTON..=MAX_MOUSE_BUTTON).contains(&button)
+}
+
+fn validate_paste_payload(text: &str) -> Result<&str, &'static str> {
+    if text.is_empty() {
+        return Err("empty paste payload");
+    }
+    if text.len() > MAX_PASTE_BYTES {
+        return Err("paste payload exceeds 64 KiB limit");
+    }
+    if text.contains('\0') {
+        return Err("paste payload contains NUL byte");
+    }
+    Ok(text)
+}
+
+fn run_xdotool_paste(display: &str, text: &str, timeout: Duration) {
+    let mut child = match Command::new("xdotool")
+        .env("DISPLAY", display)
+        .args(["type", "--clearmodifiers", "--delay", "2", "--", text])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            warn!("Failed to spawn xdotool for paste: {}", e);
+            return;
+        }
+    };
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    warn!("xdotool paste timed out after {:?}; terminating", timeout);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => {
+                warn!("Failed waiting on xdotool paste: {}", e);
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+        }
+    }
+}
+
+fn spawn_paste_worker(display: String) -> Option<mpsc::SyncSender<String>> {
+    let (tx, rx) = mpsc::sync_channel::<String>(MAX_PENDING_PASTES);
+    let spawned = std::thread::Builder::new()
+        .name("rustx-paste".to_string())
+        .spawn(move || {
+            while let Ok(text) = rx.recv() {
+                run_xdotool_paste(&display, &text, PASTE_TIMEOUT);
+            }
+        });
+    match spawned {
+        Ok(_) => Some(tx),
+        Err(e) => {
+            warn!("Failed to spawn paste worker thread: {}", e);
+            None
+        }
+    }
+}
+
 pub struct InputManager {
     conn: Mutex<Option<(RustConnection, u32)>>, // connection + root window id
     display_num: String,
+    paste_tx: Mutex<Option<mpsc::SyncSender<String>>>,
 }
 
 impl InputManager {
@@ -15,6 +98,7 @@ impl InputManager {
         Self {
             conn: Mutex::new(conn),
             display_num: display_num.to_string(),
+            paste_tx: Mutex::new(None),
         }
     }
 
@@ -62,6 +146,10 @@ impl InputManager {
 
     /// Mouse button press/release via XTest (type 4 = ButtonPress, 5 = ButtonRelease)
     pub fn handle_mouse_button(&self, button: u8, down: bool) {
+        if !is_valid_mouse_button(button) {
+            warn!("Ignoring out-of-range mouse button {}", button);
+            return;
+        }
         self.with_conn(|conn, _| {
             let type_ = if down { 4 } else { 5 };
             let _ = conn.xtest_fake_input(type_, button, 0, x11rb::NONE, 0, 0, 0)?;
@@ -88,16 +176,34 @@ impl InputManager {
         });
     }
 
-    /// Direct clipboard typing using xdotool
+    /// Direct clipboard typing using xdotool on a single bounded worker thread.
     pub fn handle_paste(&self, text: &str) {
-        let display = self.display_num.clone();
-        let text = text.to_string();
-        std::thread::spawn(move || {
-            let _ = std::process::Command::new("xdotool")
-                .env("DISPLAY", &display)
-                .args(["type", "--clearmodifiers", "--delay", "2", "--", &text])
-                .status();
-        });
+        let valid = match validate_paste_payload(text) {
+            Ok(t) => t,
+            Err(reason) => {
+                warn!("Dropping paste request: {} ({} bytes)", reason, text.len());
+                return;
+            }
+        };
+        let payload = valid.to_string();
+        let mut guard = self.paste_tx.lock().unwrap();
+        if guard.is_none() {
+            *guard = spawn_paste_worker(self.display_num.clone());
+        }
+        if let Some(ref tx) = *guard {
+            match tx.try_send(payload) {
+                Ok(()) => {}
+                Err(mpsc::TrySendError::Full(_)) => {
+                    warn!("Dropping paste request: paste queue is full");
+                }
+                Err(mpsc::TrySendError::Disconnected(payload)) => {
+                    *guard = spawn_paste_worker(self.display_num.clone());
+                    if let Some(ref new_tx) = *guard {
+                        let _ = new_tx.try_send(payload);
+                    }
+                }
+            }
+        }
     }
 
     /// Reset any stuck mouse buttons or modifier keys on client connect/disconnect
@@ -118,4 +224,30 @@ impl InputManager {
     }
 
     pub fn handle_gamepad(&self, _axes: &[f32], _buttons: &[bool]) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mouse_button_validation_accepts_one_through_nine() {
+        assert!(!is_valid_mouse_button(0));
+        for btn in 1..=9 {
+            assert!(is_valid_mouse_button(btn));
+        }
+        assert!(!is_valid_mouse_button(10));
+        assert!(!is_valid_mouse_button(u8::MAX));
+    }
+
+    #[test]
+    fn paste_payload_validation_enforces_size_and_nul_limits() {
+        assert!(validate_paste_payload("").is_err());
+        assert!(validate_paste_payload("hello").is_ok());
+        assert!(validate_paste_payload("a\0b").is_err());
+        let ok_max = "x".repeat(MAX_PASTE_BYTES);
+        assert!(validate_paste_payload(&ok_max).is_ok());
+        let too_big = "x".repeat(MAX_PASTE_BYTES + 1);
+        assert!(validate_paste_payload(&too_big).is_err());
+    }
 }

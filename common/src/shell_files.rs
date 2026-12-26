@@ -43,7 +43,27 @@ pub fn write_config(path: &Path, contents: &str) -> io::Result<()> {
             "configuration exceeds 1 MiB",
         ));
     }
-    publish_file(path, true, |file| file.write_all(contents.as_bytes()))
+    publish_file(path, true, |file| {
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()
+    })
+}
+
+fn sync_parent_dir(path: &Path) -> io::Result<()> {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let dir = fs::File::open(parent)?;
+    match dir.sync_all() {
+        Ok(()) => Ok(()),
+        Err(e)
+            if e.raw_os_error() == Some(libc::EINVAL) || e.raw_os_error() == Some(libc::EROFS) =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Preserve ordinary permission bits and check write access before replacing a
@@ -110,8 +130,9 @@ pub fn publish_file(
         });
         if result.is_err() {
             let _ = fs::remove_file(tmp);
+            return result;
         }
-        return result;
+        return sync_parent_dir(path);
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,

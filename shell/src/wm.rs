@@ -106,12 +106,12 @@ pub struct WmCursors {
 }
 
 impl WmCursors {
-    pub fn load(conn: &RustConnection) -> Self {
+    pub fn load(conn: &RustConnection) -> Result<Self, String> {
         let _ = conn.xfixes_query_version(4, 0);
-        let font = conn.generate_id().unwrap();
+        let font = conn.generate_id().map_err(|e| e.to_string())?;
         let _ = conn.open_font(font, b"cursor");
-        let make = |glyph: u16, name: &[u8]| -> Cursor {
-            let cid = conn.generate_id().unwrap();
+        let make = |glyph: u16, name: &[u8]| -> Result<Cursor, String> {
+            let cid = conn.generate_id().map_err(|e| e.to_string())?;
             let _ = conn.create_glyph_cursor(
                 cid,
                 font,
@@ -126,18 +126,20 @@ impl WmCursors {
                 0,
             );
             let _ = conn.xfixes_set_cursor_name(cid, name);
-            cid
+            Ok(cid)
         };
-        let cursors = Self {
-            default: make(68, b"default"),
-            pointer: make(60, b"pointer"),
-            text: make(152, b"text"),
-            ew: make(108, b"ew-resize"),
-            ns: make(116, b"ns-resize"),
-            nwse: make(134, b"nwse-resize"),
-            nesw: make(136, b"nesw-resize"),
-            move_cur: make(52, b"move"),
-        };
+        let cursors = (|| -> Result<Self, String> {
+            Ok(Self {
+                default: make(68, b"default")?,
+                pointer: make(60, b"pointer")?,
+                text: make(152, b"text")?,
+                ew: make(108, b"ew-resize")?,
+                ns: make(116, b"ns-resize")?,
+                nwse: make(134, b"nwse-resize")?,
+                nesw: make(136, b"nesw-resize")?,
+                move_cur: make(52, b"move")?,
+            })
+        })();
         let _ = conn.close_font(font);
         cursors
     }
@@ -341,7 +343,7 @@ impl WindowManager {
         .map_err(|_| "Another window manager is already running on this X11 display".to_string())?;
 
         let atoms = WmAtoms::intern(conn);
-        let cursors = WmCursors::load(conn);
+        let cursors = WmCursors::load(conn)?;
         let _ = conn.change_window_attributes(
             root,
             &ChangeWindowAttributesAux::new().cursor(cursors.default),
@@ -1059,20 +1061,30 @@ impl WindowManager {
     }
 
     fn read_window_title(&self, conn: &RustConnection, win: Window) -> String {
-        if let Ok(cookie) = conn.get_property(false, win, self.atoms.net_wm_name, self.atoms.utf8_string, 0, 128) {
+        if let Ok(cookie) = conn.get_property(false, win, self.atoms.net_wm_name, self.atoms.utf8_string, 0, 256) {
             if let Ok(reply) = cookie.reply() {
                 if !reply.value.is_empty() {
-                    let s = String::from_utf8_lossy(&reply.value).trim().to_string();
+                    let bytes = if reply.bytes_after > 0 {
+                        trim_incomplete_utf8_tail(&reply.value)
+                    } else {
+                        &reply.value
+                    };
+                    let s = String::from_utf8_lossy(bytes).trim().to_string();
                     if !s.is_empty() {
                         return s;
                     }
                 }
             }
         }
-        if let Ok(cookie) = conn.get_property(false, win, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 128) {
+        if let Ok(cookie) = conn.get_property(false, win, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 256) {
             if let Ok(reply) = cookie.reply() {
                 if !reply.value.is_empty() {
-                    let s = String::from_utf8_lossy(&reply.value).trim().to_string();
+                    let bytes = if reply.bytes_after > 0 {
+                        trim_incomplete_utf8_tail(&reply.value)
+                    } else {
+                        &reply.value
+                    };
+                    let s = String::from_utf8_lossy(bytes).trim().to_string();
                     if !s.is_empty() {
                         return s;
                     }
@@ -1419,10 +1431,10 @@ impl WindowManager {
             event: c.client,
             window: c.client,
             above_sibling: x11rb::NONE,
-            x: (c.x + bx) as i16,
-            y: (c.y + by) as i16,
-            width: cw as u16,
-            height: ch as u16,
+            x: (c.x + bx).clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+            y: (c.y + by).clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+            width: cw.clamp(0, u16::MAX as i32) as u16,
+            height: ch.clamp(0, u16::MAX as i32) as u16,
             border_width: 0,
             override_redirect: false,
         };
@@ -2502,7 +2514,9 @@ impl WindowManager {
                 if let Some(idx) = self.clients.iter().position(|c| c.frame == e.event) {
                     let client = self.clients[idx].client;
                     self.focus_client(conn, fonts, client);
-                    let idx = self.clients.iter().position(|c| c.client == client).unwrap();
+                    let Some(idx) = self.clients.iter().position(|c| c.client == client) else {
+                        return (true, WmAction::None);
+                    };
                     let hit = self.frame_hit(&self.clients[idx], e.event_x as i32, e.event_y as i32);
 
                     if e.detail == 3 && hit == FrameHit::Titlebar && !self.clients[idx].is_internal_settings {
@@ -2607,6 +2621,9 @@ impl WindowManager {
                                     self.drag = Some(d);
                                     return (true, WmAction::None);
                                 }
+                                let area = self.workarea();
+                                let grab_w = scale_i32(64, self.scale).max(1);
+                                let grab_h = self.title_h.max(1);
                                 // Smoothly unmaximize when dragging a maximized/snapped window
                                 if !d.unmaxed_on_drag
                                     && (dx.abs() > 6 || dy.abs() > 6)
@@ -2615,10 +2632,18 @@ impl WindowManager {
                                     let saved = self.clients[idx]
                                         .saved_geom
                                         .unwrap_or((d.orig_x, d.orig_y, (self.sw * 2) / 3, (self.sh * 2) / 3));
-                                    let (_, _, sw_saved, sh_saved) = self.workarea().fit(saved);
+                                    let (_, _, sw_saved, sh_saved) = area.fit(saved);
                                     let ratio = ((rx - d.orig_x) as f32 / d.orig_w.max(1) as f32).clamp(0.1, 0.9);
-                                    let nx = (rx as f32 - sw_saved as f32 * ratio) as i32;
-                                    let ny = (ry - 16).max(self.top_bar_h);
+                                    let (nx, ny) = clamp_drag_pos(
+                                        (rx as f32 - sw_saved as f32 * ratio) as i32,
+                                        ry - 16,
+                                        sw_saved,
+                                        area.width,
+                                        area.top,
+                                        area.height,
+                                        grab_w,
+                                        grab_h,
+                                    );
                                     self.clients[idx].maximized = false;
                                     self.clients[idx].snapped = SnapZone::None;
                                     self.clients[idx].saved_geom = None;
@@ -2633,8 +2658,16 @@ impl WindowManager {
                                     d.unmaxed_on_drag = true;
                                     d.pending_pos = None;
                                 } else {
-                                    let nx = d.orig_x + dx;
-                                    let ny = (d.orig_y + dy).max(self.top_bar_h);
+                                    let (nx, ny) = clamp_drag_pos(
+                                        d.orig_x + dx,
+                                        d.orig_y + dy,
+                                        d.orig_w,
+                                        area.width,
+                                        area.top,
+                                        area.height,
+                                        grab_w,
+                                        grab_h,
+                                    );
                                     if (nx, ny) != (self.clients[idx].x, self.clients[idx].y) {
                                         if d.last_move_at.elapsed() >= Duration::from_millis(16) {
                                             self.clients[idx].x = nx;
@@ -2711,6 +2744,10 @@ impl WindowManager {
                             }
                         }
                         self.drag = Some(d);
+                    } else {
+                        let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
+                        self.hide_snap_preview(conn);
+                        let _ = conn.flush();
                     }
                     return (true, WmAction::None);
                 }
@@ -2882,5 +2919,80 @@ fn save_window_sizes(sizes: &HashMap<String, (i32, i32)>) {
     }
     if let Err(e) = rustx_common::shell_files::write_config(&path, &out) {
         eprintln!("Failed to save window sizes: {e}");
+    }
+}
+
+fn trim_incomplete_utf8_tail(bytes: &[u8]) -> &[u8] {
+    let mut i = bytes.len();
+    let mut cont = 0usize;
+    while i > 0 && cont < 3 && (bytes[i - 1] & 0xC0) == 0x80 {
+        i -= 1;
+        cont += 1;
+    }
+    if i > 0 {
+        let lead = bytes[i - 1];
+        let expected = if (lead & 0xE0) == 0xC0 {
+            2
+        } else if (lead & 0xF0) == 0xE0 {
+            3
+        } else if (lead & 0xF8) == 0xF0 {
+            4
+        } else {
+            0
+        };
+        if expected > 0 && cont + 1 < expected {
+            return &bytes[..i - 1];
+        }
+    }
+    bytes
+}
+
+#[allow(clippy::too_many_arguments)]
+fn clamp_drag_pos(
+    nx: i32,
+    ny: i32,
+    w: i32,
+    area_w: i32,
+    area_top: i32,
+    area_h: i32,
+    grab_w: i32,
+    grab_h: i32,
+) -> (i32, i32) {
+    let min_vis_w = grab_w.max(1).min(w.max(1)).min(area_w.max(1));
+    let min_x = min_vis_w - w.max(min_vis_w);
+    let max_x = area_w - min_vis_w;
+    let min_vis_h = grab_h.max(1).min(area_h.max(1));
+    let max_y = area_top + (area_h - min_vis_h).max(0);
+    (nx.clamp(min_x, max_x.max(min_x)), ny.clamp(area_top, max_y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_drag_pos_keeps_grab_margin_inside_workarea() {
+        // Workarea 1280x680 starting at y=40, window width 500, grab margin 64x42
+        let (x, y) = clamp_drag_pos(-900, -10, 500, 1280, 40, 680, 64, 42);
+        assert_eq!((x, y), (-436, 40)); // 64px of right edge remains visible
+
+        let (x, y) = clamp_drag_pos(2000, 2000, 500, 1280, 40, 680, 64, 42);
+        assert_eq!((x, y), (1216, 678)); // 64px wide and 42px titlebar remain inside workarea
+
+        let (x, y) = clamp_drag_pos(100, 200, 500, 1280, 40, 680, 64, 42);
+        assert_eq!((x, y), (100, 200));
+    }
+
+    #[test]
+    fn trim_incomplete_utf8_tail_drops_only_split_final_codepoint() {
+        let s = "Hello 😀";
+        let bytes = s.as_bytes();
+        // Complete string untouched
+        assert_eq!(trim_incomplete_utf8_tail(bytes), bytes);
+        // Truncate 4-byte emoji by 1, 2, or 3 bytes
+        for drop in 1..=3 {
+            let cut = &bytes[..bytes.len() - drop];
+            assert_eq!(std::str::from_utf8(trim_incomplete_utf8_tail(cut)).unwrap(), "Hello ");
+        }
     }
 }

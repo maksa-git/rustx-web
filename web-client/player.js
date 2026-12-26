@@ -236,6 +236,9 @@
     const pendingBatches = [];
     let minValidFrameId = 0;
     let highestAckSent = 0;
+    let hasAckSent = false;
+    let reconnectAttempts = 0;
+    let reconnectTimer = null;
     let lastCursorCss = '';
     let rafScheduled = false;
     let frameCount = 0;
@@ -512,11 +515,14 @@
 
     function connect() {
         if (locking || ws?.readyState === WebSocket.OPEN || ws?.readyState === WebSocket.CONNECTING) return;
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
         showOverlay('Connecting to remote desktop...');
         const socket = ws = new WebSocket(wsUrl('/ws'));
         ws.binaryType = 'arraybuffer';
 
         ws.onopen = () => {
+            reconnectAttempts = 0;
             fetch('/ui-version', { cache: 'no-store' })
                 .then((response) => response.ok ? response.text() : '')
                 .then((version) => {
@@ -527,6 +533,7 @@
             pendingBatches.splice(0).forEach(discardBatch);
             minValidFrameId = 0;
             highestAckSent = 0;
+            hasAckSent = false;
             lastCursorCss = '';
             didInitialAutoFit = false;
             statusDot?.classList.add('live');
@@ -549,8 +556,12 @@
                     return;
                 }
             } catch {}
-            showOverlay('Disconnected. Reconnecting in 1s...');
-            setTimeout(connect, 1000);
+            reconnectAttempts++;
+            const baseDelay = Math.min(30000, 1000 * Math.pow(2, Math.min(reconnectAttempts - 1, 5)));
+            const delayMs = Math.round(baseDelay * (0.8 + Math.random() * 0.4));
+            showOverlay(`Disconnected. Reconnecting in ${(delayMs / 1000).toFixed(1)}s...`);
+            clearTimeout(reconnectTimer);
+            reconnectTimer = setTimeout(connect, delayMs);
         };
 
         ws.onerror = () => socket.close();
@@ -617,8 +628,14 @@
         ws.send(ackBuf);
     }
 
+    // Wraparound-safe u32 sequence comparison: true when `a` is strictly older than `b`.
+    const seqBefore = (a, b) => ((a - b) | 0) < 0;
+    const MAX_PENDING_BATCHES = 8;
+    const STALE_BATCH_MS = 120;
+
     function sendMonotonicAck(frameId) {
-        if (frameId > highestAckSent || highestAckSent - frameId > 0x7fffffff) {
+        if (!hasAckSent || seqBefore(highestAckSent, frameId)) {
+            hasAckSent = true;
             highestAckSent = frameId;
             sendFrameAck(frameId);
         }
@@ -630,7 +647,32 @@
         batch.rects.length = 0;
     }
 
+    function evictStalePendingBatches(nowTs = performance.now()) {
+        while (pendingBatches.length > 4 && !pendingBatches[0].ready && nowTs - pendingBatches[0].createdAt > STALE_BATCH_MS) {
+            discardBatch(pendingBatches.shift());
+        }
+        while (pendingBatches.length > MAX_PENDING_BATCHES) {
+            discardBatch(pendingBatches.shift());
+        }
+    }
+
+    on(document, 'visibilitychange', () => {
+        if (document.hidden) {
+            pendingBatches.splice(0).forEach(discardBatch);
+        } else {
+            evictStalePendingBatches();
+            if (pendingBatches.length > 0 && pendingBatches[0].ready) schedulePresent();
+        }
+    });
+
     function enqueueFrame(buf) {
+        const nowTs = performance.now();
+        evictStalePendingBatches(nowTs);
+        if (document.hidden) {
+            // Background tabs pause rAF; keep at most the newest batch to prevent OOM.
+            pendingBatches.splice(0).forEach(discardBatch);
+        }
+
         const dv = new DataView(buf);
         const isV2 = dv.getUint8(0) === 0xff && dv.getUint8(1) === 0xfe;
 
@@ -639,7 +681,7 @@
             const y = dv.getUint16(2, false);
             const w = dv.getUint16(4, false);
             const h = dv.getUint16(6, false);
-            const batch = { id: 0, v2: false, ready: false, discarded: false, createdAt: performance.now(), rects: [] };
+            const batch = { id: 0, v2: false, ready: false, discarded: false, createdAt: nowTs, rects: [] };
             pendingBatches.push(batch);
             const blob = new Blob([new Uint8Array(buf, 8)], { type: 'image/jpeg' });
             createImageBitmap(blob).then(
@@ -666,10 +708,13 @@
         const isKf = (flags & 1) !== 0;
         if (isKf) {
             minValidFrameId = frameId;
-            if (frameId < highestAckSent) highestAckSent = 0;
+            if (hasAckSent && seqBefore(frameId, highestAckSent)) {
+                hasAckSent = false;
+                highestAckSent = 0;
+            }
             for (let i = pendingBatches.length - 1; i >= 0; i--) {
                 const old = pendingBatches[i];
-                if (old.v2 && old.id < frameId && frameId - old.id < 0x7fffffff) {
+                if (old.v2 && seqBefore(old.id, frameId)) {
                     discardBatch(old);
                     pendingBatches.splice(i, 1);
                 }
@@ -693,7 +738,7 @@
             off += len;
         }
 
-        const batch = { id: frameId, v2: true, ready: false, discarded: false, createdAt: performance.now(), rects: [] };
+        const batch = { id: frameId, v2: true, ready: false, discarded: false, createdAt: nowTs, rects: [] };
         pendingBatches.push(batch);
 
         Promise.all(
@@ -732,9 +777,7 @@
         let drewAny = false;
         const nowTs = performance.now();
 
-        while (pendingBatches.length > 4 && !pendingBatches[0].ready && nowTs - pendingBatches[0].createdAt > 120) {
-            discardBatch(pendingBatches.shift());
-        }
+        evictStalePendingBatches(nowTs);
 
         if (renderer?.mode === 'webgl') {
             renderer.gl.bindTexture(renderer.gl.TEXTURE_2D, renderer.tex);
@@ -742,7 +785,7 @@
 
         while (pendingBatches.length > 0 && pendingBatches[0].ready) {
             const batch = pendingBatches.shift();
-            const stale = batch.v2 && batch.id < minValidFrameId;
+            const stale = batch.v2 && seqBefore(batch.id, minValidFrameId);
 
             if (!stale && batch.rects.length > 0) {
                 for (const r of batch.rects) {
@@ -830,14 +873,17 @@
             if (event.target === audioWs) stopAudio();
         };
         audioWs.onmessage = ({ data }) => {
-            if (!(data instanceof ArrayBuffer) || data.byteLength <= 12 || !audioCtx) return;
+            const ctx = audioCtx;
+            const gain = gainNode;
+            if (!(data instanceof ArrayBuffer) || data.byteLength <= 12 || !ctx || !gain || ctx.state === 'closed') return;
             const dv = new DataView(data);
             if (dv.getUint8(0) !== 0xA1) return;
             const rate = dv.getUint16(1, false);
+            if (!Number.isFinite(rate) || rate < 8000 || rate > 192000) return;
             const lState = { pred: dv.getInt16(4, true), index: Math.min(88, dv.getUint8(6)) };
             const rState = { pred: dv.getInt16(8, true), index: Math.min(88, dv.getUint8(10)) };
             const nRest = data.byteLength - 12;
-            const buf = audioCtx.createBuffer(2, 1 + nRest, rate);
+            const buf = ctx.createBuffer(2, 1 + nRest, rate);
             const chL = buf.getChannelData(0);
             const chR = buf.getChannelData(1);
             chL[0] = lState.pred / 32768.0;
@@ -847,11 +893,14 @@
                 chL[i + 1] = decodeAdpcmNibble(bytes[i] & 0x0f, lState);
                 chR[i + 1] = decodeAdpcmNibble((bytes[i] >> 4) & 0x0f, rState);
             }
-            const now = audioCtx.currentTime;
+            const now = ctx.currentTime;
             if (nextPlayTime < now || nextPlayTime > now + 0.25) nextPlayTime = now + 0.035;
-            const src = audioCtx.createBufferSource();
+            const src = ctx.createBufferSource();
             src.buffer = buf;
-            src.connect(gainNode);
+            src.connect(gain);
+            src.onended = () => {
+                try { src.disconnect(); } catch {}
+            };
             src.start(nextPlayTime);
             nextPlayTime += buf.duration;
         };
@@ -866,6 +915,16 @@
         audioEnabled = false;
         try { audioWs?.close(); } catch {}
         audioWs = null;
+        if (gainNode) {
+            try { gainNode.disconnect(); } catch {}
+            gainNode = null;
+        }
+        if (audioCtx) {
+            const ctx = audioCtx;
+            audioCtx = null;
+            ctx.close().catch(() => {});
+        }
+        nextPlayTime = 0;
         btnAudio?.classList.remove('active');
         setLabel(btnAudio, 'Muted');
         btnAudio?.setAttribute('aria-pressed', 'false');
@@ -926,7 +985,7 @@
 
     function scheduleMouseMove(x, y) {
         const now = performance.now();
-        const minInterval = isMouseDown ? 12 : 8;
+        const minInterval = buttonsDown !== 0 ? 12 : 8;
         if (now - lastMouseSentAt >= minInterval) {
             if (trailingMouseTimer) {
                 clearTimeout(trailingMouseTimer);
@@ -952,7 +1011,7 @@
     }
 
     // --- POINTER & PLAIN KEY FORWARDING (ZERO KEY COMBOS) ---
-    let isMouseDown = false;
+    let buttonsDown = 0;
     const activeKeys = new Set();
     const x11Btn = (b) => (b === 0 ? 1 : b === 1 ? 2 : b === 2 ? 3 : 1);
 
@@ -973,27 +1032,30 @@
         }
         const rect = cachedRect;
         const inside = e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
-        if (inside || isMouseDown) moveToMouse(e);
+        if (inside || buttonsDown !== 0) moveToMouse(e);
     });
 
     on(canvas, 'mousedown', (e) => {
         e.preventDefault();
         canvas.focus();
-        isMouseDown = true;
+        const btn = x11Btn(e.button);
+        buttonsDown |= 1 << btn;
         if (isFpsMode && document.pointerLockElement !== canvas) canvas.requestPointerLock();
         if (!isFpsMode) moveToMouse(e);
-        sendBin3(2, x11Btn(e.button), true);
+        sendBin3(2, btn, true);
     });
 
     on(window, 'mouseup', (e) => {
-        if (!isMouseDown) return;
+        const btn = x11Btn(e.button);
+        const mask = 1 << btn;
+        if ((buttonsDown & mask) === 0) return;
         if (!isFpsMode) moveToMouse(e);
-        isMouseDown = false;
-        sendBin3(2, x11Btn(e.button), false);
+        buttonsDown &= ~mask;
+        sendBin3(2, btn, false);
     });
 
     function releaseInputs() {
-        isMouseDown = false;
+        buttonsDown = 0;
         for (let b = 1; b <= 5; b++) sendBin3(2, b, false);
         for (const c of activeKeys) sendBin3(3, c, false);
         activeKeys.clear();
@@ -1113,11 +1175,28 @@
         return `${(n / 1073741824).toFixed(2)} GB`;
     }
 
+    async function handleFileError(res, action) {
+        if (res.status === 401) {
+            showToast('Session expired. Please sign in again.');
+            location.reload();
+            return;
+        }
+        let detail = String(res.status);
+        try {
+            const json = await res.json();
+            if (json?.error) detail = json.error;
+        } catch {}
+        showToast(`${action} failed: ${detail}`);
+    }
+
     async function loadFiles(dir) {
         currentFilesDir = dir ?? currentFilesDir;
         try {
             const res = await fetch(`/api/files?dir=${encodeURIComponent(currentFilesDir)}`);
-            if (!res.ok) return;
+            if (!res.ok) {
+                await handleFileError(res, 'Loading files');
+                return;
+            }
             const data = await res.json();
             currentFilesDir = data.dir;
             filesPathEl.textContent = currentFilesDir ? `~/${currentFilesDir}` : '~';
@@ -1178,10 +1257,16 @@
                     delBtn.className = 'btn-xs btn-danger';
                     delBtn.textContent = 'Delete';
                     on(delBtn, 'click', async () => {
-                        const r = await fetch(`/api/files?path=${encodeURIComponent(relPath)}`, { method: 'DELETE' });
-                        if (r.ok) {
-                            showToast(`Deleted ${entry.name}`);
-                            loadFiles(currentFilesDir);
+                        try {
+                            const r = await fetch(`/api/files?path=${encodeURIComponent(relPath)}`, { method: 'DELETE' });
+                            if (r.ok) {
+                                showToast(`Deleted ${entry.name}`);
+                                loadFiles(currentFilesDir);
+                            } else {
+                                await handleFileError(r, `Deleting ${entry.name}`);
+                            }
+                        } catch (err) {
+                            showToast(`Deleting ${entry.name} failed: ${err?.message || 'network error'}`);
                         }
                     });
                     acts.append(dlBtn, delBtn);
@@ -1189,7 +1274,9 @@
                 row.append(ico, meta, acts);
                 filesListEl.appendChild(row);
             }
-        } catch {}
+        } catch (err) {
+            showToast(`Loading files failed: ${err?.message || 'network error'}`);
+        }
     }
 
     function uploadSingleFile(file, targetDir) {
@@ -1222,6 +1309,11 @@
             showToast(`Uploading ${file.name} (${fmtBytes(file.size)})...`, 60000);
             try {
                 const { ok, status, json } = await uploadSingleFile(file, targetDir);
+                if (status === 401) {
+                    showToast('Session expired. Please sign in again.');
+                    location.reload();
+                    return;
+                }
                 showToast(
                     ok && json.ok ? `Uploaded ${json.name} -> ~/${json.dir || ''}` : `Upload failed: ${json.error || status}`,
                 );

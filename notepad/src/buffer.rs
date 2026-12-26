@@ -445,6 +445,9 @@ impl TextBuffer {
         self.save_as(path.clone())
     }
 
+    /// Saves the buffer to `path`. If `path` is a symbolic link, this
+    /// intentionally resolves and writes through to the link target via
+    /// `fs::canonicalize` so editing a symlinked file preserves the link.
     pub fn save_as(&mut self, path: PathBuf) -> Result<(), String> {
         use std::io::{BufWriter, Write};
         let dest = if path.is_symlink() {

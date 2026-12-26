@@ -15,6 +15,7 @@ pub enum Kind {
     Gpu,
 }
 
+#[derive(Clone)]
 pub struct Device {
     pub kind: Kind,
     pub name: String,
@@ -32,6 +33,10 @@ pub fn text(path: impl AsRef<std::path::Path>) -> Option<String> {
             .iter()
             .any(|value| text.eq_ignore_ascii_case(value)))
     .then_some(text)
+}
+
+unsafe fn ifa_name_str<'a>(ptr: *const libc::c_char) -> Option<std::borrow::Cow<'a, str>> {
+    (!ptr.is_null()).then(|| unsafe { CStr::from_ptr(ptr).to_string_lossy() })
 }
 
 pub fn addresses() -> HashMap<String, Vec<std::net::IpAddr>> {
@@ -64,7 +69,9 @@ pub fn addresses() -> HashMap<String, Vec<std::net::IpAddr>> {
                 .into(),
                 _ => continue,
             };
-            let name = CStr::from_ptr(entry.ifa_name).to_string_lossy();
+            let Some(name) = ifa_name_str(entry.ifa_name) else {
+                continue;
+            };
             if name != "lo" {
                 result.entry(name.into_owned()).or_default().push(ip);
             }
@@ -325,5 +332,15 @@ mod tests {
             Some([105, 35])
         );
         assert_eq!(parse_io_stat("8:0 rbytes=100"), None);
+    }
+
+    #[test]
+    fn ifa_name_str_handles_null_and_valid_cstr() {
+        assert!(unsafe { ifa_name_str(std::ptr::null()) }.is_none());
+        let name = std::ffi::CString::new("eth0").unwrap();
+        assert_eq!(
+            unsafe { ifa_name_str(name.as_ptr()) }.as_deref(),
+            Some("eth0")
+        );
     }
 }

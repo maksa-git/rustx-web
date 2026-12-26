@@ -389,7 +389,7 @@ function storeCard(item, bundle) {
     badge.setAttribute('aria-hidden', 'true');
     monogram.textContent = bundle ? '✦' : item.badge || item.name.slice(0, 1);
     badge.append(monogram);
-    if (!bundle && /^[a-z\d_-][a-z\d_.-]*$/i.test(item.icon)) {
+    if (!bundle && typeof item.icon === 'string' && /^[a-z\d_-][a-z\d_.-]*$/i.test(item.icon)) {
         const img = document.createElement('img');
         img.alt = '';
         img.loading = 'lazy';
@@ -585,16 +585,24 @@ async function init() {
         $('open-primary').hidden = !desktop;
         updateOperation();
     }
+    let pollFailures = 0;
+    const nextPollDelay = () => {
+        if (pollFailures === 0) return 4000;
+        const base = Math.min(60000, 4000 * Math.pow(2, Math.min(pollFailures, 4)));
+        return Math.round(base * (0.8 + Math.random() * 0.4));
+    };
     async function refresh() {
         if (!document.hidden && !['applying', 'applied'].includes(updateState?.state)) {
             try {
                 if (!storeOpen) await refreshApps();
                 if (!setup.setup_required) await refreshStats();
+                pollFailures = 0;
             } catch (error) {
+                pollFailures++;
                 message($('notice'), error.message);
             }
         }
-        setTimeout(refresh, 4000);
+        setTimeout(refresh, nextPollDelay());
     }
     await refresh();
 }

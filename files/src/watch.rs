@@ -28,32 +28,47 @@ fn attach(fd: i32, desired: &Path) -> i32 {
     -1
 }
 
+fn parse_inotify_events(buf: &[u8]) -> bool {
+    let header = std::mem::size_of::<libc::inotify_event>();
+    let mut reattach = false;
+    let mut offset = 0usize;
+    while let Some(end_hdr) = offset.checked_add(header) {
+        if end_hdr > buf.len() {
+            break;
+        }
+        let event = unsafe {
+            std::ptr::read_unaligned(buf.as_ptr().add(offset).cast::<libc::inotify_event>())
+        };
+        let Some(next) = end_hdr.checked_add(event.len as usize) else {
+            break;
+        };
+        if next > buf.len() {
+            break;
+        }
+        reattach |= event.mask
+            & (libc::IN_IGNORED
+                | libc::IN_MOVE_SELF
+                | libc::IN_DELETE_SELF
+                | libc::IN_CREATE
+                | libc::IN_MOVED_TO
+                | libc::IN_Q_OVERFLOW)
+            != 0;
+        offset = next;
+    }
+    reattach
+}
+
 fn drain(fd: i32) -> Option<bool> {
     let mut buffer = [0u8; 8192];
     let mut changed = false;
     let mut reattach = false;
-    let header = std::mem::size_of::<libc::inotify_event>();
     loop {
         let len = unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
         if len <= 0 {
             break;
         }
         changed = true;
-        let mut offset = 0;
-        while offset + header <= len as usize {
-            let event = unsafe {
-                std::ptr::read_unaligned(buffer.as_ptr().add(offset).cast::<libc::inotify_event>())
-            };
-            reattach |= event.mask
-                & (libc::IN_IGNORED
-                    | libc::IN_MOVE_SELF
-                    | libc::IN_DELETE_SELF
-                    | libc::IN_CREATE
-                    | libc::IN_MOVED_TO
-                    | libc::IN_Q_OVERFLOW)
-                != 0;
-            offset += header + event.len as usize;
-        }
+        reattach |= parse_inotify_events(&buffer[..len as usize]);
     }
     changed.then_some(reattach)
 }
@@ -69,8 +84,8 @@ pub fn start(pipe: SelfPipe) -> (Sender<Option<PathBuf>>, Receiver<PathBuf>) {
         }
         let mut current = None;
         let mut wd = -1;
+        let mut pending_notify = false;
         loop {
-            let mut changed = false;
             match paths_rx.try_recv() {
                 Ok(path) => {
                     if wd >= 0 {
@@ -81,7 +96,7 @@ pub fn start(pipe: SelfPipe) -> (Sender<Option<PathBuf>>, Receiver<PathBuf>) {
                     }
                     current = paths_rx.try_iter().last().unwrap_or(path);
                     wd = current.as_deref().map_or(-1, |path| attach(fd, path));
-                    changed = wd >= 0;
+                    pending_notify = wd >= 0;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => break,
                 Err(mpsc::TryRecvError::Empty) => {
@@ -92,7 +107,7 @@ pub fn start(pipe: SelfPipe) -> (Sender<Option<PathBuf>>, Receiver<PathBuf>) {
                     };
                     if unsafe { libc::poll(&mut pollfd, 1, 150) } > 0 {
                         if let Some(reattach) = drain(fd) {
-                            changed = true;
+                            pending_notify = true;
                             if reattach {
                                 let next = current.as_deref().map_or(-1, |path| attach(fd, path));
                                 if wd >= 0 && next != wd {
@@ -106,12 +121,22 @@ pub fn start(pipe: SelfPipe) -> (Sender<Option<PathBuf>>, Receiver<PathBuf>) {
                     }
                 }
             }
-            if changed {
+            if pending_notify {
                 if let Some(path) = &current {
-                    if events_tx.send(path.clone()).is_err() {
-                        break;
+                    match events_tx.try_send(path.clone()) {
+                        Ok(()) => {
+                            pending_notify = false;
+                            pipe.wake();
+                        }
+                        Err(mpsc::TrySendError::Full(_)) => {
+                            // Keep pending_notify set so a newer path or change is flushed once
+                            // the UI drains the queued notification.
+                            pipe.wake();
+                        }
+                        Err(mpsc::TrySendError::Disconnected(_)) => break,
                     }
-                    pipe.wake();
+                } else {
+                    pending_notify = false;
                 }
             }
         }
@@ -142,5 +167,47 @@ mod tests {
         assert_eq!(events.recv_timeout(timeout).unwrap(), dir);
         drop(paths);
         std::fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn parse_inotify_events_checks_bounds_and_overflow() {
+        let header = std::mem::size_of::<libc::inotify_event>();
+        assert!(!parse_inotify_events(&[]));
+        assert!(!parse_inotify_events(&vec![0u8; header - 1]));
+
+        let mut buf = vec![0u8; header + 8];
+        let valid = libc::inotify_event {
+            wd: 1,
+            mask: libc::IN_CREATE,
+            cookie: 0,
+            len: 8,
+        };
+        unsafe {
+            std::ptr::write_unaligned(buf.as_mut_ptr().cast::<libc::inotify_event>(), valid);
+        }
+        assert!(parse_inotify_events(&buf));
+
+        // event.len extending beyond buffer must stop without panic or misreading trailing bytes.
+        let mut oob = vec![0u8; header * 2];
+        let bad = libc::inotify_event {
+            wd: 1,
+            mask: 0,
+            cookie: 0,
+            len: u32::MAX,
+        };
+        let trailing = libc::inotify_event {
+            wd: 2,
+            mask: libc::IN_CREATE,
+            cookie: 0,
+            len: 0,
+        };
+        unsafe {
+            std::ptr::write_unaligned(oob.as_mut_ptr().cast::<libc::inotify_event>(), bad);
+            std::ptr::write_unaligned(
+                oob.as_mut_ptr().add(header).cast::<libc::inotify_event>(),
+                trailing,
+            );
+        }
+        assert!(!parse_inotify_events(&oob));
     }
 }
