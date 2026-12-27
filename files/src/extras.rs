@@ -296,7 +296,7 @@ pub fn draw_overlays(
                 rect.y,
                 rect.width,
                 rect.height,
-                5,
+                adwaita::RADIUS_XS,
                 accent.primary,
                 55,
             );
@@ -305,7 +305,7 @@ pub fn draw_overlays(
                 rect.y,
                 rect.width,
                 rect.height,
-                5,
+                adwaita::RADIUS_XS,
                 accent.primary,
                 190,
             );
@@ -317,7 +317,7 @@ pub fn draw_overlays(
                     rect.y,
                     rect.width,
                     rect.height,
-                    10,
+                    adwaita::RADIUS_SM,
                     accent.primary,
                     66,
                 );
@@ -326,14 +326,14 @@ pub fn draw_overlays(
                     rect.y,
                     rect.width,
                     rect.height,
-                    10,
+                    adwaita::RADIUS_SM,
                     accent.primary,
                     255,
                 );
             }
             let x = (x + 12).min(width - 92).max(0);
             let y = (y + 12).min(height - 32).max(0);
-            sc.fill_rounded_rect(x, y, 88, 26, 13, accent.secondary_bg, 240);
+            sc.fill_rounded_rect(x, y, 88, 26, adwaita::RADIUS_SM, accent.secondary_bg, 240);
             sc.draw_text(
                 fonts,
                 &format!("{} item(s)", gesture.paths.len()),
@@ -345,31 +345,25 @@ pub fn draw_overlays(
         }
     }
     if let Some(job) = &app.progress {
+        let dy = app.progress_dy();
         let canvas_end = width - preview_width(app, width);
-        let rect = progress_rect(canvas_end, height);
-        sc.fill_rounded_rect(
-            rect.x,
-            rect.y,
-            rect.width,
-            rect.height,
-            23,
-            accent.secondary_bg,
-            255,
-        );
+        let r0 = progress_rect(canvas_end, height);
+        let rect = Rect::new(r0.x, r0.y + dy, r0.width, r0.height);
+        draw_card(sc, rect, accent);
+        draw_spinner(sc, rect.x + 20, rect.y + 14, 5.5, app.spinner_phase, accent);
         sc.draw_text(
             fonts,
             &format!("{} · {}/{}", job.label, job.count(), job.total),
-            rect.x + 14,
+            rect.x + 32,
             rect.y + 19,
             11.5,
-            accent.secondary_fg,
+            accent.text_primary,
         );
-        sc.fill_rounded_rect(rect.x + 14, rect.y + 28, 163, 5, 3, accent.bg_deep, 255);
-        let fill = (163 * job.count() / job.total.max(1)) as i32;
-        if fill > 0 {
-            sc.fill_rounded_rect(rect.x + 14, rect.y + 28, fill, 5, 3, accent.primary, 255);
-        }
-        let cancel = cancel_rect(canvas_end, height);
+        let frac = (job.count() as f32 / job.total.max(1) as f32).clamp(0.0, 1.0);
+        draw_progress_bar(sc, rect.x + 14, rect.y + 30, 163, frac, accent);
+        let c0 = cancel_rect(canvas_end, height);
+        let cancel = Rect::new(c0.x, c0.y + dy, c0.width, c0.height);
+        let cancel_hov = cancel.contains(app.last_ptr.0, app.last_ptr.1);
         draw_btn(
             sc,
             fonts,
@@ -382,7 +376,7 @@ pub fn draw_overlays(
             } else {
                 "Cancel"
             },
-            false,
+            cancel_hov,
             false,
             accent,
         );
@@ -436,17 +430,12 @@ pub fn draw_preview(
     if drawer == 0 {
         return;
     }
-    let x = width - drawer;
+    let slide_dx = app.preview_slide_dx(drawer);
+    let x = width - drawer + slide_dx;
     let y = TOOLBAR_H + PATHBAR_H + 4;
-    sc.fill_rounded_rect(
-        x + 4,
-        y,
-        drawer - 10,
-        (height - STATUS_H - y).max(0),
-        20,
-        accent.bg_sidebar,
-        255,
-    );
+    let ph = (height - STATUS_H - y).max(0);
+    sc.fill_rounded_rect(x + 4, y, drawer - 10, ph, adwaita::RADIUS_MD, accent.bg_sidebar, 255);
+    sc.stroke_rounded_rect(x + 4, y, drawer - 10, ph, adwaita::RADIUS_MD, accent.border_hairline, 210);
     let Some(item) = app.selected_items().first().copied() else {
         sc.draw_text(
             fonts,
@@ -516,23 +505,26 @@ pub fn draw_preview(
             "Rename",
             "Copy path",
             if item.mode & 0o100 == 0 {
-                "Allow execute"
+                "Allow +x"
             } else {
-                "Remove execute"
+                "Drop +x"
             },
         ]) {
             if id == 24 && (item.is_symlink || item.is_dir) {
                 continue;
             }
+            let r = Rect::new(rect.x + slide_dx, rect.y, rect.width, rect.height);
+            let hov = r.contains(app.last_ptr.0, app.last_ptr.1);
+            let lbl = sc.truncate_text(fonts, label, 11.0, (r.width - 10).max(0));
             draw_btn(
                 sc,
                 fonts,
-                rect.x,
-                rect.y,
-                rect.width,
-                rect.height,
-                label,
-                false,
+                r.x,
+                r.y,
+                r.width,
+                r.height,
+                &lbl,
+                hov,
                 false,
                 accent,
             );
@@ -581,10 +573,21 @@ pub fn selection_actions(app: &FilesApp, width: i32) -> Vec<(usize, &'static str
     if app.clip.is_some() {
         actions.push((10, "Paste", 48));
     }
-    let total = actions.iter().map(|(_, _, w)| w + 4).sum::<i32>();
-    let mut x = width - 116 - total;
-    actions
-        .into_iter()
+    let min_x = SIDEBAR_W + 10;
+    let right_end = width - 116;
+    let mut kept = Vec::new();
+    let mut used = 0;
+    for action in actions.into_iter().rev() {
+        let next = used + action.2 + 4;
+        if right_end - next < min_x {
+            break;
+        }
+        used = next;
+        kept.push(action);
+    }
+    kept.reverse();
+    let mut x = right_end - used;
+    kept.into_iter()
         .map(|(id, label, w)| {
             let rect = Rect::new(x, TOOLBAR_H + 5, w, 24);
             x += w + 4;
@@ -600,8 +603,18 @@ pub fn draw_tabs(
     width: i32,
     accent: AccentPalette,
 ) {
+    let ind_x = app.springs.get_or(S_TAB_IND_X, 8.0).round() as i32;
+    let ind_w = app.springs.get_or(S_TAB_IND_W, 148.0).round().max(24.0) as i32;
+    let max_tab_r = (width - 116).max(8);
+    if ind_x < max_tab_r {
+        let cx = ind_x.max(4);
+        let cw = (ind_w - (cx - ind_x)).min(max_tab_r - cx).max(16);
+        sc.fill_rounded_rect(cx, 4, cw, 26, adwaita::RADIUS_SM, accent.surface_elevated, 255);
+        sc.stroke_rounded_rect(cx, 4, cw, 26, adwaita::RADIUS_SM, accent.border_subtle, 220);
+    }
     for (i, rect) in tabs(app, width) {
         let active = i == app.workspace.active;
+        let hov = rect.contains(app.last_ptr.0, app.last_ptr.1);
         let pane = app.workspace.tabs[i].active();
         let (dir, trash) = if active {
             (&app.cur_dir, app.in_trash)
@@ -609,27 +622,26 @@ pub fn draw_tabs(
             (&pane.cur_dir, pane.in_trash)
         };
         let label = if trash { "Trash".into() } else { title(dir) };
-        sc.fill_rounded_rect(
-            rect.x,
-            rect.y,
-            rect.width,
-            rect.height,
-            13,
-            if active {
-                accent.secondary_bg
-            } else {
-                accent.surface_elevated
-            },
-            255,
-        );
+        if !active && hov {
+            sc.fill_rounded_rect(
+                rect.x,
+                rect.y,
+                rect.width,
+                rect.height,
+                adwaita::RADIUS_SM,
+                accent.surface_active,
+                165,
+            );
+        }
         let label = sc.truncate_text(fonts, &label, 11.5, rect.width - 33);
-        sc.draw_text(
+        sc.draw_text_w(
             fonts,
             &label,
             rect.x + 9,
             rect.y + 17,
             11.5,
-            accent.text_primary,
+            if active || hov { accent.text_primary } else { accent.text_secondary },
+            active,
         );
         icons::draw_control(
             sc,
@@ -642,7 +654,10 @@ pub fn draw_tabs(
     for (i, rect) in top_buttons(width).into_iter().enumerate() {
         let active = (i == 1 && app.workspace.tabs[app.workspace.active].secondary.is_some())
             || (i == 2 && app.preview);
-        let fg = draw_tonal_segment(sc, rect, (13, 13), false, active, accent);
+        let hov = rect.contains(app.last_ptr.0, app.last_ptr.1);
+        let ins = app.press_inset(HoverZone::WindowTool(i));
+        let b = Rect::new(rect.x + ins, rect.y + ins, rect.width - ins * 2, rect.height - ins * 2);
+        let fg = draw_tonal_segment(sc, b, (adwaita::RADIUS_SM, adwaita::RADIUS_SM), hov, active, accent);
         draw_symbol(
             sc,
             [Symbol::New, Symbol::Layers, Symbol::Info][i],
@@ -668,25 +683,24 @@ pub fn draw_other_pane(
     let other = if tab.right { &tab.primary } else { right };
     let (left, end) = pane_bounds(app, width, !tab.right);
     let top = TOOLBAR_H + PATHBAR_H;
-    sc.fill_rounded_rect(
-        left + 3,
-        top,
-        end - left - 6,
-        (height - STATUS_H - top).max(0),
-        16,
-        accent.bg_sidebar,
-        255,
-    );
+    let ph = (height - STATUS_H - top).max(0);
+    sc.fill_rounded_rect(left + 3, top, end - left - 6, ph, adwaita::RADIUS_MD, accent.bg_sidebar, 255);
+    sc.stroke_rounded_rect(left + 3, top, end - left - 6, ph, adwaita::RADIUS_MD, accent.border_hairline, 200);
     let details = view::DetailsColumns::new(left, end, false);
     if app.view == ViewMode::Details {
-        sc.fill_rect(
-            left + 3,
-            top,
-            end - left - 6,
-            HEADER_H,
+        sc.fill_rounded_rect_corners(
+            left + 4,
+            top + 1,
+            (end - left - 8).max(0),
+            HEADER_H - 1,
+            adwaita::RADIUS_MD - 1,
+            adwaita::RADIUS_MD - 1,
+            0,
+            0,
             accent.bg_header,
             255,
         );
+        sc.fill_rect(left + 4, top + HEADER_H - 1, (end - left - 8).max(0), 1, accent.border_hairline, 255);
         ui::draw_details_headers(sc, fonts, &details, top + 17, accent.text_secondary);
     } else {
         let name = if other.in_trash {
@@ -713,6 +727,7 @@ pub fn draw_other_pane(
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    let other_sel_bg = state_layer(accent.bg_sidebar, accent.text_primary, 12);
     for offset in 0..visible {
         let row = other.scroll + offset;
         let Some(&index) = other.filtered_indices.get(row) else {
@@ -726,7 +741,7 @@ pub fn draw_other_pane(
             let x = left + 10 + (offset % cols) as i32 * w;
             let y = top + (offset / cols) as i32 * h;
             if selected {
-                sc.fill_rounded_rect(x, y, w, h, 16, accent.secondary_bg, 255);
+                sc.fill_rounded_rect(x, y, w, h, adwaita::RADIUS_MD, other_sel_bg, 255);
             }
             let size = (w - 16).clamp(1, if app.view == ViewMode::Medium { 64 } else { 96 });
             let ix = x + (w - size) / 2;
@@ -734,7 +749,14 @@ pub fn draw_other_pane(
                 icons::draw_file_icon_sized(sc, item, ix, y + 9, size, accent);
             }
             let name = sc.truncate_text(fonts, &item.name, 11.5, w - 16);
-            sc.draw_text(fonts, &name, x + 8, y + h - 16, 11.5, accent.text_secondary);
+            sc.draw_text(
+                fonts,
+                &name,
+                x + 8,
+                y + h - 16,
+                11.5,
+                if selected { accent.text_primary } else { accent.text_secondary },
+            );
         } else {
             let y = top + offset as i32 * ROW_H;
             if selected {
@@ -743,8 +765,8 @@ pub fn draw_other_pane(
                     y,
                     end - left - 12,
                     ROW_H,
-                    14,
-                    accent.secondary_bg,
+                    adwaita::RADIUS_SM,
+                    other_sel_bg,
                     255,
                 );
             }
@@ -755,11 +777,7 @@ pub fn draw_other_pane(
                 (details.kind - details.name - 10).max(0),
                 item.is_dir,
             );
-            let foreground = if selected {
-                accent.secondary_fg
-            } else {
-                accent.text_primary
-            };
+            let foreground = accent.text_primary;
             sc.draw_text_w(
                 fonts,
                 &name,
@@ -835,16 +853,17 @@ impl FileMenu {
         self.text.set_hover(x, y) || changed
     }
 
-    pub fn draw(&self, sc: &mut ScaledCanvas, fonts: &mut FontCache, accent: AccentPalette) {
+    pub fn draw_offset(&mut self, sc: &mut ScaledCanvas, fonts: &mut FontCache, accent: AccentPalette, dy: i32) {
         if let Some(strip) = self.strip {
-            let y = self.text.y - 36;
-            sc.fill_rounded_rect(self.text.x, y, self.text.w, 54, 18, accent.surface, 255);
+            let y = self.text.y - 36 + dy;
+            sc.fill_rounded_rect(self.text.x, y, self.text.w, 54, adwaita::RADIUS_MD, accent.surface, 255);
+            sc.stroke_rounded_rect(self.text.x, y, self.text.w, 54, adwaita::RADIUS_MD, accent.border_subtle, 220);
             for (i, (_, enabled)) in strip.into_iter().enumerate() {
                 let x = self.text.x + 6 + i as i32 * 34;
                 let fg = draw_tonal_segment(
                     sc,
                     Rect::new(x, y + 4, 32, 28),
-                    (12, 12),
+                    (adwaita::RADIUS_SM, adwaita::RADIUS_SM),
                     self.hovered == Some(i),
                     false,
                     accent,
@@ -876,6 +895,9 @@ impl FileMenu {
                 );
             }
         }
+        let orig_y = self.text.y;
+        self.text.y = orig_y + dy;
         self.text.draw(sc, fonts, accent);
+        self.text.y = orig_y;
     }
 }

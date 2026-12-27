@@ -1,8 +1,9 @@
 use crate::apps::IconCache;
 use crate::glass::BackdropBlur;
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
+use rustx_common::icons::{draw_symbol, Symbol};
 use rustx_common::notify::{notification_path, MAX_NOTIFICATION};
-use rustx_common::theme::AccentPalette;
+use rustx_common::theme::{self as th, adwaita, AccentPalette};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::io::AsRawFd;
@@ -14,7 +15,13 @@ use std::time::{Duration, Instant};
 
 pub const TOAST_W: i32 = 340;
 pub const TOAST_H: i32 = 76;
-pub const TOAST_RADIUS: i32 = 24;
+pub const TOAST_RADIUS: i32 = adwaita::RADIUS_LG;
+
+// Disjoint spring key namespace 0x06__ reserved for notify.rs
+#[inline]
+pub fn toast_y_key(id: u32) -> u64 {
+    0x0600_0000_0000_0000 | (id as u64)
+}
 
 #[derive(Clone)]
 pub struct ToastEvent {
@@ -32,6 +39,9 @@ pub struct LiveToast {
     pub win: u32,
     pub x: i32,
     pub y: i32,
+    pub target_y: i32,
+    pub anim_y: f32,
+    pub exiting: bool,
     pub icon_name: String,
     pub summary: String,
     pub body: String,
@@ -867,52 +877,39 @@ pub fn draw_toast(
     backdrop.fill_frosted_panel(
         &mut toast.canvas,
         toast.x,
-        toast.y,
+        toast.target_y,
         scale_i32(TOAST_RADIUS, scale),
         accent.bg_header,
         accent.bg_sidebar,
-        235,
-        accent.border_subtle,
-        155,
+        240,
+        accent.border_hairline,
+        210,
         0,
     );
 
     let ico_px = scale_u32(34, scale);
     let mut sc = ScaledCanvas::new(&mut toast.canvas, scale);
-    sc.fill_rounded_rect(8, 14, 4, TOAST_H - 28, 2, accent.primary, 255);
+    sc.fill_rounded_rect(10, 14, 3, TOAST_H - 28, 2, accent.primary, 255);
     if let Some(ico) = icons.get(&toast.icon_name, ico_px) {
-        sc.blit_rgba_scaled(16, 21, ico.width, ico.height, &ico.data);
+        sc.blit_rgba_scaled(18, 21, ico.width, ico.height, &ico.data);
     } else if let Some(ico) = icons.get("rustx-logo", ico_px) {
-        sc.blit_rgba_scaled(16, 21, ico.width, ico.height, &ico.data);
+        sc.blit_rgba_scaled(18, 21, ico.width, ico.height, &ico.data);
     }
 
-    let sum = truncate_chars(&toast.summary, 30);
-    sc.draw_text_bold(fonts, &sum, 58, 30, 13.0, accent.text_primary);
+    let sum = sc.truncate_text_bold(fonts, &toast.summary, 13.0, TOAST_W - 96);
+    sc.draw_text_bold(fonts, &sum, 60, 30, 13.0, accent.text_primary);
 
-    let body = truncate_chars(&toast.body, 40);
-    sc.draw_text(fonts, &body, 58, 52, 11.5, accent.text_secondary);
+    let body = sc.truncate_text(fonts, &toast.body, 11.5, TOAST_W - 74);
+    sc.draw_text(fonts, &body, 60, 52, 11.5, accent.text_secondary);
 
-    // Close button
+    // Close button (anti-aliased symbolic X)
     let cx = TOAST_W - 20;
     let cy = 18;
-    let col = if toast.close_hover { accent.danger } else { accent.text_muted };
     if toast.close_hover {
-        sc.fill_circle(cx, cy, 9.0, accent.danger_bg, 220);
+        sc.fill_circle(cx, cy, 10.0, accent.danger_solid, 235);
     }
-    for d in -4i32..=4 {
-        sc.draw_stroke_dot(cx + d, cy + d, col, 255);
-        sc.draw_stroke_dot(cx + d, cy - d, col, 255);
-    }
-}
-
-fn truncate_chars(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
-        out.push('…');
-        out
-    }
+    let col = if toast.close_hover { th::DANGER_TEXT } else { accent.text_muted };
+    draw_symbol(&mut sc, Symbol::Close, cx, cy, 12, col);
 }
 
 #[cfg(test)]
@@ -1021,5 +1018,18 @@ mod tests {
         let deep = format!("{}y{}", "(".repeat(80), ")".repeat(80));
         let mut doff = 0usize;
         assert!(skip_dbus_val(&[0u8; 64], &mut doff, &deep, false).is_none());
+    }
+
+    #[test]
+    fn toast_text_truncation_fits_within_toast_bounds() {
+        let mut fonts = FontCache::new();
+        let mut canvas = Canvas::new(TOAST_W as u32, TOAST_H as u32);
+        let sc = ScaledCanvas::new(&mut canvas, 1.0);
+        let wide_sum = "W".repeat(40);
+        let wide_body = "M".repeat(60);
+        let sum = sc.truncate_text_bold(&mut fonts, &wide_sum, 13.0, TOAST_W - 96);
+        let body = sc.truncate_text(&mut fonts, &wide_body, 11.5, TOAST_W - 74);
+        assert!(fonts.measure_text_w(&sum, 13.0, true) <= TOAST_W - 96);
+        assert!(fonts.measure_text_w(&body, 11.5, false) <= TOAST_W - 74);
     }
 }

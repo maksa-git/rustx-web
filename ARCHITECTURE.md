@@ -42,7 +42,7 @@
 | --- | --- |
 | [`rustx-common::app`](common/src/app.rs) | `AppWindow` X11 setup, DPI scale, cursor, clipboard, `poll_event`/`wait_for_work`, and `AppFrame` invalidation/redraw lifecycle. |
 | [`rustx-common::ui`](common/src/ui.rs) | Shared buttons, inputs, menus, sliders, scrollbars, status bars, modals, `ToolbarLayout`, and [`FileDialog`](common/src/ui/file_dialog.rs). |
-| [`rustx-common::gfx`](common/src/gfx.rs), [`theme`](common/src/theme.rs), [`icons`](common/src/icons.rs) | Software canvas, logical-to-physical scaling, embedded Google Sans Flex fonts, dynamic Material 3 palettes, and unified UI symbols. |
+| [`rustx-common::gfx`](common/src/gfx.rs), [`theme`](common/src/theme.rs), [`icons`](common/src/icons.rs) | Software canvas, logical-to-physical scaling, embedded Inter/Adwaita-compatible fonts, dynamic Libadwaita palettes, and unified symbolic UI icons. |
 | [`rustx-common::transfer`](common/src/transfer.rs), [`shell_files`](common/src/shell_files.rs) | Shared no-overwrite transfers for Files and Trash; bounded reads and atomic publication of desktop settings. |
 | [`rustx-common::trash`](common/src/trash.rs), [`cram`](common/src/cram.rs), [`notify`](common/src/notify.rs), [`xrandr`](common/src/xrandr.rs) | XDG Trash operations, LZ4 scrollback/icon compression, notification socket client, and XRandR helpers. |
 | [`rustx-media`](media/src/lib.rs) | Feature-gated file classification, image/audio/video decoding, and PCM audio output. |

@@ -5,28 +5,28 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="rustx-ui-version" content="__UI_VERSION__">
     <title>rustx-web</title>
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-    <link rel="stylesheet" href="/m3e-tokens.css">
-    <link rel="stylesheet" href="/style.css">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=__UI_VERSION__">
+    <link rel="stylesheet" href="/adwaita-tokens.css?v=__UI_VERSION__">
+    <link rel="stylesheet" href="/style.css?v=__UI_VERSION__">
 </head>
 <body data-stream-mode="__STREAM_MODE__">
     <div id="app">
-        <!-- Floating Bottom-Right Material 3 Expressive Control Bar -->
+        <!-- Floating Bottom-Right GNOME OSD Control Bar -->
         <header id="control-bar" class="collapsed">
             <button id="btn-toggle-menu" class="btn-menu-icon" aria-controls="bar-content" aria-expanded="false" title="Toggle Control Menu">
-                <svg class="icon-expand" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
-                <svg class="icon-compress" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                <svg class="icon-expand" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                <svg class="icon-compress" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
             </button>
             <div id="bar-content" class="bar-content">
                 <div class="bar-left">
                     <span id="status-dot" class="dot live"></span>
-                    <span id="fps-badge" class="badge">60 FPS</span>
-                    <span id="res-badge" class="badge">1920x1080</span>
+                    <span id="fps-badge" class="badge numeric">60 FPS</span>
+                    <span id="res-badge" class="badge numeric">1920x1080</span>
                 </div>
                 <span class="bar-sep"></span>
                 <div class="bar-right">
                     <button id="btn-audio" class="btn-pill" title="Enable / Mute Desktop Audio" aria-pressed="false">
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
                         <span class="btn-label">Muted</span>
                     </button>
                     <div id="audio-slider" class="vol-slider hidden">
@@ -35,26 +35,26 @@
                         <span class="slider-value" aria-hidden="true">85%</span>
                     </div>
                     <button id="btn-files" class="btn-pill" title="Browse, Upload &amp; Download Container Files">
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
                         <span class="btn-label">Files</span>
                     </button>
                     <button id="btn-paste" class="btn-pill" title="Two-Way Clipboard &amp; Text Typing">
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M9 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-3"/></svg>
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M9 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-3"/></svg>
                         <span class="btn-label">Clipboard</span>
                     </button>
                     <button id="btn-mode" class="btn-pill" title="Toggle Desktop / Pointer Lock Mouse Mode">
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/></svg>
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/></svg>
                         <span class="btn-label">Desktop</span>
                     </button>
                     <button id="btn-fullscreen" class="btn-pill" title="Toggle Fullscreen">
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
                         <span class="btn-label">Fullscreen</span>
                     </button>
                     <button id="btn-logout" class="btn-pill hidden" title="Lock Session / Log Out">
                         <span class="btn-label">Lock</span>
                     </button>
                     <button id="btn-settings" class="btn-pill" title="Browser Settings">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M4 17h16"/><path d="M9 4v6m6 4v6"/></svg>
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 17h16"/><path d="M9 4v6m6 4v6"/></svg>
                         <span class="btn-label">Settings</span>
                     </button>
                     <a class="btn-pill portal-link" href="/control"__PORTAL_LINK__>Control Panel</a>
@@ -65,26 +65,28 @@
         <!-- Viewport Container with Crisp Aspect Ratio Scaling -->
         <div id="viewport">
             <canvas id="screen-canvas" tabindex="0"></canvas>
-            <div id="cursor"></div>
+            <div id="cursor"><svg width="16" height="22" viewBox="0 0 16 22" aria-hidden="true"><polygon points="0,0 0,17 4.5,13 8.5,21 11,19.5 7,12 13,12" fill="white" stroke="black" stroke-width="1.5"/></svg></div>
             <div id="drop-overlay" class="drop-overlay hidden">
                 <div class="drop-box">
-                    <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                    <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
                     <p id="drop-label">Drop files to upload to ~/Downloads</p>
                 </div>
             </div>
         </div>
 
-        <!-- Portal Status Toast -->
+        <!-- AdwToast Status Pill -->
         <div id="portal-toast" class="portal-toast hidden" role="status"></div>
 
-        <!-- Files Drawer -->
-        <aside id="files-drawer" class="drawer hidden">
+        <!-- Nautilus-Style Files Drawer -->
+        <aside id="files-drawer" class="drawer hidden" aria-label="Container Files">
             <div class="drawer-head">
                 <div class="drawer-title">
                     <strong>Container Files</strong>
                     <span id="files-path">~/Downloads</span>
                 </div>
-                <button id="btn-files-close" class="btn-icon-sm" title="Close">✕</button>
+                <button id="btn-files-close" class="btn-icon-sm" title="Close" aria-label="Close">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+                </button>
             </div>
             <div class="drawer-toolbar">
                 <button id="btn-files-up">Up</button>
@@ -94,17 +96,8 @@
                 <button id="btn-files-upload" class="btn-primary">Upload</button>
                 <input id="file-upload-input" type="file" multiple class="hidden">
             </div>
-            <div id="files-progress" class="files-progress hidden" role="progressbar" aria-label="File upload" aria-valuenow="0">
-                <div class="files-progress-fill">
-                    <svg aria-hidden="true" viewBox="0 0 512 16" preserveAspectRatio="xMinYMid slice">
-                        <defs>
-                            <pattern id="progress-wave" width="32" height="16" patternUnits="userSpaceOnUse">
-                                <path d="M0 8 Q8 2 16 8 T32 8" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
-                            </pattern>
-                        </defs>
-                        <rect width="512" height="16" fill="url(#progress-wave)"/>
-                    </svg>
-                </div>
+            <div id="files-progress" class="files-progress hidden" role="progressbar" aria-label="File upload" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <div class="files-progress-fill"></div>
             </div>
             <div id="files-list" class="files-list"></div>
         </aside>
@@ -134,7 +127,7 @@
         <div id="login-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="login-title">
             <form id="login-form" class="modal-box login-box">
                 <div class="brand-lockup">
-                    <img src="/favicon.svg" width="32" height="32" alt="rustx-web" style="display:block;flex-shrink:0">
+                    <img class="brand-logo" src="/favicon.svg" width="32" height="32" alt="rustx-web">
                     <div>
                         <h3 id="login-title">Unlock rustx-web Desktop</h3>
                         <p class="login-sub">Enter container access password to connect.</p>
@@ -155,26 +148,30 @@
             <div class="settings-group">
                 <label class="settings-row">
                     <span>Transparency &amp; Blur</span>
-                    <input id="transparency-switch" class="m3e-switch" type="checkbox" role="switch" checked>
+                    <input id="transparency-switch" class="adw-switch" type="checkbox" role="switch" checked>
                 </label>
                 <label class="settings-row">
                     <span>Light theme</span>
-                    <input id="theme-switch" class="m3e-switch" type="checkbox" role="switch">
+                    <input id="theme-switch" class="adw-switch" type="checkbox" role="switch">
                 </label>
             </div>
             <form method="dialog" class="modal-actions">
-                <button class="btn-primary">Done</button>
+                <button id="btn-settings-done" class="btn-primary" type="submit">Done</button>
             </form>
         </dialog>
 
         <!-- Connection Overlay -->
         <div id="overlay" class="overlay hidden">
-            <img src="/favicon.svg" width="48" height="48" alt="rustx-web" style="display:block">
-            <div class="spinner"></div>
+            <img class="overlay-logo" src="/favicon.svg" width="48" height="48" alt="rustx-web">
+            <svg class="adw-spinner" width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+                <circle class="adw-spinner-track" cx="16" cy="16" r="13" stroke="currentColor" stroke-width="3"/>
+                <path class="adw-spinner-arc" d="M16 3a13 13 0 0 1 13 13" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+            </svg>
             <p id="overlay-msg" role="status">Connecting to rustx-shell...</p>
         </div>
     </div>
 
-    <script src="/player.js"></script>
+    <script src="/springs.js?v=__UI_VERSION__"></script>
+    <script src="/player.js?v=__UI_VERSION__"></script>
 </body>
 </html>

@@ -18,34 +18,41 @@ use apps::{
 use chrono::{Datelike, Local, Timelike};
 use glass::{apply_rounded_shape, BackdropBlur};
 use launcher::{
-    draw_launcher, LAUNCHER_CARD_H, LAUNCHER_H, LAUNCHER_LIST_Y, LAUNCHER_MAX_ROWS, LAUNCHER_RADIUS, LAUNCHER_ROW_H,
-    LAUNCHER_W, PIN_BTN_H, PIN_BTN_W, PIN_BTN_X, PIN_BTN_Y, SB_X,
+    draw_launcher, LauncherAnim, KEY_LAUNCHER_OPEN, KEY_LAUNCHER_SEL_Y, LAUNCHER_CARD_H,
+    LAUNCHER_H, LAUNCHER_LIST_Y, LAUNCHER_MAX_ROWS, LAUNCHER_RADIUS, LAUNCHER_ROW_H, LAUNCHER_W,
+    PIN_BTN_H, PIN_BTN_W, PIN_BTN_X, PIN_BTN_Y, SB_X,
 };
-use notify::{draw_toast, LiveToast, NotifyServer, ToastEvent, TOAST_H, TOAST_RADIUS, TOAST_W};
+use notify::{
+    draw_toast, toast_y_key, LiveToast, NotifyServer, ToastEvent, TOAST_H, TOAST_RADIUS, TOAST_W,
+};
 use panel::{
     build_dock_slots, compute_dock_layout, dock_tooltip_width, draw_ctx_menu, draw_dock,
     draw_dock_tooltip, draw_top_bar, hit_dock_slot, top_bar_hit, BarHit, CtxAction, CtxMenuItem,
     CtxMenuState, DockLayout, DockSlot, DockSlotKind, CTX_HEADER_H, CTX_RADIUS, CTX_ROW_H, CTX_W,
-    DOCK_H, DOCK_MARGIN_B, DOCK_RADIUS, DOCK_TILE, SURFACE_BOT, TOOLTIP_H, TOOLTIP_RADIUS,
-    TOP_APPS_W, TOP_BAR_BOT, TOP_BAR_H, TOP_KBD_W, TOP_POW_W,
+    DOCK_H, DOCK_MARGIN_B, DOCK_RADIUS, DOCK_TILE, TOOLTIP_H, TOOLTIP_RADIUS,
+    TOP_BAR_H, TOP_KBD_W,
 };
 use popups::{
-    draw_popup, popup_logical_size, winmenu_snap_for_row, TopPopup, CAL_W, KBD_FOOT_H,
-    KBD_HEAD_H, KBD_POPUP_W, KBD_ROW_H, POW_ROW_H, POW_W, POWER_ITEMS, SW_FOOT_H,
-    SW_ROWS, SW_W, WINMENU_HEAD_H, WINMENU_ITEMS, WINMENU_ROW_H,
+    draw_popup, popup_logical_size, winmenu_snap_for_row, PopupAnim, TopPopup, CAL_W,
+    KEY_POPUP_HOVER_A, KEY_POPUP_HOVER_Y, KEY_POPUP_OPEN, KBD_FOOT_H, KBD_HEAD_H, KBD_POPUP_W,
+    KBD_ROW_H, POW_ROW_H, POW_W, POWER_ITEMS, SW_FOOT_H, SW_HEAD_H, SW_ROW_H, SW_ROWS, SW_W,
+    WINMENU_HEAD_H, WINMENU_ITEMS, WINMENU_ROW_H,
 };
-use rustx_common::app::KeymapCache;
+use rustx_common::app::{next_poll_timeout_ms, KeymapCache};
 use rustx_common::gfx::{scale_i32, scale_u32, union_expose_rect, Canvas, FontCache, ScaledCanvas};
+use rustx_common::motion::{SpringPool, BOUNCY, PRESS, SETTLE, SMOOTH, SNAPPY};
 use rustx_common::notify::send_toast;
 use rustx_common::theme as th;
 use rustx_common::trash::{trash_count, trash_empty};
 use rustx_common::ui::{FileDialog, FileDialogMode, FileDialogOutcome};
 use settings::{
     add_keyboard_layout, apply_keyboard_layout, available_keyboard_additions,
-    build_custom_wallpaper_list, draw_settings, hit_test, load_shell_settings,
-    normalize_keyboard_state, remove_keyboard_layout, save_shell_settings, scale_from_frac,
-    set_primary_keyboard_layout, slider_frac, SettingsHit, SettingsTab, ShellSettings, SystemInfo,
-    WallpaperThumbs, KBD_ADD_VISIBLE_ROWS, SETTINGS_H, SETTINGS_W,
+    build_custom_wallpaper_list, draw_settings, hit_test, key_settings_accent_scale,
+    load_shell_settings, normalize_keyboard_state, remove_keyboard_layout, save_shell_settings,
+    scale_from_frac, set_primary_keyboard_layout, slider_frac, SchemePref, SettingsAnim,
+    SettingsHit, SettingsTab, ShellSettings, SystemInfo, WallpaperThumbs, KBD_ADD_VISIBLE_ROWS,
+    KEY_SETTINGS_SIDEBAR_Y, KEY_SETTINGS_SLIDER_KNOB, KEY_SETTINGS_SWITCH_REDUCE,
+    KEY_SETTINGS_SWITCH_TRANSP, KEY_SETTINGS_TAB_FADE, SETTINGS_H, SETTINGS_W,
 };
 use signal_hook::consts::{SIGUSR1, SIGUSR2};
 use std::fs;
@@ -176,7 +183,13 @@ fn capture_fullscreen(cancel: &AtomicBool) -> Result<(std::path::PathBuf, Vec<u8
     Ok((path, png))
 }
 
-fn publish_x11_resources(conn: &RustConnection, root: Window, scale: f32, seed: u32) {
+fn publish_x11_resources(
+    conn: &RustConnection,
+    root: Window,
+    scale: f32,
+    seed: u32,
+    scheme: th::ColorScheme,
+) {
     let dpi = (96.0 * scale).round() as u32;
     let existing = conn
         .get_property(
@@ -198,14 +211,20 @@ fn publish_x11_resources(conn: &RustConnection, root: Window, scale: f32, seed: 
         if trimmed.is_empty()
             || trimmed.starts_with("Xft.dpi:")
             || trimmed.starts_with("RustX.seed:")
+            || trimmed.starts_with("RustX.scheme:")
         {
             continue;
         }
         out.push_str(line);
         out.push('\n');
     }
+    let scheme_str = match scheme {
+        th::ColorScheme::Light => "light",
+        th::ColorScheme::Dark => "dark",
+    };
     out.push_str(&format!("Xft.dpi: {}\n", dpi));
     out.push_str(&format!("RustX.seed: #{:06X}\n", seed & 0xFFFFFF));
+    out.push_str(&format!("RustX.scheme: {}\n", scheme_str));
     let _ = conn.change_property8(
         PropMode::REPLACE,
         root,
@@ -218,14 +237,56 @@ fn publish_x11_resources(conn: &RustConnection, root: Window, scale: f32, seed: 
     let scale_str = format!("{:.2}", scale);
     std::env::set_var("RUSTX_SCALE", &scale_str);
     std::env::set_var("QT_SCALE_FACTOR", &scale_str);
+    std::env::set_var("RUSTX_THEME_SCHEME", scheme_str);
 }
 
 #[inline]
-fn resolve_active_theme(active_accent: usize, wp_seed: u32) -> th::AccentPalette {
+fn resolve_active_theme(
+    active_accent: usize,
+    wp_seed: u32,
+    scheme: th::ColorScheme,
+) -> th::AccentPalette {
     if active_accent == 0 {
-        th::AccentPalette::from_seed(wp_seed, "Auto")
+        th::AccentPalette::from_seed_with_scheme(wp_seed, "Auto", scheme)
     } else {
-        th::accent_by_idx(active_accent)
+        th::AccentPalette::adwaita(scheme, active_accent)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_window_backgrounds(
+    conn: &RustConnection,
+    theme: th::AccentPalette,
+    bar_win: Window,
+    dock_win: Window,
+    tooltip_win: Window,
+    launch_win: Window,
+    ctx_win: Window,
+    popup_win: Window,
+    settings_win: Window,
+    toasts: &[LiveToast],
+) {
+    for win in [bar_win, dock_win, tooltip_win] {
+        let _ = conn.change_window_attributes(
+            win,
+            &ChangeWindowAttributesAux::new().background_pixel(theme.bg_deep),
+        );
+    }
+    for win in [launch_win, ctx_win, popup_win] {
+        let _ = conn.change_window_attributes(
+            win,
+            &ChangeWindowAttributesAux::new().background_pixel(theme.bg_sidebar),
+        );
+    }
+    let _ = conn.change_window_attributes(
+        settings_win,
+        &ChangeWindowAttributesAux::new().background_pixel(theme.bg_base),
+    );
+    for t in toasts {
+        let _ = conn.change_window_attributes(
+            t.win,
+            &ChangeWindowAttributesAux::new().background_pixel(theme.bg_header),
+        );
     }
 }
 
@@ -488,6 +549,8 @@ fn save_current_settings(
     accent: usize,
     theme_seed: Option<u32>,
     transparency: bool,
+    scheme: SchemePref,
+    reduce_motion: bool,
 ) {
     save_shell_settings(&ShellSettings {
         wallpaper: wp,
@@ -499,6 +562,8 @@ fn save_current_settings(
         accent,
         theme_seed,
         transparency,
+        scheme,
+        reduce_motion,
     });
 }
 
@@ -529,6 +594,7 @@ fn refresh_desktop_backdrop(
     live_toasts: &mut [LiveToast],
     ui_scale: f32,
     active_accent: usize,
+    theme_scheme: th::ColorScheme,
     wp_seed: &mut u32,
     active_theme: &mut th::AccentPalette,
     wm: &mut WindowManager,
@@ -546,8 +612,8 @@ fn refresh_desktop_backdrop(
         retired_wp_pixmaps,
     );
     *wp_seed = seed;
-    *active_theme = resolve_active_theme(active_accent, seed);
-    publish_x11_resources(conn, root, ui_scale, active_theme.seed);
+    *active_theme = resolve_active_theme(active_accent, seed, theme_scheme);
+    publish_x11_resources(conn, root, ui_scale, active_theme.seed, theme_scheme);
     wm.set_accent(conn, fonts, *active_theme);
     let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
     redraw_toasts_at(
@@ -577,29 +643,40 @@ fn layout_toasts(
     sw: u32,
     bar_h: u32,
     scale: f32,
+    springs: &mut SpringPool,
 ) -> Vec<usize> {
     let tw = scale_u32(TOAST_W as u32, scale);
     let th = scale_u32(TOAST_H as u32, scale);
     let gap = scale_i32(10, scale);
-    let x = (sw as i32 - tw as i32 - scale_i32(14, scale)).max(8);
+    // GNOME Shell top-center toast placement (keep exact TOAST_W x TOAST_H geometry!)
+    let x = ((sw as i32 - tw as i32) / 2).max(8);
     let mut y = bar_h as i32 + scale_i32(12, scale);
     let mut moved = Vec::new();
     for idx in (0..toasts.len()).rev() {
+        if toasts[idx].exiting {
+            continue;
+        }
         toasts[idx].scale = scale;
         if (toasts[idx].canvas.width, toasts[idx].canvas.height) != (tw, th) {
             toasts[idx].canvas.resize(tw, th);
             apply_rounded_shape(conn, toasts[idx].win, tw, th, scale_i32(TOAST_RADIUS, scale));
         }
-        if toasts[idx].x != x || toasts[idx].y != y {
+        let target_changed = toasts[idx].target_y != y || toasts[idx].x != x;
+        toasts[idx].target_y = y;
+        let key = toast_y_key(toasts[idx].id);
+        springs.set_target(key, y as f32, SNAPPY);
+        let next_y = springs.get_or(key, y as f32).round() as i32;
+        if target_changed {
             toasts[idx].x = x;
-            toasts[idx].y = y;
+            toasts[idx].anim_y = next_y as f32;
+            toasts[idx].y = next_y;
             moved.push(idx);
         }
         let _ = conn.configure_window(
             toasts[idx].win,
             &ConfigureWindowAux::new()
                 .x(x)
-                .y(y)
+                .y(next_y)
                 .width(tw)
                 .height(th)
                 .stack_mode(StackMode::ABOVE),
@@ -645,24 +722,37 @@ fn push_toast(
     bar_h: u32,
     scale: f32,
     accent: th::AccentPalette,
+    springs: &mut SpringPool,
 ) {
     if ev.close_only {
         if let Some(pos) = toasts.iter().position(|t| t.id == ev.id) {
             let t = toasts.remove(pos);
             let _ = conn.destroy_window(t.win);
-            let moved = layout_toasts(conn, toasts, sw, bar_h, scale);
+            let moved = layout_toasts(conn, toasts, sw, bar_h, scale, springs);
             redraw_toasts_at(conn, gc, screen.root_depth, fonts, icons, backdrop, toasts, &moved, accent);
         }
         return;
     }
 
     if let Some(index) = toasts.iter().position(|t| t.id == ev.id) {
-        let t = &mut toasts[index];
-        t.summary = ev.summary;
-        t.body = ev.body;
-        t.icon_name = ev.icon_name;
-        t.expires_at = Instant::now() + Duration::from_millis(ev.timeout_ms);
-        redraw_toasts_at(conn, gc, screen.root_depth, fonts, icons, backdrop, toasts, &[index], accent);
+        let was_exiting = toasts[index].exiting;
+        {
+            let t = &mut toasts[index];
+            t.summary = ev.summary;
+            t.body = ev.body;
+            t.icon_name = ev.icon_name;
+            t.exiting = false;
+            t.expires_at = Instant::now() + Duration::from_millis(ev.timeout_ms);
+        }
+        if was_exiting {
+            let mut moved = layout_toasts(conn, toasts, sw, bar_h, scale, springs);
+            if !moved.contains(&index) {
+                moved.push(index);
+            }
+            redraw_toasts_at(conn, gc, screen.root_depth, fonts, icons, backdrop, toasts, &moved, accent);
+        } else {
+            redraw_toasts_at(conn, gc, screen.root_depth, fonts, icons, backdrop, toasts, &[index], accent);
+        }
         return;
     }
     while toasts.len() >= 3 {
@@ -672,21 +762,23 @@ fn push_toast(
 
     let tw = scale_u32(TOAST_W as u32, scale);
     let th_px = scale_u32(TOAST_H as u32, scale);
+    let start_y = bar_h as i32 - th_px as i32;
+    let init_x = ((sw as i32 - tw as i32) / 2).max(8);
     let Ok(win) = conn.generate_id() else { return };
     if conn
         .create_window(
             screen.root_depth,
             win,
             screen.root,
-            0,
-            0,
+            init_x as i16,
+            start_y as i16,
             tw as u16,
             th_px as u16,
             0,
             WindowClass::INPUT_OUTPUT,
             screen.root_visual,
             &CreateWindowAux::new()
-                .background_pixel(th::BG_SIDEBAR)
+                .background_pixel(accent.bg_header)
                 .bit_gravity(Gravity::NORTH_WEST)
                 .override_redirect(1)
                 .event_mask(EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::POINTER_MOTION | EventMask::LEAVE_WINDOW),
@@ -697,12 +789,16 @@ fn push_toast(
     }
     apply_rounded_shape(conn, win, tw, th_px, scale_i32(TOAST_RADIUS, scale));
 
+    springs.snap(toast_y_key(ev.id), start_y as f32);
     let toast = LiveToast {
         id: ev.id,
         scale,
         win,
-        x: 0,
-        y: 0,
+        x: init_x,
+        y: start_y,
+        target_y: bar_h as i32 + scale_i32(12, scale),
+        anim_y: start_y as f32,
+        exiting: false,
         icon_name: ev.icon_name,
         summary: ev.summary,
         body: ev.body,
@@ -711,7 +807,7 @@ fn push_toast(
         canvas: Canvas::new(tw, th_px),
     };
     toasts.push(toast);
-    let moved = layout_toasts(conn, toasts, sw, bar_h, scale);
+    let moved = layout_toasts(conn, toasts, sw, bar_h, scale, springs);
     let mut to_draw = moved;
     let last_idx = toasts.len() - 1;
     if !to_draw.contains(&last_idx) {
@@ -873,8 +969,15 @@ fn main() {
         .map(|r| r.atom)
         .unwrap_or(0);
 
+    settings::capture_startup_env_scheme();
     let shell_cfg = load_shell_settings();
     let mut transparency = shell_cfg.transparency;
+    let mut scheme_pref = shell_cfg.scheme;
+    let mut theme_scheme = scheme_pref.resolve();
+    let mut persisted_reduce_motion = shell_cfg.reduce_motion;
+    let mut reduce_motion_env_override = settings::env_reduce_motion_is_on();
+    let mut reduce_motion = persisted_reduce_motion || reduce_motion_env_override;
+    let mut springs = SpringPool::with_reduced_motion(reduce_motion);
     let mut active_wp = shell_cfg.wallpaper;
     let mut custom_wp = shell_cfg.custom_wallpaper;
     let mut custom_wp_saved = shell_cfg.custom_wallpapers;
@@ -917,8 +1020,8 @@ fn main() {
         &mut prev_wp_pixmap,
         &mut retired_wp_pixmaps,
     );
-    let mut active_theme = resolve_active_theme(active_accent, wp_seed);
-    publish_x11_resources(&conn, screen.root, ui_scale, active_theme.seed);
+    let mut active_theme = resolve_active_theme(active_accent, wp_seed, theme_scheme);
+    publish_x11_resources(&conn, screen.root, ui_scale, active_theme.seed, theme_scheme);
     if shell_cfg.theme_seed != Some(active_theme.seed) {
         save_current_settings(
             active_wp,
@@ -930,10 +1033,14 @@ fn main() {
             active_accent,
             Some(active_theme.seed),
             transparency,
+            scheme_pref,
+            persisted_reduce_motion,
         );
     }
 
     let mut fonts = FontCache::new();
+    wm.set_accent(&conn, &mut fonts, active_theme);
+    wm.set_reduce_motion(&conn, &mut fonts, reduce_motion);
     let mut icons = IconCache::new();
     let mut wp_thumbs: Option<WallpaperThumbs> = None;
     let mut sys_info = SystemInfo::collect(sw, sh, ui_scale);
@@ -966,7 +1073,7 @@ fn main() {
         WindowClass::INPUT_OUTPUT,
         screen.root_visual,
         &CreateWindowAux::new()
-            .background_pixel(TOP_BAR_BOT)
+            .background_pixel(active_theme.bg_deep)
             .bit_gravity(Gravity::NORTH_WEST)
             .override_redirect(1)
             .event_mask(
@@ -994,7 +1101,7 @@ fn main() {
         WindowClass::INPUT_OUTPUT,
         screen.root_visual,
         &CreateWindowAux::new()
-            .background_pixel(SURFACE_BOT)
+            .background_pixel(active_theme.bg_sidebar)
             .bit_gravity(Gravity::NORTH_WEST)
             .override_redirect(1)
             .event_mask(
@@ -1020,7 +1127,7 @@ fn main() {
         WindowClass::INPUT_OUTPUT,
         screen.root_visual,
         &CreateWindowAux::new()
-            .background_pixel(SURFACE_BOT)
+            .background_pixel(active_theme.bg_sidebar)
             .bit_gravity(Gravity::NORTH_WEST)
             .override_redirect(1)
             .event_mask(
@@ -1046,7 +1153,7 @@ fn main() {
         WindowClass::INPUT_OUTPUT,
         screen.root_visual,
         &CreateWindowAux::new()
-            .background_pixel(SURFACE_BOT)
+            .background_pixel(active_theme.bg_sidebar)
             .bit_gravity(Gravity::NORTH_WEST)
             .override_redirect(1)
             .event_mask(
@@ -1075,7 +1182,7 @@ fn main() {
         WindowClass::INPUT_OUTPUT,
         screen.root_visual,
         &CreateWindowAux::new()
-            .background_pixel(th::BG_BASE)
+            .background_pixel(active_theme.bg_base)
             .bit_gravity(Gravity::NORTH_WEST)
             .event_mask(
                 EventMask::EXPOSURE
@@ -1119,7 +1226,7 @@ fn main() {
         WindowClass::INPUT_OUTPUT,
         screen.root_visual,
         &CreateWindowAux::new()
-            .background_pixel(TOP_BAR_BOT)
+            .background_pixel(active_theme.bg_deep)
             .bit_gravity(Gravity::NORTH_WEST)
             .override_redirect(1)
             .event_mask(
@@ -1145,7 +1252,7 @@ fn main() {
         WindowClass::INPUT_OUTPUT,
         screen.root_visual,
         &CreateWindowAux::new()
-            .background_pixel(TOP_BAR_BOT)
+            .background_pixel(active_theme.bg_deep)
             .bit_gravity(Gravity::NORTH_WEST)
             .override_redirect(1)
             .event_mask(EventMask::EXPOSURE),
@@ -1219,6 +1326,33 @@ fn main() {
     let mut settings_open = false;
     let mut settings_tab = SettingsTab::Appearance;
     let mut settings_hover = SettingsHit::None;
+    let mut was_animating = false;
+    let mut last_wm_spring_tick = Instant::now();
+    let mut prev_launcher_open = false;
+    let mut prev_popup_kind: u8 = 0;
+    let mut prev_selected: usize = 0;
+    let mut prev_launch_scroll: usize = 0;
+    let mut prev_settings_tab = SettingsTab::Appearance;
+    let mut prev_settings_hover = SettingsHit::None;
+    let mut prev_slider_drag = false;
+    let mut prev_popup_hover_y: Option<f32> = None;
+    let mut last_bar_ws = [0.0f32; 4];
+    let mut last_dock_anim: Vec<(f32, f32, f32)> = Vec::new();
+    let mut last_launch_anim = (1.0f32, LAUNCHER_LIST_Y as f32);
+    let mut last_popup_anim = (1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let mut last_settings_anim = (0.0f32, 1.0f32, 0.0f32, 0.0f32, 9.0f32, [1.0f32; th::ACCENT_COUNT]);
+    springs.snap(panel::ws_pill_key(wm.current_workspace), 1.0);
+    springs.snap(KEY_LAUNCHER_OPEN, 1.0);
+    springs.snap(KEY_LAUNCHER_SEL_Y, LAUNCHER_LIST_Y as f32);
+    springs.snap(KEY_POPUP_OPEN, 1.0);
+    springs.snap(KEY_SETTINGS_SIDEBAR_Y, settings_tab.sidebar_y());
+    springs.snap(KEY_SETTINGS_TAB_FADE, 1.0);
+    springs.snap(KEY_SETTINGS_SWITCH_TRANSP, if transparency { 1.0 } else { 0.0 });
+    springs.snap(KEY_SETTINGS_SWITCH_REDUCE, if reduce_motion { 1.0 } else { 0.0 });
+    springs.snap(KEY_SETTINGS_SLIDER_KNOB, 9.0);
+    for i in 0..th::ACCENT_COUNT {
+        springs.snap(key_settings_accent_scale(i), if i == active_accent { 1.12 } else { 1.0 });
+    }
     let mut query = String::new();
     let mut selected: usize = 0;
     let (init_lx, init_ly) = compute_launcher_pos(
@@ -1714,13 +1848,45 @@ fn main() {
             let reloaded = load_shell_settings();
             if transparency != reloaded.transparency {
                 transparency = reloaded.transparency;
+                springs.set_target(
+                    KEY_SETTINGS_SWITCH_TRANSP,
+                    if transparency { 1.0 } else { 0.0 },
+                    SNAPPY,
+                );
                 bar_dirty = true;
                 dock_dirty = true;
                 launch_dirty = true;
                 popup_dirty = true;
                 settings_dirty = true;
             }
-            if reloaded.custom_wallpaper != custom_wp || reloaded.custom_wallpapers != custom_wp_saved {
+            persisted_reduce_motion = reloaded.reduce_motion;
+            let new_reduce_motion = persisted_reduce_motion || reduce_motion_env_override;
+            if reduce_motion != new_reduce_motion {
+                reduce_motion = new_reduce_motion;
+                springs.set_reduced_motion(reduce_motion);
+                wm.set_reduce_motion(&conn, &mut fonts, reduce_motion);
+                springs.set_target(
+                    KEY_SETTINGS_SWITCH_REDUCE,
+                    if reduce_motion { 1.0 } else { 0.0 },
+                    SNAPPY,
+                );
+                settings_dirty = true;
+            }
+            let mut theme_changed = false;
+            if scheme_pref != reloaded.scheme {
+                scheme_pref = reloaded.scheme;
+                theme_scheme = scheme_pref.resolve();
+                theme_changed = true;
+            }
+            if active_accent != reloaded.accent {
+                active_accent = reloaded.accent;
+                theme_changed = true;
+            }
+            let wp_changed = reloaded.wallpaper != active_wp
+                || reloaded.custom_wallpaper != custom_wp
+                || reloaded.custom_wallpapers != custom_wp_saved;
+            if wp_changed {
+                active_wp = reloaded.wallpaper;
                 custom_wp = reloaded.custom_wallpaper;
                 custom_wp_saved = reloaded.custom_wallpapers;
                 custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
@@ -1742,26 +1908,46 @@ fn main() {
                     &mut live_toasts,
                     ui_scale,
                     active_accent,
+                    theme_scheme,
                     &mut wp_seed,
                     &mut active_theme,
                     &mut wm,
                 );
-                save_current_settings(
-                    active_wp,
-                    &custom_wp,
-                    &custom_wp_saved,
-                    ui_scale,
-                    &active_kbd,
-                    &kbd_layouts,
-                    active_accent,
-                    Some(active_theme.seed),
-                    transparency,
+                sync_window_backgrounds(
+                    &conn, active_theme, bar_win, dock_win, tooltip_win, launch_win,
+                    ctx_win, popup_win, settings_win, &live_toasts,
                 );
                 bar_dirty = true;
                 dock_dirty = true;
+                if launcher_open {
+                    launch_dirty = true;
+                }
+                if !matches!(active_popup, TopPopup::None) {
+                    popup_dirty = true;
+                }
                 if settings_open {
                     settings_dirty = true;
                 }
+                theme_changed = false;
+            }
+            if theme_changed || (reloaded.theme_seed.is_some() && reloaded.theme_seed != Some(active_theme.seed) && !wp_changed) {
+                active_theme = resolve_active_theme(active_accent, wp_seed, theme_scheme);
+                publish_x11_resources(&conn, screen.root, ui_scale, active_theme.seed, theme_scheme);
+                sync_window_backgrounds(
+                    &conn, active_theme, bar_win, dock_win, tooltip_win, launch_win,
+                    ctx_win, popup_win, settings_win, &live_toasts,
+                );
+                wm.set_accent(&conn, &mut fonts, active_theme);
+                let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
+                redraw_toasts_at(
+                    &conn, gc, depth, &mut fonts, &mut icons, &backdrop,
+                    &mut live_toasts, &all_idx, active_theme,
+                );
+                bar_dirty = true;
+                dock_dirty = true;
+                launch_dirty = true;
+                popup_dirty = true;
+                settings_dirty = true;
             }
         }
 
@@ -1925,7 +2111,7 @@ fn main() {
                                     &conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_scale,
                                     &mut popup_x, &mut popup_y, &mut popup_w, &mut popup_h,
                                     &mut popup_dirty, &mut bar_dirty, &mut grab_owner, &wm, TopPopup::Clipboard,
-                                    scale_i32(anchor + 32, bar_scale) - scale_i32(clipboard::WIDTH, ui_scale),
+                                    scale_i32(anchor + panel::TOP_CAPTURE_W, bar_scale) - scale_i32(clipboard::WIDTH, ui_scale),
                                     bar_h as i32 + 6, sw, sh, work_h, ui_scale,
                                 );
                             }
@@ -2145,7 +2331,26 @@ fn main() {
                                 }
                                 pointer_cur = nh.is_some();
                             }
-                            TopPopup::None | TopPopup::Clipboard => {}
+                            TopPopup::Clipboard => {
+                                if let Some(cb) = clipboard.as_mut() {
+                                    let nh = if inside { cb.set_hover(px, py) } else { cb.clear_hover() };
+                                    if nh {
+                                        changed = true;
+                                        if let Some(row) = cb.hover_row() {
+                                            springs.set_target(
+                                                clipboard::KEY_CLIP_HOVER_Y,
+                                                clipboard::Clipboard::hover_row_y(row) as f32,
+                                                SNAPPY,
+                                            );
+                                            springs.set_target(clipboard::KEY_CLIP_HOVER_A, 1.0, PRESS);
+                                        } else {
+                                            springs.set_target(clipboard::KEY_CLIP_HOVER_A, 0.0, PRESS);
+                                        }
+                                    }
+                                    pointer_cur = cb.hover_row().is_some();
+                                }
+                            }
+                            TopPopup::None => {}
                         }
                         if changed {
                             let cur = if pointer_cur { cur_pointer } else { cur_default };
@@ -2214,6 +2419,12 @@ fn main() {
                         let mx = to_logical_i32(e.event_x, ui_scale);
                         let new_idx = hit_dock_slot(&dock_layout, mx);
                         if new_idx != dock_hover {
+                            if let Some(prev) = dock_hover {
+                                springs.set_target(panel::dock_hover_key(prev), 0.0, SNAPPY);
+                            }
+                            if let Some(idx) = new_idx {
+                                springs.set_target(panel::dock_hover_key(idx), 1.0, SNAPPY);
+                            }
                             dock_hover = new_idx;
                             set_win_cursor(
                                 &conn,
@@ -2388,6 +2599,9 @@ fn main() {
                         set_win_cursor(&conn, bar_win, cur_default);
                         bar_dirty = true;
                     } else if e.event == dock_win && (dock_hover.is_some() || tooltip_slot.is_some()) {
+                        if let Some(prev) = dock_hover {
+                            springs.set_target(panel::dock_hover_key(prev), 0.0, SNAPPY);
+                        }
                         dock_hover = None;
                         set_win_cursor(&conn, dock_win, cur_default);
                         hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
@@ -2401,6 +2615,13 @@ fn main() {
                         settings_hover = SettingsHit::None;
                         set_win_cursor(&conn, settings_win, cur_default);
                         settings_dirty = true;
+                    } else if e.event == popup_win && matches!(active_popup, TopPopup::Clipboard) {
+                        if let Some(cb) = clipboard.as_mut() {
+                            if cb.clear_hover() {
+                                springs.set_target(clipboard::KEY_CLIP_HOVER_A, 0.0, PRESS);
+                                popup_dirty = true;
+                            }
+                        }
                     } else if let Some(t) = live_toasts.iter_mut().find(|t| t.win == e.event && t.close_hover) {
                         t.close_hover = false;
                         draw_toast(t, &mut fonts, &mut icons, &backdrop, active_theme);
@@ -2610,6 +2831,8 @@ fn main() {
                                     active_accent,
                                     Some(active_theme.seed),
                                     transparency,
+                                    scheme_pref,
+                                    persisted_reduce_motion,
                                 );
                                 bar_dirty = true;
                                 if settings_open {
@@ -2646,6 +2869,7 @@ fn main() {
                                         &mut live_toasts,
                                         ui_scale,
                                         active_accent,
+                                        theme_scheme,
                                         &mut wp_seed,
                                         &mut active_theme,
                                         &mut wm,
@@ -2911,20 +3135,46 @@ fn main() {
                     close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &mut grab_owner, &wm);
 
                     if let Some(pos) = live_toasts.iter().position(|t| t.win == e.event) {
-                        let t = live_toasts.remove(pos);
-                        let _ = conn.destroy_window(t.win);
-                        let moved = layout_toasts(&conn, &mut live_toasts, sw, bar_h, notification_scale);
-                        redraw_toasts_at(
-                            &conn,
-                            gc,
-                            depth,
-                            &mut fonts,
-                            &mut icons,
-                            &backdrop,
-                            &mut live_toasts,
-                            &moved,
-                            active_theme,
-                        );
+                        if reduce_motion {
+                            let t = live_toasts.remove(pos);
+                            let _ = conn.destroy_window(t.win);
+                            let moved = layout_toasts(&conn, &mut live_toasts, sw, bar_h, notification_scale, &mut springs);
+                            redraw_toasts_at(
+                                &conn,
+                                gc,
+                                depth,
+                                &mut fonts,
+                                &mut icons,
+                                &backdrop,
+                                &mut live_toasts,
+                                &moved,
+                                active_theme,
+                            );
+                        } else if !live_toasts[pos].exiting {
+                            let th_px = scale_u32(TOAST_H as u32, live_toasts[pos].scale) as i32;
+                            let exit_y = bar_h as i32 - th_px;
+                            let id = live_toasts[pos].id;
+                            let cur_y = springs.get_or(toast_y_key(id), live_toasts[pos].y as f32);
+                            if (cur_y - exit_y as f32).abs() < 0.5 && !springs.any_active() {
+                                let t = live_toasts.remove(pos);
+                                let _ = conn.destroy_window(t.win);
+                                let moved = layout_toasts(&conn, &mut live_toasts, sw, bar_h, notification_scale, &mut springs);
+                                redraw_toasts_at(
+                                    &conn, gc, depth, &mut fonts, &mut icons, &backdrop,
+                                    &mut live_toasts, &moved, active_theme,
+                                );
+                            } else {
+                                let t = &mut live_toasts[pos];
+                                t.exiting = true;
+                                t.target_y = exit_y;
+                                springs.set_target(toast_y_key(id), exit_y as f32, PRESS);
+                                let moved = layout_toasts(&conn, &mut live_toasts, sw, bar_h, notification_scale, &mut springs);
+                                redraw_toasts_at(
+                                    &conn, gc, depth, &mut fonts, &mut icons, &backdrop,
+                                    &mut live_toasts, &moved, active_theme,
+                                );
+                            }
+                        }
                         continue;
                     }
 
@@ -2976,6 +3226,13 @@ fn main() {
                             }
                             BarHit::Workspace(ws) => {
                                 wm.switch_workspace(&conn, &mut fonts, ws);
+                                for i in 0..4u8 {
+                                    springs.set_target(
+                                        panel::ws_pill_key(i),
+                                        if i == ws { 1.0 } else { 0.0 },
+                                        SMOOTH,
+                                    );
+                                }
                                 force_dock_sync = true;
                                 bar_dirty = true;
                                 dock_dirty = true;
@@ -3025,7 +3282,7 @@ fn main() {
                                 if launcher_open {
                                     close_launcher(&conn, launch_win, &mut launcher_open, &mut launcher_pin_hover, &mut launch_canvas, &mut bar_dirty, &mut dock_dirty, &mut grab_owner, &wm);
                                 }
-                                let kbd_x = log_sw - 8 - TOP_POW_W - 6 - TOP_APPS_W - 6 - TOP_KBD_W;
+                                let kbd_x = panel::kbd_button_x(log_sw);
                                 let px = scale_i32(kbd_x + TOP_KBD_W, bar_scale) - scale_i32(KBD_POPUP_W, ui_scale);
                                 open_popup_at(
                                     &conn,
@@ -3126,6 +3383,9 @@ fn main() {
                         hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
                         let mx = to_logical_i32(e.event_x, ui_scale);
                         if let Some(idx) = hit_dock_slot(&dock_layout, mx) {
+                            springs.snap(panel::dock_press_key(idx), 1.0);
+                            springs.set_target(panel::dock_press_key(idx), 0.0, BOUNCY);
+                            dock_dirty = true;
                             if let Some(slot) = dock_slots.get(idx).cloned() {
                                 match slot.kind {
                                     DockSlotKind::Launcher => {
@@ -3252,6 +3512,7 @@ fn main() {
                                         &mut live_toasts,
                                         ui_scale,
                                         active_accent,
+                                        theme_scheme,
                                         &mut wp_seed,
                                         &mut active_theme,
                                         &mut wm,
@@ -3266,6 +3527,8 @@ fn main() {
                                         active_accent,
                                         Some(active_theme.seed),
                                         transparency,
+                                        scheme_pref,
+                                        persisted_reduce_motion,
                                     );
                                     bar_dirty = true;
                                     dock_dirty = true;
@@ -3324,6 +3587,11 @@ fn main() {
                             }
                             SettingsHit::Transparency => {
                                 transparency = !transparency;
+                                springs.set_target(
+                                    KEY_SETTINGS_SWITCH_TRANSP,
+                                    if transparency { 1.0 } else { 0.0 },
+                                    SNAPPY,
+                                );
                                 save_current_settings(
                                     active_wp,
                                     &custom_wp,
@@ -3334,6 +3602,8 @@ fn main() {
                                     active_accent,
                                     Some(active_theme.seed),
                                     transparency,
+                                    scheme_pref,
+                                    persisted_reduce_motion,
                                 );
                                 bar_dirty = true;
                                 dock_dirty = true;
@@ -3341,11 +3611,39 @@ fn main() {
                                 popup_dirty = true;
                                 settings_dirty = true;
                             }
-                            SettingsHit::Accent(idx) => {
-                                if idx < th::ACCENT_COUNT && idx != active_accent {
-                                    active_accent = idx;
-                                    active_theme = resolve_active_theme(active_accent, wp_seed);
-                                    publish_x11_resources(&conn, screen.root, ui_scale, active_theme.seed);
+                            SettingsHit::ReduceMotion => {
+                                let next = !reduce_motion;
+                                persisted_reduce_motion = next;
+                                reduce_motion_env_override = false;
+                                reduce_motion = next;
+                                springs.set_reduced_motion(reduce_motion);
+                                wm.set_reduce_motion(&conn, &mut fonts, reduce_motion);
+                                springs.set_target(
+                                    KEY_SETTINGS_SWITCH_REDUCE,
+                                    if reduce_motion { 1.0 } else { 0.0 },
+                                    SNAPPY,
+                                );
+                                save_current_settings(
+                                    active_wp,
+                                    &custom_wp,
+                                    &custom_wp_saved,
+                                    ui_scale,
+                                    &active_kbd,
+                                    &kbd_layouts,
+                                    active_accent,
+                                    Some(active_theme.seed),
+                                    transparency,
+                                    scheme_pref,
+                                    persisted_reduce_motion,
+                                );
+                                settings_dirty = true;
+                            }
+                            SettingsHit::Scheme(pref) => {
+                                if pref != scheme_pref {
+                                    scheme_pref = pref;
+                                    theme_scheme = scheme_pref.resolve();
+                                    active_theme = resolve_active_theme(active_accent, wp_seed, theme_scheme);
+                                    publish_x11_resources(&conn, screen.root, ui_scale, active_theme.seed, theme_scheme);
                                     save_current_settings(
                                         active_wp,
                                         &custom_wp,
@@ -3356,6 +3654,53 @@ fn main() {
                                         active_accent,
                                         Some(active_theme.seed),
                                         transparency,
+                                        scheme_pref,
+                                        persisted_reduce_motion,
+                                    );
+                                    sync_window_backgrounds(
+                                        &conn, active_theme, bar_win, dock_win, tooltip_win, launch_win,
+                                        ctx_win, popup_win, settings_win, &live_toasts,
+                                    );
+                                    wm.set_accent(&conn, &mut fonts, active_theme);
+                                    for t in &mut live_toasts {
+                                        draw_toast(t, &mut fonts, &mut icons, &backdrop, active_theme);
+                                        t.canvas.put_to_x11(&conn, t.win, gc, depth);
+                                    }
+                                    bar_dirty = true;
+                                    dock_dirty = true;
+                                    settings_dirty = true;
+                                    if launcher_open {
+                                        launch_dirty = true;
+                                    }
+                                    if !matches!(active_popup, TopPopup::None) {
+                                        popup_dirty = true;
+                                    }
+                                }
+                            }
+                            SettingsHit::Accent(idx) => {
+                                if idx < th::ACCENT_COUNT && idx != active_accent {
+                                    let prev_acc = active_accent;
+                                    active_accent = idx;
+                                    springs.set_target(key_settings_accent_scale(prev_acc), 1.0, BOUNCY);
+                                    springs.set_target(key_settings_accent_scale(idx), 1.12, BOUNCY);
+                                    active_theme = resolve_active_theme(active_accent, wp_seed, theme_scheme);
+                                    publish_x11_resources(&conn, screen.root, ui_scale, active_theme.seed, theme_scheme);
+                                    save_current_settings(
+                                        active_wp,
+                                        &custom_wp,
+                                        &custom_wp_saved,
+                                        ui_scale,
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
+                                        Some(active_theme.seed),
+                                        transparency,
+                                        scheme_pref,
+                                        persisted_reduce_motion,
+                                    );
+                                    sync_window_backgrounds(
+                                        &conn, active_theme, bar_win, dock_win, tooltip_win, launch_win,
+                                        ctx_win, popup_win, settings_win, &live_toasts,
                                     );
                                     wm.set_accent(&conn, &mut fonts, active_theme);
                                     for t in &mut live_toasts {
@@ -3395,6 +3740,7 @@ fn main() {
                                         &mut live_toasts,
                                         ui_scale,
                                         active_accent,
+                                        theme_scheme,
                                         &mut wp_seed,
                                         &mut active_theme,
                                         &mut wm,
@@ -3409,6 +3755,8 @@ fn main() {
                                         active_accent,
                                         Some(active_theme.seed),
                                         transparency,
+                                        scheme_pref,
+                                        persisted_reduce_motion,
                                     );
                                     bar_dirty = true;
                                     dock_dirty = true;
@@ -3435,6 +3783,7 @@ fn main() {
                                         &mut live_toasts,
                                         ui_scale,
                                         active_accent,
+                                        theme_scheme,
                                         &mut wp_seed,
                                         &mut active_theme,
                                         &mut wm,
@@ -3449,6 +3798,8 @@ fn main() {
                                         active_accent,
                                         Some(active_theme.seed),
                                         transparency,
+                                        scheme_pref,
+                                        persisted_reduce_motion,
                                     );
                                     bar_dirty = true;
                                     dock_dirty = true;
@@ -3493,6 +3844,7 @@ fn main() {
                                         &mut live_toasts,
                                         ui_scale,
                                         active_accent,
+                                        theme_scheme,
                                         &mut wp_seed,
                                         &mut active_theme,
                                         &mut wm,
@@ -3507,6 +3859,8 @@ fn main() {
                                         active_accent,
                                         Some(active_theme.seed),
                                         transparency,
+                                        scheme_pref,
+                                        persisted_reduce_motion,
                                     );
                                     bar_dirty = true;
                                     dock_dirty = true;
@@ -3540,6 +3894,7 @@ fn main() {
                                             &mut live_toasts,
                                             ui_scale,
                                             active_accent,
+                                            theme_scheme,
                                             &mut wp_seed,
                                             &mut active_theme,
                                             &mut wm,
@@ -3557,6 +3912,8 @@ fn main() {
                                         active_accent,
                                         Some(active_theme.seed),
                                         transparency,
+                                        scheme_pref,
+                                        persisted_reduce_motion,
                                     );
                                     settings_dirty = true;
                                 }
@@ -3581,6 +3938,8 @@ fn main() {
                                             active_accent,
                                             Some(active_theme.seed),
                                             transparency,
+                                            scheme_pref,
+                                            persisted_reduce_motion,
                                         );
                                         bar_dirty = true;
                                     }
@@ -3603,6 +3962,8 @@ fn main() {
                                         active_accent,
                                         Some(active_theme.seed),
                                         transparency,
+                                        scheme_pref,
+                                        persisted_reduce_motion,
                                     );
                                     bar_dirty = true;
                                     settings_dirty = true;
@@ -3621,6 +3982,8 @@ fn main() {
                                         active_accent,
                                         Some(active_theme.seed),
                                         transparency,
+                                        scheme_pref,
+                                        persisted_reduce_motion,
                                     );
                                     bar_dirty = true;
                                     settings_dirty = true;
@@ -3641,6 +4004,8 @@ fn main() {
                                         active_accent,
                                         Some(active_theme.seed),
                                         transparency,
+                                        scheme_pref,
+                                        persisted_reduce_motion,
                                     );
                                     bar_dirty = true;
                                     settings_dirty = true;
@@ -3775,6 +4140,7 @@ fn main() {
                                         &mut live_toasts,
                                         ui_scale,
                                         active_accent,
+                                        theme_scheme,
                                         &mut wp_seed,
                                         &mut active_theme,
                                         &mut wm,
@@ -3789,6 +4155,8 @@ fn main() {
                                         active_accent,
                                         Some(active_theme.seed),
                                         transparency,
+                                        scheme_pref,
+                                        persisted_reduce_motion,
                                     );
                                     bar_dirty = true;
                                     dock_dirty = true;
@@ -3954,9 +4322,10 @@ fn main() {
                 save_current_settings(
                     active_wp, &custom_wp, &custom_wp_saved, ui_scale, &active_kbd,
                     &kbd_layouts, active_accent, Some(active_theme.seed), transparency,
+                    scheme_pref, persisted_reduce_motion,
                 );
             }
-            publish_x11_resources(&conn, screen.root, ui_scale, active_theme.seed);
+            publish_x11_resources(&conn, screen.root, ui_scale, active_theme.seed, theme_scheme);
             close_ctx_menu(&conn, ctx_win, &mut ctx_menu, &mut ctx_canvas, &mut ctx_dirty, &mut grab_owner, &wm);
             close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &mut grab_owner, &wm);
             hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
@@ -4001,7 +4370,7 @@ fn main() {
                 dock_reserve_h as i32, settings_win, phys_settings_w as i32, phys_settings_h as i32,
             );
             notification_scale = toast_scale(sw, work_h, ui_scale);
-            layout_toasts(&conn, &mut live_toasts, sw, bar_h, notification_scale);
+            layout_toasts(&conn, &mut live_toasts, sw, bar_h, notification_scale, &mut springs);
             let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
             redraw_toasts_at(
                 &conn, gc, depth, &mut fonts, &mut icons, &backdrop, &mut live_toasts,
@@ -4016,7 +4385,7 @@ fn main() {
                 &conn, gc, screen.root, depth, sw, sh, xrootpmap_atom, active_wp,
                 custom_wp.as_deref(), &mut prev_wp_pixmap, &mut retired_wp_pixmaps,
                 &mut fonts, &mut icons, &mut live_toasts, ui_scale, active_accent,
-                &mut wp_seed, &mut active_theme, &mut wm,
+                theme_scheme, &mut wp_seed, &mut active_theme, &mut wm,
             );
             bar_dirty = true;
             dock_dirty = true;
@@ -4079,23 +4448,36 @@ fn main() {
                 bar_h,
                 notification_scale,
                 active_theme,
+                &mut springs,
             );
         }
 
-        // Expire old toasts
+        // Expire old toasts (spring slide-out when motion is enabled)
         let now_inst = Instant::now();
-        let had_expired = live_toasts.iter().any(|t| t.expires_at <= now_inst);
+        let had_expired = live_toasts.iter().any(|t| !t.exiting && t.expires_at <= now_inst);
         if had_expired {
-            let mut kept = Vec::with_capacity(live_toasts.len());
-            for t in live_toasts {
-                if t.expires_at <= now_inst {
-                    let _ = conn.destroy_window(t.win);
-                } else {
-                    kept.push(t);
+            if reduce_motion {
+                let mut kept = Vec::with_capacity(live_toasts.len());
+                for t in live_toasts {
+                    if t.expires_at <= now_inst {
+                        let _ = conn.destroy_window(t.win);
+                    } else {
+                        kept.push(t);
+                    }
+                }
+                live_toasts = kept;
+            } else {
+                for t in &mut live_toasts {
+                    if !t.exiting && t.expires_at <= now_inst {
+                        let th_px = scale_u32(TOAST_H as u32, t.scale) as i32;
+                        let exit_y = bar_h as i32 - th_px;
+                        t.exiting = true;
+                        t.target_y = exit_y;
+                        springs.set_target(toast_y_key(t.id), exit_y as f32, PRESS);
+                    }
                 }
             }
-            live_toasts = kept;
-            let moved = layout_toasts(&conn, &mut live_toasts, sw, bar_h, notification_scale);
+            let moved = layout_toasts(&conn, &mut live_toasts, sw, bar_h, notification_scale, &mut springs);
             redraw_toasts_at(
                 &conn,
                 gc,
@@ -4122,6 +4504,15 @@ fn main() {
                 || cur_ws_occ != last_ws_occ
                 || cur_ws_id != last_cur_ws
             {
+                if cur_ws_id != last_cur_ws {
+                    for i in 0..4u8 {
+                        springs.set_target(
+                            panel::ws_pill_key(i),
+                            if i == cur_ws_id { 1.0 } else { 0.0 },
+                            SMOOTH,
+                        );
+                    }
+                }
                 last_active_title = cur_title;
                 last_active_icon = cur_icon;
                 last_min_count = cur_min;
@@ -4134,6 +4525,18 @@ fn main() {
             if force_dock_sync || new_slots != dock_slots {
                 force_dock_sync = false;
                 dock_slots = new_slots;
+                for (i, slot) in dock_slots.iter().enumerate() {
+                    let target = if slot.has_focused {
+                        1.0
+                    } else if !slot.windows.is_empty() && !slot.all_minimized {
+                        0.6
+                    } else if !slot.windows.is_empty() {
+                        0.3
+                    } else {
+                        0.0
+                    };
+                    springs.set_target(panel::dock_dot_key(i), target, BOUNCY);
+                }
                 dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
                 sync_dock_window(
                     &conn,
@@ -4149,9 +4552,12 @@ fn main() {
                     &mut phys_dock_w,
                     false,
                 );
-                if dock_hover.is_some_and(|i| i >= dock_slots.len()) {
-                    dock_hover = None;
-                    hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
+                if let Some(i) = dock_hover {
+                    if i >= dock_slots.len() {
+                        springs.set_target(panel::dock_hover_key(i), 0.0, SNAPPY);
+                        dock_hover = None;
+                        hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
+                    }
                 }
                 dock_dirty = true;
             }
@@ -4197,6 +4603,220 @@ fn main() {
             last_ram_tick = Instant::now();
         }
 
+        // Trigger declarative transition springs from state deltas
+        if launcher_open && !prev_launcher_open {
+            springs.snap(KEY_LAUNCHER_OPEN, 0.0);
+            springs.set_target(KEY_LAUNCHER_OPEN, 1.0, SETTLE);
+            let target_y = LAUNCHER_LIST_Y + selected.saturating_sub(launch_scroll).min(LAUNCHER_MAX_ROWS - 1) as i32 * LAUNCHER_ROW_H;
+            springs.snap(KEY_LAUNCHER_SEL_Y, target_y as f32);
+            prev_selected = selected;
+            prev_launch_scroll = launch_scroll;
+            launch_dirty = true;
+        }
+        prev_launcher_open = launcher_open;
+        if launcher_open && (selected != prev_selected || launch_scroll != prev_launch_scroll) {
+            let vis_row = selected.saturating_sub(launch_scroll).min(LAUNCHER_MAX_ROWS - 1) as i32;
+            let target_y = LAUNCHER_LIST_Y + vis_row * LAUNCHER_ROW_H;
+            springs.set_target(KEY_LAUNCHER_SEL_Y, target_y as f32, SNAPPY);
+            prev_selected = selected;
+            prev_launch_scroll = launch_scroll;
+        }
+
+        let popup_kind: u8 = match active_popup {
+            TopPopup::None => 0,
+            TopPopup::Calendar { .. } => 1,
+            TopPopup::Switcher { .. } => 2,
+            TopPopup::Keyboard { .. } => 3,
+            TopPopup::Power { .. } => 4,
+            TopPopup::WinMenu { .. } => 5,
+            TopPopup::Clipboard => 6,
+        };
+        let popup_is_open = popup_kind != 0;
+        if popup_kind != 0 && popup_kind != prev_popup_kind {
+            springs.snap(KEY_POPUP_OPEN, 0.0);
+            springs.set_target(KEY_POPUP_OPEN, 1.0, SNAPPY);
+            springs.snap(KEY_POPUP_HOVER_A, 0.0);
+            springs.snap(clipboard::KEY_CLIP_HOVER_A, 0.0);
+            prev_popup_hover_y = None;
+            popup_dirty = true;
+        }
+        prev_popup_kind = popup_kind;
+        let desired_popup_hy = match &active_popup {
+            TopPopup::Switcher { offset, hover_row: Some(r), .. } if *r >= *offset => {
+                Some((SW_HEAD_H + 4 + (*r - *offset) as i32 * SW_ROW_H + 2) as f32)
+            }
+            TopPopup::Keyboard { hover: Some(r), .. } => {
+                Some((KBD_HEAD_H + 4 + *r as i32 * KBD_ROW_H + 1) as f32)
+            }
+            TopPopup::Power { hover: Some(r) } => {
+                Some((7 + *r as i32 * POW_ROW_H + 1) as f32)
+            }
+            TopPopup::WinMenu { hover: Some(r), .. } => {
+                Some((WINMENU_HEAD_H + 4 + *r as i32 * WINMENU_ROW_H + 1) as f32)
+            }
+            _ => None,
+        };
+        if desired_popup_hy != prev_popup_hover_y {
+            if let Some(hy) = desired_popup_hy {
+                if prev_popup_hover_y.is_none() {
+                    springs.snap(KEY_POPUP_HOVER_Y, hy);
+                } else {
+                    springs.set_target(KEY_POPUP_HOVER_Y, hy, SNAPPY);
+                }
+                springs.set_target(KEY_POPUP_HOVER_A, 1.0, PRESS);
+            } else {
+                springs.set_target(KEY_POPUP_HOVER_A, 0.0, PRESS);
+            }
+            prev_popup_hover_y = desired_popup_hy;
+        }
+
+        if settings_tab != prev_settings_tab {
+            springs.set_target(KEY_SETTINGS_SIDEBAR_Y, settings_tab.sidebar_y(), SNAPPY);
+            springs.snap(KEY_SETTINGS_TAB_FADE, 0.0);
+            springs.set_target(KEY_SETTINGS_TAB_FADE, 1.0, SETTLE);
+            prev_settings_tab = settings_tab;
+        }
+        if settings_hover != prev_settings_hover {
+            if let SettingsHit::Accent(prev_i) = prev_settings_hover {
+                springs.set_target(
+                    key_settings_accent_scale(prev_i),
+                    if prev_i == active_accent { 1.12 } else { 1.0 },
+                    BOUNCY,
+                );
+            }
+            if let SettingsHit::Accent(next_i) = settings_hover {
+                springs.set_target(key_settings_accent_scale(next_i), 1.18, BOUNCY);
+            }
+            prev_settings_hover = settings_hover;
+        }
+        let slider_hot = slider_drag || settings_hover == SettingsHit::ScaleSlider;
+        if slider_hot != prev_slider_drag {
+            springs.set_target(KEY_SETTINGS_SLIDER_KNOB, if slider_hot { 10.5 } else { 9.0 }, PRESS);
+            prev_slider_drag = slider_hot;
+        }
+
+        let wm_dt = last_wm_spring_tick.elapsed().as_secs_f32();
+        last_wm_spring_tick = Instant::now();
+        if wm.has_active_animations() {
+            wm.step_animations(&conn, &mut fonts, wm_dt);
+        }
+
+        let any_active_before = springs.any_active();
+        let still_animating = springs.tick();
+        let stepped_this_frame = any_active_before || was_animating;
+        was_animating = still_animating;
+        if stepped_this_frame {
+            for ws in 0..4u8 {
+                let v = springs.get_or(panel::ws_pill_key(ws), if wm.current_workspace == ws { 1.0 } else { 0.0 });
+                if (v - last_bar_ws[ws as usize]).abs() > 0.001 {
+                    last_bar_ws[ws as usize] = v;
+                    bar_dirty = true;
+                }
+            }
+            if last_dock_anim.len() != dock_slots.len() {
+                last_dock_anim.resize(dock_slots.len(), (0.0, 0.0, 0.0));
+                dock_dirty = true;
+            }
+            for idx in 0..dock_slots.len() {
+                let cur = (
+                    springs.get_or(panel::dock_hover_key(idx), 0.0),
+                    springs.get_or(panel::dock_press_key(idx), 0.0),
+                    springs.get_or(panel::dock_dot_key(idx), 0.0),
+                );
+                let prev = last_dock_anim[idx];
+                if (cur.0 - prev.0).abs() > 0.001 || (cur.1 - prev.1).abs() > 0.001 || (cur.2 - prev.2).abs() > 0.001 {
+                    last_dock_anim[idx] = cur;
+                    dock_dirty = true;
+                }
+            }
+            if launcher_open {
+                let cur_l = (
+                    springs.get_or(KEY_LAUNCHER_OPEN, 1.0),
+                    springs.get_or(KEY_LAUNCHER_SEL_Y, LAUNCHER_LIST_Y as f32),
+                );
+                if (cur_l.0 - last_launch_anim.0).abs() > 0.001 || (cur_l.1 - last_launch_anim.1).abs() > 0.05 {
+                    last_launch_anim = cur_l;
+                    launch_dirty = true;
+                }
+            }
+            if popup_is_open {
+                let cur_p = (
+                    springs.get_or(KEY_POPUP_OPEN, 1.0),
+                    springs.get_or(KEY_POPUP_HOVER_Y, 0.0),
+                    springs.get_or(KEY_POPUP_HOVER_A, 0.0),
+                    springs.get_or(clipboard::KEY_CLIP_HOVER_Y, 0.0),
+                    springs.get_or(clipboard::KEY_CLIP_HOVER_A, 0.0),
+                );
+                if (cur_p.0 - last_popup_anim.0).abs() > 0.001
+                    || (cur_p.1 - last_popup_anim.1).abs() > 0.05
+                    || (cur_p.2 - last_popup_anim.2).abs() > 0.001
+                    || (cur_p.3 - last_popup_anim.3).abs() > 0.05
+                    || (cur_p.4 - last_popup_anim.4).abs() > 0.001
+                {
+                    last_popup_anim = cur_p;
+                    popup_dirty = true;
+                }
+            }
+            if settings_open {
+                let mut cur_acc = [1.0f32; th::ACCENT_COUNT];
+                let mut acc_changed = false;
+                for (i, slot) in cur_acc.iter_mut().enumerate() {
+                    *slot = springs.get_or(key_settings_accent_scale(i), if i == active_accent { 1.12 } else { 1.0 });
+                    if (*slot - last_settings_anim.5[i]).abs() > 0.001 {
+                        acc_changed = true;
+                    }
+                }
+                let cur_s = (
+                    springs.get_or(KEY_SETTINGS_SIDEBAR_Y, settings_tab.sidebar_y()),
+                    springs.get_or(KEY_SETTINGS_TAB_FADE, 1.0),
+                    springs.get_or(KEY_SETTINGS_SWITCH_TRANSP, if transparency { 1.0 } else { 0.0 }),
+                    springs.get_or(KEY_SETTINGS_SWITCH_REDUCE, if reduce_motion { 1.0 } else { 0.0 }),
+                    springs.get_or(KEY_SETTINGS_SLIDER_KNOB, 9.0),
+                );
+                if acc_changed
+                    || (cur_s.0 - last_settings_anim.0).abs() > 0.05
+                    || (cur_s.1 - last_settings_anim.1).abs() > 0.001
+                    || (cur_s.2 - last_settings_anim.2).abs() > 0.001
+                    || (cur_s.3 - last_settings_anim.3).abs() > 0.001
+                    || (cur_s.4 - last_settings_anim.4).abs() > 0.01
+                {
+                    last_settings_anim = (cur_s.0, cur_s.1, cur_s.2, cur_s.3, cur_s.4, cur_acc);
+                    settings_dirty = true;
+                }
+            }
+            if !live_toasts.is_empty() {
+                let mut finished_exit = false;
+                let mut kept = Vec::with_capacity(live_toasts.len());
+                for mut t in live_toasts.drain(..) {
+                    let key = toast_y_key(t.id);
+                    let ny = springs.get_or(key, t.target_y as f32);
+                    let ny_i = ny.round() as i32;
+                    if ny_i != t.y {
+                        t.anim_y = ny;
+                        t.y = ny_i;
+                        let _ = conn.configure_window(
+                            t.win,
+                            &ConfigureWindowAux::new().y(ny_i),
+                        );
+                    }
+                    if t.exiting && (!still_animating || (ny - t.target_y as f32).abs() < 1.0) {
+                        let _ = conn.destroy_window(t.win);
+                        finished_exit = true;
+                    } else {
+                        kept.push(t);
+                    }
+                }
+                live_toasts = kept;
+                if finished_exit {
+                    let moved = layout_toasts(&conn, &mut live_toasts, sw, bar_h, notification_scale, &mut springs);
+                    redraw_toasts_at(
+                        &conn, gc, depth, &mut fonts, &mut icons, &backdrop,
+                        &mut live_toasts, &moved, active_theme,
+                    );
+                }
+            }
+        }
+
         let accent = active_theme;
         if bar_dirty {
             draw_top_bar(
@@ -4223,6 +4843,7 @@ fn main() {
                 last_active_icon.as_deref(),
                 last_min_count,
                 accent,
+                &springs,
             );
             bar_canvas.put_to_x11(&conn, bar_win, gc, depth);
             bar_dirty = false;
@@ -4247,6 +4868,7 @@ fn main() {
                 launcher_open,
                 current_trash_count,
                 accent,
+                &springs,
             );
             dock_canvas.put_to_x11(&conn, dock_win, gc, depth);
             dock_dirty = false;
@@ -4292,6 +4914,10 @@ fn main() {
                     .collect();
                 let lc = launch_canvas.get_or_insert_with(|| Canvas::new(phys_launch_w, phys_launch_h));
                 lc.resize(phys_launch_w, phys_launch_h);
+                let launch_anim = LauncherAnim {
+                    sel_y: springs.get_or(KEY_LAUNCHER_SEL_Y, LAUNCHER_LIST_Y as f32),
+                    open_t: springs.get_or(KEY_LAUNCHER_OPEN, 1.0),
+                };
                 draw_launcher(
                     lc,
                     &mut fonts,
@@ -4309,6 +4935,7 @@ fn main() {
                     &pinned_apps,
                     launcher_pin_hover,
                     accent,
+                    launch_anim,
                 );
                 lc.put_to_x11(&conn, launch_win, gc, depth);
                 launch_dirty = false;
@@ -4343,10 +4970,17 @@ fn main() {
             if popup_dirty || (popup_expose.is_some() && popup_canvas.is_none()) {
                 let pc = popup_canvas.get_or_insert_with(|| Canvas::new(popup_w, popup_h));
                 pc.resize(popup_w, popup_h);
-                draw_popup(pc, &mut fonts, &mut icons, &backdrop, transparency, popup_x, popup_y, &active_popup, popup_scale, accent);
+                let pop_anim = PopupAnim {
+                    open_t: springs.get_or(KEY_POPUP_OPEN, 1.0),
+                    hover_y: springs.get_or(KEY_POPUP_HOVER_Y, 0.0),
+                    hover_alpha: springs.get_or(KEY_POPUP_HOVER_A, 0.0),
+                };
+                draw_popup(pc, &mut fonts, &mut icons, &backdrop, transparency, popup_x, popup_y, &active_popup, popup_scale, accent, pop_anim);
                 if matches!(active_popup, TopPopup::Clipboard) {
                     if let Some(clipboard) = &clipboard {
-                        clipboard.draw(pc, &mut fonts, popup_scale);
+                        let ch_y = springs.get_or(clipboard::KEY_CLIP_HOVER_Y, 0.0);
+                        let ch_a = springs.get_or(clipboard::KEY_CLIP_HOVER_A, 0.0);
+                        clipboard.draw(pc, &mut fonts, popup_scale, accent, ch_y, ch_a);
                     }
                 }
                 pc.put_to_x11(&conn, popup_win, gc, depth);
@@ -4366,6 +5000,19 @@ fn main() {
                 let sc = settings_canvas.get_or_insert_with(|| Canvas::new(phys_settings_w, phys_settings_h));
                 sc.resize(phys_settings_w, phys_settings_h);
                 let wt = wp_thumbs.get_or_insert_with(|| WallpaperThumbs::new(settings_scale));
+                let mut accent_scales = [1.0f32; th::ACCENT_COUNT];
+                for (i, slot) in accent_scales.iter_mut().enumerate() {
+                    let def = if i == active_accent { 1.12 } else { 1.0 };
+                    *slot = springs.get_or(key_settings_accent_scale(i), def);
+                }
+                let set_anim = SettingsAnim {
+                    sidebar_y: springs.get_or(KEY_SETTINGS_SIDEBAR_Y, settings_tab.sidebar_y()),
+                    tab_fade: springs.get_or(KEY_SETTINGS_TAB_FADE, 1.0),
+                    switch_transparency: springs.get_or(KEY_SETTINGS_SWITCH_TRANSP, if transparency { 1.0 } else { 0.0 }),
+                    switch_reduce_motion: springs.get_or(KEY_SETTINGS_SWITCH_REDUCE, if reduce_motion { 1.0 } else { 0.0 }),
+                    slider_knob_r: springs.get_or(KEY_SETTINGS_SLIDER_KNOB, 9.0),
+                    accent_scales,
+                };
                 draw_settings(
                     sc,
                     &mut fonts,
@@ -4375,7 +5022,9 @@ fn main() {
                     active_wp,
                     active_accent,
                     active_theme,
+                    scheme_pref,
                     transparency,
+                    reduce_motion,
                     custom_wp.as_deref(),
                     &custom_wps,
                     settings_scale,
@@ -4391,6 +5040,7 @@ fn main() {
                     update_started.map(|started| started.elapsed().as_secs_f32()),
                     settings_hover,
                     &sys_info,
+                    set_anim,
                 );
                 if let Some(ref dlg) = wp_dialog {
                     let mut sc_dlg = ScaledCanvas::new(sc, settings_scale);
@@ -4460,7 +5110,7 @@ fn main() {
         if update_started.is_some() || screenshot_running {
             timeout_ms = timeout_ms.min(80);
         }
-        if let Some(min_exp) = live_toasts.iter().map(|t| t.expires_at).min() {
+        if let Some(min_exp) = live_toasts.iter().filter(|t| !t.exiting).map(|t| t.expires_at).min() {
             let rem = min_exp.saturating_duration_since(Instant::now()).as_millis() as i32;
             timeout_ms = timeout_ms.min(rem.max(20));
         }
@@ -4475,6 +5125,7 @@ fn main() {
         if let Some(deadline) = clipboard.as_ref().and_then(clipboard::Clipboard::next_deadline) {
             timeout_ms = timeout_ms.min((deadline.saturating_duration_since(Instant::now()).as_millis() + 1) as i32);
         }
+        let timeout_ms = next_poll_timeout_ms(springs.any_active() || wm.has_active_animations(), timeout_ms);
         if !wait_events_or_timeout(x11_fd, &notify_srv, timeout_ms) {
             break;
         }

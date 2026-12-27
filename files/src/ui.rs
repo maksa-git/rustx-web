@@ -54,7 +54,7 @@ pub(super) fn draw_details_metadata(
         sc.draw_text(fonts, &size, cols.size, y, 10.5, accent.text_secondary);
         let age = format_rel_age(item.modified_secs, now);
         let age = sc.truncate_text(fonts, &age, 10.5, (cols.end - cols.modified).max(0));
-        sc.draw_text(fonts, &age, cols.modified, y, 10.5, accent.text_muted);
+        sc.draw_text(fonts, &age, cols.modified, y, 10.5, accent.text_secondary);
     }
 }
 
@@ -62,7 +62,7 @@ pub(crate) fn draw_app(
     canvas: &mut Canvas,
     fonts: &mut FontCache,
     thumbs: &mut thumbs::Thumbnails,
-    app: &FilesApp,
+    app: &mut FilesApp,
     win_w: i32,
     win_h: i32,
     scale: f32,
@@ -76,46 +76,73 @@ pub(crate) fn draw_app(
     extras::draw_tabs(&mut sc, fonts, app, win_w, accent);
     for (i, &(icon, _)) in NAV.iter().enumerate() {
         let x = nav_x(i);
-        let left = if i == 0 { 13 } else { 4 };
-        let right = if i + 1 == NAV.len() { 13 } else { 4 };
+        let ins = app.press_inset(HoverZone::NavBtn(i));
+        let left = if i == 0 { adwaita::RADIUS_SM } else { 0 };
+        let right = if i + 1 == NAV.len() { adwaita::RADIUS_SM } else { 0 };
         let fg = draw_tonal_segment(
             &mut sc,
-            Rect::new(x, TAB_H + 8, 32, 26),
+            Rect::new(x + ins, TAB_H + 8 + ins, 32 - ins * 2, 26 - ins * 2),
             (left, right),
             app.hover == HoverZone::NavBtn(i),
             false,
             accent,
         );
+        if i > 0 {
+            sc.fill_rect(x, TAB_H + 12, 1, 18, accent.border_hairline, 255);
+        }
         draw_symbol(&mut sc, icon, x + 16, TAB_H + 21, 16, fg);
     }
 
-    let (filter_x, filter_w) = filter_rect(win_w);
-    sc.fill_rounded_rect(filter_x, TAB_H + 8, filter_w, 26, 13, accent.input_bg, 255);
-    if app.filter_focused {
-        sc.stroke_rounded_rect(filter_x, TAB_H + 8, filter_w, 26, 13, accent.primary, 220);
+    let (filter_x, filter_w) = filter_rect(win_w, app.in_trash);
+    if filter_w >= 28 {
+        let filt_t = app.springs.get(S_FILTER_FOCUS).clamp(0.0, 1.0);
+        if filt_t > 0.02 {
+            let a = (filt_t * 90.0).round() as u8;
+            sc.stroke_rounded_rect(
+                filter_x - 1,
+                TAB_H + 7,
+                filter_w + 2,
+                28,
+                adwaita::RADIUS_SM + 1,
+                accent.primary,
+                a,
+            );
+        }
+        sc.fill_rounded_rect(filter_x, TAB_H + 8, filter_w, 26, adwaita::RADIUS_SM, accent.input_bg, 255);
+        sc.stroke_rounded_rect(
+            filter_x,
+            TAB_H + 8,
+            filter_w,
+            26,
+            adwaita::RADIUS_SM,
+            if app.filter_focused { accent.primary } else { accent.border_hairline },
+            if app.filter_focused { 240 } else { 200 },
+        );
+        draw_symbol(
+            &mut sc,
+            Symbol::Search,
+            filter_x + 15,
+            TAB_H + 21,
+            15,
+            accent.text_secondary,
+        );
+        if filter_w >= 48 {
+            let (query, query_color) = if app.filter.is_empty() && !app.filter_focused {
+                ("Search files…".into(), accent.text_secondary)
+            } else {
+                (
+                    format!(
+                        "{}{}",
+                        app.filter,
+                        if app.filter_focused { "|" } else { "" }
+                    ),
+                    accent.text_primary,
+                )
+            };
+            let query = sc.truncate_text(fonts, &query, 11.5, filter_w - 39);
+            sc.draw_text(fonts, &query, filter_x + 28, TAB_H + 25, 11.5, query_color);
+        }
     }
-    draw_symbol(
-        &mut sc,
-        Symbol::Search,
-        filter_x + 15,
-        TAB_H + 21,
-        15,
-        accent.text_secondary,
-    );
-    let (query, query_color) = if app.filter.is_empty() && !app.filter_focused {
-        ("Search files…".into(), accent.text_muted)
-    } else {
-        (
-            format!(
-                "{}{}",
-                app.filter,
-                if app.filter_focused { "|" } else { "" }
-            ),
-            accent.text_primary,
-        )
-    };
-    let query = sc.truncate_text(fonts, &query, 11.5, filter_w - 39);
-    sc.draw_text(fonts, &query, filter_x + 28, TAB_H + 25, 11.5, query_color);
 
     let tool_defs = if app.in_trash {
         [
@@ -128,21 +155,26 @@ pub(crate) fn draw_app(
         [("+ Folder", false), ("", false), ("", false), ("", false)]
     };
     for ((i, bounds), (lbl, act)) in toolbar_actions(win_w, app.in_trash).zip(tool_defs) {
+        let ins = app.press_inset(HoverZone::ToolBtn(i));
         let Rect {
             x: tx,
             y,
             width: w,
             height: h,
         } = bounds;
+        let b = Rect::new(tx + ins, y + ins, (w - ins * 2).max(12), (h - ins * 2).max(12));
         let hot = app.hover == HoverZone::ToolBtn(i);
         if !app.in_trash && i == 1 {
-            let fg = draw_tonal_segment(&mut sc, bounds, (13, 13), hot, false, accent);
+            let fg = draw_tonal_segment(&mut sc, b, (adwaita::RADIUS_SM, adwaita::RADIUS_SM), hot, false, accent);
             icons::draw_control(&mut sc, icons::Control::Overflow, tx + w / 2, y + h / 2, fg);
         } else if i < 2 {
-            draw_btn(&mut sc, fonts, tx, y, w, h, lbl, hot, act, accent);
+            draw_btn(&mut sc, fonts, b.x, b.y, b.width, b.height, lbl, hot, act, accent);
         } else {
-            let radii = if i == 2 { (13, 4) } else { (4, 13) };
-            let fg = draw_tonal_segment(&mut sc, bounds, radii, hot, act, accent);
+            let radii = if i == 2 { (adwaita::RADIUS_SM, 0) } else { (0, adwaita::RADIUS_SM) };
+            let fg = draw_tonal_segment(&mut sc, b, radii, hot, act, accent);
+            if i == 3 {
+                sc.fill_rect(tx, y + 4, 1, h - 8, accent.border_hairline, 255);
+            }
             if i == 2 {
                 draw_symbol(&mut sc, Symbol::Delete, tx + w / 2, TAB_H + 21, 16, fg);
             } else {
@@ -156,28 +188,36 @@ pub(crate) fn draw_app(
         }
     }
 
-    // Sidebar (M3 Navigation Drawer pills)
+    // Nautilus / Libadwaita places pane
     let body_y = TOOLBAR_H;
     let body_h = (win_h - TOOLBAR_H - STATUS_H).max(40);
     sc.fill_rect(0, body_y, SIDEBAR_W, body_h, accent.bg_sidebar, 255);
+    sc.fill_rect(SIDEBAR_W, body_y, 1, body_h, accent.border_hairline, 255);
 
     let places = app.sidebar_range(win_h);
     let vis_places = places.len();
+    let place_hov_cur = app.springs.get(S_PLACE_HOV_CUR).clamp(0.0, 1.0);
+    let place_hov_prev = app.springs.get(S_PLACE_HOV_PREV).clamp(0.0, 1.0);
     for (slot, i) in places.enumerate() {
         let (lbl, path) = &app.places[i];
         let py = body_y + PATHBAR_H + 10 + (slot as i32) * 30;
         let act = !app.in_trash && app.cur_dir == *path;
-        let hov = app.hover == HoverZone::Place(i);
-        if act {
-            sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, 13, accent.secondary_bg, 255);
-        } else if hov {
-            sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, 13, accent.surface_elevated, 255);
-        }
-        let fg = if act {
-            accent.secondary_fg
+        let zone = HoverZone::Place(i);
+        let hov_t = if app.hover_cur_place == Some(zone) {
+            place_hov_cur
+        } else if app.hover_prev_place == Some(zone) {
+            place_hov_prev
         } else {
-            accent.text_primary
+            0.0
         };
+        if act {
+            let sel_bg = state_layer(accent.bg_sidebar, accent.text_primary, 12);
+            sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, adwaita::RADIUS_SM, sel_bg, 255);
+        } else if hov_t > 0.02 {
+            let bg = state_layer(accent.bg_sidebar, accent.text_primary, (hov_t * 7.0).round() as u32);
+            sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, adwaita::RADIUS_SM, bg, 255);
+        }
+        let fg = accent.text_primary;
         if i == 0 && lbl == "Home" {
             icons::draw_control(&mut sc, icons::Control::Home, 28, py + 13, fg);
         } else if app.pins.contains(path) {
@@ -190,33 +230,38 @@ pub(crate) fn draw_app(
     }
 
     // Trash sidebar item right below visible Places
+    let trash_y = body_y + PATHBAR_H + 10 + (vis_places as i32) * 30;
     {
-        let ty = body_y + PATHBAR_H + 10 + (vis_places as i32) * 30;
+        let ty = trash_y;
         let act = app.in_trash;
-        let hov = app.hover == HoverZone::TrashPlace;
+        let hov_t = if app.hover_cur_place == Some(HoverZone::TrashPlace) {
+            place_hov_cur
+        } else if app.hover_prev_place == Some(HoverZone::TrashPlace) {
+            place_hov_prev
+        } else {
+            0.0
+        };
         if act {
-            sc.fill_rounded_rect(10, ty, SIDEBAR_W - 20, 26, 13, accent.secondary_bg, 255);
-        } else if hov {
-            sc.fill_rounded_rect(10, ty, SIDEBAR_W - 20, 26, 13, accent.surface_elevated, 255);
+            let sel_bg = state_layer(accent.bg_sidebar, accent.text_primary, 12);
+            sc.fill_rounded_rect(10, ty, SIDEBAR_W - 20, 26, adwaita::RADIUS_SM, sel_bg, 255);
+        } else if hov_t > 0.02 {
+            let bg = state_layer(accent.bg_sidebar, accent.text_primary, (hov_t * 7.0).round() as u32);
+            sc.fill_rounded_rect(10, ty, SIDEBAR_W - 20, 26, adwaita::RADIUS_SM, bg, 255);
         }
         let t_lbl = if app.trash_items_count > 0 {
             format!("Trash ({})", app.trash_items_count)
         } else {
             "Trash".to_string()
         };
-        let fg = if act {
-            accent.secondary_fg
-        } else {
-            accent.text_primary
-        };
+        let fg = accent.text_primary;
         draw_symbol(&mut sc, Symbol::Delete, 28, ty + 13, 18, fg);
         sc.draw_text_w(fonts, &t_lbl, 44, ty + 17, 11.5, fg, act);
     }
 
     if let Some((avail, total)) = app.disk_free {
         let dy = win_h - STATUS_H - 44;
-        sc.fill_rounded_rect(10, dy, SIDEBAR_W - 20, 36, 14, accent.surface, 255);
-        sc.stroke_rounded_rect(10, dy, SIDEBAR_W - 20, 36, 14, accent.border_hairline, 200);
+        if dy >= trash_y + 32 {
+        draw_card(&mut sc, Rect::new(10, dy, SIDEBAR_W - 20, 36), accent);
         let used = total.saturating_sub(avail);
         let frac = if total > 0 {
             (used as f32 / total as f32).clamp(0.0, 1.0)
@@ -231,10 +276,7 @@ pub(crate) fn draw_app(
             10.5,
             accent.text_secondary,
         );
-        sc.fill_rounded_rect(18, dy + 22, SIDEBAR_W - 36, 6, 3, accent.bg_deep, 255);
-        let fw = (((SIDEBAR_W - 36) as f32) * frac).round() as i32;
-        if fw > 0 {
-            sc.fill_rounded_rect(18, dy + 22, fw.max(4), 6, 3, accent.primary, 255);
+        draw_progress_bar(&mut sc, 18, dy + 25, SIDEBAR_W - 36, frac, accent);
         }
     }
 
@@ -256,7 +298,7 @@ pub(crate) fn draw_app(
             TOOLBAR_H + 5,
             62,
             24,
-            12,
+            adwaita::RADIUS_SM,
             accent.tertiary_bg,
             255,
         );
@@ -308,7 +350,7 @@ pub(crate) fn draw_app(
                 TOOLBAR_H + 5,
                 bw,
                 24,
-                12,
+                adwaita::RADIUS_SM,
                 if act {
                     accent.soft_bg
                 } else if hov {
@@ -326,7 +368,7 @@ pub(crate) fn draw_app(
                 TOOLBAR_H + 21,
                 11.0,
                 if act {
-                    accent.soft_fg
+                    accent.text_primary
                 } else {
                     accent.text_secondary
                 },
@@ -349,6 +391,16 @@ pub(crate) fn draw_app(
         );
     }
 
+    // AdwViewSwitcher (Details / Medium / Large) with sliding active indicator pill
+    let vs_x = win_w - 112;
+    sc.fill_rounded_rect(vs_x, TOOLBAR_H + 5, 102, 24, adwaita::RADIUS_SM, accent.bg_sidebar, 255);
+    sc.stroke_rounded_rect(vs_x, TOOLBAR_H + 5, 102, 24, adwaita::RADIUS_SM, accent.border_hairline, 200);
+    let view_ind_x = app
+        .springs
+        .get_or(S_VIEW_IND_X, vs_x as f32)
+        .round()
+        .clamp(vs_x as f32, (vs_x + 68) as f32) as i32;
+    sc.fill_rounded_rect(view_ind_x + 1, TOOLBAR_H + 6, 32, 22, 7, accent.primary, 255);
     for (i, (icon, mode)) in [
         (icons::Control::Details, ViewMode::Details),
         (icons::Control::Medium, ViewMode::Medium),
@@ -357,36 +409,50 @@ pub(crate) fn draw_app(
     .into_iter()
     .enumerate()
     {
-        let x = win_w - 112 + i as i32 * 34;
-        let fg = draw_tonal_segment(
-            &mut sc,
-            Rect::new(x, TOOLBAR_H + 5, 34, 24),
-            (if i == 0 { 12 } else { 4 }, if i == 2 { 12 } else { 4 }),
-            app.hover == HoverZone::View(i),
-            app.view == mode,
-            accent,
-        );
+        let x = vs_x + i as i32 * 34;
+        let active = app.view == mode;
+        let hov = app.hover == HoverZone::View(i);
+        let ins = app.press_inset(HoverZone::View(i));
+        if !active && hov {
+            sc.fill_rounded_rect(x + 1 + ins, TOOLBAR_H + 6 + ins, 32 - ins * 2, 22 - ins * 2, 7, accent.surface_active, 180);
+        }
+        if i > 0 {
+            sc.fill_rect(x, TOOLBAR_H + 9, 1, 16, accent.border_hairline, 120);
+        }
+        let fg = if active {
+            accent.on_primary
+        } else if hov {
+            accent.text_primary
+        } else {
+            accent.text_secondary
+        };
         icons::draw_control(&mut sc, icon, x + 17, TOOLBAR_H + 17, fg);
     }
 
-    // Column Header
+    // Column Header & 12px view card
     let (pane_left, pane_right) = extras::active_bounds(app, win_w);
     let (pb_x, pb_w) = (pane_left + 3, pane_right - pane_left - 6);
     let hy = TOOLBAR_H + PATHBAR_H;
-    sc.fill_rounded_rect(
-        pb_x,
-        hy,
-        pb_w,
-        (win_h - STATUS_H - hy).max(0),
-        16,
-        accent.surface,
-        255,
-    );
+    let body_card_h = (win_h - STATUS_H - hy).max(0);
+    sc.fill_rounded_rect(pb_x, hy, pb_w, body_card_h, adwaita::RADIUS_MD, accent.input_bg, 255);
+    sc.stroke_rounded_rect(pb_x, hy, pb_w, body_card_h, adwaita::RADIUS_MD, accent.border_hairline, 200);
     let cols = DetailsColumns::new(pane_left, pane_right, app.in_trash);
     let (col_name_x, col_kind_x, col_size_x, col_mod_x) =
         (cols.name, cols.kind, cols.size, cols.modified);
     if app.view == ViewMode::Details {
-        sc.fill_rect(pb_x, hy, pb_w, HEADER_H, accent.bg_header, 255);
+        sc.fill_rounded_rect_corners(
+            pb_x + 1,
+            hy + 1,
+            (pb_w - 2).max(0),
+            HEADER_H - 1,
+            adwaita::RADIUS_MD - 1,
+            adwaita::RADIUS_MD - 1,
+            0,
+            0,
+            accent.bg_header,
+            255,
+        );
+        sc.fill_rect(pb_x + 1, hy + HEADER_H - 1, (pb_w - 2).max(0), 1, accent.border_hairline, 255);
         draw_details_headers(&mut sc, fonts, &cols, hy + 17, accent.text_secondary);
     }
 
@@ -404,16 +470,21 @@ pub(crate) fn draw_app(
         } else {
             "Folder is empty"
         };
+        let empty_w = sc.measure_text(fonts, empty_msg, 13.0);
         sc.draw_text(
             fonts,
             empty_msg,
-            pane_left + (pb_w - 90) / 2,
+            pane_left + (pb_w - empty_w) / 2,
             list_y + 80,
             13.0,
-            accent.text_muted,
+            accent.text_secondary,
         );
     }
 
+    let view_dy = app.view_dy();
+    let row_hov_cur = app.springs.get(S_ROW_HOV_CUR).clamp(0.0, 1.0);
+    let row_hov_prev = app.springs.get(S_ROW_HOV_PREV).clamp(0.0, 1.0);
+    let row_sel_bg = state_layer(accent.input_bg, accent.text_primary, 12);
     for r in 0..vis {
         let Some(&idx) = app.filtered_indices.get(app.scroll + r) else {
             break;
@@ -421,26 +492,23 @@ pub(crate) fn draw_app(
         let item = &app.items[idx];
         let row_idx = app.scroll + r;
         let sel = app.selected.contains(&row_idx);
-        let hov = app.hover == HoverZone::Row(row_idx);
+        let hov_t = if app.hover_cur_row == Some(row_idx) {
+            row_hov_cur
+        } else if app.hover_prev_row == Some(row_idx) {
+            row_hov_prev
+        } else {
+            0.0
+        };
         if let Some((cw, ch)) = app.view.cell() {
             let cols = app.columns(win_w);
             let cw = cw.min((pane_right - pane_left - 20).max(1));
             let x = pane_left + 10 + (r % cols) as i32 * cw;
-            let y = list_y + (r / cols) as i32 * ch;
-            if sel || hov {
-                sc.fill_rounded_rect(
-                    x + 3,
-                    y + 3,
-                    cw - 6,
-                    ch - 6,
-                    18,
-                    if sel {
-                        accent.secondary_bg
-                    } else {
-                        accent.surface_active
-                    },
-                    255,
-                );
+            let y = list_y + (r / cols) as i32 * ch + view_dy;
+            if sel {
+                sc.fill_rounded_rect(x + 3, y + 3, cw - 6, ch - 6, adwaita::RADIUS_MD, row_sel_bg, 255);
+            } else if hov_t > 0.02 {
+                let bg = state_layer(accent.input_bg, accent.text_primary, (hov_t * 6.0).round() as u32);
+                sc.fill_rounded_rect(x + 3, y + 3, cw - 6, ch - 6, adwaita::RADIUS_MD, bg, 255);
             }
             let size = (if app.view == ViewMode::Medium { 64 } else { 96 }).min(cw);
             let icon_x = x + (cw - size) / 2;
@@ -454,46 +522,35 @@ pub(crate) fn draw_app(
                 x + 9,
                 y + ch - 16,
                 11.5,
-                if sel {
-                    accent.secondary_fg
-                } else {
-                    accent.text_primary
-                },
+                accent.text_primary,
             );
             continue;
         }
-        let ry = list_y + (r as i32) * ROW_H;
+        let ry = list_y + (r as i32) * ROW_H + view_dy;
         if sel {
             sc.fill_rounded_rect(
                 pane_left + 6,
                 ry + 1,
                 pb_w - 20,
                 ROW_H - 2,
-                14,
-                accent.secondary_bg,
+                adwaita::RADIUS_SM,
+                row_sel_bg,
                 255,
             );
-        } else if hov {
+        } else if hov_t > 0.02 {
+            let bg = state_layer(accent.input_bg, accent.text_primary, (hov_t * 6.0).round() as u32);
             sc.fill_rounded_rect(
                 pane_left + 6,
                 ry + 1,
                 pb_w - 20,
                 ROW_H - 2,
-                14,
-                accent.surface_active,
-                255,
-            );
-        } else {
-            sc.fill_rounded_rect(
-                pane_left + 6,
-                ry + 1,
-                pb_w - 20,
-                ROW_H - 2,
-                m3e::SHAPE_EXTRA_SMALL,
-                accent.surface_elevated,
+                adwaita::RADIUS_SM,
+                bg,
                 255,
             );
         }
+        // Subtle 1px Nautilus row hairline divider
+        sc.fill_rect(pane_left + 12, ry + ROW_H - 1, (pb_w - 32).max(0), 1, accent.border_hairline, 110);
 
         let name_w = (col_kind_x - col_name_x - 10).max(0);
         let disp_name = sc.truncate_text_w(fonts, &item.name, 12.0, name_w, item.is_dir);
@@ -504,7 +561,7 @@ pub(crate) fn draw_app(
             ry + 19,
             12.0,
             if sel {
-                accent.soft_fg
+                accent.text_primary
             } else if item.is_hidden
                 || app
                     .clip
@@ -554,7 +611,7 @@ pub(crate) fn draw_app(
                     col_mod_x,
                     ry + 19,
                     10.0,
-                    accent.text_muted,
+                    accent.text_secondary,
                 );
             }
         } else {
@@ -652,13 +709,18 @@ pub(crate) fn draw_app(
     }
 
     extras::draw_overlays(&mut sc, fonts, app, win_w, win_h, accent);
-    if let Some(ref menu) = app.ctx_menu {
-        menu.draw(&mut sc, fonts, accent);
+    let dy = app.menu_dy();
+    if let Some(ref mut menu) = app.ctx_menu {
+        menu.draw_offset(&mut sc, fonts, accent, dy);
     }
 
-    // Prompt / Delete / Properties modals (M3 22px flat tonal surface)
+    // AdwAlertDialog 15px surface (Prompt / Delete / Properties modals)
+    let modal_dy = app.modal_dy();
+    let c_ins = app.press_inset(HoverZone::ModalCancel);
+    let o_ins = app.press_inset(HoverZone::ModalOk);
     if let Some((kind, ref txt, _)) = app.prompt {
-        let bounds = Rect::centered((win_w, win_h), ACTION_MODAL_SIZE);
+        let b0 = Rect::centered((win_w, win_h), ACTION_MODAL_SIZE);
+        let bounds = Rect::new(b0.x, b0.y + modal_dy, b0.width, b0.height);
         draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
         let Rect {
             x: bx,
@@ -688,10 +750,10 @@ pub(crate) fn draw_app(
         draw_btn(
             &mut sc,
             fonts,
-            bx + bw - 184,
-            y0,
-            78,
-            30,
+            bx + bw - 184 + c_ins,
+            y0 + c_ins,
+            78 - c_ins * 2,
+            30 - c_ins * 2,
             "Cancel",
             app.hover == HoverZone::ModalCancel,
             false,
@@ -700,16 +762,17 @@ pub(crate) fn draw_app(
         draw_primary_btn(
             &mut sc,
             fonts,
-            bx + bw - 96,
-            y0,
-            80,
-            30,
+            bx + bw - 96 + o_ins,
+            y0 + o_ins,
+            80 - o_ins * 2,
+            30 - o_ins * 2,
             "Confirm",
             app.hover == HoverZone::ModalOk,
             accent,
         );
     } else if let Some(ref action) = app.confirm_modal {
-        let bounds = Rect::centered((win_w, win_h), ACTION_MODAL_SIZE);
+        let b0 = Rect::centered((win_w, win_h), ACTION_MODAL_SIZE);
+        let bounds = Rect::new(b0.x, b0.y + modal_dy, b0.width, b0.height);
         draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
         let Rect {
             x: bx,
@@ -766,10 +829,10 @@ pub(crate) fn draw_app(
         draw_btn(
             &mut sc,
             fonts,
-            bx + bw - 184,
-            y0,
-            78,
-            30,
+            bx + bw - 184 + c_ins,
+            y0 + c_ins,
+            78 - c_ins * 2,
+            30 - c_ins * 2,
             "Cancel",
             app.hover == HoverZone::ModalCancel,
             false,
@@ -778,15 +841,16 @@ pub(crate) fn draw_app(
         draw_danger_btn(
             &mut sc,
             fonts,
-            bx + bw - 96,
-            y0,
-            80,
-            30,
+            bx + bw - 96 + o_ins,
+            y0 + o_ins,
+            80 - o_ins * 2,
+            30 - o_ins * 2,
             ok_lbl,
             app.hover == HoverZone::ModalOk,
         );
     } else if let Some(ref item) = app.props_item {
-        let bounds = Rect::centered((win_w, win_h), PROPERTIES_MODAL_SIZE);
+        let b0 = Rect::centered((win_w, win_h), PROPERTIES_MODAL_SIZE);
+        let bounds = Rect::new(b0.x, b0.y + modal_dy, b0.width, b0.height);
         draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
         let Rect {
             x: bx,
@@ -834,10 +898,10 @@ pub(crate) fn draw_app(
         draw_primary_btn(
             &mut sc,
             fonts,
-            bx + bw - 96,
-            y0,
-            80,
-            30,
+            bx + bw - 96 + o_ins,
+            y0 + o_ins,
+            80 - o_ins * 2,
+            30 - o_ins * 2,
             "Close",
             app.hover == HoverZone::ModalOk,
             accent,

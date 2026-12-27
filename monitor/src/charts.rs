@@ -56,6 +56,8 @@ pub fn draw(
     rect: Rect,
     history: &History,
     labels: &[&str],
+    colors: [u32; 2],
+    smooth_last: Option<[f32; 2]>,
     pointer: Option<(i32, i32)>,
     a: AccentPalette,
 ) {
@@ -70,16 +72,19 @@ pub fn draw(
     if width < 4 || height < 4 {
         return;
     }
-    sc.fill_rounded_rect(x, y, width, height, 6, a.surface, 255);
-    if pointer.is_some() {
-        for quarter in 0..=4 {
+    let main_chart = pointer.is_some();
+    let rad = if main_chart { 9 } else { 6 };
+    sc.fill_rounded_rect(x, y, width, height, rad, a.surface, 255);
+    sc.stroke_rounded_rect(x, y, width, height, rad, a.border_hairline, 180);
+    if main_chart {
+        for quarter in 1..4 {
             sc.fill_rect(
-                x,
+                x + 1,
                 y + (height - 1) * quarter / 4,
-                width,
+                (width - 2).max(0),
                 1,
                 a.border_hairline,
-                115,
+                75,
             );
         }
         let top = if percent {
@@ -90,7 +95,7 @@ pub fn draw(
         let tw = sc.measure_text(fonts, &top, 10.0);
         sc.draw_text(fonts, &top, x + width - tw, y - 5, 10.0, a.text_secondary);
         let mut lx = x;
-        for (&label, color) in labels.iter().zip([a.primary, a.tertiary]) {
+        for (&label, color) in labels.iter().zip(colors) {
             sc.fill_circle(lx + 4, y + height + 12, 3.0, color, 255);
             sc.draw_text(
                 fonts,
@@ -106,41 +111,53 @@ pub fn draw(
     let Some(&(now, _)) = history.back() else {
         return;
     };
+    let last_idx = history.len() - 1;
     let offset = |time| now.duration_since(time).as_secs_f32();
     let px =
-        |time| x + ((1.0 - (offset(time) / 60.0).min(1.0)) * (width - 1) as f32).round() as i32;
+        |time| x + 1 + ((1.0 - (offset(time) / 60.0).min(1.0)) * (width - 3).max(1) as f32).round() as i32;
     let series_points: Vec<Vec<_>> = (0..labels.len())
         .map(|series| {
             history
                 .iter()
-                .map(|(time, values)| {
+                .enumerate()
+                .map(|(idx, (time, values))| {
+                    let v = if idx == last_idx {
+                        smooth_last.map_or(values[series], |s| s[series])
+                    } else {
+                        values[series]
+                    };
                     (
                         px(*time),
-                        y + ((1.0 - (values[series] / max).clamp(0.0, 1.0)) * (height - 1) as f32)
-                            as i32,
+                        y + 1
+                            + ((1.0 - (v / max).clamp(0.0, 1.0)) * (height - 3).max(1) as f32)
+                                as i32,
                     )
                 })
                 .collect()
         })
         .collect();
-    let baseline = y + height - 1;
+    let baseline = y + height - 2;
     for (points, (color, alpha)) in series_points
         .iter()
-        .zip([(a.primary, 36), (a.tertiary, 22)])
+        .zip([(colors[0], 34), (colors[1], 22)])
     {
         for pair in points.windows(2) {
             let [(x0, y0), (x1, y1)] = [pair[0], pair[1]];
             for column in x0..x1 {
                 let fraction = (column - x0) as f32 / (x1 - x0) as f32;
                 let top = y0 + ((y1 - y0) as f32 * fraction).round() as i32;
-                sc.fill_rect(column, top, 1, baseline - top, color, alpha);
+                if baseline > top {
+                    sc.fill_rect(column, top, 1, baseline - top, color, alpha);
+                }
             }
         }
         if let Some(&(last_x, last_y)) = points.last() {
-            sc.fill_rect(last_x, last_y, 1, baseline - last_y, color, alpha);
+            if baseline > last_y {
+                sc.fill_rect(last_x, last_y, 1, baseline - last_y, color, alpha);
+            }
         }
     }
-    for (points, color) in series_points.iter().zip([a.primary, a.tertiary]) {
+    for (points, color) in series_points.iter().zip(colors) {
         if let Some(&(first_x, first_y)) = points.first() {
             sc.fill_circle(first_x, first_y, 1.0, color, 255);
         }
@@ -155,7 +172,7 @@ pub fn draw(
             .min_by_key(|(time, _)| (px(*time) - mx).abs())
         {
             let sx = px(*time);
-            sc.fill_rect(sx, y, 1, height, a.text_secondary, 150);
+            sc.fill_rect(sx, y + 1, 1, (height - 2).max(0), a.text_secondary, 130);
             let mut readings = labels
                 .iter()
                 .zip(values)
@@ -170,24 +187,25 @@ pub fn draw(
                 .collect::<Vec<_>>();
             readings[0].push_str(&format!("  ·  -{:.1}s", offset(*time)));
             for text in &mut readings {
-                *text = sc.truncate_text(fonts, text, 10.0, (width - 12).max(0));
+                *text = sc.truncate_text(fonts, text, 10.0, (width - 14).max(0));
             }
             let tw = readings
                 .iter()
                 .map(|text| sc.measure_text(fonts, text, 10.0))
                 .max()
                 .unwrap_or(0)
-                + 12;
-            let th = readings.len() as i32 * 13 + 4;
-            let tx = (sx + 7).clamp(x, (x + width - tw).max(x));
-            let ty = (my - th - 4).clamp(y, (y + height - th).max(y));
-            sc.fill_rounded_rect(tx, ty, tw, th, 7, a.surface_elevated, 255);
+                + 14;
+            let th = readings.len() as i32 * 13 + 6;
+            let tx = (sx + 8).clamp(x + 2, (x + width - tw - 2).max(x + 2));
+            let ty = (my - th - 4).clamp(y + 2, (y + height - th - 2).max(y + 2));
+            sc.fill_rounded_rect(tx, ty, tw, th, 6, a.surface_elevated, 245);
+            sc.stroke_rounded_rect(tx, ty, tw, th, 6, a.border_subtle, 210);
             for (i, text) in readings.iter().enumerate() {
                 sc.draw_text(
                     fonts,
                     text,
-                    tx + 6,
-                    ty + 12 + i as i32 * 13,
+                    tx + 7,
+                    ty + 13 + i as i32 * 13,
                     10.0,
                     a.text_primary,
                 );

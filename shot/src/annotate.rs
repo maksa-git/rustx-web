@@ -427,7 +427,7 @@ pub fn render_annotation(canvas: &mut Canvas, ann: &Annotation, fonts: &mut Font
                 let px = (*size).clamp(10.0, 64.0);
                 let tw = fonts_measure(fonts, text, px);
                 if *backdrop {
-                    canvas.fill_rounded_rect(*x as i32 - 6, (*y - px * 0.9) as i32 - 4, tw + 12, (px * 1.35) as i32 + 6, 6, 0x090C12, 215);
+                    canvas.fill_rounded_rect(*x as i32 - 6, (*y - px * 0.9) as i32 - 4, tw + 12, (px * 1.35) as i32 + 6, 6, 0x1D1D20, 215);
                 }
                 canvas.draw_text_bold(fonts, text, *x as i32, *y as i32, px, *color);
             }

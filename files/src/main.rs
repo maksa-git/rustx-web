@@ -13,19 +13,22 @@ use fsops::{
     SortKey,
 };
 use rustx_common::app::{
-    fmt_bytes, AppCursor, AppFrame, AppWindow, SelfPipe, WindowEvent, KEY_BACKSPACE, KEY_DELETE,
-    KEY_DOWN, KEY_END, KEY_ESCAPE, KEY_HOME, KEY_KP_ENTER, KEY_LEFT, KEY_RETURN, KEY_RIGHT, KEY_UP,
+    fmt_bytes, next_poll_timeout_ms, AppCursor, AppFrame, AppWindow, SelfPipe, WindowEvent,
+    KEY_BACKSPACE, KEY_DELETE, KEY_DOWN, KEY_END, KEY_ESCAPE, KEY_HOME, KEY_KP_ENTER, KEY_LEFT,
+    KEY_RETURN, KEY_RIGHT, KEY_UP,
 };
 use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_symbol, Symbol};
+use rustx_common::motion::{load_reduced_motion, SpringPool, BOUNCY, MAX_DT_SECS, PRESS, SETTLE, SNAPPY};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
-use rustx_common::theme::{m3e, AccentPalette};
+use rustx_common::theme::{adwaita, state_layer, AccentPalette};
 use rustx_common::trash::{
     trash_count, trash_delete_permanent, trash_list, trash_move, trash_restore, TrashEntry,
 };
 use rustx_common::ui::{
-    draw_btn, draw_danger_btn, draw_input, draw_modal_surface, draw_primary_btn, draw_status_bar,
-    draw_tonal_segment, draw_toolbar_background, draw_toolbar_tooltip, draw_vscrollbar, Rect,
+    draw_btn, draw_card, draw_danger_btn, draw_input, draw_modal_surface, draw_primary_btn,
+    draw_progress_bar, draw_spinner, draw_status_bar, draw_tonal_segment, draw_toolbar_background,
+    draw_toolbar_tooltip, draw_vscrollbar, Rect,
 };
 use rustx_media::classify::{
     launch_app_with_args, open_file_in_rustx, resolve_rustx_bin, FileKind,
@@ -35,13 +38,28 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use view::ViewMode;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 
 const ACTION_MODAL_SIZE: (i32, i32) = (380, 160);
 const PROPERTIES_MODAL_SIZE: (i32, i32) = (420, 264);
+
+const S_TAB_IND_X: u64 = 1;
+const S_TAB_IND_W: u64 = 2;
+const S_VIEW_IND_X: u64 = 3;
+const S_VIEW_XFADE: u64 = 4;
+const S_PREVIEW_SLIDE: u64 = 5;
+const S_ROW_HOV_CUR: u64 = 6;
+const S_ROW_HOV_PREV: u64 = 7;
+const S_PLACE_HOV_CUR: u64 = 8;
+const S_PLACE_HOV_PREV: u64 = 9;
+const S_BTN_PRESS: u64 = 10;
+const S_MENU_POP: u64 = 11;
+const S_MODAL_POP: u64 = 12;
+const S_PROGRESS_REVEAL: u64 = 13;
+const S_FILTER_FOCUS: u64 = 14;
 
 const SIDEBAR_W: i32 = 220;
 const NAV: [(Symbol, &str); 4] = [
@@ -69,9 +87,10 @@ fn toolbar_actions(win_w: i32, trash: bool) -> impl Iterator<Item = (usize, Rect
     })
 }
 
-fn filter_rect(win_w: i32) -> (i32, i32) {
+fn filter_rect(win_w: i32, in_trash: bool) -> (i32, i32) {
     let x = nav_x(NAV.len()) + 8;
-    (x, (win_w - x - 258).clamp(90, 240))
+    let reserve = if in_trash { 256 } else { 126 };
+    (x, (win_w - x - reserve).clamp(0, 240))
 }
 const TAB_H: i32 = 34;
 const TOOLBAR_H: i32 = 42 + TAB_H;
@@ -212,9 +231,137 @@ struct FilesApp {
     gesture: Option<extras::Gesture>,
     menu_folder: Option<PathBuf>,
     sidebar_scroll: usize,
+    springs: SpringPool,
+    pressed: HoverZone,
+    last_pressed: HoverZone,
+    hover_cur_row: Option<usize>,
+    hover_prev_row: Option<usize>,
+    hover_cur_place: Option<HoverZone>,
+    hover_prev_place: Option<HoverZone>,
+    last_ptr: (i32, i32),
+    spinner_phase: f32,
+    spinner_last: Option<Instant>,
 }
 
 impl FilesApp {
+    fn set_hover_zone(&mut self, next: HoverZone) {
+        if next == self.hover {
+            return;
+        }
+        let next_row = match next {
+            HoverZone::Row(r) => Some(r),
+            _ => None,
+        };
+        if next_row != self.hover_cur_row {
+            let prev_t = if self.hover_cur_row.is_some() {
+                self.springs.get(S_ROW_HOV_CUR).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            self.hover_prev_row = self.hover_cur_row;
+            self.hover_cur_row = next_row;
+            self.springs.snap(S_ROW_HOV_PREV, prev_t);
+            self.springs.set_target(S_ROW_HOV_PREV, 0.0, SETTLE);
+            self.springs.snap(S_ROW_HOV_CUR, 0.0);
+            self.springs.set_target(S_ROW_HOV_CUR, if next_row.is_some() { 1.0 } else { 0.0 }, SNAPPY);
+        }
+        let next_place = match next {
+            HoverZone::Place(_) | HoverZone::TrashPlace => Some(next),
+            _ => None,
+        };
+        if next_place != self.hover_cur_place {
+            let prev_t = if self.hover_cur_place.is_some() {
+                self.springs.get(S_PLACE_HOV_CUR).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            self.hover_prev_place = self.hover_cur_place;
+            self.hover_cur_place = next_place;
+            self.springs.snap(S_PLACE_HOV_PREV, prev_t);
+            self.springs.set_target(S_PLACE_HOV_PREV, 0.0, SETTLE);
+            self.springs.snap(S_PLACE_HOV_CUR, 0.0);
+            self.springs.set_target(S_PLACE_HOV_CUR, if next_place.is_some() { 1.0 } else { 0.0 }, SNAPPY);
+        }
+        self.hover = next;
+    }
+
+    fn press_inset(&self, zone: HoverZone) -> i32 {
+        let t = self.springs.get(S_BTN_PRESS).clamp(0.0, 1.0);
+        if t > 0.005
+            && (self.pressed == zone || (self.pressed == HoverZone::None && self.last_pressed == zone))
+        {
+            (t * 1.5).round() as i32
+        } else {
+            0
+        }
+    }
+
+    fn trigger_press(&mut self, zone: HoverZone) {
+        self.pressed = zone;
+        self.last_pressed = zone;
+        self.springs.snap(S_BTN_PRESS, 0.0);
+        self.springs.set_target(S_BTN_PRESS, 1.0, PRESS);
+    }
+
+    fn progress_dy(&self) -> i32 {
+        ((1.0 - self.springs.get(S_PROGRESS_REVEAL).clamp(0.0, 1.0)) * 20.0).round() as i32
+    }
+
+    fn preview_slide_dx(&self, drawer: i32) -> i32 {
+        ((1.0 - self.springs.get(S_PREVIEW_SLIDE).clamp(0.0, 1.0)) * drawer as f32).round() as i32
+    }
+
+    fn modal_dy(&self) -> i32 {
+        ((1.0 - self.springs.get(S_MODAL_POP).clamp(0.0, 1.0)) * 14.0).round() as i32
+    }
+
+    fn menu_dy(&self) -> i32 {
+        ((1.0 - self.springs.get(S_MENU_POP).clamp(0.0, 1.0)) * -8.0).round() as i32
+    }
+
+    fn view_dy(&self) -> i32 {
+        ((1.0 - self.springs.get_or(S_VIEW_XFADE, 1.0).clamp(0.0, 1.0)) * 8.0).round() as i32
+    }
+
+    fn sync_springs(&mut self, win_w: i32) {
+        if let Some((_, rect)) = extras::tabs(self, win_w).find(|(i, _)| *i == self.workspace.active) {
+            self.springs.set_target(S_TAB_IND_X, rect.x as f32, SNAPPY);
+            self.springs.set_target(S_TAB_IND_W, rect.width as f32, SNAPPY);
+        }
+        let view_idx = match self.view {
+            ViewMode::Details => 0,
+            ViewMode::Medium => 1,
+            ViewMode::Large => 2,
+        };
+        let view_x = win_w - 112 + view_idx * 34;
+        self.springs.set_target(S_VIEW_IND_X, view_x as f32, SNAPPY);
+        if self.preview {
+            self.springs.set_target(S_PREVIEW_SLIDE, 1.0, SETTLE);
+        } else {
+            self.springs.snap(S_PREVIEW_SLIDE, 0.0);
+        }
+        self.springs.set_target(
+            S_FILTER_FOCUS,
+            if self.filter_focused || !self.filter.is_empty() { 1.0 } else { 0.0 },
+            SNAPPY,
+        );
+        if self.progress.is_some() {
+            self.springs.set_target(S_PROGRESS_REVEAL, 1.0, SETTLE);
+        } else {
+            self.springs.snap(S_PROGRESS_REVEAL, 0.0);
+        }
+        if self.ctx_menu.is_some() {
+            self.springs.set_target(S_MENU_POP, 1.0, BOUNCY);
+        } else {
+            self.springs.snap(S_MENU_POP, 0.0);
+        }
+        if self.modal_open() {
+            self.springs.set_target(S_MODAL_POP, 1.0, BOUNCY);
+        } else {
+            self.springs.snap(S_MODAL_POP, 0.0);
+        }
+    }
+
     fn build_places() -> Vec<(String, PathBuf)> {
         let home = std::env::var("HOME")
             .map(PathBuf::from)
@@ -708,7 +855,9 @@ impl FilesApp {
     }
 
     fn max_visible_places(win_h: i32) -> usize {
-        (((win_h - TOOLBAR_H - PATHBAR_H - STATUS_H - 92) / 30).max(1)) as usize
+        let top = TOOLBAR_H + PATHBAR_H + 10;
+        let bottom = win_h - STATUS_H - 52;
+        ((bottom - top - 30) / 30).max(0) as usize
     }
 
     fn sidebar_range(&self, height: i32) -> std::ops::Range<usize> {
@@ -725,7 +874,7 @@ impl FilesApp {
                 ACTION_MODAL_SIZE
             };
             let Rect { x: bx, y: by, .. } = Rect::centered((win_w, win_h), (bw, bh));
-            let y0 = by + bh - 46;
+            let y0 = by + self.modal_dy() + bh - 46;
             if ly >= y0 && ly <= y0 + 30 {
                 if lx >= bx + bw - 96 && lx <= bx + bw - 16 {
                     return HoverZone::ModalOk;
@@ -750,8 +899,8 @@ impl FilesApp {
                     return HoverZone::NavBtn(i);
                 }
             }
-            let (filter_x, filter_w) = filter_rect(win_w);
-            if lx >= filter_x && lx <= filter_x + filter_w && (TAB_H + 8..TAB_H + 34).contains(&ly)
+            let (filter_x, filter_w) = filter_rect(win_w, self.in_trash);
+            if filter_w >= 28 && lx >= filter_x && lx <= filter_x + filter_w && (TAB_H + 8..TAB_H + 34).contains(&ly)
             {
                 return HoverZone::FilterInput;
             }
@@ -808,7 +957,7 @@ impl FilesApp {
             );
         }
 
-        let list_y = hy + HEADER_H;
+        let list_y = hy + HEADER_H + self.view_dy();
         let vis = self.visible_rows(win_w, win_h);
         if ly >= list_y && ly < win_h - STATUS_H {
             if lx < left + 6 || lx >= right - 10 {
@@ -1168,8 +1317,43 @@ fn main() {
         gesture: None,
         menu_folder: None,
         sidebar_scroll: 0,
+        springs: {
+            let mut s = SpringPool::with_reduced_motion(load_reduced_motion());
+            s.snap(S_TAB_IND_X, 8.0);
+            s.snap(S_TAB_IND_W, 151.0);
+            s.snap(S_VIEW_IND_X, (1080 - 112) as f32);
+            s.snap(S_VIEW_XFADE, 1.0);
+            s.snap(S_PREVIEW_SLIDE, 0.0);
+            s.snap(S_ROW_HOV_CUR, 0.0);
+            s.snap(S_ROW_HOV_PREV, 0.0);
+            s.snap(S_PLACE_HOV_CUR, 0.0);
+            s.snap(S_PLACE_HOV_PREV, 0.0);
+            s.snap(S_BTN_PRESS, 0.0);
+            s.snap(S_MENU_POP, 0.0);
+            s.snap(S_MODAL_POP, 0.0);
+            s.snap(S_PROGRESS_REVEAL, 0.0);
+            s.snap(S_FILTER_FOCUS, 0.0);
+            s
+        },
+        pressed: HoverZone::None,
+        last_pressed: HoverZone::None,
+        hover_cur_row: None,
+        hover_prev_row: None,
+        hover_cur_place: None,
+        hover_prev_place: None,
+        last_ptr: (-1, -1),
+        spinner_phase: 0.0,
+        spinner_last: None,
     };
     app.reload();
+    {
+        let (lw, _) = win.logical_size(&canvas);
+        if let Some((_, rect)) = extras::tabs(&app, lw).find(|(i, _)| *i == app.workspace.active) {
+            app.springs.snap(S_TAB_IND_X, rect.x as f32);
+            app.springs.snap(S_TAB_IND_W, rect.width as f32);
+        }
+        app.springs.snap(S_VIEW_IND_X, (lw - 112) as f32);
+    }
     win.set_title(&if app.in_trash {
         "Trash — RustX Files".to_string()
     } else {
@@ -1191,6 +1375,11 @@ fn main() {
             };
             let Some(event) = ev else { break };
             match frame.handle_event(&mut win, &mut canvas, &event) {
+                WindowEvent::SettingsChanged => {
+                    app.springs.set_reduced_motion(load_reduced_motion());
+                    frame.invalidate();
+                    continue;
+                }
                 WindowEvent::CloseRequested | WindowEvent::Destroyed => {
                     should_exit = true;
                     break;
@@ -1202,6 +1391,7 @@ fn main() {
                 Event::MotionNotify(e) => {
                     let (lx, ly) = win.to_logical(e.event_x, e.event_y);
                     let (lw, lh) = win.logical_size(&canvas);
+                    app.last_ptr = (lx, ly);
                     if let Some(gesture) = &mut app.gesture {
                         gesture.to = (lx, ly);
                         if gesture.moved() && gesture.paths.is_empty() {
@@ -1223,28 +1413,44 @@ fn main() {
                         frame.invalidate();
                     }
                     if let Some(ref mut menu) = app.ctx_menu {
-                        if menu.set_hover(lx, ly) {
+                        let mdy = ((1.0 - app.springs.get(S_MENU_POP).clamp(0.0, 1.0)) * -8.0).round() as i32;
+                        if menu.set_hover(lx, ly - mdy) {
                             frame.invalidate();
                         }
                         continue;
                     }
                     let nh = app.hit_test(lx, ly, lw, lh);
                     if nh != app.hover {
-                        app.hover = nh;
+                        app.set_hover_zone(nh);
                         win.set_cursor(match nh {
                             HoverZone::FilterInput | HoverZone::PathBarInput => AppCursor::Text,
                             HoverZone::None => AppCursor::Default,
                             _ => AppCursor::Pointer,
                         });
                         frame.invalidate();
+                    } else if ly < TAB_H || app.preview || app.progress.is_some() {
+                        frame.invalidate();
                     }
                 }
-                Event::LeaveNotify(_) if app.hover != HoverZone::None => {
-                    app.hover = HoverZone::None;
-                    win.set_cursor(AppCursor::Default);
-                    frame.invalidate();
+                Event::LeaveNotify(_) => {
+                    app.last_ptr = (-1, -1);
+                    if app.pressed != HoverZone::None {
+                        app.pressed = HoverZone::None;
+                        app.springs.set_target(S_BTN_PRESS, 0.0, PRESS);
+                        frame.invalidate();
+                    }
+                    if app.hover != HoverZone::None {
+                        app.set_hover_zone(HoverZone::None);
+                        win.set_cursor(AppCursor::Default);
+                        frame.invalidate();
+                    }
                 }
                 Event::ButtonRelease(e) if e.detail == 1 => {
+                    if app.pressed != HoverZone::None {
+                        app.pressed = HoverZone::None;
+                        app.springs.set_target(S_BTN_PRESS, 0.0, PRESS);
+                        frame.invalidate();
+                    }
                     if let Some(mut gesture) = app.gesture.take() {
                         gesture.to = win.to_logical(e.event_x, e.event_y);
                         let (lw, lh) = win.logical_size(&canvas);
@@ -1309,23 +1515,28 @@ fn main() {
                     }
                     if !app.modal_open() && app.ctx_menu.is_none() {
                         let canvas_end = lw - extras::preview_width(&app, lw);
-                        if e.detail == 1
-                            && app.progress.is_some()
-                            && extras::progress_rect(canvas_end, lh).contains(lx, ly)
-                        {
-                            if extras::cancel_rect(canvas_end, lh).contains(lx, ly) {
-                                if let Some(job) = &app.progress {
-                                    job.cancel();
+                        if e.detail == 1 && app.progress.is_some() {
+                            let dy = app.progress_dy();
+                            let p0 = extras::progress_rect(canvas_end, lh);
+                            let pr = Rect::new(p0.x, p0.y + dy, p0.width, p0.height);
+                            if pr.contains(lx, ly) {
+                                let c0 = extras::cancel_rect(canvas_end, lh);
+                                let cr = Rect::new(c0.x, c0.y + dy, c0.width, c0.height);
+                                if cr.contains(lx, ly) {
+                                    if let Some(job) = &app.progress {
+                                        job.cancel();
+                                    }
+                                    frame.invalidate();
                                 }
-                                frame.invalidate();
+                                continue;
                             }
-                            continue;
                         }
                         if ly < TAB_H && e.detail == 1 {
                             if let Some(index) = extras::top_buttons(lw)
                                 .iter()
                                 .position(|r| r.contains(lx, ly))
                             {
+                                app.trigger_press(HoverZone::WindowTool(index));
                                 match index {
                                     0 => app.new_tab(app.cur_dir.clone()),
                                     1 => {
@@ -1341,7 +1552,9 @@ fn main() {
                                             tab.secondary = Some(tab.primary.clone());
                                         }
                                     }
-                                    _ => app.preview = !app.preview,
+                                    _ => {
+                                        app.preview = !app.preview;
+                                    }
                                 }
                             } else if let Some((index, rect)) =
                                 extras::tabs(&app, lw).find(|(_, rect)| rect.contains(lx, ly))
@@ -1365,9 +1578,10 @@ fn main() {
                             let drawer = extras::preview_width(&app, lw);
                             if drawer > 0 && lx >= lw - drawer {
                                 if e.detail == 1 && !app.in_trash && !app.selected.is_empty() {
+                                    let slide_dx = app.preview_slide_dx(drawer);
                                     if let Some((id, _)) = extras::preview_actions(lw, lh, drawer)
                                         .into_iter()
-                                        .find(|(_, rect)| rect.contains(lx, ly))
+                                        .find(|(_, rect)| Rect::new(rect.x + slide_dx, rect.y, rect.width, rect.height).contains(lx, ly))
                                     {
                                         dispatch_action(&mut app, &mut win, id, &tx, &pipe);
                                         frame.invalidate();
@@ -1492,7 +1706,8 @@ fn main() {
                     }
 
                     if let Some(menu) = app.ctx_menu.take() {
-                        if let Some(act) = menu.hit(lx, ly).filter(|_| e.detail == 1) {
+                        let mdy = app.menu_dy();
+                        if let Some(act) = menu.hit(lx, ly - mdy).filter(|_| e.detail == 1) {
                             dispatch_action(&mut app, &mut win, act, &tx, &pipe);
                             app.menu_folder = None;
                             frame.invalidate();
@@ -1500,7 +1715,7 @@ fn main() {
                         }
                         app.menu_folder = None;
                         frame.invalidate();
-                        if menu.contains(lx, ly) {
+                        if menu.contains(lx, ly - mdy) {
                             continue;
                         }
                     }
@@ -1654,6 +1869,18 @@ fn main() {
                         if hit != HoverZone::PathBarInput {
                             app.path_edit = None;
                         }
+                        if matches!(
+                            hit,
+                            HoverZone::NavBtn(_)
+                                | HoverZone::ToolBtn(_)
+                                | HoverZone::View(_)
+                                | HoverZone::ModalCancel
+                                | HoverZone::ModalOk
+                        ) {
+                            app.trigger_press(hit);
+                        } else {
+                            app.pressed = HoverZone::None;
+                        }
                         match hit {
                             HoverZone::ModalCancel => {
                                 app.prompt = None;
@@ -1784,8 +2011,13 @@ fn main() {
                                 app.reload();
                             }
                             HoverZone::View(i) => {
-                                app.view =
+                                let next_view =
                                     [ViewMode::Details, ViewMode::Medium, ViewMode::Large][i];
+                                if app.view != next_view {
+                                    app.view = next_view;
+                                    app.springs.snap(S_VIEW_XFADE, 0.0);
+                                    app.springs.set_target(S_VIEW_XFADE, 1.0, SETTLE);
+                                }
                                 app.scroll = 0;
                             }
                             HoverZone::Row(row) => {
@@ -2161,7 +2393,26 @@ fn main() {
             None
         };
         app.folder_sizes.request(inspected_folder);
-        if app.folder_sizes.collect() || app.progress.is_some() {
+        if app.folder_sizes.collect() {
+            frame.invalidate();
+        }
+        let (lw, _) = win.logical_size(&canvas);
+        app.sync_springs(lw);
+        let was_anim = app.springs.any_active();
+        let still_anim = app.springs.tick();
+        let busy_anim = app.progress.is_some() && !app.springs.reduced_motion;
+        if busy_anim {
+            let now = Instant::now();
+            let dt = match app.spinner_last {
+                Some(prev) => now.duration_since(prev).as_secs_f32().min(MAX_DT_SECS),
+                None => 0.016,
+            };
+            app.spinner_last = Some(now);
+            app.spinner_phase = (app.spinner_phase + dt * 5.2) % std::f32::consts::TAU;
+        } else {
+            app.spinner_last = None;
+        }
+        if was_anim || still_anim || busy_anim {
             frame.invalidate();
         }
         frame.present(&win, &mut canvas, |canvas| {
@@ -2170,14 +2421,15 @@ fn main() {
                 canvas,
                 &mut fonts,
                 &mut thumbs,
-                &app,
+                &mut app,
                 lw,
                 lh,
                 win.win_scale,
                 win.accent,
             );
         });
-        if win.wait_for_work(Some(&pipe), -1).is_none() {
+        let timeout = next_poll_timeout_ms(app.springs.any_active() || busy_anim, -1);
+        if win.wait_for_work(Some(&pipe), timeout).is_none() {
             break;
         }
     }

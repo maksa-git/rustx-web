@@ -10,7 +10,7 @@ A lightweight, pure-Rust Linux desktop and browser app portal for headless serve
 
 - **App Portal & Control Panel:** Native HTML/CSS/JS Control Panel on `:8080` (no X11 stream required for the panel itself) with a first-run Setup Wizard, built-in App Store, self-updater, and per-app fullscreen ports (`:8081`, `:8082`, …) with on-demand startup, idle teardown, and automatic reopen if an app is closed.
 - **Browser-streamed X11 desktop:** Event-driven `DAMAGE` capture, automatic viewport fitting via XRandR, WebGL1 post-processing, PulseAudio output, two-way clipboard, and drag-and-drop file transfer.
-- **Material 3 theming:** Extracts a dynamic color palette from the active preset or custom wallpaper (`Auto` or manual presets) and syncs it across the shell, native apps, terminal, and browser UI.
+- **GNOME / Libadwaita theming:** Extracts a dynamic accent color from the active preset or custom wallpaper (`Auto` or GNOME 47+ accent presets) and syncs Light/Dark/System theme and reduced-motion preferences across the shell, native apps, terminal, and browser UI.
 - **Self-contained static suite:** 14 stripped static `musl` binaries covering the daemon, window manager/shell (including `--kiosk` mode), app store, terminal, file manager (with XDG Trash), editor, document viewer, screenshot studio, media players, system monitor, archive manager, and calculator.
 
 ## Installation
@@ -99,7 +99,7 @@ Rebuild with `docker compose up -d --build` to update. Named volumes persist `/v
 | `rustx-monitor` | [`monitor/`](monitor/) | System monitor with per-CPU history, memory/network/disk graphs, and process manager |
 | `rustx-calc` | [`calc/`](calc/) | Basic and scientific calculator with history and `--eval` CLI mode |
 
-Shared libraries live in [`common/`](common/) (`rustx-common`: X11 windowing, software canvas, Material 3 theme, shared UI widgets) and [`media/`](media/) (`rustx-media`: file classification, decoding, and PCM output).
+Shared libraries live in [`common/`](common/) (`rustx-common`: X11 windowing, software canvas, Libadwaita theme, spring motion engine, shared UI widgets) and [`media/`](media/) (`rustx-media`: file classification, decoding, and PCM output).
 
 ## CLI Examples
 

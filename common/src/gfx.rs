@@ -4,8 +4,8 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt, Drawable, Gcontext, ImageFormat};
 use x11rb::rust_connection::RustConnection;
 
-const FONT_REG_BYTES: &[u8] = include_bytes!("../../shell/assets/gsflex-regular.ttf");
-const FONT_BOLD_BYTES: &[u8] = include_bytes!("../../shell/assets/gsflex-semibold.ttf");
+const FONT_REG_BYTES: &[u8] = include_bytes!("../../shell/assets/font-regular.ttf");
+const FONT_BOLD_BYTES: &[u8] = include_bytes!("../../shell/assets/font-regular.ttf");
 const FONT_FALLBACK_BYTES: &[u8] = include_bytes!("../../shell/assets/font-regular.ttf");
 #[cfg(feature = "mono")]
 const MONO_REG_BYTES: &[u8] = include_bytes!("../../terminal/assets/mono.ttf");
@@ -154,9 +154,9 @@ impl Default for FontCache {
 impl FontCache {
     pub fn new() -> Self {
         let reg = Font::from_bytes(FONT_REG_BYTES, FontSettings::default())
-            .expect("Failed to load embedded Google Sans Flex regular font");
+            .expect("Failed to load embedded Inter regular font");
         let bold = Font::from_bytes(FONT_BOLD_BYTES, FontSettings::default())
-            .expect("Failed to load embedded Google Sans Flex semibold font");
+            .expect("Failed to load embedded UI semibold font");
         let fallback = Font::from_bytes(FONT_FALLBACK_BYTES, FontSettings::default())
             .expect("Failed to load embedded fallback font");
         Self {
@@ -616,6 +616,87 @@ impl Canvas {
                 let cov = cov_out.min(cov_in);
                 if cov > 0.0 {
                     self.blend_pixel(cx + dx, cy + dy, r, g, b, ((alpha as f32) * cov) as u8);
+                }
+            }
+        }
+    }
+
+    /// Draws an antialiased circular arc segment `[r_in, r_out]` from `start_angle` spanning `sweep`
+    /// radians with rounded capsule endcaps (used for `AdwSpinner`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_arc_segment(
+        &mut self,
+        cx: i32,
+        cy: i32,
+        r_in: f32,
+        r_out: f32,
+        start_angle: f32,
+        sweep: f32,
+        color: u32,
+        alpha: u8,
+    ) {
+        if !r_in.is_finite()
+            || !r_out.is_finite()
+            || !start_angle.is_finite()
+            || !sweep.is_finite()
+            || sweep <= 0.0
+            || alpha == 0
+            || self.width == 0
+            || self.height == 0
+        {
+            return;
+        }
+        let r_in = r_in.max(0.0);
+        if r_out <= r_in {
+            return;
+        }
+        let max_r = (self.width.max(self.height) as f32).max(1.0) + 4.0;
+        if r_out > max_r && r_in > max_r {
+            return;
+        }
+        let tau = std::f32::consts::TAU;
+        let sweep = sweep.min(tau);
+        let start = start_angle.rem_euclid(tau);
+        let mid_r = (r_in + r_out) * 0.5;
+        let cap_r = (r_out - r_in) * 0.5;
+        let (sx, sy) = (start.cos() * mid_r, start.sin() * mid_r);
+        let end = start + sweep;
+        let (ex, ey) = (end.cos() * mid_r, end.sin() * mid_r);
+        let (r, g, b) = unpack_rgb(color);
+        let pad = r_out.ceil() + 2.0;
+        let max_x = (self.width - 1) as f32;
+        let max_y = (self.height - 1) as f32;
+        let x0_f = ((cx as f32) - pad).max(0.0);
+        let x1_f = ((cx as f32) + pad).min(max_x);
+        let y0_f = ((cy as f32) - pad).max(0.0);
+        let y1_f = ((cy as f32) + pad).min(max_y);
+        if x0_f > x1_f || y0_f > y1_f {
+            return;
+        }
+        let x0 = x0_f.floor() as i32;
+        let x1 = x1_f.ceil().min(max_x) as i32;
+        let y0 = y0_f.floor() as i32;
+        let y1 = y1_f.ceil().min(max_y) as i32;
+
+        for py in y0..=y1 {
+            let fy = (py as f32) - (cy as f32);
+            for px in x0..=x1 {
+                let fx = (px as f32) - (cx as f32);
+                let ang = fy.atan2(fx).rem_euclid(tau);
+                let rel = (ang - start).rem_euclid(tau);
+                let cov = if rel <= sweep {
+                    let dist = (fx * fx + fy * fy).sqrt();
+                    let cov_out = (r_out + 0.5 - dist).clamp(0.0, 1.0);
+                    let cov_in = (dist - (r_in - 0.5)).clamp(0.0, 1.0);
+                    cov_out.min(cov_in)
+                } else {
+                    let d_start = ((fx - sx) * (fx - sx) + (fy - sy) * (fy - sy)).sqrt();
+                    let d_end = ((fx - ex) * (fx - ex) + (fy - ey) * (fy - ey)).sqrt();
+                    let cap_d = d_start.min(d_end);
+                    (cap_r + 0.5 - cap_d).clamp(0.0, 1.0)
+                };
+                if cov > 0.0 {
+                    self.blend_pixel(px, py, r, g, b, ((alpha as f32) * cov) as u8);
                 }
             }
         }
@@ -1118,7 +1199,7 @@ impl<'a> ScaledCanvas<'a> {
     ) {
         let (sx, sw) = self.span(x, w);
         let (sy, sh) = self.span(y, h);
-        let sr = self.s(radius).max(1);
+        let sr = if radius <= 0 { 0 } else { self.s(radius).max(1) };
         self.inner
             .fill_rounded_rect(sx, sy, sw, sh, sr, color, alpha);
     }
@@ -1254,6 +1335,30 @@ impl<'a> ScaledCanvas<'a> {
             r_out * self.scale,
             gap_top,
             gap_top_right,
+            color,
+            alpha,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_arc_segment(
+        &mut self,
+        cx: i32,
+        cy: i32,
+        r_in: f32,
+        r_out: f32,
+        start_angle: f32,
+        sweep: f32,
+        color: u32,
+        alpha: u8,
+    ) {
+        self.inner.stroke_arc_segment(
+            self.s(cx),
+            self.s(cy),
+            r_in * self.scale,
+            r_out * self.scale,
+            start_angle,
+            sweep,
             color,
             alpha,
         );
@@ -1550,7 +1655,7 @@ mod tests {
     }
 
     #[test]
-    fn gsflex_fonts_and_fallback_glyphs_load() {
+    fn ui_fonts_and_fallback_glyphs_load() {
         let mut fc = FontCache::new();
         let mut canvas = Canvas::new(1, 1);
         let sc = ScaledCanvas::new(&mut canvas, 1.25);
@@ -1567,5 +1672,39 @@ mod tests {
         assert!(mpi.advance_width > 0.0 && !bpi.is_empty());
         let (mbs, bbs) = fc.rasterize_w('⌫', 16.0, true);
         assert!(mbs.advance_width > 0.0 && !bbs.is_empty());
+    }
+
+    #[test]
+    fn stroke_arc_segment_handles_edge_cases() {
+        let mut canvas = Canvas::new(48, 48);
+        let tau = std::f32::consts::TAU;
+        // All non-finite, zero-sweep, or out-of-range inputs must be no-ops without panic/overflow.
+        canvas.stroke_arc_segment(24, 24, f32::NAN, 10.0, 0.0, 1.5, 0x3584E4, 255);
+        canvas.stroke_arc_segment(24, 24, 6.0, f32::NAN, 0.0, 1.5, 0x3584E4, 255);
+        canvas.stroke_arc_segment(24, 24, 6.0, f32::INFINITY, 0.0, 1.5, 0x3584E4, 255);
+        canvas.stroke_arc_segment(24, 24, 6.0, 10.0, f32::NAN, 1.5, 0x3584E4, 255);
+        canvas.stroke_arc_segment(24, 24, 6.0, 10.0, 0.0, f32::NAN, 0x3584E4, 255);
+        canvas.stroke_arc_segment(24, 24, 6.0, 10.0, 0.0, f32::INFINITY, 0x3584E4, 255);
+        canvas.stroke_arc_segment(24, 24, 6.0, 10.0, 0.0, 0.0, 0x3584E4, 255);
+        canvas.stroke_arc_segment(24, 24, 1e9, 1e10, 0.0, 1.5, 0x3584E4, 255);
+        canvas.stroke_arc_segment(i32::MAX, i32::MAX, 6.0, 1e10, 0.0, 1.5, 0x3584E4, 255);
+        canvas.stroke_arc_segment(i32::MIN, i32::MIN, 6.0, 10.0, 0.0, 1.5, 0x3584E4, 255);
+        assert!(canvas.data.iter().all(|&b| b == 0));
+
+        // Negative r_in clamps to 0 and draws safely; extreme r_out with r_in=0 does not overflow.
+        canvas.stroke_arc_segment(24, 24, -4.0, 1e10, 0.0, 1.5, 0x3584E4, 255);
+        assert!(canvas.data.iter().any(|&b| b != 0));
+
+        // Valid full-circle sweep writes expected pixels around radius mid-point.
+        let mut clean = Canvas::new(48, 48);
+        clean.stroke_arc_segment(24, 24, 8.0, 12.0, 0.0, tau, 0x3584E4, 255);
+        let right_idx = (24 * 48 + 34) * 4;
+        assert_eq!(
+            &clean.data[right_idx..right_idx + 4],
+            &[0xE4, 0x84, 0x35, 0xFF],
+            "expected exact BGRA blue arc pixel to be drawn"
+        );
+        let center_idx = (24 * 48 + 24) * 4;
+        assert_eq!(clean.data[center_idx + 3], 0, "center of hollow ring must stay empty");
     }
 }

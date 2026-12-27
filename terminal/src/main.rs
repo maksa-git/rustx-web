@@ -4,11 +4,13 @@ mod pty;
 use fontdue::{Font, FontSettings};
 use grid::{TermGrid, DEFAULT_BG, DEFAULT_FG, FLAG_BOLD, FLAG_DIM, FLAG_INVERSE, FLAG_UNDERLINE};
 use pty::Pty;
-use rustx_common::app::{read_ui_scale, KeymapCache};
+use rustx_common::app::{next_poll_timeout_ms, read_ui_scale, KeymapCache};
 use rustx_common::gfx::{Canvas, ScaledCanvas};
 use rustx_common::icons::{draw_symbol, Symbol};
+use rustx_common::motion::{load_reduced_motion, SpringPool, SETTLE, SNAPPY};
 use rustx_common::theme::{
-    accent_by_idx, load_saved_accent, load_saved_theme_seed, parse_seed_hex, AccentPalette,
+    adwaita, load_saved_accent, load_saved_theme_seed, read_x11_theme_seed, state_layer,
+    AccentPalette, ColorScheme, DANGER_TEXT,
 };
 use std::collections::HashMap;
 use std::os::unix::io::AsRawFd;
@@ -27,6 +29,11 @@ const FONT_BOLD: &[u8] = include_bytes!("../assets/mono-bold.ttf");
 const PAD_X: i32 = 12;
 const PAD_Y: i32 = 10;
 const SCROLLBAR_W: i32 = 4;
+
+const S_MENU: u64 = 1;
+const S_DIALOG: u64 = 2;
+const S_SCROLLBAR: u64 = 3;
+const S_FLASH: u64 = 4;
 
 fn paste_input(text: &str, bracketed: bool) -> Vec<u8> {
     let mut input = Vec::with_capacity(text.len() + 12);
@@ -127,12 +134,12 @@ struct TermMenu {
 
 impl TermMenu {
     fn open(rx: i32, ry: i32, win_w: i32, win_h: i32, scale: f32) -> Self {
-        let w = (164.0 * scale).round() as i32;
+        let w = ((164.0 * scale).round() as i32).min((win_w - 8).max(1));
         let row_h = (28.0 * scale).round() as i32;
         let pad = (6.0 * scale).round() as i32;
-        let h = row_h * TERM_MENU_ITEMS.len() as i32 + pad * 2;
-        let x = rx.min((win_w - w - 6).max(4)).max(4);
-        let y = ry.min((win_h - h - 6).max(4)).max(4);
+        let h = (row_h * TERM_MENU_ITEMS.len() as i32 + pad * 2).min((win_h - 8).max(1));
+        let x = rx.min((win_w - w - 4).max(4)).max(4);
+        let y = ry.min((win_h - h - 4).max(4)).max(4);
         Self {
             x,
             y,
@@ -167,45 +174,52 @@ impl TermMenu {
         scale: f32,
         has_selection: bool,
         accent: AccentPalette,
+        pop_t: f32,
     ) {
         let w = self.w.max(1) as usize;
         let h = self.h.max(1) as usize;
         if self.buf.len() != w * h * 4 {
             self.buf.resize(w * h * 4, 0);
         }
-        TermRenderer::fill_strip(&mut self.buf, w, 0, w, 0, h, accent.bg_sidebar);
-        // 1px crisp M3 tonal border
-        TermRenderer::fill_strip(&mut self.buf, w, 0, w, 0, 1, accent.border_subtle);
-        TermRenderer::fill_strip(&mut self.buf, w, 0, w, h - 1, h, accent.border_subtle);
-        TermRenderer::fill_strip(&mut self.buf, w, 0, 1, 0, h, accent.border_subtle);
-        TermRenderer::fill_strip(&mut self.buf, w, w - 1, w, 0, h, accent.border_subtle);
+        // Clear to terminal bg_deep so rounded Adwaita popover corners blend cleanly
+        TermRenderer::fill_strip(&mut self.buf, w, 0, w, 0, h, accent.bg_deep);
+        {
+            let mut canvas = Canvas { width: w as u32, height: h as u32, data: std::mem::take(&mut self.buf) };
+            let mut sc = ScaledCanvas::new(&mut canvas, 1.0);
+            let r_md = (adwaita::RADIUS_MD as f32 * scale).round().max(4.0) as i32;
+            sc.fill_rounded_rect(0, 0, w as i32, h as i32, r_md, accent.surface, 255);
+            sc.stroke_rounded_rect(0, 0, w as i32, h as i32, r_md, accent.border_subtle, 235);
+            self.buf = canvas.data;
+        }
 
         let font_px = (12.5 * scale).clamp(11.0, 26.0);
         let lm = atlas.reg.horizontal_line_metrics(font_px);
         let asc = lm.map(|m| m.ascent).unwrap_or(font_px * 0.8);
         let desc = lm.map(|m| m.descent).unwrap_or(-font_px * 0.2);
         let pad_x = (12.0 * scale).round() as i32;
+        let r_sm = (adwaita::RADIUS_SM as f32 * scale).round().max(3.0) as i32;
+        let row_mx = (5.0 * scale).round().max(3.0) as i32;
 
         for (i, (label, act)) in TERM_MENU_ITEMS.iter().enumerate() {
             let ry0 = self.pad + (i as i32) * self.row_h;
-            let ry1 = ry0 + self.row_h;
             let is_hov = self.hover == Some(i);
             let disabled = *act == TermMenuAction::Copy && !has_selection;
             if is_hov && !disabled {
-                TermRenderer::fill_strip(
-                    &mut self.buf,
-                    w,
-                    5,
-                    w.saturating_sub(5),
-                    ry0 as usize,
-                    ry1 as usize,
-                    accent.primary,
+                let mut canvas = Canvas { width: w as u32, height: h as u32, data: std::mem::take(&mut self.buf) };
+                let mut sc = ScaledCanvas::new(&mut canvas, 1.0);
+                sc.fill_rounded_rect(
+                    row_mx,
+                    ry0 + 1,
+                    (w as i32 - row_mx * 2).max(1),
+                    (self.row_h - 2).max(1),
+                    r_sm,
+                    accent.surface_active,
+                    255,
                 );
+                self.buf = canvas.data;
             }
             let fg = if disabled {
-                accent.text_muted
-            } else if is_hov {
-                accent.on_primary
+                accent.text_secondary
             } else {
                 accent.text_primary
             };
@@ -246,6 +260,7 @@ impl TermMenu {
                 pen_x += m.advance_width;
             }
         }
+        let dy = ((1.0 - pop_t.clamp(0.0, 1.05)) * 8.0 * scale).round() as i32;
         let _ = conn.put_image(
             ImageFormat::Z_PIXMAP,
             win,
@@ -253,7 +268,7 @@ impl TermMenu {
             self.w as u16,
             self.h as u16,
             self.x as i16,
-            self.y as i16,
+            (self.y + dy) as i16,
             0,
             depth,
             &self.buf,
@@ -293,8 +308,8 @@ impl CloseConfirmDialog {
     fn recenter(&mut self, win_w: i32, win_h: i32, scale: f32) {
         let w = (376.0 * scale).round() as i32;
         let h = (146.0 * scale).round() as i32;
-        self.w = w.min((win_w - 24).max(240));
-        self.h = h.min((win_h - 24).max(116));
+        self.w = w.min((win_w - 16).max(160));
+        self.h = h.min((win_h - 16).max(116));
         self.x = ((win_w - self.w) / 2).max(4);
         self.y = ((win_h - self.h) / 2).max(4);
 
@@ -375,17 +390,24 @@ impl CloseConfirmDialog {
         atlas: &mut FontAtlas,
         scale: f32,
         accent: AccentPalette,
+        pop_t: f32,
     ) {
         let w = self.w.max(1) as usize;
         let h = self.h.max(1) as usize;
         if self.buf.len() != w * h * 4 {
             self.buf.resize(w * h * 4, 0);
         }
-        TermRenderer::fill_strip(&mut self.buf, w, 0, w, 0, h, accent.bg_sidebar);
-        TermRenderer::fill_strip(&mut self.buf, w, 0, w, 0, 1, accent.border_subtle);
-        TermRenderer::fill_strip(&mut self.buf, w, 0, w, h - 1, h, accent.border_subtle);
-        TermRenderer::fill_strip(&mut self.buf, w, 0, 1, 0, h, accent.border_subtle);
-        TermRenderer::fill_strip(&mut self.buf, w, w - 1, w, 0, h, accent.border_subtle);
+        // Clear to terminal bg_deep so 15px AdwAlertDialog corners blend cleanly
+        TermRenderer::fill_strip(&mut self.buf, w, 0, w, 0, h, accent.bg_deep);
+        let r_lg = (adwaita::RADIUS_LG as f32 * scale).round().max(6.0) as i32;
+        let r_sm = (adwaita::RADIUS_SM as f32 * scale).round().max(3.0) as i32;
+        {
+            let mut canvas = Canvas { width: w as u32, height: h as u32, data: std::mem::take(&mut self.buf) };
+            let mut sc = ScaledCanvas::new(&mut canvas, 1.0);
+            sc.fill_rounded_rect(0, 0, w as i32, h as i32, r_lg, accent.surface, 255);
+            sc.stroke_rounded_rect(0, 0, w as i32, h as i32, r_lg, accent.border_subtle, 235);
+            self.buf = canvas.data;
+        }
 
         let pad = (18.0 * scale).round() as f32;
         let title_px = (14.5 * scale).clamp(12.0, 28.0);
@@ -412,7 +434,7 @@ impl CloseConfirmDialog {
         Self::draw_str(&mut self.buf, w, h, &atlas.reg, body_px, prefix, pad, line1_y, accent.text_secondary);
         let pref_w = Self::measure_str(&atlas.reg, body_px, prefix);
         let pname: String = self.proc_name.chars().take(24).collect();
-        Self::draw_str(&mut self.buf, w, h, &atlas.bold, body_px, &pname, pad + pref_w, line1_y, accent.primary);
+        Self::draw_str(&mut self.buf, w, h, &atlas.bold, body_px, &pname, pad + pref_w, line1_y, accent.soft_fg);
 
         let line2_y = line1_y + body_px + (6.0 * scale);
         Self::draw_str(
@@ -427,19 +449,23 @@ impl CloseConfirmDialog {
             accent.text_secondary,
         );
 
-        let draw_btn = |buf: &mut [u8], rect: (i32, i32, i32, i32), bg: u32, border: u32, label: &str, font: &Font, fg: u32| {
-            let bx0 = (rect.0 - self.x).clamp(0, w as i32) as usize;
-            let by0 = (rect.1 - self.y).clamp(0, h as i32) as usize;
-            let bx1 = (rect.0 - self.x + rect.2).clamp(0, w as i32) as usize;
-            let by1 = (rect.1 - self.y + rect.3).clamp(0, h as i32) as usize;
+        let draw_btn = |buf: &mut Vec<u8>, rect: (i32, i32, i32, i32), bg: u32, border: Option<u32>, label: &str, font: &Font, fg: u32| {
+            let bx0 = (rect.0 - self.x).clamp(0, w as i32);
+            let by0 = (rect.1 - self.y).clamp(0, h as i32);
+            let bx1 = (rect.0 - self.x + rect.2).clamp(0, w as i32);
+            let by1 = (rect.1 - self.y + rect.3).clamp(0, h as i32);
             if bx1 <= bx0 + 2 || by1 <= by0 + 2 {
                 return;
             }
-            TermRenderer::fill_strip(buf, w, bx0, bx1, by0, by1, bg);
-            TermRenderer::fill_strip(buf, w, bx0, bx1, by0, by0 + 1, border);
-            TermRenderer::fill_strip(buf, w, bx0, bx1, by1 - 1, by1, border);
-            TermRenderer::fill_strip(buf, w, bx0, bx0 + 1, by0, by1, border);
-            TermRenderer::fill_strip(buf, w, bx1 - 1, bx1, by0, by1, border);
+            {
+                let mut canvas = Canvas { width: w as u32, height: h as u32, data: std::mem::take(buf) };
+                let mut sc = ScaledCanvas::new(&mut canvas, 1.0);
+                sc.fill_rounded_rect(bx0, by0, bx1 - bx0, by1 - by0, r_sm, bg, 255);
+                if let Some(bc) = border {
+                    sc.stroke_rounded_rect(bx0, by0, bx1 - bx0, by1 - by0, r_sm, bc, 220);
+                }
+                *buf = canvas.data;
+            }
             let tw = Self::measure_str(font, body_px, label);
             let lm = font.horizontal_line_metrics(body_px);
             let asc = lm.map(|m| m.ascent).unwrap_or(body_px * 0.8);
@@ -450,11 +476,16 @@ impl CloseConfirmDialog {
         };
 
         let cancel_bg = if self.hover == Some(0) { accent.surface_active } else { accent.surface_elevated };
-        let exit_bg = if self.hover == Some(1) { accent.danger_solid } else { accent.danger_bg };
-        let exit_fg = if self.hover == Some(1) { 0xFFFFFF } else { accent.danger_fg };
-        draw_btn(&mut self.buf, self.cancel_rect, cancel_bg, accent.border_subtle, "Cancel", &atlas.reg, accent.text_primary);
-        draw_btn(&mut self.buf, self.exit_rect, exit_bg, accent.danger, "Exit", &atlas.bold, exit_fg);
+        let exit_bg = if self.hover == Some(1) {
+            state_layer(accent.danger_solid, DANGER_TEXT, 10)
+        } else {
+            accent.danger_solid
+        };
+        let exit_fg = DANGER_TEXT;
+        draw_btn(&mut self.buf, self.cancel_rect, cancel_bg, Some(accent.border_subtle), "Cancel", &atlas.reg, accent.text_primary);
+        draw_btn(&mut self.buf, self.exit_rect, exit_bg, None, "Exit", &atlas.bold, exit_fg);
 
+        let dy = ((1.0 - pop_t.clamp(0.0, 1.05)) * 12.0 * scale).round() as i32;
         let _ = conn.put_image(
             ImageFormat::Z_PIXMAP,
             win,
@@ -462,7 +493,7 @@ impl CloseConfirmDialog {
             self.w as u16,
             self.h as u16,
             self.x as i16,
-            self.y as i16,
+            (self.y + dy) as i16,
             0,
             depth,
             &self.buf,
@@ -870,6 +901,8 @@ impl TermRenderer {
         focused: bool,
         sel: Option<((usize, usize), (usize, usize))>,
         accent: AccentPalette,
+        sb_alpha: f32,
+        sb_hover: bool,
     ) -> bool {
         if self.win_w <= 0 || self.win_h <= 0 {
             return false;
@@ -1013,21 +1046,26 @@ impl TermRenderer {
             }
 
             if let Some((ty0, ty1)) = sb_thumb {
-                let row_top = r * ch;
-                let row_bot = row_top + ch;
-                let ov0 = ty0.max(row_top);
-                let ov1 = ty1.min(row_bot);
-                if ov0 < ov1 && w > SCROLLBAR_W as usize + 4 {
-                    let sx0 = w - SCROLLBAR_W as usize - 3;
-                    Self::fill_strip(
-                        &mut self.row_buf,
-                        w,
-                        sx0,
-                        sx0 + SCROLLBAR_W as usize,
-                        ov0 - row_top,
-                        ov1 - row_top,
-                        accent.primary,
-                    );
+                let sb_pct = (sb_alpha.clamp(0.0, 1.0) * if sb_hover { 85.0 } else { 58.0 }).round() as u32;
+                if sb_pct > 1 {
+                    let row_top = r * ch;
+                    let row_bot = row_top + ch;
+                    let ov0 = ty0.max(row_top);
+                    let ov1 = ty1.min(row_bot);
+                    if ov0 < ov1 && w > SCROLLBAR_W as usize + 4 {
+                        let sx0 = w - SCROLLBAR_W as usize - 3;
+                        let thumb_base = if sb_hover { accent.text_secondary } else { accent.text_muted };
+                        let thumb_col = state_layer(accent.bg_deep, thumb_base, sb_pct);
+                        Self::fill_strip(
+                            &mut self.row_buf,
+                            w,
+                            sx0,
+                            sx0 + SCROLLBAR_W as usize,
+                            ov0 - row_top,
+                            ov1 - row_top,
+                            thumb_col,
+                        );
+                    }
                 }
             }
 
@@ -1188,25 +1226,18 @@ fn wait_fds(x11_fd: i32, pty: &Pty, timeout_ms: i32) -> bool {
 }
 
 fn load_term_accent(conn: &RustConnection, root: Window) -> AccentPalette {
-    let idx = load_saved_accent();
-    if let Ok(cookie) = conn.get_property(false, root, AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING, 0, 65536) {
-        if let Ok(reply) = cookie.reply() {
-            let txt = String::from_utf8_lossy(&reply.value);
-            for line in txt.lines() {
-                if let Some(val) = line.trim().strip_prefix("RustX.seed:") {
-                    if let Some(seed) = parse_seed_hex(val) {
-                        return AccentPalette::from_seed(seed, "Auto");
-                    }
-                }
-            }
-        }
+    // Keep terminal intentionally on ColorScheme::Dark for ANSI 16/256 readability
+    // while tracking X11 / saved accent seeds.
+    if let Some(seed) = read_x11_theme_seed(conn, root) {
+        return AccentPalette::from_seed_with_scheme(seed, "Auto", ColorScheme::Dark);
     }
+    let idx = load_saved_accent();
     if idx == 0 {
         if let Some(seed) = load_saved_theme_seed() {
-            return AccentPalette::from_seed(seed, "Auto");
+            return AccentPalette::from_seed_with_scheme(seed, "Auto", ColorScheme::Dark);
         }
     }
-    accent_by_idx(idx)
+    AccentPalette::adwaita(ColorScheme::Dark, idx)
 }
 
 fn pixel_to_cell(px: i16, py: i16, atlas: &FontAtlas, grid: &TermGrid) -> (usize, usize) {
@@ -1367,6 +1398,15 @@ fn main() {
     let mut pty_buf = [0u8; 65536];
     let mut carry_over: Option<Event> = None;
     let mut expose_bg_rects: Vec<Rectangle> = Vec::new();
+    let mut springs = SpringPool::with_reduced_motion(load_reduced_motion());
+    springs.snap(S_MENU, 0.0);
+    springs.snap(S_DIALOG, 0.0);
+    springs.snap(S_SCROLLBAR, 0.0);
+    springs.snap(S_FLASH, 0.0);
+    let mut sb_hide_at: Option<Instant> = None;
+    let mut sb_hover = false;
+    let mut prev_flash_active = false;
+    let mut prev_sb_t = 0.0f32;
 
     loop {
         // 1. Drain X11 events
@@ -1481,6 +1521,8 @@ fn main() {
                                     renderer.win_h,
                                     ui_scale,
                                 ));
+                                springs.snap(S_DIALOG, 0.0);
+                                springs.set_target(S_DIALOG, 1.0, SNAPPY);
                                 dialog_dirty = true;
                             } else {
                                 should_exit = true;
@@ -1512,6 +1554,7 @@ fn main() {
                         menu_dirty = true;
                         dialog_dirty = true;
                     }
+                    springs.set_reduced_motion(load_reduced_motion());
                 }
                 Event::DestroyNotify(e) if e.window == win => {
                     should_exit = true;
@@ -1618,18 +1661,24 @@ fn main() {
                                         let (nc, nr) = calc_dims(renderer.win_w, renderer.win_h, &atlas);
                                         grid.resize(nc, nr);
                                         pty.resize(nc as u16, nr as u16);
+                                        springs.snap(S_FLASH, 1.0);
+                                        springs.set_target(S_FLASH, 0.0, SETTLE);
                                     }
                                     TermMenuAction::ZoomOut => {
                                         atlas.set_size(atlas.px - 1.5);
                                         let (nc, nr) = calc_dims(renderer.win_w, renderer.win_h, &atlas);
                                         grid.resize(nc, nr);
                                         pty.resize(nc as u16, nr as u16);
+                                        springs.snap(S_FLASH, 1.0);
+                                        springs.set_target(S_FLASH, 0.0, SETTLE);
                                     }
                                     TermMenuAction::ResetZoom => {
                                         atlas.set_size(14.5 * ui_scale);
                                         let (nc, nr) = calc_dims(renderer.win_w, renderer.win_h, &atlas);
                                         grid.resize(nc, nr);
                                         pty.resize(nc as u16, nr as u16);
+                                        springs.snap(S_FLASH, 1.0);
+                                        springs.set_target(S_FLASH, 0.0, SETTLE);
                                     }
                                     TermMenuAction::Clear => {
                                         grid.clear_scrollback();
@@ -1708,6 +1757,8 @@ fn main() {
                             renderer.win_h,
                             ui_scale,
                         ));
+                        springs.snap(S_MENU, 0.0);
+                        springs.set_target(S_MENU, 1.0, SNAPPY);
                         menu_dirty = true;
                     } else if e.detail == 4 {
                         if grid.using_alt {
@@ -1718,6 +1769,8 @@ fn main() {
                             if next != grid.scroll_offset {
                                 grid.scroll_offset = next;
                                 grid.mark_all_dirty();
+                                springs.set_target(S_SCROLLBAR, 1.0, SNAPPY);
+                                sb_hide_at = Some(Instant::now() + Duration::from_millis(1200));
                             }
                         }
                     } else if e.detail == 5 {
@@ -1726,10 +1779,24 @@ fn main() {
                         } else if grid.scroll_offset > 0 {
                             grid.scroll_offset = grid.scroll_offset.saturating_sub(3);
                             grid.mark_all_dirty();
+                            springs.set_target(S_SCROLLBAR, 1.0, SNAPPY);
+                            sb_hide_at = Some(Instant::now() + Duration::from_millis(1200));
                         }
                     }
                 }
                 Event::MotionNotify(e) => {
+                    let near_sb = e.event_x as i32 >= renderer.win_w - 18 && grid.scroll_offset > 0 && !grid.using_alt;
+                    if near_sb {
+                        if !sb_hover {
+                            sb_hover = true;
+                            grid.mark_all_dirty();
+                        }
+                        springs.set_target(S_SCROLLBAR, 1.0, SNAPPY);
+                        sb_hide_at = Some(Instant::now() + Duration::from_millis(1200));
+                    } else if sb_hover {
+                        sb_hover = false;
+                        grid.mark_all_dirty();
+                    }
                     if let Some(dlg) = close_dialog.as_mut() {
                         let new_hov = dlg.hit(e.event_x as i32, e.event_y as i32);
                         if new_hov != dlg.hover {
@@ -1859,6 +1926,62 @@ fn main() {
             grid.alt_switched = false;
         }
 
+        if grid.bell_pending {
+            grid.bell_pending = false;
+            springs.snap(S_FLASH, 1.0);
+            springs.set_target(S_FLASH, 0.0, SETTLE);
+        }
+
+        let sb_idle_ms = if let Some(deadline) = sb_hide_at {
+            let now = Instant::now();
+            if now >= deadline {
+                sb_hide_at = None;
+                springs.set_target(S_SCROLLBAR, 0.0, SETTLE);
+                -1
+            } else {
+                deadline.duration_since(now).as_millis().clamp(1, 5000) as i32
+            }
+        } else {
+            -1
+        };
+
+        let _springs_active = springs.tick();
+        let menu_t = springs.get(S_MENU);
+        let dialog_t = springs.get(S_DIALOG);
+        let sb_t = springs.get(S_SCROLLBAR);
+        let flash_t = springs.get(S_FLASH);
+        if (sb_t - prev_sb_t).abs() > 0.005 {
+            prev_sb_t = sb_t;
+            if grid.scroll_offset > 0 && !grid.using_alt {
+                grid.mark_all_dirty();
+            }
+        }
+        if term_menu.is_some() && (menu_t - 1.0).abs() > 0.004 {
+            menu_dirty = true;
+            // Clear rows behind animating popover so no vertical trail remains
+            if let Some(ref menu) = term_menu {
+                let ch = atlas.cell_h.max(1);
+                let ov = (2.0 * ui_scale).ceil() as i32;
+                let top = (menu.y - ov - PAD_Y).max(0) / ch;
+                let bot = (menu.y + menu.h + (10.0 * ui_scale) as i32 - PAD_Y).max(0) / ch;
+                for r in (top as usize)..=(bot as usize).min(grid.rows.saturating_sub(1)) {
+                    grid.dirty_rows[r] = true;
+                }
+            }
+        }
+        if close_dialog.is_some() && (dialog_t - 1.0).abs() > 0.004 {
+            dialog_dirty = true;
+            if let Some(ref dlg) = close_dialog {
+                let ch = atlas.cell_h.max(1);
+                let ov = (2.0 * ui_scale).ceil() as i32;
+                let top = (dlg.y - ov - PAD_Y).max(0) / ch;
+                let bot = (dlg.y + dlg.h + (14.0 * ui_scale) as i32 - PAD_Y).max(0) / ch;
+                for r in (top as usize)..=(bot as usize).min(grid.rows.saturating_sub(1)) {
+                    grid.dirty_rows[r] = true;
+                }
+            }
+        }
+
         // 3. Incrementally repaint dirty rows and flush X11
         let should_render = if grid.sync_output {
             let started = sync_start.get_or_insert_with(Instant::now);
@@ -1879,17 +2002,42 @@ fn main() {
                 (Some(a), Some(b)) if a != b => Some((a, b)),
                 _ => None,
             };
-            let drew_rows = renderer.render_dirty(&conn, win, gc, depth, &mut grid, &mut atlas, focused, sel, accent);
+            let drew_rows = renderer.render_dirty(
+                &conn, win, gc, depth, &mut grid, &mut atlas, focused, sel, accent, sb_t, sb_hover,
+            );
+            let flash_active = flash_t > 0.01;
+            if flash_active || prev_flash_active {
+                let edge_col = if flash_active {
+                    let pct = (flash_t.clamp(0.0, 1.0) * 65.0).round() as u32;
+                    state_layer(accent.bg_deep, accent.primary, pct)
+                } else {
+                    accent.bg_deep
+                };
+                let ww = renderer.win_w.max(2) as u16;
+                let wh = renderer.win_h.max(2) as u16;
+                let _ = conn.change_gc(gc, &ChangeGCAux::new().foreground(edge_col));
+                let _ = conn.poly_fill_rectangle(
+                    win,
+                    gc,
+                    &[
+                        Rectangle { x: 0, y: 0, width: ww, height: 2 },
+                        Rectangle { x: 0, y: (wh as i16) - 2, width: ww, height: 2 },
+                        Rectangle { x: 0, y: 0, width: 2, height: wh },
+                        Rectangle { x: (ww as i16) - 2, y: 0, width: 2, height: wh },
+                    ],
+                );
+                prev_flash_active = flash_active;
+            }
             if let Some(menu) = term_menu.as_mut() {
                 if menu_dirty || drew_rows {
                     let has_sel = sel.is_some();
-                    menu.render(&conn, win, gc, depth, &mut atlas, ui_scale, has_sel, accent);
+                    menu.render(&conn, win, gc, depth, &mut atlas, ui_scale, has_sel, accent, menu_t);
                     menu_dirty = false;
                 }
             }
             if let Some(dlg) = close_dialog.as_mut() {
                 if dialog_dirty || drew_rows {
-                    dlg.render(&conn, win, gc, depth, &mut atlas, ui_scale, accent);
+                    dlg.render(&conn, win, gc, depth, &mut atlas, ui_scale, accent, dialog_t);
                     dialog_dirty = false;
                 }
             }
@@ -1899,14 +2047,14 @@ fn main() {
             if let Some(menu) = term_menu.as_mut() {
                 if menu_dirty {
                     let has_sel = matches!((sel_start, sel_end), (Some(a), Some(b)) if a != b);
-                    menu.render(&conn, win, gc, depth, &mut atlas, ui_scale, has_sel, accent);
+                    menu.render(&conn, win, gc, depth, &mut atlas, ui_scale, has_sel, accent, menu_t);
                     menu_dirty = false;
                     need_flush = true;
                 }
             }
             if let Some(dlg) = close_dialog.as_mut() {
                 if dialog_dirty {
-                    dlg.render(&conn, win, gc, depth, &mut atlas, ui_scale, accent);
+                    dlg.render(&conn, win, gc, depth, &mut atlas, ui_scale, accent, dialog_t);
                     dialog_dirty = false;
                     need_flush = true;
                 }
@@ -1926,7 +2074,10 @@ fn main() {
             Err(_) => break,
         }
 
-        let poll_timeout = if !should_render { 20 } else { -1 };
+        let poll_timeout = next_poll_timeout_ms(
+            springs.any_active(),
+            if !should_render { 20 } else { sb_idle_ms },
+        );
         if !wait_fds(x11_fd, &pty, poll_timeout) {
             break;
         }

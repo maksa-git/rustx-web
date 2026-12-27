@@ -10,13 +10,17 @@ use installer::{
     spawn_remove_app, PkgMgr, WorkerMsg,
 };
 use rustx_common::app::{
-    AppCursor, AppFrame, AppWindow, SelfPipe, WindowEvent, KEY_BACKSPACE, KEY_ESCAPE, KEY_KP_ENTER,
-    KEY_RETURN,
+    next_poll_timeout_ms, AppCursor, AppFrame, AppWindow, SelfPipe, WindowEvent, KEY_BACKSPACE,
+    KEY_ESCAPE, KEY_KP_ENTER, KEY_RETURN,
 };
 use rustx_common::gfx::FontCache;
+use rustx_common::motion::{load_reduced_motion, PRESS, SMOOTH, SNAPPY};
 use std::io::Read;
 use std::sync::mpsc;
-use ui::{draw_ui, hit_test, HitZone, StoreState, BASE_H, BASE_W};
+use ui::{
+    cat_row_rect, draw_ui, hit_test, HitZone, StoreState, BASE_H, BASE_W, SP_BTN_PRESS,
+    SP_CAT_IND_Y, SP_LOG_DRAWER_T, SP_MODAL_POP,
+};
 use x11rb::protocol::xproto::KeyButMask;
 use x11rb::protocol::Event;
 
@@ -184,10 +188,18 @@ fn main() {
             };
             let Some(event) = ev else { break };
             match frame.handle_event(&mut win, &mut canvas, &event) {
-                WindowEvent::Resized | WindowEvent::SettingsChanged => {
+                WindowEvent::Resized => {
                     (state.win_w, state.win_h) = win.logical_canvas_size(&canvas);
                     state.accent = win.accent;
                     state.clamp_scroll();
+                    continue;
+                }
+                WindowEvent::SettingsChanged => {
+                    (state.win_w, state.win_h) = win.logical_canvas_size(&canvas);
+                    state.accent = win.accent;
+                    state.springs.set_reduced_motion(load_reduced_motion());
+                    state.clamp_scroll();
+                    frame.invalidate();
                     continue;
                 }
                 WindowEvent::CloseRequested | WindowEvent::Destroyed => {
@@ -218,6 +230,12 @@ fn main() {
                         frame.invalidate();
                     }
                 }
+                Event::ButtonRelease(e) if e.detail == 1 => {
+                    if state.pressed != HitZone::None {
+                        state.pressed = HitZone::None;
+                        frame.invalidate();
+                    }
+                }
                 Event::ButtonPress(e) => {
                     if state.pending_remove.is_some() && e.detail != 1 {
                         continue;
@@ -240,6 +258,18 @@ fn main() {
                         let (lx, ly) = win.to_logical(e.event_x, e.event_y);
                         let zone = hit_test(&state, lx, ly);
                         state.search_focused = matches!(zone, HitZone::SearchBox);
+                        if matches!(
+                            zone,
+                            HitZone::CardToggle(_)
+                                | HitZone::CardLaunch(_)
+                                | HitZone::CardRemove(_)
+                                | HitZone::FooterInstall
+                        ) {
+                            state.pressed = zone.clone();
+                            state.springs.snap(SP_BTN_PRESS, 1.0);
+                            state.springs.set_target(SP_BTN_PRESS, 0.0, PRESS);
+                            frame.invalidate();
+                        }
 
                         match zone {
                             HitZone::SearchBox => {
@@ -266,6 +296,8 @@ fn main() {
                                 if let Some(&cat) = Category::SIDEBAR_LIST.get(idx) {
                                     state.category = cat;
                                     state.scroll_y = 0;
+                                    let (_, by, _, _) = cat_row_rect(idx);
+                                    state.springs.set_target(SP_CAT_IND_Y, by as f32, SNAPPY);
                                     if cat == Category::AptSearch && !state.query.trim().is_empty() && !state.apt_searching {
                                         state.apt_searching = true;
                                         state.apt_last_query = state.query.trim().to_string();
@@ -347,6 +379,8 @@ fn main() {
                             }
                             HitZone::CardRemove(app_idx) => {
                                 state.pending_remove = state.catalog.apps.get(app_idx).cloned();
+                                state.springs.snap(SP_MODAL_POP, 0.0);
+                                state.springs.set_target(SP_MODAL_POP, 1.0, SNAPPY);
                                 frame.invalidate();
                             }
                             HitZone::CancelRemove => {
@@ -413,6 +447,11 @@ fn main() {
                             }
                             HitZone::FooterLogs | HitZone::LogClose => {
                                 state.show_logs = !state.show_logs;
+                                state.springs.set_target(
+                                    SP_LOG_DRAWER_T,
+                                    if state.show_logs { 1.0 } else { 0.0 },
+                                    SMOOTH,
+                                );
                                 state.clamp_scroll();
                                 frame.invalidate();
                             }
@@ -550,15 +589,23 @@ fn main() {
             }
         }
 
-        if state.busy {
+        let spinning = (state.busy || state.apt_searching || state.updates_checking || refreshing)
+            && !state.springs.reduced_motion;
+        if state.springs.tick() || spinning {
             frame.invalidate();
         }
         frame.present(&win, &mut canvas, |canvas| {
-            let phase = -animation_clock.elapsed().as_secs_f32() * 7.0;
+            let phase = if state.springs.reduced_motion {
+                0.0
+            } else {
+                animation_clock.elapsed().as_secs_f32() * 5.0
+            };
             draw_ui(canvas, &mut fonts, &mut icons, &state, win.win_scale, phase);
         });
 
-        if win.wait_for_work(Some(&pipe), if state.busy { 80 } else { -1 }).is_none() {
+        let idle_ms = if spinning { 32 } else { -1 };
+        let timeout = next_poll_timeout_ms(state.springs.any_active(), idle_ms);
+        if win.wait_for_work(Some(&pipe), timeout).is_none() {
             break;
         }
     }

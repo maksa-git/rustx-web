@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <rect x="12" y="12" width="1000" height="1000" rx="148" fill="#1e2130" />
-  <path d="M 52 262 H 972 V 864 A 108 108 0 0 1 864 972 H 160 A 108 108 0 0 1 52 864 Z" fill="#141622" />
-  <rect x="96" y="116" width="250" height="42" rx="21" fill="#f0eff5" />
-  <circle cx="886" cy="137" r="42" fill="#fd9975" />
-  <rect x="96" y="344" width="374" height="584" rx="46" fill="#a9c1fd" />
-  <rect x="554" y="344" width="374" height="250" rx="46" fill="#ff9e7b" />
-  <rect x="554" y="678" width="374" height="250" rx="46" fill="#6b8afe" />
+  <rect x="12" y="12" width="1000" height="1000" rx="148" fill="#2e2e32" />
+  <path d="M 52 262 H 972 V 864 A 108 108 0 0 1 864 972 H 160 A 108 108 0 0 1 52 864 Z" fill="#1d1d20" />
+  <rect x="96" y="116" width="250" height="42" rx="21" fill="#f6f5f4" />
+  <circle cx="886" cy="137" r="42" fill="#78aeed" />
+  <rect x="96" y="344" width="374" height="584" rx="46" fill="#3584e4" />
+  <rect x="554" y="344" width="374" height="250" rx="46" fill="#2190a4" />
+  <rect x="554" y="678" width="374" height="250" rx="46" fill="#62a0ea" />
 </svg>

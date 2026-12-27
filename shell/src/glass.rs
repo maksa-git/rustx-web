@@ -3,8 +3,9 @@ use x11rb::protocol::shape::{ConnectionExt as ShapeExt, SK, SO};
 use x11rb::protocol::xproto::{ClipOrdering, Rectangle, Window};
 use x11rb::rust_connection::RustConnection;
 
-pub const GLASS_RIM: u32 = 0xC8D6FF;
-pub const GLASS_RIM_ALPHA: u8 = 36;
+#[allow(dead_code)]
+pub const GLASS_RIM: u32 = 0xFFFFFF;
+pub const GLASS_RIM_ALPHA: u8 = 26;
 
 /// Generates `YX_BANDED`-sorted bounding rectangles for a rounded rectangle window mask.
 pub fn rounded_shape_rects(w: u32, h: u32, radius: i32) -> Vec<Rectangle> {
@@ -75,8 +76,28 @@ pub fn apply_rounded_shape(conn: &RustConnection, win: Window, w: u32, h: u32, r
     let _ = conn.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::YX_BANDED, win, 0, 0, &rects);
 }
 
+#[allow(dead_code)]
 pub fn desktop_tint_alpha(transparency: bool) -> u8 {
     if transparency { 177 } else { 255 }
+}
+
+pub fn desktop_tint_alpha_for(transparency: bool, is_light: bool) -> u8 {
+    if !transparency {
+        255
+    } else if is_light {
+        218
+    } else {
+        196
+    }
+}
+
+/// Returns `(outer_col, outer_alpha, inner_col, inner_alpha)` neutral Adwaita rim colors.
+pub fn rim_colors(is_light: bool) -> (u32, u8, u32, u8) {
+    if is_light {
+        (0x000000, 46, 0xFFFFFF, 90)
+    } else {
+        (0x000000, 96, 0xFFFFFF, GLASS_RIM_ALPHA)
+    }
 }
 
 /// Cached 1/4-resolution Gaussian-blurred wallpaper backdrop.
@@ -248,7 +269,10 @@ impl BackdropBlur {
         if w <= 4 || h <= 4 {
             return;
         }
-        dst.stroke_rounded_rect(0, 0, w, h, radius, 0x05070B, 145);
+        let (r, g, b) = unpack_rgb(tint_top);
+        let is_light = (r as u16 + g as u16 + b as u16) > 384;
+        let (outer_col, outer_alpha, _, _) = rim_colors(is_light);
+        dst.stroke_rounded_rect(0, 0, w, h, radius, outer_col, outer_alpha);
         dst.stroke_rounded_rect(1, 1, w - 2, h - 2, (radius - 1).max(1), border_col, border_alpha);
     }
 }

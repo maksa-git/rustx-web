@@ -77,15 +77,33 @@ pub enum TokenKind {
 }
 
 impl TokenKind {
-    pub fn color(self, accent_primary: u32) -> u32 {
-        match self {
-            TokenKind::Normal => 0xE5E7EB,
-            TokenKind::Keyword => accent_primary,
-            TokenKind::String => 0x34D399,
-            TokenKind::Comment => 0x6B7280,
-            TokenKind::Number => 0xFBBF24,
-            TokenKind::Type => 0xC4B5FD,
-            TokenKind::Punct => 0x9CA3AF,
+    pub fn color(self, accent_primary: u32, is_light: bool) -> u32 {
+        if is_light {
+            let dark_kw = {
+                let r = (((accent_primary >> 16) & 0xFF) * 62) / 100;
+                let g = (((accent_primary >> 8) & 0xFF) * 62) / 100;
+                let b = ((accent_primary & 0xFF) * 62) / 100;
+                (r << 16) | (g << 8) | b
+            };
+            match self {
+                TokenKind::Normal => 0x1D1D20,
+                TokenKind::Keyword => dark_kw,
+                TokenKind::String => 0x1E662B,
+                TokenKind::Comment => 0x5E5D61,
+                TokenKind::Number => 0x7A5200,
+                TokenKind::Type => 0x722A8C,
+                TokenKind::Punct => 0x57555D,
+            }
+        } else {
+            match self {
+                TokenKind::Normal => 0xECECF0,
+                TokenKind::Keyword => accent_primary,
+                TokenKind::String => 0x8FF0A4,
+                TokenKind::Comment => 0x9A9996,
+                TokenKind::Number => 0xF8E45C,
+                TokenKind::Type => 0xDCBAEF,
+                TokenKind::Punct => 0xC0BFBC,
+            }
         }
     }
 }

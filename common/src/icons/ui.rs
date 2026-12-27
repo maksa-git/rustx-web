@@ -22,29 +22,29 @@ pub enum Symbol {
 }
 
 impl Symbol {
-    fn expressive(self) -> Option<(&'static str, &'static str)> {
+    fn outline_elements(self) -> Option<&'static str> {
         Some(match self {
-            Self::PanelOpen => (r#"<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16 M13 9l3 3-3 3"/>"#, r#"<path d="M4 6a2 2 0 0 1 2-2h3v16H6a2 2 0 0 1-2-2z"/>"#),
-            Self::PanelClose => (r#"<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16 M16 9l-3 3 3 3"/>"#, r#"<path d="M4 6a2 2 0 0 1 2-2h3v16H6a2 2 0 0 1-2-2z"/>"#),
-            Self::Activity => (r#"<rect x="3" y="4" width="18" height="16" rx="4"/><path d="M5 13h3l2-5 4 8 2-4h3"/>"#, r#"<rect x="3" y="4" width="18" height="16" rx="4"/>"#),
-            Self::Processes => (r#"<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8 8h.1 M11 8h5 M8 12h.1 M11 12h5 M8 16h.1 M11 16h5"/>"#, r#"<rect x="4" y="4" width="16" height="16" rx="4"/>"#),
-            Self::Disk => (r#"<rect x="3" y="5" width="18" height="14" rx="4"/><path d="M3 14h18 M16 16.5h1"/>"#, r#"<rect x="3" y="5" width="18" height="14" rx="4"/>"#),
-            Self::System => (r#"<rect x="5" y="5" width="14" height="14" rx="4"/><path d="M9 2v3 M15 2v3 M9 19v3 M15 19v3 M2 9h3 M2 15h3 M19 9h3 M19 15h3 M12 10v5 M12 8h.01"/>"#, r#"<rect x="5" y="5" width="14" height="14" rx="4"/>"#),
-            Self::Cpu => (r#"<rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3 M15 2v3 M9 19v3 M15 19v3 M2 9h3 M2 15h3 M19 9h3 M19 15h3"/>"#, r#"<rect x="5" y="5" width="14" height="14" rx="3"/>"#),
-            Self::Memory => (r#"<rect x="2" y="7" width="20" height="10" rx="2"/><path d="M6 10v3 M10 10v3 M14 10v3 M18 10v3 M6 17v2 M10 17v2 M14 17v2 M18 17v2"/>"#, r#"<rect x="2" y="7" width="20" height="10" rx="2"/>"#),
-            Self::Network => (r#"<path d="M4 8h14 M15 5l3 3-3 3 M20 16H6 M9 13l-3 3 3 3"/><circle cx="4" cy="8" r="1"/><circle cx="20" cy="16" r="1"/>"#, r#"<circle cx="4" cy="8" r="2"/><circle cx="20" cy="16" r="2"/>"#),
-            Self::Gpu => (r#"<rect x="3" y="5" width="18" height="13" rx="3"/><circle cx="9" cy="11.5" r="3"/><circle cx="16" cy="11.5" r="3"/><path d="M7 18v2 M17 18v2"/>"#, r#"<rect x="3" y="5" width="18" height="13" rx="3"/>"#),
-            Self::Pause => (r#"<rect x="6" y="4" width="4" height="16" rx="2"/><rect x="14" y="4" width="4" height="16" rx="2"/>"#, r#"<rect x="6" y="4" width="4" height="16" rx="2"/><rect x="14" y="4" width="4" height="16" rx="2"/>"#),
-            Self::Flat => (r#"<path d="M4 6h2 M9 6h11 M4 12h2 M9 12h11 M4 18h2 M9 18h11"/>"#, r#"<rect x="2" y="3" width="20" height="18" rx="4"/>"#),
-            Self::Tree => (r#"<path d="M5 4v13a2 2 0 0 0 2 2h3 M5 9h5"/><rect x="10" y="6" width="9" height="6" rx="2"/><rect x="10" y="16" width="9" height="6" rx="2"/>"#, r#"<rect x="10" y="6" width="9" height="6" rx="2"/><rect x="10" y="16" width="9" height="6" rx="2"/>"#),
-            Self::Stop => (r#"<circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" rx="1"/>"#, r#"<circle cx="12" cy="12" r="9"/>"#),
-            Self::Kill => (r#"<path d="M9 3h6l6 6v6l-6 6H9l-6-6V9z M9 9l6 6 M15 9l-6 6"/>"#, r#"<path d="M9 3h6l6 6v6l-6 6H9l-6-6V9z"/>"#),
-            Self::Alert => (r#"<path d="M10 4a2.3 2.3 0 0 1 4 0l7 12a2.3 2.3 0 0 1-2 3.5H5A2.3 2.3 0 0 1 3 16z M12 9v4 M12 16h.01"/>"#, r#"<path d="M10 4a2.3 2.3 0 0 1 4 0l7 12a2.3 2.3 0 0 1-2 3.5H5A2.3 2.3 0 0 1 3 16z"/>"#),
-            Self::ChevronUp => (r#"<path d="m6 15 6-6 6 6"/>"#, r#"<path d="m6 15 6-6 6 6z"/>"#),
-            Self::ChevronDown => (r#"<path d="m6 9 6 6 6-6"/>"#, r#"<path d="m6 9 6 6 6-6z"/>"#),
-            Self::ChevronRight => (r#"<path d="m9 6 6 6-6 6"/>"#, r#"<path d="m9 6 6 6-6 6z"/>"#),
-            Self::Cog => (r#"<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3 M12 19v3 M2 12h3 M19 12h3 M5 5l2 2 M17 17l2 2 M19 5l-2 2 M7 17l-2 2"/>"#, r#"<circle cx="12" cy="12" r="7"/>"#),
-            Self::Box => (r#"<path d="m3 7 9-4 9 4v10l-9 4-9-4z M3 7l9 4 9-4 M12 11v10"/>"#, r#"<path d="m3 7 9-4 9 4v10l-9 4-9-4z"/>"#),
+            Self::PanelOpen => r#"<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16 M13 9l3 3-3 3"/>"#,
+            Self::PanelClose => r#"<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16 M16 9l-3 3 3 3"/>"#,
+            Self::Activity => r#"<rect x="3" y="4" width="18" height="16" rx="4"/><path d="M5 13h3l2-5 4 8 2-4h3"/>"#,
+            Self::Processes => r#"<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8 8h.1 M11 8h5 M8 12h.1 M11 12h5 M8 16h.1 M11 16h5"/>"#,
+            Self::Disk => r#"<rect x="3" y="5" width="18" height="14" rx="4"/><path d="M3 14h18 M16 16.5h1"/>"#,
+            Self::System => r#"<rect x="5" y="5" width="14" height="14" rx="4"/><path d="M9 2v3 M15 2v3 M9 19v3 M15 19v3 M2 9h3 M2 15h3 M19 9h3 M19 15h3 M12 10v5 M12 8h.01"/>"#,
+            Self::Cpu => r#"<rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3 M15 2v3 M9 19v3 M15 19v3 M2 9h3 M2 15h3 M19 9h3 M19 15h3"/>"#,
+            Self::Memory => r#"<rect x="2" y="7" width="20" height="10" rx="2"/><path d="M6 10v3 M10 10v3 M14 10v3 M18 10v3 M6 17v2 M10 17v2 M14 17v2 M18 17v2"/>"#,
+            Self::Network => r#"<path d="M4 8h14 M15 5l3 3-3 3 M20 16H6 M9 13l-3 3 3 3"/><circle cx="4" cy="8" r="1"/><circle cx="20" cy="16" r="1"/>"#,
+            Self::Gpu => r#"<rect x="3" y="5" width="18" height="13" rx="3"/><circle cx="9" cy="11.5" r="3"/><circle cx="16" cy="11.5" r="3"/><path d="M7 18v2 M17 18v2"/>"#,
+            Self::Pause => r#"<rect x="6" y="4" width="4" height="16" rx="2"/><rect x="14" y="4" width="4" height="16" rx="2"/>"#,
+            Self::Flat => r#"<path d="M4 6h2 M9 6h11 M4 12h2 M9 12h11 M4 18h2 M9 18h11"/>"#,
+            Self::Tree => r#"<path d="M5 4v13a2 2 0 0 0 2 2h3 M5 9h5"/><rect x="10" y="6" width="9" height="6" rx="2"/><rect x="10" y="16" width="9" height="6" rx="2"/>"#,
+            Self::Stop => r#"<circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" rx="1"/>"#,
+            Self::Kill => r#"<path d="M9 3h6l6 6v6l-6 6H9l-6-6V9z M9 9l6 6 M15 9l-6 6"/>"#,
+            Self::Alert => r#"<path d="M10 4a2.3 2.3 0 0 1 4 0l7 12a2.3 2.3 0 0 1-2 3.5H5A2.3 2.3 0 0 1 3 16z M12 9v4 M12 16h.01"/>"#,
+            Self::ChevronUp => r#"<path d="m6 15 6-6 6 6"/>"#,
+            Self::ChevronDown => r#"<path d="m6 9 6 6 6-6"/>"#,
+            Self::ChevronRight => r#"<path d="m9 6 6 6-6 6"/>"#,
+            Self::Cog => r#"<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3 M12 19v3 M2 12h3 M19 12h3 M5 5l2 2 M17 17l2 2 M19 5l-2 2 M7 17l-2 2"/>"#,
+            Self::Box => r#"<path d="m3 7 9-4 9 4v10l-9 4-9-4z M3 7l9 4 9-4 M12 11v10"/>"#,
             _ => return None,
         })
     }
@@ -103,7 +103,7 @@ impl Symbol {
             Self::Cursor => "M5 3l14 11-7 1-4 6z",
             Self::Timer => "M20 13a8 8 0 1 1-16 0 8 8 0 1 1 16 0z M9 2h6 M12 9v4l3 2 M18 7l2-2",
             Self::Copy => "M8 8h12v13H8z M16 4H4v13",
-            // These symbols use the multi-element fragments in `expressive`.
+            // These symbols use the multi-element fragments in `outline_elements`.
             Self::PanelOpen | Self::PanelClose | Self::Activity | Self::Processes |
             Self::Disk | Self::System | Self::Cpu | Self::Memory | Self::Network |
             Self::Gpu | Self::Pause | Self::Flat | Self::Tree | Self::Stop |
@@ -143,33 +143,16 @@ impl Symbol {
 }
 
 thread_local! {
-    static SYMBOLS: RefCell<HashMap<(Symbol, bool, u32), RgbaIcon>> = RefCell::default();
+    static SYMBOLS: RefCell<HashMap<(Symbol, u32), RgbaIcon>> = RefCell::default();
 }
 
-fn svg(symbol: Symbol, active: bool) -> String {
-    let path = symbol.path();
-    let default_outline = format!(r#"<path d="{path}"/>"#);
-    let fallback_fill = match symbol {
-        Symbol::Folder => r#"<path d="M3 8V5h7l3 3h8v11H3z"/>"#,
-        Symbol::Play => r#"<path d="M7 4l13 8-13 8z"/>"#,
-        Symbol::Rect | Symbol::FillBox | Symbol::Redact => r#"<rect x="3" y="5" width="18" height="14" rx="1"/>"#,
-        Symbol::RoundRect => r#"<rect x="3" y="5" width="18" height="14" rx="4"/>"#,
-        Symbol::Ellipse => r#"<ellipse cx="12" cy="12" rx="9" ry="7"/>"#,
-        Symbol::File | Symbol::FileText | Symbol::New => r#"<path d="M5 3h9l5 5v13H5z"/>"#,
-        Symbol::Photo => r#"<rect x="3" y="4" width="18" height="16" rx="2"/>"#,
-        Symbol::Calc => r#"<rect x="5" y="2" width="14" height="20" rx="2"/>"#,
-        Symbol::Info | Symbol::Timer => r#"<circle cx="12" cy="12" r="9"/>"#,
-        Symbol::Grid => r#"<path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/>"#,
-        _ => r#"<rect x="3" y="3" width="18" height="18" rx="5"/>"#,
-    };
-    let (outline, fill_path) = symbol.expressive().unwrap_or((&default_outline, fallback_fill));
-    let fill = if active {
-        format!(r#"<g fill="white" fill-opacity=".22" stroke="none">{fill_path}</g>"#)
-    } else {
-        String::new()
+fn svg(symbol: Symbol, _active: bool) -> String {
+    let body = match symbol.outline_elements() {
+        Some(elements) => elements.to_owned(),
+        None => format!(r#"<path d="{}"/>"#, symbol.path()),
     };
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">{fill}<g fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{outline}</g></svg>"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><g fill="none" stroke="white" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{body}</g></svg>"#
     )
 }
 
@@ -183,10 +166,10 @@ pub fn draw_symbol_state(sc: &mut ScaledCanvas, symbol: Symbol, active: bool, cx
         return;
     }
     SYMBOLS.with_borrow_mut(|cache| {
-        if cache.len() >= 512 && !cache.contains_key(&(symbol, active, pixels)) {
+        if cache.len() >= 512 && !cache.contains_key(&(symbol, pixels)) {
             cache.clear();
         }
-        let icon = cache.entry((symbol, active, pixels)).or_insert_with(|| {
+        let icon = cache.entry((symbol, pixels)).or_insert_with(|| {
             rasterize_svg(svg(symbol, active).as_bytes(), pixels).expect("valid built-in symbol")
         });
         draw_tinted_icon(sc, icon, cx, cy, color);
@@ -226,15 +209,21 @@ pub fn draw_icon_label(sc: &mut ScaledCanvas, fonts: &mut FontCache, rect: Rect,
 #[allow(clippy::too_many_arguments)]
 pub fn draw_icon_btn(sc: &mut ScaledCanvas, fonts: &mut FontCache, rect: Rect, text: &str, symbol: Symbol, hovered: bool, active: bool, accent: AccentPalette) {
     draw_btn(sc, fonts, rect.x, rect.y, rect.width, rect.height, "", hovered, active, accent);
-    let color = if active { accent.on_primary } else { accent.secondary_fg };
+    let color = if active { accent.on_primary } else { accent.text_primary };
     draw_icon_label(sc, fonts, rect, text, symbol, active, color);
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw_icon_input(sc: &mut ScaledCanvas, fonts: &mut FontCache, rect: Rect, value: &str, placeholder: &str, symbol: Symbol, focused: bool, accent: AccentPalette) {
     let Rect { x, y, width, height } = rect;
-    sc.fill_rounded_rect(x, y, width, height, height / 2, accent.input_bg, 255);
-    sc.stroke_rounded_rect(x, y, width, height, height / 2, if focused { accent.primary } else { accent.border_subtle }, 255);
+    let rad = (height / 2).min(crate::theme::adwaita::RADIUS_SM);
+    sc.fill_rounded_rect(x, y, width, height, rad, accent.input_bg, 255);
+    if focused {
+        sc.stroke_rounded_rect(x - 1, y - 1, width + 2, height + 2, rad + 1, accent.primary, 90);
+        sc.stroke_rounded_rect(x, y, width, height, rad, accent.primary, 240);
+    } else {
+        sc.stroke_rounded_rect(x, y, width, height, rad, accent.border_subtle, 200);
+    }
     if width < 32 {
         return;
     }

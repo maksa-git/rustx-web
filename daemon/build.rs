@@ -5,14 +5,15 @@ fn main() {
     for asset in [
         "../web-client/index.html",
         "../web-client/style.css",
-        "../web-client/m3e-tokens.css",
+        "../web-client/adwaita-tokens.css",
+        "../web-client/springs.js",
         "../web-client/player.js",
         "../web-client/favicon.svg",
         "../web-client/portal.html",
         "../web-client/portal.css",
         "../web-client/portal.js",
-        "../shell/assets/gsflex-regular.ttf",
-        "../shell/assets/gsflex-semibold.ttf",
+        "../shell/assets/font-regular.ttf",
+        "../terminal/assets/mono.ttf",
     ] {
         println!("cargo:rerun-if-changed={asset}");
         version.write(&std::fs::read(asset).expect("read embedded UI asset"));

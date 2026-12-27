@@ -128,6 +128,20 @@ pub fn wait_x11_or_pipe(x11_fd: i32, pipe_fd: i32, timeout_ms: i32) -> (bool, bo
     (x_in, p_in, x_err)
 }
 
+/// Returns `16` ms while animations are active, otherwise `idle_ms` (0% idle CPU).
+#[inline]
+pub fn next_poll_timeout_ms(animating: bool, idle_ms: i32) -> i32 {
+    if animating {
+        if idle_ms < 0 {
+            crate::motion::ACTIVE_TICK_MS
+        } else {
+            idle_ms.min(crate::motion::ACTIVE_TICK_MS)
+        }
+    } else {
+        idle_ms
+    }
+}
+
 pub fn read_ui_scale(conn: &RustConnection, root: Window) -> f32 {
     if let Ok(cookie) = conn.get_property(
         false,

@@ -1,6 +1,7 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
+const springs = window.RustXSprings;
 const view = document.body.dataset.view;
 const sessionName = document.body.dataset.app;
 const scheme = matchMedia('(prefers-color-scheme: dark)');
@@ -9,7 +10,9 @@ let theme = 'system';
 try { theme = localStorage.getItem('rustx-portal-theme') || 'system'; } catch {}
 function applyTheme() {
     document.documentElement.dataset.theme = theme === 'system' ? (scheme.matches ? 'dark' : 'light') : theme;
-    $('theme').textContent = `Theme: ${theme[0].toUpperCase()}${theme.slice(1)}`;
+    const btn = $('theme');
+    const lbl = btn.querySelector('.theme-label') || btn;
+    lbl.textContent = `Theme: ${theme[0].toUpperCase()}${theme.slice(1)}`;
 }
 if (!themes.includes(theme)) theme = 'system';
 applyTheme();
@@ -19,6 +22,9 @@ $('theme').onclick = () => {
     try { localStorage.setItem('rustx-portal-theme', theme); } catch {}
     applyTheme();
 };
+
+springs?.bindScrollHeader(window, document.querySelector('.adw-headerbar'), 4);
+springs?.bindPress?.(document);
 
 function message(element, text = '') {
     element.textContent = text;
@@ -57,9 +63,32 @@ function action(handler, errorBox = $('notice')) {
     };
 }
 
-document.querySelectorAll('[data-close]').forEach((button) => {
-    button.onclick = () => $(button.dataset.close).close();
+function cancelExit(el) {
+    if (!el) return;
+    if (springs?.cancelExit) springs.cancelExit(el);
+    else {
+        delete el.dataset.closing;
+        el.classList.remove('is-exiting');
+    }
+}
+
+function closeDialog(dialog) {
+    if (!dialog?.open || dialog.dataset.closing === 'true') return;
+    springs?.animateExit(dialog, () => dialog.close(), { className: 'is-exiting', duration: 150 });
+}
+
+document.querySelectorAll('[data-close], [data-dismiss]').forEach((button) => {
+    button.onclick = () => closeDialog($(button.dataset.close || button.dataset.dismiss));
 });
+for (const id of ['app-dialog', 'password-dialog']) {
+    const dlg = $(id);
+    if (dlg) {
+        dlg.addEventListener('cancel', (event) => {
+            event.preventDefault();
+            closeDialog(dlg);
+        });
+    }
+}
 
 $('login-form').onsubmit = action(async () => {
     await request('/api/auth/login', 'POST', { password: $('login-password').value });
@@ -83,9 +112,19 @@ let editing = null;
 let pinnedFromStore = null;
 let installedLoaded = false;
 let rendered = '';
+let lastStoreSig = '';
 const form = $('app-form');
 const field = (name) => form.elements.namedItem(name);
 const mib = (bytes) => `${Math.round(bytes / 1048576).toLocaleString()} MiB`;
+
+function syncViewIndicator() {
+    const nav = $('panel-nav');
+    if (!nav || nav.hidden) return;
+    const active = nav.querySelector('[aria-pressed="true"]');
+    if (active) springs?.updateIndicator(nav, active);
+}
+window.addEventListener('resize', syncViewIndicator, { passive: true });
+document.fonts?.ready?.then(syncViewIndicator);
 
 function appURL(port) {
     const url = new URL('/', location.href);
@@ -102,6 +141,13 @@ function addButton(parent, title, handler, errorBox) {
     return button;
 }
 
+function statusPillClass(status) {
+    if (status === 'running') return 'pill pill-running';
+    if (status === 'starting') return 'pill pill-starting';
+    if (status === 'failed' || status === 'error') return 'pill pill-error';
+    return 'pill pill-muted';
+}
+
 function buildCard(entry) {
     const { app, status, error } = entry;
     const card = document.createElement('article');
@@ -111,16 +157,16 @@ function buildCard(entry) {
     const pills = document.createElement('div');
     const actions = document.createElement('div');
     pills.className = actions.className = 'actions';
-    const badge = (text) => {
+    const badge = (text, cls = 'pill') => {
         const pill = document.createElement('span');
-        pill.className = 'pill';
+        pill.className = cls;
         pill.textContent = text;
         pills.append(pill);
         return pill;
     };
     badge(app.run_mode === 'always_on' ? 'Always-on' : 'On-demand');
-    badge(status[0].toUpperCase() + status.slice(1));
-    const ram = badge('');
+    badge(status[0].toUpperCase() + status.slice(1), statusPillClass(status));
+    const ram = badge('', 'pill numeric');
     ram.dataset.ram = app.id;
     card.append(heading, pills);
     if (error) {
@@ -150,11 +196,12 @@ function buildCard(entry) {
     }
     addButton(actions, 'Edit', () => editApp(app));
     if (app.id !== 'desktop') {
-        addButton(actions, 'Delete', async () => {
+        const del = addButton(actions, 'Delete', async () => {
             if (!confirm(`Remove ${app.name} from the portal?`)) return;
             await request(`/api/portal/apps/${app.id}`, 'DELETE');
             await refreshApps();
         });
+        del.classList.add('destructive-btn');
     }
     card.append(actions);
     return card;
@@ -165,6 +212,7 @@ async function refreshApps() {
     const signature = JSON.stringify(entries.map(({ app, status, error }) => [app, status, error]));
     if (rendered !== signature) {
         $('apps').replaceChildren(...entries.map(buildCard));
+        springs?.staggerChildren($('apps'), 35, 280);
         rendered = signature;
     }
     [...$('apps').querySelectorAll('[data-ram]')].forEach((pill, index) => {
@@ -202,6 +250,7 @@ async function editApp(app, prefill = null) {
     $('reopen-label').textContent = desktop ? 'Restart if the desktop session exits' : 'Reopen automatically if closed';
     field('enabled').checked = app?.enabled ?? true;
     message($('app-error'));
+    cancelExit($('app-dialog'));
     $('app-dialog').showModal();
     if (!desktop) {
         try { await loadInstalled(); }
@@ -234,7 +283,7 @@ form.onsubmit = action(async () => {
     const icon = selected?.icon || pinnedFromStore?.icon;
     if (icon) app.icon = icon;
     await request(`/api/portal/apps${editing ? `/${editing.id}` : ''}`, editing ? 'PUT' : 'POST', app);
-    $('app-dialog').close();
+    closeDialog($('app-dialog'));
     await refreshApps();
 }, $('app-error'));
 
@@ -253,6 +302,7 @@ $('switch-mode').onclick = action(async () => {
 $('edit-password').onclick = () => {
     $('password-form').reset();
     message($('password-error'));
+    cancelExit($('password-dialog'));
     $('password-dialog').showModal();
 };
 $('password-form').onsubmit = action(async () => {
@@ -417,7 +467,7 @@ function storeCard(item, bundle) {
         && item.apps.every((id) => Object.hasOwn(storeCatalog.installed, id));
     if (isInstalled || bundleInstalled) {
         const pill = document.createElement('span');
-        pill.className = 'pill';
+        pill.className = 'pill pill-installed';
         const version = storeCatalog.installed[item.id]?.version;
         pill.textContent = version ? `Installed · ${version}` : 'Installed';
         card.append(pill);
@@ -432,6 +482,7 @@ function storeCard(item, bundle) {
             await refreshStoreJob();
         }, $('store-error'));
         button.classList.toggle('primary', !isInstalled);
+        button.classList.toggle('destructive-btn', isInstalled);
         button.disabled = storeJob?.status === 'running';
     }
     if (isInstalled && !item.terminal && item.exec) {
@@ -454,9 +505,15 @@ function renderStore() {
     ));
     const bundles = category === 'all' ? storeCatalog.bundles.filter(matches) : [];
     $('pkg-manager').textContent = storeCatalog.pkg_mgr;
+    const sig = `${category}|${query}|${bundles.map((b) => b.id).join(',')}|${apps.map((a) => a.id).join(',')}|${Object.keys(storeCatalog.installed).join(',')}|${storeJob?.status || ''}`;
     $('bundles').replaceChildren(...bundles.map((bundle) => storeCard(bundle, true)));
     $('bundle-section').hidden = !bundles.length;
     $('store-apps').replaceChildren(...apps.map((app) => storeCard(app, false)));
+    if (sig !== lastStoreSig) {
+        springs?.staggerChildren($('bundles'), 30, 210);
+        springs?.staggerChildren($('store-apps'), 25, 260);
+        lastStoreSig = sig;
+    }
     message($('store-status'), apps.length || bundles.length ? '' : 'No matching apps or bundles.');
 }
 
@@ -526,12 +583,22 @@ function resumeStorePolling() {
     refreshStoreJob().catch((error) => message($('store-error'), error.message));
 }
 
+function triggerViewEnter(el) {
+    if (!el || springs?.prefersReducedMotion?.()) return;
+    el.classList.remove('view-enter');
+    void el.offsetWidth;
+    el.classList.add('view-enter');
+}
+
 function showSection(store) {
     storeOpen = store;
     $('show-apps').setAttribute('aria-pressed', !store);
     $('show-store').setAttribute('aria-pressed', store);
+    syncViewIndicator();
+    const target = store ? $('store-view') : $('apps-view');
     $('apps-view').hidden = store;
     $('store-view').hidden = !store;
+    triggerViewEnter(target);
     clearTimeout(storeTimer);
     if (store) {
         if (!storeCatalog) fetchCatalog().catch((error) => message($('store-error'), error.message));
@@ -576,6 +643,7 @@ async function init() {
     $('dashboard').hidden = setup.setup_required;
     $('panel-nav').hidden = setup.setup_required;
     $('panel').hidden = false;
+    syncViewIndicator();
     if (setup.setup_required) {
         $('app-info').textContent = 'Add installed apps or custom commands before finishing setup.';
     } else {

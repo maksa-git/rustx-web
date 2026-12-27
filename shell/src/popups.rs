@@ -1,13 +1,35 @@
 use crate::apps::IconCache;
-use crate::glass::BackdropBlur;
+use crate::glass::{desktop_tint_alpha_for, BackdropBlur};
 use rustx_common::icons::{draw_symbol, draw_symbol_state, Symbol};
 use crate::wm::{SnapZone, SwitcherEntry};
 use chrono::{Datelike, Local, NaiveDate};
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
-use rustx_common::theme::AccentPalette;
+use rustx_common::theme::{self as th, adwaita, AccentPalette};
 use x11rb::protocol::xproto::Window;
 
-pub const POPUP_RADIUS: i32 = 24;
+pub const POPUP_RADIUS: i32 = adwaita::RADIUS_MD;
+
+// Disjoint spring key namespace 0x04__ reserved for popups.rs
+pub const KEY_POPUP_OPEN: u64 = 0x0400_0000_0000_0000;
+pub const KEY_POPUP_HOVER_Y: u64 = 0x0401_0000_0000_0000;
+pub const KEY_POPUP_HOVER_A: u64 = 0x0402_0000_0000_0000;
+
+#[derive(Clone, Copy, Debug)]
+pub struct PopupAnim {
+    pub open_t: f32,
+    pub hover_y: f32,
+    pub hover_alpha: f32,
+}
+
+impl Default for PopupAnim {
+    fn default() -> Self {
+        Self {
+            open_t: 1.0,
+            hover_y: 0.0,
+            hover_alpha: 0.0,
+        }
+    }
+}
 pub const CAL_W: i32 = 276;
 pub const CAL_H: i32 = 290;
 pub const SW_W: i32 = 344;
@@ -209,6 +231,7 @@ pub fn draw_popup(
     popup: &TopPopup,
     scale: f32,
     accent: AccentPalette,
+    anim: PopupAnim,
 ) {
     backdrop.fill_frosted_panel(
         canvas,
@@ -218,18 +241,21 @@ pub fn draw_popup(
         accent.bg_header,
         accent.bg_sidebar,
         if matches!(popup, TopPopup::Calendar { .. } | TopPopup::Clipboard) {
-            crate::glass::desktop_tint_alpha(transparency)
+            desktop_tint_alpha_for(transparency, accent.is_light())
         } else {
-            234
+            242
         },
-        crate::glass::GLASS_RIM,
-        crate::glass::GLASS_RIM_ALPHA,
+        accent.border_hairline,
+        200,
         0,
     );
 
     let (lw, lh) = popup_logical_size(popup);
     let ico_px = scale_u32(20, scale);
     let mut sc = ScaledCanvas::new(canvas, scale);
+    let open_t = anim.open_t.clamp(0.0, 1.0);
+    let dy = ((1.0 - open_t) * -8.0).round() as i32;
+    let hover_a = (anim.hover_alpha.clamp(0.0, 1.0) * 240.0).round() as u8;
 
     match popup {
         TopPopup::None | TopPopup::Clipboard => {}
@@ -243,23 +269,23 @@ pub fn draw_popup(
             let now = Local::now().date_naive();
             let title = format!("{} {}", month_name(*month), year);
             let tw = sc.measure_text_bold(fonts, &title, 14.0);
-            sc.draw_text_bold(fonts, &title, (lw - tw) / 2, 29, 14.0, accent.text_primary);
+            sc.draw_text_bold(fonts, &title, (lw - tw) / 2, 29 + dy, 14.0, accent.text_primary);
 
-            // Prev / Next pill buttons
-            sc.fill_rounded_rect(14, 10, 28, 24, 12, if *hover_prev { accent.surface_active } else { accent.surface_elevated }, 220);
-            draw_symbol(&mut sc, Symbol::Back, 28, 22, 15, accent.secondary_fg);
+            // Prev / Next buttons
+            sc.fill_rounded_rect(14, 10 + dy, 28, 24, adwaita::RADIUS_SM, if *hover_prev { accent.surface_active } else { accent.surface_elevated }, 220);
+            draw_symbol(&mut sc, Symbol::Back, 28, 22 + dy, 15, accent.secondary_fg);
 
-            sc.fill_rounded_rect(lw - 42, 10, 28, 24, 12, if *hover_next { accent.surface_active } else { accent.surface_elevated }, 220);
-            draw_symbol(&mut sc, Symbol::Forward, lw - 28, 22, 15, accent.secondary_fg);
+            sc.fill_rounded_rect(lw - 42, 10 + dy, 28, 24, adwaita::RADIUS_SM, if *hover_next { accent.surface_active } else { accent.surface_elevated }, 220);
+            draw_symbol(&mut sc, Symbol::Forward, lw - 28, 22 + dy, 15, accent.secondary_fg);
 
-            sc.fill_rect(14, 42, lw - 28, 1, accent.border_hairline, 180);
+            sc.fill_rect(14, 42 + dy, lw - 28, 1, accent.border_hairline, 180);
 
             let dows = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
             let cell_w = (lw - 24) / 7;
             for (i, d) in dows.iter().enumerate() {
                 let cx = 12 + (i as i32) * cell_w;
                 let dw = sc.measure_text(fonts, d, 11.0);
-                sc.draw_text(fonts, d, cx + (cell_w - dw) / 2, 62, 11.0, accent.text_secondary);
+                sc.draw_text(fonts, d, cx + (cell_w - dw) / 2, 62 + dy, 11.0, accent.text_secondary);
             }
 
             let first_offset = NaiveDate::from_ymd_opt(*year, *month, 1)
@@ -267,7 +293,7 @@ pub fn draw_popup(
                 .unwrap_or(0);
             let total_days = days_in_month(*year, *month) as i32;
             let row_h = 30;
-            let grid_y0 = 72;
+            let grid_y0 = 72 + dy;
 
             for day in 1..=total_days {
                 let cell_idx = first_offset + (day - 1);
@@ -277,7 +303,7 @@ pub fn draw_popup(
                 let cy = grid_y0 + row * row_h;
                 let is_today = *year == now.year() && *month == now.month() && day as u32 == now.day();
                 if is_today {
-                    sc.fill_rounded_rect(cx + 3, cy + 1, cell_w - 6, row_h - 4, 9, accent.primary, 255);
+                    sc.fill_rounded_rect(cx + 3, cy + 1, cell_w - 6, row_h - 4, adwaita::RADIUS_SM, accent.primary, 255);
                 }
                 let s = day.to_string();
                 let sw = sc.measure_text_w(fonts, &s, 12.0, is_today);
@@ -292,12 +318,12 @@ pub fn draw_popup(
                 );
             }
 
-            sc.fill_rect(14, lh - 38, lw - 28, 1, accent.border_hairline, 180);
+            sc.fill_rect(14, lh - 38 + dy, lw - 28, 1, accent.border_hairline, 180);
             let tlabel = now.format("Today: %a %b %-d, %Y").to_string();
             let tlw = sc.measure_text(fonts, &tlabel, 11.5);
             let bx = 14;
-            sc.fill_rounded_rect(bx, lh - 31, lw - 28, 24, 12, if *hover_today { accent.surface_active } else { accent.secondary_bg }, 255);
-            sc.draw_text_bold(fonts, &tlabel, bx + (lw - 28 - tlw) / 2, lh - 15, 11.5, accent.secondary_fg);
+            sc.fill_rounded_rect(bx, lh - 31 + dy, lw - 28, 24, adwaita::RADIUS_SM, if *hover_today { accent.surface_active } else { accent.secondary_bg }, 255);
+            sc.draw_text_bold(fonts, &tlabel, bx + (lw - 28 - tlw) / 2, lh - 15 + dy, 11.5, accent.secondary_fg);
         }
         TopPopup::Switcher {
             entries,
@@ -306,36 +332,41 @@ pub fn draw_popup(
             hover_close,
             hover_launcher,
         } => {
-            sc.draw_text_bold(fonts, "Open Windows", 16, 24, 13.0, accent.text_primary);
+            sc.draw_text_bold(fonts, "Open Windows", 16, 24 + dy, 13.0, accent.text_primary);
             if entries.len() > SW_ROWS {
                 let end = (*offset + SW_ROWS).min(entries.len());
                 let range = format!("{}–{} of {}", offset + 1, end, entries.len());
                 let cw = sc.measure_text(fonts, &range, 11.0);
-                sc.draw_text(fonts, &range, lw - 76 - cw, 23, 11.0, accent.text_secondary);
+                sc.draw_text(fonts, &range, lw - 76 - cw, 23 + dy, 11.0, accent.text_secondary);
                 for (x, icon, enabled) in [
                     (lw - 55, Symbol::Back, *offset != 0),
                     (lw - 25, Symbol::Forward, end < entries.len()),
                 ] {
-                    sc.fill_circle(x, 19, 12.0, accent.soft_bg, 255);
-                    draw_symbol(&mut sc, icon, x, 19, 14, if enabled { accent.soft_fg } else { accent.text_muted });
+                    sc.fill_circle(x, 19 + dy, 12.0, accent.surface_active, if enabled { 180 } else { 70 });
+                    draw_symbol(&mut sc, icon, x, 19 + dy, 14, if enabled { accent.text_primary } else { accent.text_muted });
                 }
             } else {
                 let cnt = entries.len().to_string();
                 let cw = sc.measure_text_bold(fonts, &cnt, 11.0);
-                sc.fill_rounded_rect(lw - 38, 10, 24, 18, 9, accent.soft_bg, 255);
-                sc.draw_text_bold(fonts, &cnt, lw - 38 + (24 - cw) / 2, 23, 11.0, accent.soft_fg);
+                sc.fill_rounded_rect(lw - 38, 10 + dy, 24, 18, adwaita::RADIUS_XS, accent.soft_bg, 255);
+                sc.draw_text_bold(fonts, &cnt, lw - 38 + (24 - cw) / 2, 23 + dy, 11.0, accent.soft_fg);
             }
-            sc.fill_rect(12, SW_HEAD_H - 1, lw - 24, 1, accent.border_hairline, 180);
+            sc.fill_rect(12, SW_HEAD_H - 1 + dy, lw - 24, 1, accent.border_hairline, 180);
 
             if entries.is_empty() {
-                sc.draw_text(fonts, "No open windows across workspaces", 18, SW_HEAD_H + 26, 12.0, accent.text_muted);
+                sc.draw_text(fonts, "No open windows across workspaces", 18, SW_HEAD_H + 26 + dy, 12.0, accent.text_muted);
             } else {
+                if hover_a > 5 {
+                    let hy = anim.hover_y.round() as i32 + dy;
+                    sc.fill_rounded_rect(8, hy, lw - 16, SW_ROW_H - 4, adwaita::RADIUS_SM, accent.surface_active, hover_a);
+                }
                 for (i, ent) in entries.iter().enumerate().skip(*offset).take(SW_ROWS) {
-                    let ry = SW_HEAD_H + 4 + ((i - offset) as i32) * SW_ROW_H;
+                    let ry = SW_HEAD_H + 4 + ((i - offset) as i32) * SW_ROW_H + dy;
                     let is_hov = *hover_row == Some(i);
-                    if ent.active || is_hov {
-                        let bg = if is_hov { accent.surface_active } else { accent.soft_bg };
-                        sc.fill_rounded_rect(8, ry + 2, lw - 16, SW_ROW_H - 4, 15, bg, 245);
+                    if ent.active && !is_hov {
+                        sc.fill_rounded_rect(8, ry + 2, lw - 16, SW_ROW_H - 4, adwaita::RADIUS_SM, accent.soft_bg, 245);
+                    } else if is_hov && hover_a <= 5 {
+                        sc.fill_rounded_rect(8, ry + 2, lw - 16, SW_ROW_H - 4, adwaita::RADIUS_SM, accent.surface_active, 245);
                     }
 
                     let ikey = if ent.icon_name.is_empty() {
@@ -347,7 +378,9 @@ pub fn draw_popup(
                         sc.blit_rgba_scaled(16, ry + 11, ico.width, ico.height, &ico.data);
                     }
                     let title = truncate_width(fonts, &ent.title, 12.5 * scale, scale_i32(lw - 134, scale), ent.active);
-                    let fg = if ent.active {
+                    let fg = if ent.active && is_hov {
+                        accent.text_primary
+                    } else if ent.active {
                         accent.soft_fg
                     } else if ent.minimized {
                         accent.text_muted
@@ -358,28 +391,22 @@ pub fn draw_popup(
 
                     // Workspace badge
                     let ws_lbl = format!("W{}", ent.workspace + 1);
-                    sc.fill_rounded_rect(lw - 74, ry + 11, 28, 20, 10, accent.tertiary_bg, 255);
+                    sc.fill_rounded_rect(lw - 74, ry + 11, 28, 20, adwaita::RADIUS_XS, accent.tertiary_bg, 255);
                     sc.draw_text(fonts, &ws_lbl, lw - 69, ry + 25, 10.5, accent.tertiary_fg);
 
-                    // Close X pill button
+                    // Close X flat circular button
                     let c_hov = *hover_close == Some(i);
-                    sc.fill_rounded_rect(
-                        lw - 40,
-                        ry + 10,
-                        22,
-                        22,
-                        11,
-                        if c_hov { accent.danger_solid } else { accent.surface_elevated },
-                        235,
-                    );
-                    draw_symbol(&mut sc, Symbol::Close, lw - 29, ry + 21, 13, if c_hov { 0xFFFFFF } else { accent.text_secondary });
+                    if c_hov {
+                        sc.fill_circle(lw - 29, ry + 21, 11.0, accent.danger_solid, 235);
+                    }
+                    draw_symbol(&mut sc, Symbol::Close, lw - 29, ry + 21, 13, if c_hov { th::DANGER_TEXT } else { accent.text_secondary });
                 }
             }
 
-            let fy = lh - SW_FOOT_H + 4;
+            let fy = lh - SW_FOOT_H + 4 + dy;
             sc.fill_rect(12, fy - 4, lw - 24, 1, accent.border_hairline, 180);
             let fbg = if *hover_launcher { accent.hover } else { accent.primary };
-            sc.fill_rounded_rect(10, fy + 2, lw - 20, 32, 16, fbg, 255);
+            sc.fill_rounded_rect(10, fy + 2, lw - 20, 32, adwaita::RADIUS_SM, fbg, 255);
             let lbl = "Open App Launcher";
             let lbw = sc.measure_text_bold(fonts, lbl, 12.5);
             sc.draw_text_bold(fonts, lbl, (lw - lbw) / 2, fy + 22, 12.5, accent.on_primary);
@@ -390,20 +417,25 @@ pub fn draw_popup(
             hover,
             hover_settings,
         } => {
-            sc.draw_text_bold(fonts, "Keyboard Layout", 16, 22, 12.5, accent.text_primary);
-            sc.fill_rect(12, KBD_HEAD_H - 1, lw - 24, 1, accent.border_hairline, 180);
+            sc.draw_text_bold(fonts, "Keyboard Layout", 16, 22 + dy, 12.5, accent.text_primary);
+            sc.fill_rect(12, KBD_HEAD_H - 1 + dy, lw - 24, 1, accent.border_hairline, 180);
 
+            if hover_a > 5 {
+                let hy = anim.hover_y.round() as i32 + dy;
+                sc.fill_rounded_rect(7, hy, lw - 14, KBD_ROW_H - 3, adwaita::RADIUS_SM, accent.surface_active, hover_a);
+            }
             for (i, code) in layouts.iter().enumerate() {
-                let ry = KBD_HEAD_H + 4 + (i as i32) * KBD_ROW_H;
+                let ry = KBD_HEAD_H + 4 + (i as i32) * KBD_ROW_H + dy;
                 let is_active = active.eq_ignore_ascii_case(code);
                 let is_hov = *hover == Some(i);
-                if is_active || is_hov {
-                    let bg = if is_hov { accent.surface_active } else { accent.soft_bg };
-                    sc.fill_rounded_rect(7, ry + 1, lw - 14, KBD_ROW_H - 3, 15, bg, 245);
+                if is_active && !is_hov {
+                    sc.fill_rounded_rect(7, ry + 1, lw - 14, KBD_ROW_H - 3, adwaita::RADIUS_SM, accent.soft_bg, 245);
+                } else if is_hov && hover_a <= 5 {
+                    sc.fill_rounded_rect(7, ry + 1, lw - 14, KBD_ROW_H - 3, adwaita::RADIUS_SM, accent.surface_active, 245);
                 }
 
                 let short = crate::settings::keyboard_short_code(code);
-                sc.fill_rounded_rect(14, ry + 7, 32, 20, 10, accent.input_bg, 220);
+                sc.fill_rounded_rect(14, ry + 7, 32, 20, adwaita::RADIUS_XS, accent.input_bg, 220);
                 let sw_t = sc.measure_text_bold(fonts, &short, 10.5);
                 sc.draw_text_bold(fonts, &short, 14 + (32 - sw_t) / 2, ry + 20, 10.5, accent.soft_fg);
 
@@ -416,12 +448,18 @@ pub fn draw_popup(
                     54,
                     ry + 21,
                     12.0,
-                    if is_active { accent.soft_fg } else { accent.text_primary },
+                    if is_active && is_hov {
+                        accent.text_primary
+                    } else if is_active {
+                        accent.soft_fg
+                    } else {
+                        accent.text_primary
+                    },
                     is_active,
                 );
 
                 if i == 0 {
-                    sc.fill_rounded_rect(lw - 64, ry + 8, 46, 17, 8, accent.primary, 255);
+                    sc.fill_rounded_rect(lw - 64, ry + 8, 46, 17, adwaita::RADIUS_XS, accent.primary, 255);
                     let pw_t = sc.measure_text_bold(fonts, "Primary", 9.5);
                     sc.draw_text_bold(fonts, "Primary", lw - 64 + (46 - pw_t) / 2, ry + 20, 9.5, accent.on_primary);
                 } else if is_active {
@@ -429,28 +467,35 @@ pub fn draw_popup(
                 }
             }
 
-            let fy = lh - KBD_FOOT_H + 2;
+            let fy = lh - KBD_FOOT_H + 2 + dy;
             sc.fill_rect(12, fy - 4, lw - 24, 1, accent.border_hairline, 180);
             let fbg = if *hover_settings { accent.hover } else { accent.soft_bg };
             let ffg = if *hover_settings { accent.on_primary } else { accent.soft_fg };
-            sc.fill_rounded_rect(8, fy + 2, lw - 16, 28, 14, fbg, 255);
+            sc.fill_rounded_rect(8, fy + 2, lw - 16, 28, adwaita::RADIUS_SM, fbg, 255);
             let flbl = "Language Settings...";
             let fw = sc.measure_text_bold(fonts, flbl, 12.0);
             sc.draw_text_bold(fonts, flbl, (lw - fw) / 2, fy + 20, 12.0, ffg);
         }
         TopPopup::Power { hover } => {
+            if hover_a > 5 {
+                let is_danger_hov = hover
+                    .and_then(|h_idx| POWER_ITEMS.get(h_idx))
+                    .is_some_and(|it| it.1);
+                if !is_danger_hov {
+                    let hy = anim.hover_y.round() as i32 + dy;
+                    sc.fill_rounded_rect(7, hy, lw - 14, POW_ROW_H - 4, adwaita::RADIUS_SM, accent.soft_bg, hover_a);
+                }
+            }
             for (i, &(label, danger)) in POWER_ITEMS.iter().enumerate() {
-                let ry = 7 + (i as i32) * POW_ROW_H;
+                let ry = 7 + (i as i32) * POW_ROW_H + dy;
                 let is_hov = *hover == Some(i);
-                if is_hov {
-                    if danger {
-                        sc.fill_rounded_rect(7, ry + 1, lw - 14, POW_ROW_H - 4, 15, accent.danger_solid, 240);
-                    } else {
-                        sc.fill_rounded_rect(7, ry + 1, lw - 14, POW_ROW_H - 4, 15, accent.soft_bg, 255);
-                    }
+                if is_hov && danger {
+                    sc.fill_rounded_rect(7, ry + 1, lw - 14, POW_ROW_H - 4, adwaita::RADIUS_SM, accent.danger_solid, 240);
+                } else if is_hov && hover_a <= 5 {
+                    sc.fill_rounded_rect(7, ry + 1, lw - 14, POW_ROW_H - 4, adwaita::RADIUS_SM, accent.soft_bg, 255);
                 }
                 let ic = if danger {
-                    if is_hov { 0xFFFFFF } else { accent.danger }
+                    if is_hov { th::DANGER_TEXT } else { accent.danger }
                 } else if is_hov {
                     accent.soft_fg
                 } else {
@@ -460,7 +505,7 @@ pub fn draw_popup(
                 let symbol = [Symbol::Cog, Symbol::Bag, Symbol::Refresh, Symbol::Forward, Symbol::Power][i];
                 draw_symbol_state(&mut sc, symbol, is_hov, ix, iy, 15, ic);
                 let col = if danger {
-                    if is_hov { 0xFFFFFF } else { accent.danger_fg }
+                    if is_hov { th::DANGER_TEXT } else { accent.danger_fg }
                 } else if is_hov {
                     accent.soft_fg
                 } else {
@@ -471,26 +516,36 @@ pub fn draw_popup(
         }
         TopPopup::WinMenu { title, hover, .. } => {
             let short = truncate_width(fonts, title, 11.5 * scale, scale_i32(lw - 24, scale), true);
-            sc.draw_text_bold(fonts, &short, 14, 21, 11.5, accent.text_secondary);
-            sc.fill_rect(12, WINMENU_HEAD_H - 1, lw - 24, 1, accent.border_hairline, 180);
+            sc.draw_text_bold(fonts, &short, 14, 21 + dy, 11.5, accent.text_secondary);
+            sc.fill_rect(12, WINMENU_HEAD_H - 1 + dy, lw - 24, 1, accent.border_hairline, 180);
+            if hover_a > 5 {
+                let is_danger_hov = hover
+                    .and_then(|h_idx| WINMENU_ITEMS.get(h_idx))
+                    .is_some_and(|it| it.1);
+                if !is_danger_hov {
+                    let hy = anim.hover_y.round() as i32 + dy;
+                    sc.fill_rounded_rect(7, hy, lw - 14, WINMENU_ROW_H - 2, adwaita::RADIUS_SM, accent.soft_bg, hover_a);
+                }
+            }
             for (i, &(label, danger)) in WINMENU_ITEMS.iter().enumerate() {
-                let ry = WINMENU_HEAD_H + 4 + (i as i32) * WINMENU_ROW_H;
+                let ry = WINMENU_HEAD_H + 4 + (i as i32) * WINMENU_ROW_H + dy;
                 let is_hov = *hover == Some(i);
-                if is_hov {
-                    if danger {
-                        sc.fill_rounded_rect(7, ry + 1, lw - 14, WINMENU_ROW_H - 2, 13, accent.danger_solid, 240);
-                    } else {
-                        sc.fill_rounded_rect(7, ry + 1, lw - 14, WINMENU_ROW_H - 2, 13, accent.soft_bg, 255);
-                    }
+                if is_hov && danger {
+                    sc.fill_rounded_rect(7, ry + 1, lw - 14, WINMENU_ROW_H - 2, adwaita::RADIUS_SM, accent.danger_solid, 240);
+                } else if is_hov && hover_a <= 5 {
+                    sc.fill_rounded_rect(7, ry + 1, lw - 14, WINMENU_ROW_H - 2, adwaita::RADIUS_SM, accent.soft_bg, 255);
                 }
                 let col = if danger {
-                    if is_hov { 0xFFFFFF } else { accent.danger_fg }
+                    if is_hov { th::DANGER_TEXT } else { accent.danger_fg }
                 } else if is_hov {
                     accent.soft_fg
                 } else {
                     accent.text_primary
                 };
                 sc.draw_text_w(fonts, label, 16, ry + 19, 12.0, col, is_hov);
+                if matches!(i, 5 | 7 | 11) {
+                    sc.fill_rect(12, ry + WINMENU_ROW_H - 1, lw - 24, 1, accent.border_hairline, 150);
+                }
             }
         }
     }
