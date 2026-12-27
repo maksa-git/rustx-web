@@ -1,16 +1,17 @@
 use rustx_common::app::{
-    fmt_bytes, AppCursor, AppFrame, AppWindow, SelfPipe, WindowEvent, KEY_ESCAPE, KEY_LEFT,
-    KEY_RIGHT, KEY_SPACE,
+    fmt_bytes, next_poll_timeout_ms, AppCursor, AppFrame, AppWindow, SelfPipe, WindowEvent,
+    KEY_ESCAPE, KEY_LEFT, KEY_RIGHT, KEY_SPACE,
 };
 use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
+use rustx_common::icons::{draw_icon_badge, draw_icon_btn, draw_symbol_state, Symbol};
+use rustx_common::motion::{load_reduced_motion, SpringPool, PRESS, SETTLE, SMOOTH, SNAPPY};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
-use rustx_common::theme::AccentPalette;
-use rustx_common::icons::{draw_icon_badge, draw_icon_btn, Symbol};
+use rustx_common::theme::{adwaita, AccentPalette};
 use rustx_common::trash::trash_move;
 use rustx_common::ui::{
-    draw_btn, draw_danger_btn, draw_modal_surface, draw_status_bar, draw_toolbar_background,
-    toolbar_hit, ButtonStyle, ContextMenu, FileDialog, FileDialogMode, FileDialogOutcome, Rect,
-    ToolbarButton, ToolbarLayout,
+    draw_btn, draw_card, draw_danger_btn, draw_flat_btn, draw_linked_btn, draw_modal_surface,
+    draw_spinner, draw_status_bar, draw_toolbar_background, toolbar_hit, ContextMenu, FileDialog,
+    FileDialogMode, FileDialogOutcome, Rect, ToolbarButton, ToolbarLayout,
 };
 use rustx_media::classify::is_image_ext;
 use rustx_media::image_decode::{
@@ -19,14 +20,28 @@ use rustx_media::image_decode::{
 };
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 use rustx_common::worker::LatestWorker;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 
 const TRASH_MODAL_SIZE: (i32, i32) = (360, 152);
 
-const TOOLBAR_H: i32 = 42;
+fn trash_modal_rect(win_w: i32, win_h: i32) -> Rect {
+    let w = TRASH_MODAL_SIZE.0.min((win_w - 16).max(200));
+    let h = TRASH_MODAL_SIZE.1.min((win_h - 16).max(100));
+    Rect::centered((win_w, win_h), (w, h))
+}
+
+const TOOLBAR_H: i32 = 46;
 const STATUS_H: i32 = 24;
+
+const SP_INFO_SLIDE: u64 = 1;
+const SP_MODAL_POP: u64 = 2;
+const SP_STATUS_FADE: u64 = 3;
+const SP_BTN_PRESS: u64 = 4;
+const SP_OSD_PREV: u64 = 5;
+const SP_OSD_NEXT: u64 = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DialogPurpose {
@@ -38,6 +53,8 @@ enum DialogPurpose {
 enum HoverZone {
     None,
     ToolBtn(usize),
+    OsdPrev,
+    OsdNext,
     Viewport,
     ModalCancel,
     ModalOk,
@@ -60,7 +77,7 @@ const TOOL_LABELS: [&str; 13] = [
 ];
 
 fn tool_buttons(win_w: i32) -> Vec<ToolbarButton<usize, &'static str>> {
-    let mut layout = ToolbarLayout::new(Rect::new(10, 8, win_w - 18, 26), 5);
+    let mut layout = ToolbarLayout::new(Rect::new(10, 10, win_w - 18, 26), 5);
     let mut buttons = Vec::new();
     for (id, &label) in TOOL_LABELS.iter().enumerate() {
         let width = match label {
@@ -73,6 +90,13 @@ fn tool_buttons(win_w: i32) -> Vec<ToolbarButton<usize, &'static str>> {
         buttons.push(ToolbarButton::new(id, bounds, label));
     }
     buttons
+}
+
+fn osd_arrow_rects(win_w: i32, win_h: i32) -> (Rect, Rect) {
+    let view_y = TOOLBAR_H;
+    let view_h = (win_h - TOOLBAR_H - STATUS_H).max(40);
+    let ay = view_y + (view_h - 40) / 2;
+    (Rect::new(14, ay, 36, 40), Rect::new((win_w - 50).max(14), ay, 36, 40))
 }
 
 pub fn discover_gallery_images(path: &Path) -> Vec<PathBuf> {
@@ -153,6 +177,9 @@ struct PhotoApp {
     ctx_menu: Option<ContextMenu>,
     dialog: Option<(FileDialog, DialogPurpose)>,
     confirm_delete: Option<PathBuf>,
+    pressed_tool: Option<usize>,
+    springs: SpringPool,
+    spinner_start: Instant,
 }
 
 impl PhotoApp {
@@ -167,8 +194,7 @@ impl PhotoApp {
 
     fn hit_test(&self, lx: i32, ly: i32, win_w: i32, win_h: i32) -> HoverZone {
         if self.confirm_delete.is_some() {
-            let (bw, bh) = TRASH_MODAL_SIZE;
-            let Rect { x: bx, y: by, .. } = Rect::centered((win_w, win_h), (bw, bh));
+            let Rect { x: bx, y: by, width: bw, height: bh } = trash_modal_rect(win_w, win_h);
             let y0 = by + bh - 46;
             if ly >= y0 && ly <= y0 + 30 {
                 if lx >= bx + bw - 120 && lx <= bx + bw - 16 {
@@ -185,6 +211,15 @@ impl PhotoApp {
                 .map_or(HoverZone::None, HoverZone::ToolBtn);
         }
         if ly < win_h - STATUS_H {
+            if self.gallery.len() > 1 && self.image.is_some() {
+                let (prev_r, next_r) = osd_arrow_rects(win_w, win_h);
+                if prev_r.contains(lx, ly) {
+                    return HoverZone::OsdPrev;
+                }
+                if next_r.contains(lx, ly) {
+                    return HoverZone::OsdNext;
+                }
+            }
             return HoverZone::Viewport;
         }
         HoverZone::None
@@ -207,31 +242,61 @@ fn draw_app(
     let view_h = (win_h - TOOLBAR_H - STATUS_H).max(40);
 
     if app.loading {
-        sc.draw_text_bold(fonts, "Decoding image...", win_w / 2 - 64, view_y + view_h / 2, 14.0, accent.text_secondary);
+        let phase = if app.springs.reduced_motion {
+            0.0
+        } else {
+            app.spinner_start.elapsed().as_secs_f32() * 5.0
+        };
+        draw_spinner(&mut sc, win_w / 2, view_y + view_h / 2 - 14, 16.0, phase, accent);
+        let msg = "Decoding image...";
+        let tw = sc.measure_text_bold(fonts, msg, 13.0);
+        sc.draw_text_bold(fonts, msg, win_w / 2 - tw / 2, view_y + view_h / 2 + 24, 13.0, accent.text_secondary);
     } else if let Some(ref img) = app.image {
         let dw = ((img.width as f32) * app.zoom).round().max(1.0) as i32;
         let dh = ((img.height as f32) * app.zoom).round().max(1.0) as i32;
         let dx = (win_w - dw) / 2 + app.pan_x.round() as i32;
         let dy = view_y + (view_h - dh) / 2 + app.pan_y.round() as i32;
         sc.blit_rgba_scaled_fit(dx, dy, dw, dh, img.width, img.height, &img.rgba, true);
+
+        if app.gallery.len() > 1 {
+            let (prev_r, next_r) = osd_arrow_rects(win_w, win_h);
+            for (r, sym, key) in [
+                (prev_r, Symbol::ChevronLeft, SP_OSD_PREV),
+                (next_r, Symbol::ChevronRight, SP_OSD_NEXT),
+            ] {
+                let ht = app.springs.get(key).clamp(0.0, 1.0);
+                let bg_alpha = (140.0 + ht * 65.0).round() as u8;
+                sc.fill_rounded_rect(r.x, r.y, r.width, r.height, adwaita::RADIUS_MD, 0x000000, bg_alpha);
+                sc.stroke_rounded_rect(r.x, r.y, r.width, r.height, adwaita::RADIUS_MD, 0xFFFFFF, (38.0 + ht * 32.0).round() as u8);
+                draw_symbol_state(&mut sc, sym, false, r.x + r.width / 2, r.y + r.height / 2, 18, 0xFFFFFF);
+            }
+        }
     } else {
-        sc.fill_rounded_rect(win_w / 2 - 190, view_y + view_h / 2 - 58, 380, 116, 22, accent.surface_elevated, 255);
-        sc.stroke_rounded_rect(win_w / 2 - 190, view_y + view_h / 2 - 58, 380, 116, 22, accent.border_hairline, 220);
-        draw_icon_badge(&mut sc, Rect::new(win_w / 2 - 155, view_y + view_h / 2 - 47, 48, 48), Symbol::Photo, true, accent.soft_bg, accent.primary, 24);
-        sc.draw_text_bold(fonts, "RustX Photo Viewer", win_w / 2 - 74, view_y + view_h / 2 - 12, 15.5, accent.text_primary);
-        sc.draw_text(
+        let cw = 380.min((win_w - 24).max(220));
+        let cx = win_w / 2 - cw / 2;
+        let cy = view_y + view_h / 2 - 58;
+        draw_card(&mut sc, Rect::new(cx, cy, cw, 116), accent);
+        draw_icon_badge(&mut sc, Rect::new(cx + 28, cy + 16, 44, 44), Symbol::Photo, true, accent.soft_bg, accent.soft_fg, 24);
+        let title = sc.truncate_text_bold(fonts, "RustX Photo Viewer", 15.5, (cw - 96).max(80));
+        sc.draw_text_bold(fonts, &title, cx + 84, cy + 44, 15.5, accent.text_primary);
+        let sub = sc.truncate_text(
             fonts,
             "Click Open to view PNG, JPEG, WebP, GIF, SVG, TIFF, BMP & more",
-            win_w / 2 - 166,
-            view_y + view_h / 2 + 18,
             11.0,
-            accent.text_secondary,
+            (cw - 48).max(80),
         );
+        sc.draw_text(fonts, &sub, cx + 24, cy + 82, 11.0, accent.text_secondary);
     }
 
     // Paint the toolbar after the viewport so a panned image can't cover it.
     draw_toolbar_background(&mut sc, win_w, TOOLBAR_H, accent);
+    let press_dy = (app.springs.get(SP_BTN_PRESS).clamp(0.0, 1.0) * 1.5).round() as i32;
     for button in tool_buttons(win_w) {
+        let hov = app.hover == HoverZone::ToolBtn(button.action);
+        let mut bounds = button.bounds;
+        if app.pressed_tool == Some(button.action) {
+            bounds.y += press_dy;
+        }
         let selected = match button.label {
             "Fit" => app.fit_mode,
             "Slide" => app.slideshow,
@@ -239,28 +304,60 @@ fn draw_app(
             _ => false,
         };
         let symbol = match button.label {
-            "Open" => Some(Symbol::Folder), "Prev" => Some(Symbol::Back), "Next" => Some(Symbol::Forward),
-            "Fit" => Some(Symbol::Fit), "100%" => Some(Symbol::ActualSize),
-            "Rot L" => Some(Symbol::RotateLeft), "Rot R" => Some(Symbol::RotateRight),
-            "Save" => Some(Symbol::Save), "Slide" => Some(Symbol::Play), "Info" => Some(Symbol::Info),
+            "Open" => Some(Symbol::Folder),
+            "Prev" => Some(Symbol::Back),
+            "Next" => Some(Symbol::Forward),
+            "Fit" => Some(Symbol::Fit),
+            "100%" => Some(Symbol::ActualSize),
+            "Rot L" => Some(Symbol::RotateLeft),
+            "Rot R" => Some(Symbol::RotateRight),
+            "Save" => Some(Symbol::Save),
+            "Slide" => Some(Symbol::Play),
+            "Info" => Some(Symbol::Info),
             _ => None,
         };
-        if let Some(symbol) = symbol {
-            draw_icon_btn(&mut sc, fonts, button.bounds, "", symbol, app.hover == HoverZone::ToolBtn(button.action), selected, accent);
-        } else {
-            let style = if button.label == "Delete" { ButtonStyle::Danger } else { ButtonStyle::Tonal { selected } };
-            button.draw(&mut sc, fonts, app.hover == HoverZone::ToolBtn(button.action), style, accent);
+        match button.label {
+            "Prev" | "Fit" | "Rot L" => {
+                draw_linked_btn(&mut sc, fonts, bounds, (adwaita::RADIUS_SM, 0), "", hov, selected, accent);
+                if let Some(sym) = symbol {
+                    draw_symbol_state(&mut sc, sym, selected, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, 16, if selected { accent.on_primary } else { accent.text_secondary });
+                }
+            }
+            "Rot R" => {
+                draw_linked_btn(&mut sc, fonts, bounds, (0, 0), "", hov, selected, accent);
+                if let Some(sym) = symbol {
+                    draw_symbol_state(&mut sc, sym, selected, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, 16, if selected { accent.on_primary } else { accent.text_secondary });
+                }
+            }
+            "Next" | "100%" | "Flip H" => {
+                let lbl = if symbol.is_some() { "" } else { button.label };
+                draw_linked_btn(&mut sc, fonts, bounds, (0, adwaita::RADIUS_SM), lbl, hov, selected, accent);
+                if let Some(sym) = symbol {
+                    draw_symbol_state(&mut sc, sym, selected, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, 16, if selected { accent.on_primary } else { accent.text_secondary });
+                }
+            }
+            "Delete" => {
+                draw_danger_btn(&mut sc, fonts, bounds.x, bounds.y, bounds.width, bounds.height, button.label, hov);
+            }
+            _ => {
+                if let Some(sym) = symbol {
+                    draw_icon_btn(&mut sc, fonts, bounds, "", sym, hov, selected, accent);
+                } else {
+                    draw_flat_btn(&mut sc, fonts, bounds.x, bounds.y, bounds.width, bounds.height, button.label, hov, selected, accent);
+                }
+            }
         }
     }
 
-    if app.show_info {
+    let info_t = app.springs.get(SP_INFO_SLIDE).clamp(0.0, 1.0);
+    if info_t > 0.01 {
         if let Some(ref img) = app.image {
             let iw = 248;
             let ih = 152;
-            let ix = win_w - iw - 14;
+            let ix = win_w - ((iw + 14) as f32 * info_t).round() as i32;
             let iy = TOOLBAR_H + 12;
-            sc.fill_rounded_rect(ix, iy, iw, ih, 20, accent.bg_sidebar, 245);
-            sc.stroke_rounded_rect(ix, iy, iw, ih, 20, accent.border_subtle, 230);
+            sc.fill_rounded_rect(ix, iy, iw, ih, adwaita::RADIUS_MD, accent.bg_sidebar, 245);
+            sc.stroke_rounded_rect(ix, iy, iw, ih, adwaita::RADIUS_MD, accent.border_subtle, 230);
             sc.draw_text_bold(fonts, "Image Details", ix + 16, iy + 24, 12.5, accent.text_primary);
             let mp = (img.width as f64 * img.height as f64) / 1_000_000.0;
             let rows = [
@@ -278,6 +375,7 @@ fn draw_app(
         }
     }
 
+    let fade_t = app.springs.get(SP_STATUS_FADE).clamp(0.0, 1.0);
     let left = if let Some(ref msg) = app.status_msg {
         msg.clone()
     } else if let Some(ref img) = app.image {
@@ -303,7 +401,16 @@ fn draw_app(
     } else {
         format!("{}/{}  ·  {:.0}%", app.gallery_idx + 1, app.gallery.len(), app.zoom * 100.0)
     };
-    draw_status_bar(&mut sc, fonts, win_w, win_h, STATUS_H, &left, &right, accent);
+    let mut status_accent = accent;
+    if fade_t < 0.99 {
+        let pct = (fade_t * 100.0).round() as u32;
+        status_accent.text_secondary = rustx_common::theme::state_layer(
+            accent.bg_sidebar,
+            accent.text_secondary,
+            pct,
+        );
+    }
+    draw_status_bar(&mut sc, fonts, win_w, win_h, STATUS_H, &left, &right, status_accent);
 
     if let Some(ref menu) = app.ctx_menu {
         menu.draw(&mut sc, fonts, accent);
@@ -312,10 +419,12 @@ fn draw_app(
         dlg.draw(&mut sc, fonts, win_w, win_h, accent);
     }
     if let Some(ref p) = app.confirm_delete {
-        let bounds = Rect::centered((win_w, win_h), TRASH_MODAL_SIZE);
+        let modal_t = app.springs.get(SP_MODAL_POP).clamp(0.0, 1.0);
+        let mut bounds = trash_modal_rect(win_w, win_h);
+        bounds.y += ((1.0 - modal_t) * 14.0).round() as i32;
         draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
         let Rect { x: bx, y: by, width: bw, height: bh } = bounds;
-        sc.draw_text_bold(fonts, "Move to Trash?", bx + 18, by + 32, 14.5, accent.text_primary);
+        sc.draw_text_bold(fonts, "Move to Trash?", bx + 18, by + 32, 15.0, accent.text_primary);
         let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("image");
         let msg = sc.truncate_text(fonts, &format!("Move \"{}\" to Trash?", fname), 12.0, bw - 36);
         sc.draw_text(fonts, &msg, bx + 18, by + 68, 12.0, accent.text_secondary);
@@ -368,7 +477,11 @@ fn main() {
         ctx_menu: None,
         dialog: None,
         confirm_delete: None,
+        pressed_tool: None,
+        springs: SpringPool::with_reduced_motion(load_reduced_motion()),
+        spinner_start: Instant::now(),
     };
+    app.springs.snap(SP_STATUS_FADE, 1.0);
 
     if let Some(p) = initial_path {
         win.set_title(&format!(
@@ -419,6 +532,11 @@ fn main() {
                     }
                     continue;
                 }
+                WindowEvent::SettingsChanged => {
+                    app.springs.set_reduced_motion(load_reduced_motion());
+                    frame.invalidate();
+                    continue;
+                }
                 WindowEvent::CloseRequested | WindowEvent::Destroyed => {
                     should_exit = true;
                     break;
@@ -427,6 +545,14 @@ fn main() {
                 _ => continue,
             }
             match event {
+                Event::LeaveNotify(_) => {
+                    if app.hover != HoverZone::None {
+                        app.hover = HoverZone::None;
+                        app.springs.set_target(SP_OSD_PREV, 0.0, SNAPPY);
+                        app.springs.set_target(SP_OSD_NEXT, 0.0, SNAPPY);
+                        frame.invalidate();
+                    }
+                }
                 Event::MotionNotify(e) => {
                     let (lx, ly) = win.to_logical(e.event_x, e.event_y);
                     let (lw, lh) = win.logical_size(&canvas);
@@ -453,15 +579,22 @@ fn main() {
                     let nh = app.hit_test(lx, ly, lw, lh);
                     if nh != app.hover {
                         app.hover = nh;
+                        app.springs.set_target(SP_OSD_PREV, if nh == HoverZone::OsdPrev { 1.0 } else { 0.0 }, SNAPPY);
+                        app.springs.set_target(SP_OSD_NEXT, if nh == HoverZone::OsdNext { 1.0 } else { 0.0 }, SNAPPY);
                         win.set_cursor(match nh {
                             HoverZone::Viewport if app.image.is_some() => AppCursor::Grab,
-                            HoverZone::ToolBtn(_) | HoverZone::ModalCancel | HoverZone::ModalOk => AppCursor::Pointer,
+                            HoverZone::ToolBtn(_)
+                            | HoverZone::OsdPrev
+                            | HoverZone::OsdNext
+                            | HoverZone::ModalCancel
+                            | HoverZone::ModalOk => AppCursor::Pointer,
                             _ => AppCursor::Default,
                         });
                         frame.invalidate();
                     }
                 }
                 Event::ButtonRelease(e) if e.detail == 1 => {
+                    app.pressed_tool = None;
                     if app.dragging_pan {
                         app.dragging_pan = false;
                         win.set_cursor(AppCursor::Grab);
@@ -565,6 +698,8 @@ fn main() {
                                 6 => {
                                     if app.current_path.is_some() {
                                         app.confirm_delete = app.current_path.clone();
+                                        app.springs.snap(SP_MODAL_POP, 0.0);
+                                        app.springs.set_target(SP_MODAL_POP, 1.0, SNAPPY);
                                     }
                                 }
                                 _ => {}
@@ -622,7 +757,11 @@ fn main() {
                                     }
                                 }
                             }
-                            HoverZone::ToolBtn(i) => match TOOL_LABELS.get(i).copied() {
+                            HoverZone::ToolBtn(i) => {
+                                app.pressed_tool = Some(i);
+                                app.springs.snap(SP_BTN_PRESS, 1.0);
+                                app.springs.set_target(SP_BTN_PRESS, 0.0, PRESS);
+                                match TOOL_LABELS.get(i).copied() {
                                 Some("Open") => {
                                     let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/tmp"));
                                     app.dialog = Some((
@@ -702,14 +841,32 @@ fn main() {
                                     app.slideshow = !app.slideshow;
                                     last_slide = std::time::Instant::now();
                                 }
-                                Some("Info") => app.show_info = !app.show_info,
+                                Some("Info") => {
+                                    app.show_info = !app.show_info;
+                                    app.springs.set_target(
+                                        SP_INFO_SLIDE,
+                                        if app.show_info { 1.0 } else { 0.0 },
+                                        SMOOTH,
+                                    );
+                                }
                                 Some("Delete") if !app.loading => {
                                     if app.current_path.is_some() {
                                         app.confirm_delete = app.current_path.clone();
+                                        app.springs.snap(SP_MODAL_POP, 0.0);
+                                        app.springs.set_target(SP_MODAL_POP, 1.0, SNAPPY);
                                     }
                                 }
                                 _ => {}
-                            },
+                            }
+                            }
+                            HoverZone::OsdPrev if !app.gallery.is_empty() => {
+                                let prev = if app.gallery_idx == 0 { app.gallery.len() - 1 } else { app.gallery_idx - 1 };
+                                open_gallery_idx(&mut app, prev, &win);
+                            }
+                            HoverZone::OsdNext if !app.gallery.is_empty() => {
+                                let next = (app.gallery_idx + 1) % app.gallery.len();
+                                open_gallery_idx(&mut app, next, &win);
+                            }
                             HoverZone::Viewport if app.image.is_some() => {
                                 app.dragging_pan = true;
                                 app.drag_last = (lx, ly);
@@ -785,10 +942,14 @@ fn main() {
                     let (lw, lh) = win.logical_size(&canvas);
                     app.fit_now(lw, lh);
                     app.status_msg = None;
+                    app.springs.snap(SP_STATUS_FADE, 0.0);
+                    app.springs.set_target(SP_STATUS_FADE, 1.0, SETTLE);
                 }
                 Err(err) => {
                     app.image = None;
                     app.status_msg = Some(err);
+                    app.springs.snap(SP_STATUS_FADE, 0.0);
+                    app.springs.set_target(SP_STATUS_FADE, 1.0, SETTLE);
                 }
             }
             frame.invalidate();
@@ -805,12 +966,23 @@ fn main() {
         if x11_broken || should_exit {
             break;
         }
+        let spinning = app.loading && !app.springs.reduced_motion;
+        if app.springs.tick() || spinning {
+            frame.invalidate();
+        }
         frame.present(&win, &mut canvas, |canvas| {
             let (lw, lh) = win.logical_size(canvas);
             draw_app(canvas, &mut fonts, &app, lw, lh, win.win_scale, win.accent);
         });
 
-        let timeout = if app.slideshow { 1000 } else { -1 };
+        let idle_ms = if spinning {
+            16
+        } else if app.slideshow {
+            1000
+        } else {
+            -1
+        };
+        let timeout = next_poll_timeout_ms(app.springs.any_active(), idle_ms);
         if win.wait_for_work(Some(&pipe), timeout).is_none() {
             break;
         }

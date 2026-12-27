@@ -8,9 +8,35 @@ use rustx_common::icons::{draw_icon_badge, draw_icon_label, Symbol};
 use rustx_common::{
     app::{fmt_bytes, fmt_duration},
     gfx::{FontCache, ScaledCanvas},
+    motion::{SpringPool, SMOOTH, SNAPPY},
     theme::AccentPalette,
-    ui::{draw_tonal_segment, draw_vscrollbar, Rect},
+    ui::{draw_card, draw_vscrollbar, Rect},
 };
+
+pub const SP_PERF_RAIL: u64 = 10;
+pub const SP_PERF_TOGGLE: u64 = 11;
+pub const SP_CHART_VAL0: u64 = 12;
+pub const SP_CHART_VAL1: u64 = 13;
+
+fn series_colors(key: &Resource, a: AccentPalette) -> [u32; 2] {
+    if a.is_light() {
+        match key {
+            Resource::Cpu => [0x1C71D8, 0x1C71D8],
+            Resource::Memory => [0x1B8553, 0x1B8553],
+            Resource::Device(Kind::Disk, _) => [0x9141AC, 0xC64600],
+            Resource::Device(Kind::Network, _) => [0x1C71D8, 0x1B8553],
+            Resource::Device(Kind::Gpu, _) => [0xC01C28, 0xC01C28],
+        }
+    } else {
+        match key {
+            Resource::Cpu => [0x62A0EA, 0x62A0EA],
+            Resource::Memory => [0x33D17A, 0x33D17A],
+            Resource::Device(Kind::Disk, _) => [0xDC8ADD, 0xFFA348],
+            Resource::Device(Kind::Network, _) => [0x62A0EA, 0x33D17A],
+            Resource::Device(Kind::Gpu, _) => [0xFF7B63, 0xFF7B63],
+        }
+    }
+}
 
 #[derive(Default, PartialEq, Eq, Clone)]
 enum Resource {
@@ -126,14 +152,14 @@ fn cards(st: &SysMonitorState) -> Vec<Card<'_>> {
 }
 
 fn panes(body: Rect) -> (Rect, Rect) {
-    let rail_width = (body.width / 3).clamp(92, 210);
+    let rail_width = (body.width / 3).clamp(92, 210).min(body.width.max(0));
     (
-        Rect::new(body.x, body.y, rail_width, body.height),
+        Rect::new(body.x, body.y, rail_width, body.height.max(0)),
         Rect::new(
             body.x + rail_width + 12,
             body.y + 8,
-            body.width - rail_width - 24,
-            body.height - 16,
+            (body.width - rail_width - 24).max(0),
+            (body.height - 16).max(0),
         ),
     )
 }
@@ -179,7 +205,7 @@ fn core_grid(detail: Rect, count: usize) -> (usize, usize, Rect) {
     let grid = Rect::new(
         detail.x,
         detail.y + 70,
-        detail.width - 9,
+        (detail.width - 9).max(0),
         (height / 2).max(54).min(height),
     );
     (cols.min(count.max(1)), (grid.height / 54) as usize, grid)
@@ -191,6 +217,21 @@ fn logical_processors_fit_in_short_windows() {
     let (cols, rows, grid) = core_grid(detail, 48);
     assert!(cols >= 1 && rows >= 1);
     assert!(grid.y + rows as i32 * 54 <= detail.y + detail.height);
+
+    // Real minimum body rect for 440x280 window (minus HEADER=46, STATUS=24).
+    let (_, min_detail) = panes(Rect::new(0, 46, 440, 210));
+    let (min_cols, min_rows, min_grid) = core_grid(min_detail, 48);
+    assert!(min_cols >= 1 && min_rows >= 1);
+    assert!(min_grid.y + min_rows as i32 * 54 <= min_detail.y + min_detail.height);
+
+    // Degenerate tiny rects must never yield negative dimensions.
+    let (tiny_rail, tiny_detail) = panes(Rect::new(0, 0, 80, 12));
+    assert!(tiny_rail.width >= 0 && tiny_rail.height >= 0);
+    assert!(tiny_detail.width >= 0 && tiny_detail.height >= 0);
+    let (zero_rail, zero_detail) = panes(Rect::new(0, 0, 0, 0));
+    assert_eq!(zero_rail.width, 0);
+    assert_eq!(zero_detail.width, 0);
+    assert!(core_grid(Rect::new(0, 0, 4, 4), 8).2.width >= 0);
 }
 
 fn fields(st: &SysMonitorState, card: &Card<'_>) -> Vec<(&'static str, String)> {
@@ -382,7 +423,51 @@ impl Performance {
             .is_some_and(|card| card.key == Resource::Cpu)
     }
 
-    pub fn click(&mut self, st: &SysMonitorState, body: Rect, (x, y): (i32, i32), button: u8) {
+    pub fn sync_springs(&self, st: &SysMonitorState, body: Rect, springs: &mut SpringPool, snap: bool) {
+        let cards = cards(st);
+        let (rail, _) = panes(body);
+        let visible = rail_rows(rail);
+        let first = self.rail_scroll.min(cards.len().saturating_sub(visible));
+        let sel_idx = cards
+            .iter()
+            .position(|c| c.key == self.selected)
+            .unwrap_or(0);
+        if let Some(rel) = sel_idx.checked_sub(first).filter(|&i| i < visible) {
+            let r = rail_card(rail, rel);
+            let target_y = (r.y + 13) as f32;
+            if snap {
+                springs.snap(SP_PERF_RAIL, target_y);
+            } else {
+                springs.set_target(SP_PERF_RAIL, target_y, SNAPPY);
+            }
+        }
+        let toggle_target = if self.logical { 1.0 } else { 0.0 };
+        if snap {
+            springs.snap(SP_PERF_TOGGLE, toggle_target);
+        } else {
+            springs.set_target(SP_PERF_TOGGLE, toggle_target, SNAPPY);
+        }
+        if let Some(card) = cards.get(sel_idx) {
+            if let Some((_, vals)) = card.history.back() {
+                if snap {
+                    springs.snap(SP_CHART_VAL0, vals[0]);
+                    springs.snap(SP_CHART_VAL1, vals[1]);
+                } else {
+                    springs.set_target(SP_CHART_VAL0, vals[0], SMOOTH);
+                    springs.set_target(SP_CHART_VAL1, vals[1], SMOOTH);
+                }
+            }
+        }
+    }
+
+    pub fn click(
+        &mut self,
+        st: &SysMonitorState,
+        body: Rect,
+        (x, y): (i32, i32),
+        button: u8,
+        springs: &mut SpringPool,
+    ) {
         let cards = cards(st);
         let (rail, detail) = panes(body);
         let visible = rail_rows(rail);
@@ -391,11 +476,17 @@ impl Performance {
         if rail.contains(x, y) {
             if matches!(button, 4 | 5) {
                 self.rail_scroll = scroll_index(first, delta, cards.len(), visible);
+                self.sync_springs(st, body, springs, true);
             } else if button == 1 {
                 for (i, card) in cards.iter().skip(first).take(visible).enumerate() {
                     if rail_card(rail, i).contains(x, y) {
                         self.selected = card.key.clone();
                         self.detail_scroll = 0;
+                        self.sync_springs(st, body, springs, false);
+                        if let Some((_, vals)) = card.history.back() {
+                            springs.snap(SP_CHART_VAL0, vals[0]);
+                            springs.snap(SP_CHART_VAL1, vals[1]);
+                        }
                         break;
                     }
                 }
@@ -415,6 +506,7 @@ impl Performance {
                     if r.contains(x, y) {
                         self.logical = i == 1;
                         self.detail_scroll = 0;
+                        springs.set_target(SP_PERF_TOGGLE, if self.logical { 1.0 } else { 0.0 }, SNAPPY);
                     }
                 }
             }
@@ -452,6 +544,7 @@ impl Performance {
         st: &SysMonitorState,
         body: Rect,
         pointer: (i32, i32),
+        springs: &SpringPool,
         a: AccentPalette,
     ) {
         let cards = cards(st);
@@ -463,29 +556,42 @@ impl Performance {
             return;
         };
         let (rail, detail) = panes(body);
+        sc.fill_rect(rail.x, rail.y, rail.width, rail.height, a.bg_sidebar, 255);
+        sc.fill_rect(rail.x + rail.width - 1, rail.y, 1, rail.height, a.border_hairline, 255);
         let visible = rail_rows(rail);
         let first = self.rail_scroll.min(cards.len().saturating_sub(visible));
+        let mut active_visible_r: Option<Rect> = None;
         for (i, card) in cards.iter().skip(first).take(visible).enumerate() {
             let r = rail_card(rail, i);
             let active = card.key == selected.key;
             let hovered = r.contains(pointer.0, pointer.1);
+            let col = series_colors(&card.key, a);
             sc.fill_rounded_rect(
                 r.x,
                 r.y,
                 r.width,
                 r.height,
-                15,
+                9,
                 if active {
                     a.soft_bg
                 } else if hovered {
-                    a.surface_elevated
+                    a.surface_active
                 } else {
-                    a.surface
+                    a.surface_elevated
                 },
                 255,
             );
+            sc.stroke_rounded_rect(
+                r.x,
+                r.y,
+                r.width,
+                r.height,
+                9,
+                if active { a.primary } else { a.border_hairline },
+                if active { 160 } else { 150 },
+            );
             if active {
-                sc.fill_rounded_rect(r.x + 3, r.y + 13, 3, r.height - 26, 1, a.primary, 255);
+                active_visible_r = Some(r);
             }
             draw_icon_badge(
                 sc,
@@ -497,7 +603,11 @@ impl Performance {
                 } else {
                     a.bg_sidebar
                 },
-                if active { a.primary } else { a.text_secondary },
+                if active {
+                    if a.is_light() { col[0] } else { a.soft_fg }
+                } else {
+                    a.text_secondary
+                },
                 14,
             );
             let spark = (r.width / 3).clamp(22, 58);
@@ -513,10 +623,19 @@ impl Performance {
                     Rect::new(r.x + r.width - spark - 8, r.y + 8, spark, 26),
                     card.history,
                     card.labels,
+                    col,
+                    None,
                     None,
                     a,
                 );
             }
+        }
+        if let Some(ar) = active_visible_r {
+            let ind_y = springs
+                .get_or(SP_PERF_RAIL, (ar.y + 13) as f32)
+                .round() as i32;
+            let clamped_y = ind_y.clamp(rail.y + 6, (rail.y + rail.height - 44).max(rail.y + 6));
+            sc.fill_rounded_rect(ar.x + 3, clamped_y, 3, ar.height - 26, 1, a.primary, 255);
         }
         draw_vscrollbar(
             sc,
@@ -528,19 +647,20 @@ impl Performance {
             first as i32,
             a,
         );
+        let sel_col = series_colors(&selected.key, a);
         draw_icon_badge(
             sc,
             Rect::new(detail.x, detail.y, 36, 36),
             selected.key.icon(),
             true,
             a.soft_bg,
-            a.primary,
+            if a.is_light() { sel_col[0] } else { a.soft_fg },
             20,
         );
         let title = sc.truncate_text_bold(
             fonts,
             &selected.title,
-            23.,
+            22.,
             (detail.width * 2 / 3 - 44).max(0),
         );
         sc.draw_text_bold(
@@ -548,10 +668,10 @@ impl Performance {
             &title,
             detail.x + 44,
             detail.y + 25,
-            23.,
+            22.,
             a.text_primary,
         );
-        let title_width = sc.measure_text_bold(fonts, &title, 23.);
+        let title_width = sc.measure_text_bold(fonts, &title, 22.);
         let subtitle = sc.truncate_text(
             fonts,
             &selected.subtitle,
@@ -569,19 +689,39 @@ impl Performance {
         );
         let cpu = selected.key == Resource::Cpu;
         if cpu {
-            for (i, (r, label)) in toggles(detail)
+            let [t0, t1] = toggles(detail);
+            let group_w = (t1.x + t1.width - t0.x).max(0);
+            sc.fill_rounded_rect(t0.x, t0.y, group_w, t0.height, 9, a.surface_elevated, 255);
+            sc.stroke_rounded_rect(t0.x, t0.y, group_w, t0.height, 9, a.border_hairline, 200);
+            let t = springs.get_or(SP_PERF_TOGGLE, if self.logical { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
+            let pill_x = t0.x as f32 + (t1.x - t0.x) as f32 * t;
+            let pill_w = t0.width as f32 + (t1.width - t0.width) as f32 * t;
+            let lr = if t < 0.1 { 9 } else { 3 };
+            let rr = if t > 0.9 { 9 } else { 3 };
+            sc.fill_rounded_rect_corners(
+                pill_x.round() as i32,
+                t0.y,
+                pill_w.round() as i32,
+                t0.height,
+                lr,
+                rr,
+                rr,
+                lr,
+                a.primary,
+                255,
+            );
+            sc.fill_rect(t0.x + t0.width, t0.y + 5, 1, t0.height - 10, a.border_hairline, 180);
+            for (i, (r, label)) in [t0, t1]
                 .into_iter()
                 .zip(["Overall", "Logical Processors"])
                 .enumerate()
             {
-                let fg = draw_tonal_segment(
-                    sc,
-                    r,
-                    if i == 0 { (13, 5) } else { (5, 13) },
-                    r.contains(pointer.0, pointer.1),
-                    self.logical == (i == 1),
-                    a,
-                );
+                let active = self.logical == (i == 1);
+                if !active && r.contains(pointer.0, pointer.1) {
+                    let (lr, rr) = if i == 0 { (9, 0) } else { (0, 9) };
+                    sc.fill_rounded_rect_corners(r.x, r.y, r.width, r.height, lr, rr, rr, lr, a.surface_active, 140);
+                }
+                let fg = if active { a.on_primary } else { a.text_primary };
                 draw_icon_label(
                     sc,
                     fonts,
@@ -592,7 +732,7 @@ impl Performance {
                     } else {
                         Symbol::Grid
                     },
-                    self.logical == (i == 1),
+                    active,
                     fg,
                 );
             }
@@ -604,12 +744,20 @@ impl Performance {
             if !selected.history.is_empty()
                 && chart.y + chart.height + 20 <= detail.y + detail.height
             {
+                let smooth_last = selected.history.back().map(|(_, vals)| {
+                    [
+                        springs.get_or(SP_CHART_VAL0, vals[0]),
+                        springs.get_or(SP_CHART_VAL1, vals[1]),
+                    ]
+                });
                 charts::draw(
                     sc,
                     fonts,
                     chart,
                     selected.history,
                     selected.labels,
+                    sel_col,
+                    smooth_last,
                     Some(pointer),
                     a,
                 );
@@ -689,6 +837,9 @@ impl Performance {
         let total = st.cores.len().div_ceil(cols);
         let first = self.core_scroll.min(total.saturating_sub(rows));
         let width = grid.width / cols as i32;
+        if width < 10 {
+            return;
+        }
         for (i, core) in st
             .cores
             .iter()
@@ -701,10 +852,16 @@ impl Performance {
             };
             let x = grid.x + (i % cols) as i32 * width;
             let y = grid.y + (i / cols) as i32 * 54;
-            let color = if values[0] > 80. { a.danger } else { a.primary };
-            sc.fill_rounded_rect(x, y, width - 6, 49, 13, a.surface_elevated, 255);
-            if values[0] > 80. {
-                sc.stroke_rounded_rect(x, y, width - 6, 49, 13, a.danger, 115);
+            let high = values[0] > 80.;
+            let chart_color = if high {
+                if a.is_light() { a.danger_solid } else { a.danger }
+            } else {
+                0x3584E4
+            };
+            let text_col = if high { a.danger } else { a.soft_fg };
+            draw_card(sc, Rect::new(x, y, width - 6, 49), a);
+            if high {
+                sc.stroke_rounded_rect(x, y, width - 6, 49, 12, a.danger, 175);
             }
             sc.draw_text(
                 fonts,
@@ -716,13 +873,15 @@ impl Performance {
             );
             let usage = format!("{:.0}%", values[0]);
             let tw = sc.measure_text(fonts, &usage, 10.);
-            sc.draw_text(fonts, &usage, x + width - tw - 14, y + 15, 10., color);
+            sc.draw_text(fonts, &usage, x + width - tw - 14, y + 15, 10., text_col);
             charts::draw(
                 sc,
                 fonts,
                 Rect::new(x + 7, y + 21, width - 20, 21),
                 &core.history,
                 &["Utilization"],
+                [chart_color, chart_color],
+                None,
                 None,
                 a,
             );
@@ -757,9 +916,9 @@ fn draw_memory(
         // Account for every byte once; the kernel's Active counter also includes page cache.
         let active = mem.total_kb - free - buffers - cached;
         let parts = [
-            ("In use", active, a.primary),
-            ("Buffers", buffers, a.success),
-            ("Cached", cached, a.tertiary),
+            ("In use", active, 0x3584E4),
+            ("Buffers", buffers, 0x26A269),
+            ("Cached", cached, 0x9141AC),
             ("Free", free, a.border_strong),
         ];
         sc.draw_text(
@@ -770,27 +929,32 @@ fn draw_memory(
             11.,
             a.text_secondary,
         );
+        sc.fill_rounded_rect(detail.x, y + 16, detail.width, 10, 5, a.surface_elevated, 255);
         let mut x = detail.x;
         let mut sum = 0;
         let mut lx = detail.x;
-        for (label, size, color) in parts {
+        for (i, (label, size, color)) in parts.into_iter().enumerate() {
             sum += size;
             let end =
-                detail.x + (sum as f64 / mem.total_kb as f64 * detail.width as f64).round() as i32;
+                detail.x + (sum as f64 / mem.total_kb.max(1) as f64 * detail.width as f64).round() as i32;
             if end > x {
-                sc.fill_rect(x, y + 16, end - x, 11, color, 255);
+                let seg_w = end - x;
+                let lr = if i == 0 || x == detail.x { 5 } else { 0 };
+                let rr = if i + 1 == parts.len() || end >= detail.x + detail.width { 5 } else { 0 };
+                sc.fill_rounded_rect_corners(x, y + 16, seg_w, 10, lr, rr, rr, lr, color, 255);
             }
             x = end;
             sc.fill_circle(lx + 3, y + 39, 3., color, 255);
             sc.draw_text(fonts, label, lx + 10, y + 43, 10., a.text_secondary);
             lx += sc.measure_text(fonts, label, 10.) + 19;
         }
+        sc.stroke_rounded_rect(detail.x, y + 16, detail.width, 10, 5, a.border_hairline, 160);
     } else {
         sc.draw_text(fonts, "Swap", detail.x, y + 11, 11., a.text_secondary);
         capacity(
             sc,
-            Rect::new(detail.x, y + 17, detail.width, 9),
-            mem.swap_used_kb() as f32 / mem.swap_total_kb as f32,
+            Rect::new(detail.x, y + 19, detail.width, 4),
+            mem.swap_used_kb() as f32 / mem.swap_total_kb.max(1) as f32,
             a,
         );
     }

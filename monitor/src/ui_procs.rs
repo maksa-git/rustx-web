@@ -3,23 +3,28 @@ use crate::{
     sysstat::{send_signal, ProcEntry, ProcSort, SysMonitorState},
 };
 use rustx_common::icons::{
-    draw_icon_badge, draw_icon_btn, draw_icon_label, draw_symbol_state, Symbol,
+    draw_icon_badge, draw_icon_btn, draw_icon_input, draw_icon_label, draw_symbol_state, Symbol,
 };
 use rustx_common::{
     app::*,
     gfx::{FontCache, ScaledCanvas},
+    motion::{SpringPool, SETTLE, SNAPPY},
     theme::AccentPalette,
     ui::{
-        draw_btn, draw_danger_btn, draw_modal_surface, draw_primary_btn, draw_tonal_segment,
+        draw_btn, draw_danger_btn, draw_modal_surface, draw_primary_btn,
         draw_vscrollbar, ContextMenu, Rect,
     },
 };
+
 use std::{
     collections::{HashMap, HashSet},
     fs,
     sync::mpsc,
     time::{Duration, Instant},
 };
+
+pub const SP_PROC_VIEW: u64 = 20;
+pub const SP_DIALOG: u64 = 21;
 
 const ROW: i32 = 28;
 const SORTS: [ProcSort; 6] = [
@@ -194,7 +199,7 @@ impl Default for Processes {
 
 fn modal(size: (i32, i32), details: bool) -> Rect {
     let (w, h) = if details { (480, 320) } else { (390, 156) };
-    Rect::centered(size, (w.min(size.0 - 16), h.min(size.1 - 16)))
+    Rect::centered(size, (w.min((size.0 - 16).max(0)), h.min((size.1 - 16).max(0))))
 }
 
 fn modal_buttons(r: Rect) -> [Rect; 2] {
@@ -351,7 +356,7 @@ impl Processes {
         }
     }
 
-    fn action(&mut self, st: &SysMonitorState, action: usize) {
+    fn action(&mut self, st: &SysMonitorState, action: usize, springs: &mut SpringPool) {
         let Some(p) = self.selected().cloned() else {
             return;
         };
@@ -364,7 +369,9 @@ impl Processes {
                     } else {
                         libc::SIGKILL
                     },
-                ))
+                ));
+                springs.snap(SP_DIALOG, 18.0);
+                springs.set_target(SP_DIALOG, 0.0, SETTLE);
             }
             3 => {
                 let details = process_details(st, &p);
@@ -378,6 +385,8 @@ impl Processes {
                     });
                 self.details = Some(details);
                 self.pending_details = Some((id, rx));
+                springs.snap(SP_DIALOG, 18.0);
+                springs.set_target(SP_DIALOG, 0.0, SETTLE);
             }
             4 if p.can_signal() => self.signal(
                 &p,
@@ -402,6 +411,7 @@ impl Processes {
         size: (i32, i32),
         pointer: (i32, i32),
         button: u8,
+        springs: &mut SpringPool,
     ) {
         let (x, y) = pointer;
         self.motion(pointer);
@@ -428,7 +438,7 @@ impl Processes {
         }
         if let Some(menu) = self.menu.take() {
             if let Some(action) = menu.hit(x, y).filter(|_| button == 1) {
-                self.action(st, action);
+                self.action(st, action, springs);
             }
             return;
         }
@@ -448,9 +458,10 @@ impl Processes {
             if let Some(i) = layout.view.iter().position(|r| r.contains(x, y)) {
                 self.tree = i == 1;
                 self.scroll = 0;
+                springs.set_target(SP_PROC_VIEW, if self.tree { 1.0 } else { 0.0 }, SNAPPY);
                 self.rebuild(st);
             } else if let Some(i) = layout.actions.iter().position(|r| r.contains(x, y)) {
-                self.action(st, i + 1);
+                self.action(st, i + 1, springs);
             } else if let Some(i) = layout.column_at(pointer) {
                 let sort = SORTS[i];
                 self.ascending = if self.sort == sort {
@@ -509,7 +520,7 @@ impl Processes {
         } else if self.last_click.is_some_and(|(previous, at)| {
             previous == id && at.elapsed() <= Duration::from_millis(350)
         }) {
-            self.action(st, 3);
+            self.action(st, 3, springs);
             self.last_click = None;
         } else {
             self.last_click = Some((id, Instant::now()));
@@ -523,6 +534,7 @@ impl Processes {
         sym: u32,
         ch: Option<char>,
         control: bool,
+        springs: &mut SpringPool,
     ) {
         if self.overlay_open() {
             if sym == KEY_ESCAPE {
@@ -558,8 +570,8 @@ impl Processes {
             return;
         }
         match sym {
-            KEY_RETURN | KEY_KP_ENTER => self.action(st, 3),
-            KEY_DELETE => self.action(st, 1),
+            KEY_RETURN | KEY_KP_ENTER => self.action(st, 3, springs),
+            KEY_DELETE => self.action(st, 1, springs),
             KEY_UP | KEY_DOWN | KEY_PAGE_UP | KEY_PAGE_DOWN | KEY_HOME | KEY_END => {
                 let layout = Layout::new(body);
                 let visible = layout.visible().max(1);
@@ -593,84 +605,56 @@ impl Processes {
         fonts: &mut FontCache,
         st: &SysMonitorState,
         body: Rect,
+        springs: &SpringPool,
         a: AccentPalette,
     ) {
         let layout = Layout::new(body);
-        let search = layout.search;
-        sc.fill_rounded_rect(
-            search.x,
-            search.y,
-            search.width,
-            search.height,
-            search.height / 2,
-            a.input_bg,
-            255,
-        );
-        sc.stroke_rounded_rect(
-            search.x,
-            search.y,
-            search.width,
-            search.height,
-            search.height / 2,
-            if self.focused {
-                a.primary
-            } else {
-                a.border_subtle
-            },
-            255,
-        );
-        draw_symbol_state(
+        draw_icon_input(
             sc,
+            fonts,
+            layout.search,
+            &self.filter,
+            "Search name, command, PID, user",
             Symbol::Search,
-            false,
-            search.x + 16,
-            search.y + search.height / 2,
-            14,
-            a.text_muted,
-        );
-        let placeholder = "Search name, command, PID, user";
-        let mut shown = sc.truncate_text(
-            fonts,
-            if self.filter.is_empty() {
-                placeholder
-            } else {
-                &self.filter
-            },
-            11.5,
-            (search.width - 49).max(0),
-        );
-        if !self.filter.is_empty() && self.focused && self.filter.chars().count() < 120 {
-            shown.push('|');
-        }
-        sc.draw_text(
-            fonts,
-            &shown,
-            search.x + 29,
-            search.y + (search.height + 9) / 2,
-            11.5,
-            if self.filter.is_empty() {
-                a.text_muted
-            } else {
-                a.text_primary
-            },
+            self.focused,
+            a,
         );
         let hovered = |r: Rect| r.contains(self.pointer.0, self.pointer.1);
+        let [v0, v1] = layout.view;
+        let vw = (v1.x + v1.width - v0.x).max(0);
+        sc.fill_rounded_rect(v0.x, v0.y, vw, v0.height, 9, a.surface_elevated, 255);
+        sc.stroke_rounded_rect(v0.x, v0.y, vw, v0.height, 9, a.border_hairline, 200);
+        let t = springs.get_or(SP_PROC_VIEW, if self.tree { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
+        let pill_x = v0.x as f32 + (v1.x - v0.x) as f32 * t;
+        let lr = if t < 0.1 { 9 } else { 3 };
+        let rr = if t > 0.9 { 9 } else { 3 };
+        sc.fill_rounded_rect_corners(
+            pill_x.round() as i32,
+            v0.y,
+            v0.width,
+            v0.height,
+            lr,
+            rr,
+            rr,
+            lr,
+            a.primary,
+            255,
+        );
+        sc.fill_rect(v0.x + v0.width, v0.y + 5, 1, v0.height - 10, a.border_hairline, 180);
         for (i, (r, label)) in layout.view.into_iter().zip(["Flat", "Tree"]).enumerate() {
-            let fg = draw_tonal_segment(
-                sc,
-                r,
-                if i == 0 { (14, 5) } else { (5, 14) },
-                hovered(r),
-                self.tree == (i == 1),
-                a,
-            );
+            let active = self.tree == (i == 1);
+            if !active && hovered(r) {
+                let (lr, rr) = if i == 0 { (9, 0) } else { (0, 9) };
+                sc.fill_rounded_rect_corners(r.x, r.y, r.width, r.height, lr, rr, rr, lr, a.surface_active, 140);
+            }
+            let fg = if active { a.on_primary } else { a.text_primary };
             draw_icon_label(
                 sc,
                 fonts,
                 r,
                 label,
                 if i == 0 { Symbol::Flat } else { Symbol::Tree },
-                self.tree == (i == 1),
+                active,
                 fg,
             );
         }
@@ -682,7 +666,8 @@ impl Processes {
             .enumerate()
         {
             if !enabled {
-                sc.fill_rounded_rect(r.x, r.y, r.width, r.height, 14, a.surface, 155);
+                sc.fill_rounded_rect(r.x, r.y, r.width, r.height, 9, a.surface, 155);
+                sc.stroke_rounded_rect(r.x, r.y, r.width, r.height, 9, a.border_hairline, 140);
                 draw_icon_label(
                     sc,
                     fonts,
@@ -730,12 +715,13 @@ impl Processes {
                 r.width,
                 r.height,
                 if hovered(r) {
-                    a.surface_elevated
+                    a.surface_active
                 } else {
                     a.bg_header
                 },
                 255,
             );
+            sc.fill_rect(r.x, r.y + r.height - 1, r.width, 1, a.border_hairline, 255);
             let reserve = if active { 14 } else { 0 };
             let text = sc.truncate_text_bold(fonts, label, 10.5, (r.width - reserve - 8).max(0));
             sc.draw_text_bold(fonts, &text, r.x + 4, r.y + 18, 10.5, a.text_secondary);
@@ -774,7 +760,7 @@ impl Processes {
                     r.y,
                     r.width,
                     r.height,
-                    12,
+                    6,
                     if selected {
                         a.soft_bg
                     } else {
@@ -853,7 +839,7 @@ impl Processes {
                     x,
                     y + 18,
                     11.,
-                    if selected { a.soft_fg } else { a.text_primary },
+                    if selected && heat < 45. { a.soft_fg } else { a.text_primary },
                 );
             }
         }
@@ -874,6 +860,7 @@ impl Processes {
         sc: &mut ScaledCanvas,
         fonts: &mut FontCache,
         size: (i32, i32),
+        springs: &SpringPool,
         a: AccentPalette,
     ) {
         self.poll_details();
@@ -881,8 +868,10 @@ impl Processes {
             menu.draw(sc, fonts, a);
         }
         let hover = |r: Rect| r.contains(self.pointer.0, self.pointer.1);
+        let dy = springs.get(SP_DIALOG).round() as i32;
         if let Some((p, sig)) = &self.confirm {
-            let r = modal(size, false);
+            let mut r = modal(size, false);
+            r.y += dy;
             draw_modal_surface(sc, size, r, a);
             let (title, signal) = if *sig == libc::SIGKILL {
                 ("Force Kill Process", "SIGKILL")
@@ -926,10 +915,18 @@ impl Processes {
                 hover(ok),
             );
         } else if let Some(details) = &mut self.details {
-            let r = modal(size, true);
+            let mut r = modal(size, true);
+            r.y += dy;
             draw_modal_surface(sc, size, r, a);
-            sc.fill_rounded_rect(r.x + 16, r.y + 7, 32, 32, 10, a.soft_bg, 255);
-            draw_symbol_state(sc, Symbol::Info, true, r.x + 32, r.y + 23, 18, a.primary);
+            draw_icon_badge(
+                sc,
+                Rect::new(r.x + 16, r.y + 7, 32, 32),
+                Symbol::Info,
+                true,
+                a.soft_bg,
+                a.soft_fg,
+                18,
+            );
             sc.draw_text_bold(
                 fonts,
                 "Process Details",

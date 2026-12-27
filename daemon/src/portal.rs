@@ -338,9 +338,10 @@ impl Portal {
             .route("/portal.css", get(portal_css))
             .route("/portal.js", get(portal_js))
             .route("/favicon.svg", get(super::serve_favicon))
-            .route("/m3e-tokens.css", get(super::serve_tokens))
-            .route("/gsflex-regular.ttf", get(super::serve_regular_font))
-            .route("/gsflex-semibold.ttf", get(super::serve_semibold_font))
+            .route("/adwaita-tokens.css", get(super::serve_tokens))
+            .route("/springs.js", get(super::serve_springs_js))
+            .route("/font-regular.ttf", get(super::serve_inter_font))
+            .route("/mono.ttf", get(super::serve_mono_font))
             .route("/api/auth/status", get(auth_status))
             .route(
                 "/api/auth/login",

@@ -1,43 +1,58 @@
 use std::f32::consts::TAU;
 use std::path::PathBuf;
 
-pub mod m3e {
-    include!(concat!(env!("OUT_DIR"), "/m3e_tokens.rs"));
+pub mod adwaita {
+    include!(concat!(env!("OUT_DIR"), "/adwaita_tokens.rs"));
 }
 
-pub const DAWN_SEED: u32 = m3e::PRIMARY;
-pub const BG_DEEP: u32 = m3e::SURFACE_DIM;
-pub const BG_BASE: u32 = m3e::SURFACE;
-pub const BG_SIDEBAR: u32 = m3e::SURFACE_CONTAINER_LOW;
-pub const BG_HEADER: u32 = m3e::SURFACE_CONTAINER;
-pub const SURFACE: u32 = m3e::SURFACE_CONTAINER;
-pub const SURFACE_ELEVATED: u32 = m3e::SURFACE_CONTAINER_HIGH;
-pub const SURFACE_ACTIVE: u32 = m3e::SURFACE_CONTAINER_HIGHEST;
-pub const INPUT_BG: u32 = m3e::SURFACE_CONTAINER_LOWEST;
-pub const BORDER_HAIRLINE: u32 = m3e::OUTLINE_VARIANT;
-pub const BORDER_SUBTLE: u32 = m3e::OUTLINE_VARIANT;
-pub const BORDER_STRONG: u32 = m3e::OUTLINE;
-pub const TEXT_PRIMARY: u32 = m3e::ON_SURFACE;
-pub const TEXT_SECONDARY: u32 = m3e::ON_SURFACE_VARIANT;
-pub const TEXT_MUTED: u32 = m3e::OUTLINE;
-pub const SUCCESS: u32 = m3e::SUCCESS;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorScheme {
+    #[default]
+    Dark,
+    Light,
+}
+
+pub const DAWN_SEED: u32 = adwaita::ACCENT_BG_COLOR;
+pub const BG_DEEP: u32 = adwaita::VIEW_BG_COLOR;
+pub const BG_BASE: u32 = adwaita::WINDOW_BG_COLOR;
+pub const BG_SIDEBAR: u32 = adwaita::SIDEBAR_BG_COLOR;
+pub const BG_HEADER: u32 = adwaita::HEADERBAR_BG_COLOR;
+pub const SURFACE: u32 = adwaita::WINDOW_BG_COLOR;
+pub const SURFACE_ELEVATED: u32 = adwaita::CARD_BG_COLOR;
+pub const SURFACE_ACTIVE: u32 = state_layer_const(adwaita::CARD_BG_COLOR, 0xFFFFFF, 10);
+pub const INPUT_BG: u32 = adwaita::VIEW_BG_COLOR;
+pub const BORDER_HAIRLINE: u32 = adwaita::BORDER_COLOR;
+pub const BORDER_SUBTLE: u32 = adwaita::BORDER_COLOR;
+pub const BORDER_STRONG: u32 = state_layer_const(adwaita::WINDOW_BG_COLOR, 0xFFFFFF, 28);
+pub const TEXT_PRIMARY: u32 = adwaita::WINDOW_FG_COLOR;
+pub const TEXT_SECONDARY: u32 = adwaita::DIM_LABEL_COLOR;
+pub const TEXT_MUTED: u32 = state_layer_const(adwaita::WINDOW_BG_COLOR, 0xFFFFFF, 55);
+pub const SUCCESS: u32 = adwaita::SUCCESS_COLOR;
 pub const SUCCESS_SOFT: u32 = 0xA7F3D0;
-pub const SUCCESS_BG: u32 = 0x14352A;
-pub const DANGER: u32 = m3e::ERROR;
-pub const DANGER_SOFT: u32 = m3e::ON_ERROR_CONTAINER;
-pub const DANGER_TEXT: u32 = m3e::ON_ERROR_CONTAINER;
-pub const DANGER_BG: u32 = m3e::ERROR_CONTAINER;
-pub const DANGER_BORDER: u32 = m3e::ERROR;
-pub const UPSTREAM_FG: u32 = m3e::ON_TERTIARY_CONTAINER;
-pub const UPSTREAM_BG: u32 = m3e::TERTIARY_CONTAINER;
-pub const BADGE_PASTELS: [u32; 4] = [0x7FD8F5, 0xAFC4FF, 0xF5A9D0, 0xF7C48B];
-pub const BADGE_INK: u32 = 0x15182B;
+pub const SUCCESS_BG: u32 = adwaita::SUCCESS_SUBTLE_BG;
+pub const DANGER: u32 = adwaita::ERROR_COLOR;
+pub const DANGER_SOFT: u32 = adwaita::ERROR_COLOR;
+pub const DANGER_TEXT: u32 = adwaita::DESTRUCTIVE_FG_COLOR;
+pub const DANGER_BG: u32 = adwaita::DESTRUCTIVE_BG_COLOR;
+pub const DANGER_BORDER: u32 = adwaita::DESTRUCTIVE_BG_COLOR;
+pub const UPSTREAM_FG: u32 = adwaita::WARNING_COLOR;
+pub const UPSTREAM_BG: u32 = adwaita::WARNING_SUBTLE_BG;
+pub const BADGE_PASTELS: [u32; 4] = [0x78AEED, 0x7BDFF2, 0x8FF0A4, 0xDCBAEF];
+pub const BADGE_INK: u32 = 0x1D1D20;
+
+const fn state_layer_const(fill: u32, foreground: u32, percent: u32) -> u32 {
+    let p = if percent > 100 { 100 } else { percent };
+    let r = (((fill >> 16) & 255) * (100 - p) + ((foreground >> 16) & 255) * p + 50) / 100;
+    let g = (((fill >> 8) & 255) * (100 - p) + ((foreground >> 8) & 255) * p + 50) / 100;
+    let b = ((fill & 255) * (100 - p) + (foreground & 255) * p + 50) / 100;
+    (r << 16) | (g << 8) | b
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccentPalette {
     pub name: &'static str,
     pub seed: u32,
-    // Expressive tonal dark surfaces tinted by wallpaper hue
+    // Libadwaita neutral surfaces
     pub bg_deep: u32,
     pub bg_base: u32,
     pub bg_sidebar: u32,
@@ -53,7 +68,7 @@ pub struct AccentPalette {
     pub text_primary: u32,
     pub text_secondary: u32,
     pub text_muted: u32,
-    // Primary expressive accents
+    // Primary accent tokens
     pub primary: u32,
     pub on_primary: u32,
     pub hover: u32,
@@ -61,7 +76,7 @@ pub struct AccentPalette {
     pub border: u32,
     pub soft_bg: u32,
     pub soft_fg: u32,
-    // Secondary & complementary Tertiary
+    // Secondary & tertiary roles
     pub secondary_bg: u32,
     pub secondary_fg: u32,
     pub tertiary: u32,
@@ -171,186 +186,227 @@ pub fn hsl_to_rgb(h_deg: f32, s: f32, l: f32) -> u32 {
         | ((b * 255.0).round() as u32)
 }
 
-fn calibrate_bright_accent(h: f32, s: f32, target_lum: f32) -> u32 {
-    let mut lo = 0.45f32;
-    let mut hi = 0.94f32;
-    for _ in 0..16 {
-        let mid = (lo + hi) * 0.5;
-        let col = hsl_to_rgb(h, s, mid);
-        if relative_luminance(col) < target_lum {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    hsl_to_rgb(h, s, (lo + hi) * 0.5)
-}
-
-fn calibrate_dark_on(h: f32, s: f32, fg_pastel: u32, min_contrast: f32) -> u32 {
-    let mut lo = 0.04f32;
-    let mut hi = 0.30f32;
-    for _ in 0..16 {
-        let mid = (lo + hi) * 0.5;
-        let col = hsl_to_rgb(h, s, mid);
-        if contrast_ratio(fg_pastel, col) >= min_contrast {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    hsl_to_rgb(h, s, lo)
-}
-
-impl AccentPalette {
-    fn dawn() -> Self {
-        Self {
-            name: "Auto",
-            seed: DAWN_SEED,
-            bg_deep: BG_DEEP,
-            bg_base: BG_BASE,
-            bg_sidebar: BG_SIDEBAR,
-            bg_header: BG_HEADER,
-            surface: SURFACE,
-            surface_elevated: SURFACE_ELEVATED,
-            surface_active: SURFACE_ACTIVE,
-            input_bg: INPUT_BG,
-            border_hairline: BORDER_HAIRLINE,
-            border_subtle: BORDER_SUBTLE,
-            border_strong: BORDER_STRONG,
-            text_primary: TEXT_PRIMARY,
-            text_secondary: TEXT_SECONDARY,
-            text_muted: TEXT_MUTED,
-            primary: m3e::PRIMARY,
-            on_primary: m3e::ON_PRIMARY,
-            hover: state_layer(m3e::PRIMARY, m3e::ON_PRIMARY, 8),
-            dark: m3e::PRIMARY_CONTAINER,
-            border: m3e::PRIMARY,
-            soft_bg: m3e::PRIMARY_CONTAINER,
-            soft_fg: m3e::ON_PRIMARY_CONTAINER,
-            secondary_bg: m3e::SECONDARY_CONTAINER,
-            secondary_fg: m3e::ON_SECONDARY_CONTAINER,
-            tertiary: m3e::TERTIARY,
-            on_tertiary: m3e::ON_TERTIARY,
-            tertiary_bg: m3e::TERTIARY_CONTAINER,
-            tertiary_fg: m3e::ON_TERTIARY_CONTAINER,
-            success: SUCCESS,
-            danger: DANGER,
-            danger_bg: DANGER_BG,
-            danger_fg: DANGER_TEXT,
-            danger_solid: DANGER_BG,
-        }
-    }
-
-    pub fn from_seed(seed: u32, name: &'static str) -> Self {
-        if name == "Auto" && seed == DAWN_SEED {
-            return Self::dawn();
-        }
-        let (h, raw_s, _) = rgb_to_hsl(seed);
-        let neutral = raw_s < 0.12;
-        let surf_s = if neutral {
-            0.36
-        } else {
-            (raw_s * 0.48).clamp(0.31, 0.44)
-        };
-        let accent_s = if neutral {
-            0.22
-        } else {
-            raw_s.clamp(0.58, 0.90)
-        };
-        let eff_h = if neutral { 225.0 } else { h };
-
-        let h_sec = (eff_h + 14.0).rem_euclid(360.0);
-        // Shift tertiary ~55 deg (avoid red-orange collapsing into same hue)
-        let h_tert = if (340.0..=360.0).contains(&eff_h) || (0.0..=25.0).contains(&eff_h) {
-            (eff_h + 44.0).rem_euclid(360.0)
-        } else {
-            (eff_h + 56.0).rem_euclid(360.0)
-        };
-
-        let bg_deep = hsl_to_rgb(eff_h, surf_s * 0.95, 0.075);
-        let bg_base = hsl_to_rgb(eff_h, surf_s, 0.105);
-        let bg_sidebar = hsl_to_rgb(eff_h, surf_s, 0.128);
-        let bg_header = hsl_to_rgb(eff_h, surf_s * 0.95, 0.155);
-        let surface = hsl_to_rgb(eff_h, surf_s * 0.95, 0.165);
-        let surface_elevated = hsl_to_rgb(eff_h, surf_s * 0.90, 0.210);
-        let surface_active = hsl_to_rgb(eff_h, surf_s * 0.85, 0.265);
-        let input_bg = INPUT_BG;
-
-        let border_hairline = hsl_to_rgb(eff_h, surf_s * 0.72, 0.285);
-        let border_subtle = hsl_to_rgb(eff_h, surf_s * 0.72, 0.360);
-        let border_strong = hsl_to_rgb(eff_h, surf_s * 0.75, 0.500);
-
-        let text_primary = hsl_to_rgb(eff_h, surf_s * 0.55, 0.930);
-        let text_secondary = hsl_to_rgb(eff_h, surf_s * 0.65, 0.760);
-        let text_muted = hsl_to_rgb(eff_h, surf_s * 0.60, 0.580);
-
-        let primary = calibrate_bright_accent(eff_h, accent_s, 0.52);
-        let on_primary = calibrate_dark_on(eff_h, (accent_s * 0.68).min(0.65), primary, 7.5);
-        let hover = calibrate_bright_accent(eff_h, (accent_s * 0.94).max(0.20), 0.62);
-        let dark = calibrate_bright_accent(eff_h, accent_s, 0.38);
-        let border = hover;
-
-        let soft_bg = hsl_to_rgb(eff_h, (accent_s * 0.58).max(0.16), 0.265);
-        let soft_fg = calibrate_bright_accent(eff_h, (accent_s * 0.95).max(0.22), 0.72);
-
-        let secondary_bg = hsl_to_rgb(h_sec, (surf_s * 1.15).min(0.38), 0.235);
-        let secondary_fg = hsl_to_rgb(h_sec, (accent_s * 0.62).max(0.18), 0.895);
-
-        let tert_s = (accent_s * 0.92).clamp(0.42, 0.88);
-        let tertiary = calibrate_bright_accent(h_tert, tert_s, 0.50);
-        let on_tertiary = calibrate_dark_on(h_tert, tert_s * 0.65, tertiary, 7.5);
-        let tertiary_bg = hsl_to_rgb(h_tert, (tert_s * 0.56).max(0.18), 0.265);
-        let tertiary_fg = calibrate_bright_accent(h_tert, tert_s, 0.72);
-
-        Self {
-            name,
-            seed,
-            bg_deep,
-            bg_base,
-            bg_sidebar,
-            bg_header,
-            surface,
-            surface_elevated,
-            surface_active,
-            input_bg,
-            border_hairline,
-            border_subtle,
-            border_strong,
-            text_primary,
-            text_secondary,
-            text_muted,
-            primary,
-            on_primary,
-            hover,
-            dark,
-            border,
-            soft_bg,
-            soft_fg,
-            secondary_bg,
-            secondary_fg,
-            tertiary,
-            on_tertiary,
-            tertiary_bg,
-            tertiary_fg,
-            success: SUCCESS,
-            danger: DANGER,
-            danger_bg: DANGER_BG,
-            danger_fg: DANGER_TEXT,
-            danger_solid: DANGER_BG,
-        }
-    }
-}
-
-pub const ACCENT_PRESETS: [(&str, u32); 6] = [
+pub const ACCENT_PRESETS: [(&str, u32); 10] = [
     ("Auto", DAWN_SEED),
-    ("Cobalt", 0x7BA3FF),
-    ("Orchid", 0xC084FC),
-    ("Sage", 0x6EC286),
-    ("Coral", 0xE86A58),
-    ("Sky", 0x38BDF8),
+    ("Blue", adwaita::ACCENT_BLUE),
+    ("Teal", adwaita::ACCENT_TEAL),
+    ("Green", adwaita::ACCENT_GREEN),
+    ("Yellow", adwaita::ACCENT_YELLOW),
+    ("Orange", adwaita::ACCENT_ORANGE),
+    ("Red", adwaita::ACCENT_RED),
+    ("Pink", adwaita::ACCENT_PINK),
+    ("Purple", adwaita::ACCENT_PURPLE),
+    ("Slate", adwaita::ACCENT_SLATE),
 ];
 
 pub const ACCENT_COUNT: usize = ACCENT_PRESETS.len();
+
+struct GnomeAccentSpec {
+    bg: u32,
+    dark_text: u32,
+    light_text: u32,
+}
+
+const GNOME_ACCENTS: [GnomeAccentSpec; 9] = [
+    GnomeAccentSpec {
+        bg: adwaita::ACCENT_BLUE,
+        dark_text: 0x78aeed,
+        light_text: 0x1c71d8,
+    },
+    GnomeAccentSpec {
+        bg: adwaita::ACCENT_TEAL,
+        dark_text: 0x7bdff2,
+        light_text: 0x1b7384,
+    },
+    GnomeAccentSpec {
+        bg: adwaita::ACCENT_GREEN,
+        dark_text: 0x8ff0a4,
+        light_text: 0x267934,
+    },
+    GnomeAccentSpec {
+        bg: adwaita::ACCENT_YELLOW,
+        dark_text: 0xf8e45c,
+        light_text: 0x8a5d00,
+    },
+    GnomeAccentSpec {
+        bg: adwaita::ACCENT_ORANGE,
+        dark_text: 0xffbe6f,
+        light_text: 0xb84600,
+    },
+    GnomeAccentSpec {
+        bg: adwaita::ACCENT_RED,
+        dark_text: 0xff7b63,
+        light_text: 0xc01c28,
+    },
+    GnomeAccentSpec {
+        bg: adwaita::ACCENT_PINK,
+        dark_text: 0xf9a8d4,
+        light_text: 0xa83870,
+    },
+    GnomeAccentSpec {
+        bg: adwaita::ACCENT_PURPLE,
+        dark_text: 0xdcbaef,
+        light_text: 0x7a2f95,
+    },
+    GnomeAccentSpec {
+        bg: adwaita::ACCENT_SLATE,
+        dark_text: 0xb5c5d6,
+        light_text: 0x4f6272,
+    },
+];
+
+/// Maps any RGB seed color to the nearest GNOME 47+ accent index (`1..=9`).
+pub fn nearest_gnome_accent_idx(seed: u32) -> usize {
+    let (h, s, _) = rgb_to_hsl(seed);
+    if s < 0.14 {
+        return 9; // Slate for neutral/desaturated wallpapers
+    }
+    let mut best_idx = 1usize;
+    let mut best_dist = f32::INFINITY;
+    for (i, spec) in GNOME_ACCENTS.iter().enumerate() {
+        let idx = i + 1;
+        if idx == 9 {
+            continue; // skip Slate for saturated seeds
+        }
+        let (ah, _, _) = rgb_to_hsl(spec.bg);
+        let diff = (h - ah).abs();
+        let dist = diff.min(360.0 - diff);
+        if dist < best_dist {
+            best_dist = dist;
+            best_idx = idx;
+        }
+    }
+    best_idx
+}
+
+impl AccentPalette {
+    /// Returns true when the palette represents a light surface scheme.
+    #[inline]
+    pub fn is_light(&self) -> bool {
+        relative_luminance(self.bg_base) > 0.5
+    }
+
+    /// Builds an authentic Libadwaita palette for the given scheme and preset index (`0..=9`).
+    pub fn adwaita(scheme: ColorScheme, accent_idx: usize) -> Self {
+        let clamped_idx = if accent_idx < ACCENT_COUNT {
+            accent_idx
+        } else {
+            0
+        };
+        let resolved_idx = if clamped_idx == 0 { 1 } else { clamped_idx };
+        let spec = &GNOME_ACCENTS[resolved_idx - 1];
+        let name = ACCENT_PRESETS[clamped_idx].0;
+        let seed = spec.bg;
+
+        match scheme {
+            ColorScheme::Dark => {
+                let soft_bg = state_layer(adwaita::dark::VIEW_BG_COLOR, spec.bg, 20);
+                let soft_fg = spec.dark_text;
+                let bg_base = adwaita::dark::WINDOW_BG_COLOR;
+                let surface_elevated = adwaita::dark::CARD_BG_COLOR;
+                Self {
+                    name,
+                    seed,
+                    bg_deep: adwaita::dark::VIEW_BG_COLOR,
+                    bg_base,
+                    bg_sidebar: adwaita::dark::SIDEBAR_BG_COLOR,
+                    bg_header: adwaita::dark::HEADERBAR_BG_COLOR,
+                    surface: adwaita::dark::POPOVER_BG_COLOR,
+                    surface_elevated,
+                    surface_active: state_layer(surface_elevated, 0xFFFFFF, 10),
+                    input_bg: adwaita::dark::VIEW_BG_COLOR,
+                    border_hairline: adwaita::dark::BORDER_COLOR,
+                    border_subtle: state_layer(bg_base, 0xFFFFFF, 18),
+                    border_strong: state_layer(bg_base, 0xFFFFFF, 28),
+                    text_primary: adwaita::dark::WINDOW_FG_COLOR,
+                    text_secondary: adwaita::dark::DIM_LABEL_COLOR,
+                    text_muted: state_layer(bg_base, 0xFFFFFF, 55),
+                    primary: spec.bg,
+                    on_primary: adwaita::dark::ACCENT_FG_COLOR,
+                    hover: state_layer(spec.bg, 0x000000, 10),
+                    dark: state_layer(spec.bg, 0x000000, 18),
+                    border: spec.bg,
+                    soft_bg,
+                    soft_fg,
+                    secondary_bg: surface_elevated,
+                    secondary_fg: adwaita::dark::WINDOW_FG_COLOR,
+                    tertiary: adwaita::dark::WARNING_BG_COLOR,
+                    on_tertiary: adwaita::dark::WARNING_FG_COLOR,
+                    tertiary_bg: adwaita::dark::WARNING_SUBTLE_BG,
+                    tertiary_fg: adwaita::dark::WARNING_COLOR,
+                    success: adwaita::dark::SUCCESS_COLOR,
+                    danger: adwaita::dark::ERROR_COLOR,
+                    danger_bg: adwaita::dark::DESTRUCTIVE_SUBTLE_BG,
+                    danger_fg: adwaita::dark::DESTRUCTIVE_COLOR,
+                    danger_solid: adwaita::dark::DESTRUCTIVE_BG_COLOR,
+                }
+            }
+            ColorScheme::Light => {
+                let soft_bg = state_layer(adwaita::light::VIEW_BG_COLOR, spec.bg, 10);
+                let soft_fg = spec.light_text;
+                let bg_base = adwaita::light::WINDOW_BG_COLOR;
+                let surface_elevated = adwaita::light::CARD_BG_COLOR;
+                Self {
+                    name,
+                    seed,
+                    bg_deep: adwaita::light::SIDEBAR_BG_COLOR,
+                    bg_base,
+                    bg_sidebar: adwaita::light::SIDEBAR_BG_COLOR,
+                    bg_header: adwaita::light::HEADERBAR_BG_COLOR,
+                    surface: adwaita::light::POPOVER_BG_COLOR,
+                    surface_elevated,
+                    surface_active: state_layer(bg_base, 0x000006, 9),
+                    input_bg: adwaita::light::VIEW_BG_COLOR,
+                    border_hairline: adwaita::light::BORDER_COLOR,
+                    border_subtle: state_layer(bg_base, 0x000006, 15),
+                    border_strong: state_layer(bg_base, 0x000006, 26),
+                    text_primary: adwaita::light::WINDOW_FG_COLOR,
+                    text_secondary: adwaita::light::DIM_LABEL_COLOR,
+                    text_muted: state_layer(bg_base, 0x000006, 52),
+                    primary: spec.bg,
+                    on_primary: adwaita::light::ACCENT_FG_COLOR,
+                    hover: state_layer(spec.bg, 0x000000, 10),
+                    dark: state_layer(spec.bg, 0x000000, 20),
+                    border: spec.bg,
+                    soft_bg,
+                    soft_fg,
+                    secondary_bg: adwaita::light::SIDEBAR_BG_COLOR,
+                    secondary_fg: adwaita::light::WINDOW_FG_COLOR,
+                    tertiary: adwaita::light::WARNING_BG_COLOR,
+                    on_tertiary: adwaita::light::WARNING_FG_COLOR,
+                    tertiary_bg: adwaita::light::WARNING_SUBTLE_BG,
+                    tertiary_fg: adwaita::light::WARNING_COLOR,
+                    success: adwaita::light::SUCCESS_COLOR,
+                    danger: adwaita::light::ERROR_COLOR,
+                    danger_bg: adwaita::light::DESTRUCTIVE_SUBTLE_BG,
+                    danger_fg: adwaita::light::DESTRUCTIVE_COLOR,
+                    danger_solid: adwaita::light::DESTRUCTIVE_BG_COLOR,
+                }
+            }
+        }
+    }
+
+    /// Maps an arbitrary seed color to the nearest authentic GNOME 47+ accent palette.
+    pub fn from_seed_with_scheme(seed: u32, name: &'static str, scheme: ColorScheme) -> Self {
+        let idx = if let Some(pos) = ACCENT_PRESETS
+            .iter()
+            .skip(1)
+            .position(|&(preset_name, preset_seed)| preset_name == name || preset_seed == seed)
+        {
+            pos + 1
+        } else {
+            nearest_gnome_accent_idx(seed)
+        };
+        let mut pal = Self::adwaita(scheme, idx);
+        pal.name = name;
+        pal.seed = seed;
+        pal
+    }
+
+    pub fn from_seed(seed: u32, name: &'static str) -> Self {
+        Self::from_seed_with_scheme(seed, name, ColorScheme::Dark)
+    }
+}
 
 pub fn state_layer(fill: u32, foreground: u32, percent: u32) -> u32 {
     let percent = percent.min(100);
@@ -364,17 +420,13 @@ pub fn state_layer(fill: u32, foreground: u32, percent: u32) -> u32 {
 
 #[inline]
 pub fn accent_by_idx(idx: usize) -> AccentPalette {
-    let (name, seed) = ACCENT_PRESETS
-        .get(idx)
-        .copied()
-        .unwrap_or(ACCENT_PRESETS[0]);
-    AccentPalette::from_seed(seed, name)
+    AccentPalette::adwaita(ColorScheme::Dark, idx)
 }
 
-/// Extracts the most expressive dominant color seed (`0xRRGGBB`) from a BGRA image buffer.
+/// Extracts the dominant color seed (`0xRRGGBB`) from a BGRA image buffer.
 pub fn extract_wallpaper_seed(bgra: &[u8], w: u32, h: u32) -> u32 {
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > (bgra.len() / 4) as u64 {
-        return 0x7BA3FF;
+        return DAWN_SEED;
     }
     const BINS: usize = 36;
     let mut bin_weight = [0.0f32; BINS];
@@ -410,7 +462,7 @@ pub fn extract_wallpaper_seed(bgra: &[u8], w: u32, h: u32) -> u32 {
     }
 
     if total_w < 0.4 {
-        return 0x8B98B4;
+        return adwaita::ACCENT_SLATE;
     }
 
     let mut best_bin = 0usize;
@@ -436,13 +488,15 @@ pub fn parse_seed_hex(raw: &str) -> Option<u32> {
     u32::from_str_radix(clean, 16).ok()
 }
 
+fn read_settings_conf() -> Option<String> {
+    let home = std::env::var("HOME").ok()?;
+    let path = PathBuf::from(home).join(".config/rustx-shell/settings.conf");
+    crate::shell_files::read_config(&path).ok()
+}
+
 /// Reads the user's saved `ACCENT=<n>` preset index from `~/.config/rustx-shell/settings.conf`.
 pub fn load_saved_accent() -> usize {
-    let Ok(home) = std::env::var("HOME") else {
-        return 0;
-    };
-    let path = PathBuf::from(home).join(".config/rustx-shell/settings.conf");
-    let Ok(content) = crate::shell_files::read_config(&path) else {
+    let Some(content) = read_settings_conf() else {
         return 0;
     };
     for line in content.lines() {
@@ -459,9 +513,7 @@ pub fn load_saved_accent() -> usize {
 
 /// Reads the saved `THEME_SEED=<RRGGBB>` hex color from `~/.config/rustx-shell/settings.conf`.
 pub fn load_saved_theme_seed() -> Option<u32> {
-    let home = std::env::var("HOME").ok()?;
-    let path = PathBuf::from(home).join(".config/rustx-shell/settings.conf");
-    let content = crate::shell_files::read_config(&path).ok()?;
+    let content = read_settings_conf()?;
     for line in content.lines() {
         if let Some(v) = line.trim().strip_prefix("THEME_SEED=") {
             if let Some(seed) = parse_seed_hex(v) {
@@ -472,11 +524,56 @@ pub fn load_saved_theme_seed() -> Option<u32> {
     None
 }
 
+/// Reads the active color scheme from `RUSTX_THEME_SCHEME` or `THEME_SCHEME=` in `settings.conf`.
+pub fn load_saved_scheme() -> ColorScheme {
+    if let Ok(val) = std::env::var("RUSTX_THEME_SCHEME") {
+        match val.trim().to_ascii_lowercase().as_str() {
+            "light" => return ColorScheme::Light,
+            "dark" => return ColorScheme::Dark,
+            _ => {}
+        }
+    }
+    if let Some(content) = read_settings_conf() {
+        for line in content.lines() {
+            if let Some(v) = line.trim().strip_prefix("THEME_SCHEME=") {
+                match v.trim().to_ascii_lowercase().as_str() {
+                    "light" => return ColorScheme::Light,
+                    "dark" => return ColorScheme::Dark,
+                    _ => {}
+                }
+            }
+        }
+    }
+    ColorScheme::Dark
+}
+
+/// Reads reduced-motion preference from `RUSTX_REDUCE_MOTION` or `REDUCE_MOTION=` in `settings.conf`.
+pub fn load_saved_reduced_motion() -> bool {
+    if let Ok(val) = std::env::var("RUSTX_REDUCE_MOTION") {
+        match val.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => return true,
+            "0" | "false" | "no" | "off" => return false,
+            _ => {}
+        }
+    }
+    if let Some(content) = read_settings_conf() {
+        for line in content.lines() {
+            if let Some(v) = line.trim().strip_prefix("REDUCE_MOTION=") {
+                return matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                );
+            }
+        }
+    }
+    false
+}
+
 #[cfg(feature = "gfx")]
-pub fn read_x11_theme_seed(
+fn read_resource_manager(
     conn: &x11rb::rust_connection::RustConnection,
     root: x11rb::protocol::xproto::Window,
-) -> Option<u32> {
+) -> Option<String> {
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
     let reply = conn
         .get_property(
@@ -490,11 +587,37 @@ pub fn read_x11_theme_seed(
         .ok()?
         .reply()
         .ok()?;
-    let txt = String::from_utf8_lossy(&reply.value);
+    Some(String::from_utf8_lossy(&reply.value).into_owned())
+}
+
+#[cfg(feature = "gfx")]
+pub fn read_x11_theme_seed(
+    conn: &x11rb::rust_connection::RustConnection,
+    root: x11rb::protocol::xproto::Window,
+) -> Option<u32> {
+    let txt = read_resource_manager(conn, root)?;
     for line in txt.lines() {
         if let Some(val) = line.trim().strip_prefix("RustX.seed:") {
             if let Some(seed) = parse_seed_hex(val) {
                 return Some(seed);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(feature = "gfx")]
+pub fn read_x11_color_scheme(
+    conn: &x11rb::rust_connection::RustConnection,
+    root: x11rb::protocol::xproto::Window,
+) -> Option<ColorScheme> {
+    let txt = read_resource_manager(conn, root)?;
+    for line in txt.lines() {
+        if let Some(val) = line.trim().strip_prefix("RustX.scheme:") {
+            match val.trim().to_ascii_lowercase().as_str() {
+                "light" => return Some(ColorScheme::Light),
+                "dark" => return Some(ColorScheme::Dark),
+                _ => {}
             }
         }
     }
@@ -509,18 +632,21 @@ pub fn load_active_theme(
     )>,
 ) -> AccentPalette {
     let idx = load_saved_accent();
+    let scheme = conn_opt
+        .and_then(|(conn, root)| read_x11_color_scheme(conn, root))
+        .unwrap_or_else(load_saved_scheme);
     if let Some((conn, root)) = conn_opt {
         if let Some(seed) = read_x11_theme_seed(conn, root) {
             let name = ACCENT_PRESETS.get(idx).map(|&(n, _)| n).unwrap_or("Auto");
-            return AccentPalette::from_seed(seed, name);
+            return AccentPalette::from_seed_with_scheme(seed, name, scheme);
         }
     }
     if idx == 0 {
         if let Some(seed) = load_saved_theme_seed() {
-            return AccentPalette::from_seed(seed, "Auto");
+            return AccentPalette::from_seed_with_scheme(seed, "Auto", scheme);
         }
     }
-    accent_by_idx(idx)
+    AccentPalette::adwaita(scheme, idx)
 }
 
 #[cfg(test)]
@@ -529,28 +655,59 @@ mod tests {
 
     #[test]
     fn accent_palette_bounds_and_wcag_contrast() {
-        assert_eq!(ACCENT_COUNT, 6);
-        for i in 0..ACCENT_COUNT {
-            let pal = accent_by_idx(i);
-            assert!(contrast_ratio(pal.primary, pal.on_primary) >= 7.0);
-            assert!(contrast_ratio(pal.tertiary, pal.on_tertiary) >= 7.0);
-            assert!(contrast_ratio(pal.soft_fg, pal.soft_bg) >= 5.5);
-            assert!(contrast_ratio(pal.text_primary, pal.bg_base) >= 9.0);
+        assert_eq!(ACCENT_COUNT, 10);
+        for scheme in [ColorScheme::Dark, ColorScheme::Light] {
+            for i in 0..ACCENT_COUNT {
+                let pal = AccentPalette::adwaita(scheme, i);
+                assert_eq!(pal.is_light(), scheme == ColorScheme::Light);
+                let btn_c = contrast_ratio(pal.primary, pal.on_primary);
+                assert!(btn_c >= 3.0, "{scheme:?} {i} ({}) btn contrast {btn_c:.2}", pal.name);
+                let text_c = contrast_ratio(pal.soft_fg, pal.input_bg);
+                assert!(text_c >= 4.5, "{scheme:?} {i} ({}) soft_fg/input_bg {text_c:.2}", pal.name);
+                let soft_c = contrast_ratio(pal.soft_fg, pal.soft_bg);
+                assert!(soft_c >= 3.8, "{scheme:?} {i} ({}) soft_fg/soft_bg {soft_c:.2}", pal.name);
+                let body_c = contrast_ratio(pal.text_primary, pal.bg_base);
+                assert!(body_c >= 9.0, "{scheme:?} {i} ({}) body contrast {body_c:.2}", pal.name);
+                let danger_c = contrast_ratio(pal.danger_solid, 0xFFFFFF);
+                assert!(danger_c >= 4.5, "{scheme:?} {i} danger contrast {danger_c:.2}");
+                let hover_c = contrast_ratio(pal.hover, pal.on_primary);
+                assert!(hover_c >= 3.0, "{scheme:?} {i} ({}) hover contrast {hover_c:.2}", pal.name);
+                let tert_c = contrast_ratio(pal.tertiary, pal.on_tertiary);
+                assert!(tert_c >= 4.5, "{scheme:?} {i} ({}) tertiary contrast {tert_c:.2}", pal.name);
+                let tert_badge_c = contrast_ratio(pal.tertiary_fg, pal.tertiary_bg);
+                assert!(
+                    tert_badge_c >= 4.5,
+                    "{scheme:?} {i} ({}) tertiary badge contrast {tert_badge_c:.2}",
+                    pal.name
+                );
+            }
         }
+        assert!(
+            contrast_ratio(adwaita::dark::WARNING_FG_COLOR, adwaita::dark::WARNING_BG_COLOR) >= 4.5,
+            "dark warning button contrast"
+        );
+        assert!(
+            contrast_ratio(adwaita::light::WARNING_FG_COLOR, adwaita::light::WARNING_BG_COLOR) >= 4.5,
+            "light warning button contrast"
+        );
+        assert!(
+            contrast_ratio(adwaita::light::WARNING_COLOR, adwaita::light::WARNING_SUBTLE_BG) >= 4.5,
+            "light warning subtle badge contrast"
+        );
         assert_eq!(accent_by_idx(0).name, "Auto");
-        assert_eq!(accent_by_idx(5).name, "Sky");
+        assert_eq!(accent_by_idx(1).name, "Blue");
+        assert_eq!(accent_by_idx(9).name, "Slate");
         assert_eq!(accent_by_idx(99).name, ACCENT_PRESETS[0].0);
     }
 
     #[test]
     fn wallpaper_seed_extraction_and_hex_parse() {
-        assert_eq!(parse_seed_hex("#7ba3ff"), Some(0x7BA3FF));
-        assert_eq!(parse_seed_hex("C084FC"), Some(0xC084FC));
+        assert_eq!(parse_seed_hex("#3584e4"), Some(0x3584E4));
+        assert_eq!(parse_seed_hex("9141AC"), Some(0x9141AC));
         assert_eq!(parse_seed_hex("bad"), None);
 
-        // Construct a lush green-emerald BGRA image -> seed should stay in green hue range (90..170)
         let mut buf = vec![0u8; 64 * 36 * 4];
-        assert_eq!(extract_wallpaper_seed(&[], u32::MAX, u32::MAX), 0x7BA3FF);
+        assert_eq!(extract_wallpaper_seed(&[], u32::MAX, u32::MAX), DAWN_SEED);
         assert_eq!(state_layer(0, 0xffaa55, u32::MAX), 0xffaa55);
         for px in buf.as_chunks_mut::<4>().0 {
             px[0] = 0x55; // B
@@ -567,6 +724,16 @@ mod tests {
         );
 
         let dyn_theme = AccentPalette::from_seed(seed, "Auto");
-        assert!(contrast_ratio(dyn_theme.primary, dyn_theme.on_primary) >= 7.0);
+        assert_eq!(nearest_gnome_accent_idx(seed), 3); // Green
+        assert_eq!(nearest_gnome_accent_idx(0x888888), 9); // Slate for neutral
+        assert!(contrast_ratio(dyn_theme.primary, dyn_theme.on_primary) >= 3.0);
+        assert!(contrast_ratio(dyn_theme.soft_fg, dyn_theme.input_bg) >= 4.5);
+    }
+
+    #[test]
+    fn danger_tokens_map_to_adwaita_destructive() {
+        assert_eq!(DANGER_BG, adwaita::DESTRUCTIVE_BG_COLOR);
+        assert_eq!(DANGER_TEXT, adwaita::DESTRUCTIVE_FG_COLOR);
+        assert_eq!(DANGER_BORDER, adwaita::DESTRUCTIVE_BG_COLOR);
     }
 }

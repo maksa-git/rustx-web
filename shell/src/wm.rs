@@ -1,5 +1,6 @@
 use crate::apps::{AppEntry, IconCache};
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache};
+use rustx_common::motion::{Spring, MAX_DT_SECS, PRESS, SNAPPY};
 use rustx_common::theme::{self as th, AccentPalette};
 use std::collections::HashMap;
 use std::fs;
@@ -18,10 +19,10 @@ use layout::WorkArea;
 const WORKSPACES: u8 = 4;
 const MAX_SAVED_SIZES: usize = 512;
 
-pub const TITLE_H: i32 = 42;
-pub const BORDER: i32 = 3;
-pub const CSD_BORDER: i32 = 2;
-pub const WIN_RADIUS: i32 = 20;
+pub const TITLE_H: i32 = 40;
+pub const BORDER: i32 = 1;
+pub const CSD_BORDER: i32 = 1;
+pub const WIN_RADIUS: i32 = 15;
 pub const CORNER_GRAB: i32 = 14;
 pub const MIN_WIN_W: i32 = 220;
 pub const MIN_WIN_H: i32 = 120;
@@ -252,6 +253,10 @@ pub struct ManagedClient {
     pub minimized: bool,
     pub hidden: bool,
     pub hover_btn: u8,
+    pub btn_hover_t: [f32; 3],
+    pub btn_press_t: [f32; 3],
+    btn_hover_spring: [Spring; 3],
+    btn_press_spring: [Spring; 3],
     pub ignore_unmap: u32,
     pub is_internal_settings: bool,
     pub app_id: Option<String>,
@@ -298,6 +303,10 @@ pub struct WindowManager {
     shell_wins: Vec<Window>,
     snap_bars: [Window; 4],
     snap_visible: bool,
+    snap_t_spring: Spring,
+    snap_from: (f32, f32, f32, f32),
+    snap_to: (f32, f32, f32, f32),
+    reduce_motion: bool,
     drag: Option<ActiveDrag>,
     last_title_click: Option<(Window, Instant)>,
     saved_sizes: HashMap<String, (i32, i32)>,
@@ -324,8 +333,8 @@ impl WindowManager {
         let sw = screen.width_in_pixels as i32;
         let sh = screen.height_in_pixels as i32;
         let title_h = scale_i32(TITLE_H, scale);
-        let border_w = scale_i32(BORDER, scale).max(2);
-        let csd_border = scale_i32(CSD_BORDER, scale).max(2);
+        let border_w = scale_i32(BORDER, scale).max(1);
+        let csd_border = scale_i32(CSD_BORDER, scale).max(1);
 
         // Become the exclusive X11 window manager
         conn.change_window_attributes(
@@ -444,7 +453,7 @@ impl WindowManager {
         );
 
         // 4 override_redirect bars forming the live snap-zone preview outline
-        let init_accent = th::accent_by_idx(0);
+        let init_accent = th::AccentPalette::adwaita(th::ColorScheme::Dark, 0);
         let mut snap_bars = [0u32; 4];
         for slot in &mut snap_bars {
             let wid = conn.generate_id().map_err(|e| e.to_string())?;
@@ -491,6 +500,10 @@ impl WindowManager {
             shell_wins: Vec::new(),
             snap_bars,
             snap_visible: false,
+            snap_t_spring: Spring::with_preset(1.0, SNAPPY),
+            snap_from: (0.0, 0.0, 40.0, 40.0),
+            snap_to: (0.0, 0.0, 40.0, 40.0),
+            reduce_motion: false,
             drag: None,
             last_title_click: None,
             saved_sizes: load_saved_sizes(),
@@ -592,8 +605,8 @@ impl WindowManager {
 
         self.scale = scale;
         self.title_h = scale_i32(TITLE_H, scale);
-        self.border_w = scale_i32(BORDER, scale).max(2);
-        self.csd_border = scale_i32(CSD_BORDER, scale).max(2);
+        self.border_w = scale_i32(BORDER, scale).max(1);
+        self.csd_border = scale_i32(CSD_BORDER, scale).max(1);
         self.top_bar_h = top_bar_h;
         self.dock_reserve_h = dock_reserve_h;
 
@@ -658,9 +671,64 @@ impl WindowManager {
             );
         }
         for idx in 0..self.clients.len() {
+            let frame = self.clients[idx].frame;
+            let _ = conn.change_window_attributes(
+                frame,
+                &ChangeWindowAttributesAux::new().background_pixel(accent.bg_header),
+            );
             self.draw_frame(conn, fonts, idx);
         }
         let _ = conn.flush();
+    }
+
+    pub fn set_reduce_motion(
+        &mut self,
+        conn: &RustConnection,
+        fonts: &mut FontCache,
+        reduced: bool,
+    ) {
+        self.reduce_motion = reduced;
+        if reduced {
+            self.snap_all_animations(conn, fonts);
+        }
+    }
+
+    pub fn snap_all_animations(&mut self, conn: &RustConnection, fonts: &mut FontCache) {
+        let mut flushed = false;
+        if self.snap_t_spring.is_active() {
+            self.snap_t_spring.snap(1.0);
+            if self.snap_visible {
+                let (x, y, w, h) = lerp_snap_rect(self.snap_from, self.snap_to, 1.0);
+                self.configure_snap_bars(conn, x, y, w, h, false);
+                flushed = true;
+            }
+        }
+        for idx in 0..self.clients.len() {
+            let mut changed = false;
+            {
+                let c = &mut self.clients[idx];
+                for b in 0..3 {
+                    let target_h = if c.hover_btn == (b + 1) as u8 { 1.0 } else { 0.0 };
+                    if c.btn_hover_spring[b].is_active() || (c.btn_hover_t[b] - target_h).abs() > 0.001 {
+                        c.btn_hover_spring[b].snap(target_h);
+                        c.btn_hover_t[b] = target_h;
+                        changed = true;
+                    }
+                    if c.btn_press_spring[b].is_active() || c.btn_press_t[b].abs() > 0.001 {
+                        c.btn_press_spring[b].snap(0.0);
+                        c.btn_press_t[b] = 0.0;
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                self.draw_frame_region(conn, fonts, idx, true, false);
+                flushed = true;
+            }
+        }
+        if flushed {
+            let _ = conn.flush();
+        }
     }
 
     pub fn take_meta_dirty(&mut self) -> bool {
@@ -1333,6 +1401,10 @@ impl WindowManager {
             minimized: false,
             hidden: false,
             hover_btn: 0,
+            btn_hover_t: [0.0; 3],
+            btn_press_t: [0.0; 3],
+            btn_hover_spring: [Spring::with_preset(0.0, SNAPPY); 3],
+            btn_press_spring: [Spring::with_preset(0.0, PRESS); 3],
             ignore_unmap,
             is_internal_settings,
             app_id,
@@ -1558,21 +1630,15 @@ impl WindowManager {
         draw_bottom: bool,
     ) {
         let s = |v: i32| scale_i32(v, self.scale);
-        let step_char = s(8).max(1);
-        let (frame, client, cw, ch, decorated, maximized, snapped, border_i32, hover_btn, is_internal_settings, title_disp, icon_name) = {
+        let (frame, client, cw, ch, decorated, maximized, snapped, border_i32, hover_btn, btn_hover_t, btn_press_t, is_internal_settings, title_disp, icon_name) = {
             let c = &self.clients[idx];
             if c.fullscreen || c.w <= 0 || c.h <= 0 {
                 return;
             }
             let b = self.client_border(c);
-            let max_title_chars = ((c.w - s(144)).max(s(40)) / step_char) as usize;
-            let title_disp: String = if c.title.chars().count() > max_title_chars {
-                let mut st: String = c.title.chars().take(max_title_chars.saturating_sub(1)).collect();
-                st.push('…');
-                st
-            } else {
-                c.title.clone()
-            };
+            let is_active = self.active == Some(c.client);
+            let max_title_w = (c.w - s(134)).max(0);
+            let title_disp = truncate_text_w(fonts, &c.title, 13.0 * self.scale, max_title_w, is_active);
             (
                 c.frame,
                 c.client,
@@ -1583,6 +1649,8 @@ impl WindowManager {
                 c.snapped,
                 b,
                 c.hover_btn,
+                c.btn_hover_t,
+                c.btn_press_t,
                 c.is_internal_settings,
                 title_disp,
                 c.icon_name.clone(),
@@ -1595,30 +1663,22 @@ impl WindowManager {
         } else {
             0
         };
-        let border_col = if is_active {
-            self.accent.border_subtle
-        } else {
-            self.accent.border_hairline
+        let border_col = self.accent.border_hairline;
+        let title_bg = match (is_active, self.accent.is_light()) {
+            (true, false) => th::adwaita::dark::HEADERBAR_BG_COLOR,
+            (false, false) => th::adwaita::dark::HEADERBAR_BACKDROP_COLOR,
+            (true, true) => th::adwaita::light::HEADERBAR_BG_COLOR,
+            (false, true) => th::adwaita::light::HEADERBAR_BACKDROP_COLOR,
         };
         let bg_col = if is_active {
-            self.accent.bg_header
+            self.accent.bg_base
         } else {
-            self.accent.bg_sidebar
+            title_bg
         };
-        let title_bg = if is_active {
-            self.accent.bg_header
-        } else {
-            self.accent.bg_sidebar
-        };
-        let outer_contour = self.accent.bg_deep;
         let title_hairline = self.accent.border_hairline;
-        let btn_hover_bg = self.accent.secondary_bg;
-        let btn_close_hover = rustx_common::theme::state_layer(title_bg, self.accent.danger, 18);
         let btn_close_fg = self.accent.danger;
 
-        // Draw crisp side & bottom cavity + 3-layer rim (dark outer contour + metallic rim),
-        // skipping top/bottom corner bands unless those regions are actually being repainted.
-        let _ = conn.change_gc(self.gc, &ChangeGCAux::new().foreground(bg_col));
+        // Clean 1px Libadwaita hairline border around sides, bottom, and top (cavity fill if HiDPI b >= 2).
         let b = border_i32 as u16;
         let w = cw as u16;
         let th = self.title_h;
@@ -1632,45 +1692,29 @@ impl WindowManager {
         let draw_bot_edge = !decorated || !(rounded && win_r > 0) || draw_bottom;
         let draw_top_edge = !decorated || draw_title;
 
-        let mut rects = Vec::with_capacity(3);
-        if side_h > 0 {
-            rects.push(Rectangle { x: 0, y: side_top as i16, width: b, height: side_h });
-            rects.push(Rectangle { x: (cw - border_i32) as i16, y: side_top as i16, width: b, height: side_h });
-        }
-        if draw_bot_edge {
-            rects.push(Rectangle { x: 0, y: (ch - border_i32) as i16, width: w, height: b });
-        }
-        if !rects.is_empty() {
-            let _ = conn.poly_fill_rectangle(frame, self.gc, &rects);
+        if border_i32 >= 2 {
+            let _ = conn.change_gc(self.gc, &ChangeGCAux::new().foreground(bg_col));
+            let mut cavity = Vec::with_capacity(3);
+            if side_h > 0 {
+                cavity.push(Rectangle { x: 0, y: side_top as i16, width: b, height: side_h });
+                cavity.push(Rectangle { x: (cw - border_i32) as i16, y: side_top as i16, width: b, height: side_h });
+            }
+            if draw_bot_edge {
+                cavity.push(Rectangle { x: 0, y: (ch - border_i32) as i16, width: w, height: b });
+            }
+            if !cavity.is_empty() {
+                let _ = conn.poly_fill_rectangle(frame, self.gc, &cavity);
+            }
         }
 
         let _ = conn.change_gc(self.gc, &ChangeGCAux::new().foreground(border_col));
-        let rim_top = side_top.max(1);
-        let rim_bot = side_bot.min(ch.saturating_sub(1));
-        let rim_h = (rim_bot - rim_top).max(0) as u16;
-        let mut inner_rim = Vec::with_capacity(4);
-        if rim_h > 0 {
-            inner_rim.push(Rectangle { x: 1, y: rim_top as i16, width: 1, height: rim_h });
-            inner_rim.push(Rectangle { x: (cw - 2).max(0) as i16, y: rim_top as i16, width: 1, height: rim_h });
-        }
-        if draw_bot_edge {
-            inner_rim.push(Rectangle { x: 1, y: (ch - 2).max(0) as i16, width: w.saturating_sub(2), height: 1 });
-        }
-        if draw_top_edge {
-            inner_rim.push(Rectangle { x: 1, y: 1, width: w.saturating_sub(2), height: 1 });
-        }
-        if !inner_rim.is_empty() {
-            let _ = conn.poly_fill_rectangle(frame, self.gc, &inner_rim);
-        }
-
-        let _ = conn.change_gc(self.gc, &ChangeGCAux::new().foreground(outer_contour));
         let mut outer = Vec::with_capacity(4);
         if side_h > 0 {
             outer.push(Rectangle { x: 0, y: side_top as i16, width: 1, height: side_h });
-            outer.push(Rectangle { x: (cw - 1) as i16, y: side_top as i16, width: 1, height: side_h });
+            outer.push(Rectangle { x: (cw - 1).max(0) as i16, y: side_top as i16, width: 1, height: side_h });
         }
         if draw_bot_edge {
-            outer.push(Rectangle { x: 0, y: (ch - 1) as i16, width: w, height: 1 });
+            outer.push(Rectangle { x: 0, y: (ch - 1).max(0) as i16, width: w, height: 1 });
         }
         if draw_top_edge {
             outer.push(Rectangle { x: 0, y: 0, width: w, height: 1 });
@@ -1684,23 +1728,14 @@ impl WindowManager {
             return;
         }
 
-        // Reuse persistent titlebar buffer with optional rounded top mask, rim & specular highlight
+        // Reuse persistent titlebar buffer with optional rounded top mask & 1px hairline border
         let gc = self.gc;
         let depth = self.depth;
         if draw_bottom && rounded && win_r > 0 && ch > th + win_r && cw > 6 {
             let bot = &mut self.bot_canvas;
             bot.resize(cw as u32, win_r as u32);
             bot.clear(bg_col);
-            bot.stroke_rounded_rect(0, -win_r, cw, win_r * 2, win_r, outer_contour, 255);
-            bot.stroke_rounded_rect(
-                1,
-                -win_r + 1,
-                (cw - 2).max(1),
-                (win_r * 2 - 2).max(2),
-                (win_r - 1).max(1),
-                border_col,
-                255,
-            );
+            bot.stroke_rounded_rect(0, -win_r, cw, win_r * 2, win_r, border_col, 255);
             bot.put_to_x11_at(conn, frame, gc, depth, 0, (ch - win_r) as i16);
         }
 
@@ -1717,7 +1752,7 @@ impl WindowManager {
         let tb = &mut self.tb_canvas;
         tb.resize(cw as u32, th as u32);
         if rounded && win_r > 0 && cw > 6 {
-            tb.clear(outer_contour);
+            tb.clear(border_col);
             tb.fill_rounded_rect(
                 1,
                 1,
@@ -1727,26 +1762,15 @@ impl WindowManager {
                 title_bg,
                 255,
             );
-            tb.stroke_rounded_rect(0, 0, cw, th + win_r + 4, win_r, outer_contour, 255);
-            tb.stroke_rounded_rect(
-                1,
-                1,
-                cw - 2,
-                th + win_r + 2,
-                (win_r - 1).max(1),
-                border_col,
-                255,
-            );
-            tb.fill_rect(2, th - 1, (cw - 4).max(0), 1, title_hairline, 255);
+            tb.stroke_rounded_rect(0, 0, cw, th + win_r + 4, win_r, border_col, 255);
+            tb.fill_rect(1, th - 1, (cw - 2).max(0), 1, title_hairline, 255);
         } else {
+            // Use fill_rect (never fill_rounded_rect with radius 0, which gfx.rs clamps to >= 1).
             tb.fill_rect(0, 0, cw, th, title_bg, 255);
-            tb.fill_rect(0, 0, cw, 1, outer_contour, 255);
-            tb.fill_rect(1, 1, (cw - 2).max(0), 1, border_col, 255);
-            tb.fill_rect(0, 0, 1, th, outer_contour, 255);
-            tb.fill_rect(1, 1, 1, th - 1, border_col, 255);
-            tb.fill_rect(cw - 1, 0, 1, th, outer_contour, 255);
-            tb.fill_rect((cw - 2).max(0), 1, 1, th - 1, border_col, 255);
-            tb.fill_rect(2, th - 1, (cw - 4).max(0), 1, title_hairline, 255);
+            tb.fill_rect(0, 0, cw, 1, border_col, 255);
+            tb.fill_rect(0, 0, 1, th, border_col, 255);
+            tb.fill_rect((cw - 1).max(0), 0, 1, th, border_col, 255);
+            tb.fill_rect(1, th - 1, (cw - 2).max(0), 1, title_hairline, 255);
         }
 
         let cy = th / 2;
@@ -1771,34 +1795,55 @@ impl WindowManager {
         }
 
         let tb = &mut self.tb_canvas;
-        let max_right = (cw - s(112) - tw).max(s(38));
-        let tx = ((cw - tw) / 2).clamp(s(38), max_right);
-        let title_col = if is_active { accent_text } else { accent_muted };
-        tb.draw_text_w(fonts, &title_disp, tx, s(25), 13.0 * self.scale, title_col, is_active);
+        if !title_disp.is_empty() && cw > s(134) {
+            let max_right = (cw - s(96) - tw).max(s(38));
+            let tx = ((cw - tw) / 2).clamp(s(38), max_right);
+            let title_col = if is_active { accent_text } else { accent_muted };
+            tb.draw_text_w(fonts, &title_disp, tx, s(24), 13.0 * self.scale, title_col, is_active);
+        }
 
-        // Material 3 Expressive circular controls: Minimize (1), Maximize/Restore (2), Close (3)
+        // GNOME/Libadwaita flat 24px circular window controls: Minimize (1), Maximize/Restore (2), Close (3)
         let t = self.scale.round().max(1.0) as i32;
         let r_btn = 12.0 * self.scale;
         let close_cx = cw - s(22);
         let max_cx = cw - s(52);
         let min_cx = cw - s(82);
 
+        let h_min = btn_hover_t[0].clamp(0.0, 1.25);
+        let h_max = btn_hover_t[1].clamp(0.0, 1.25);
+        let h_close = btn_hover_t[2].clamp(0.0, 1.25);
+        let p_min = btn_press_t[0].clamp(0.0, 1.25);
+        let p_max = btn_press_t[1].clamp(0.0, 1.25);
+        let p_close = btn_press_t[2].clamp(0.0, 1.25);
+
         let idle_fg = if is_active { accent_sub } else { accent_muted };
-        let min_fg = if hover_btn == 1 { accent_text } else { idle_fg };
-        let max_fg = if is_internal_settings { title_hairline } else if hover_btn == 2 { accent_text } else { idle_fg };
-        let close_fg = if hover_btn == 3 { btn_close_fg } else { idle_fg };
+        let min_fg = if hover_btn == 1 || h_min > 0.5 { accent_text } else { idle_fg };
+        let max_fg = if is_internal_settings {
+            title_hairline
+        } else if hover_btn == 2 || h_max > 0.5 {
+            accent_text
+        } else {
+            idle_fg
+        };
+        let close_fg = if hover_btn == 3 || h_close > 0.5 { btn_close_fg } else { idle_fg };
 
         // Minimize button
-        if hover_btn == 1 {
-            tb.fill_circle(min_cx, cy, r_btn, btn_hover_bg, 255);
+        if h_min > 0.01 {
+            let bg = th::state_layer(title_bg, accent_text, (10.0 * h_min).round().clamp(0.0, 20.0) as u32);
+            let r = (r_btn * (0.85 + 0.15 * h_min - 0.10 * p_min)).max(2.0);
+            let a = (h_min * 255.0).round().clamp(0.0, 255.0) as u8;
+            tb.fill_circle(min_cx, cy, r, bg, a);
         }
         let mw = s(9).max(5);
         let mh = t.max(2);
         tb.fill_rect(min_cx - mw / 2, cy - mh / 2, mw, mh, min_fg, 255);
 
         // Fixed-size Settings shares the layout with a disabled maximize glyph.
-        if hover_btn == 2 {
-            tb.fill_circle(max_cx, cy, r_btn, btn_hover_bg, 255);
+        if h_max > 0.01 && !is_internal_settings {
+            let bg = th::state_layer(title_bg, accent_text, (10.0 * h_max).round().clamp(0.0, 20.0) as u32);
+            let r = (r_btn * (0.85 + 0.15 * h_max - 0.10 * p_max)).max(2.0);
+            let a = (h_max * 255.0).round().clamp(0.0, 255.0) as u8;
+            tb.fill_circle(max_cx, cy, r, bg, a);
         }
         if maximized {
             let o = s(2).max(2);
@@ -1823,8 +1868,11 @@ impl WindowManager {
         }
 
         // Close button
-        if hover_btn == 3 {
-            tb.fill_circle(close_cx, cy, r_btn, btn_close_hover, 255);
+        if h_close > 0.01 {
+            let bg = th::state_layer(title_bg, self.accent.danger, (18.0 * h_close).round().clamp(0.0, 28.0) as u32);
+            let r = (r_btn * (0.85 + 0.15 * h_close - 0.10 * p_close)).max(2.0);
+            let a = (h_close * 255.0).round().clamp(0.0, 255.0) as u8;
+            tb.fill_circle(close_cx, cy, r, bg, a);
         }
         let span = s(4).max(3);
         let half_t = t / 2;
@@ -2160,13 +2208,10 @@ impl WindowManager {
         }
     }
 
-    fn show_snap_preview(&mut self, conn: &RustConnection, zone: SnapZone) {
-        let Some((bx, by, bw, bh)) = self.snap_bounds(zone) else {
-            self.hide_snap_preview(conn);
-            return;
-        };
-        let (x, y, w, h) = (bx + 6, by + 6, (bw - 12).max(40), (bh - 12).max(40));
-        let t = 3i32;
+    fn configure_snap_bars(&self, conn: &RustConnection, x: i32, y: i32, w: i32, h: i32, map: bool) {
+        let t = scale_i32(2, self.scale).max(2);
+        let w = w.max(40);
+        let h = h.max(40);
         let coords = [
             (x, y, w, t),                // Top
             (x, y + h - t, w, t),        // Bottom
@@ -2184,16 +2229,50 @@ impl WindowManager {
                     .height(bh.max(1) as u32)
                     .stack_mode(StackMode::ABOVE),
             );
-            if !self.snap_visible {
+            if map {
                 let _ = conn.map_window(bar);
             }
         }
+    }
+
+    fn show_snap_preview(
+        &mut self,
+        conn: &RustConnection,
+        zone: SnapZone,
+        origin: (i32, i32, i32, i32),
+    ) {
+        let Some((bx, by, bw, bh)) = self.snap_bounds(zone) else {
+            self.hide_snap_preview(conn);
+            return;
+        };
+        let (tx, ty, tw, th) = (bx + 6, by + 6, (bw - 12).max(40), (bh - 12).max(40));
+        if !self.snap_visible {
+            self.snap_from = (
+                origin.0 as f32,
+                origin.1 as f32,
+                origin.2.max(40) as f32,
+                origin.3.max(40) as f32,
+            );
+        } else {
+            let (cx, cy, cw, ch) = lerp_snap_rect(self.snap_from, self.snap_to, self.snap_t_spring.value());
+            self.snap_from = (cx as f32, cy as f32, cw as f32, ch as f32);
+        }
+        self.snap_to = (tx as f32, ty as f32, tw as f32, th as f32);
+        if self.reduce_motion {
+            self.snap_t_spring.snap(1.0);
+        } else {
+            self.snap_t_spring.snap(0.0);
+            self.snap_t_spring.set_target(1.0);
+        }
+        let (cur_x, cur_y, cur_w, cur_h) = lerp_snap_rect(self.snap_from, self.snap_to, self.snap_t_spring.value());
+        self.configure_snap_bars(conn, cur_x, cur_y, cur_w, cur_h, !self.snap_visible);
         self.snap_visible = true;
         self.raise_shell_overlays(conn);
         let _ = conn.flush();
     }
 
     fn hide_snap_preview(&mut self, conn: &RustConnection) {
+        self.snap_t_spring.snap(1.0);
         if self.snap_visible {
             for &bar in &self.snap_bars {
                 let _ = conn.unmap_window(bar);
@@ -2201,6 +2280,68 @@ impl WindowManager {
             self.snap_visible = false;
             let _ = conn.flush();
         }
+    }
+
+    pub fn has_active_animations(&self) -> bool {
+        (self.snap_visible && self.snap_t_spring.is_active())
+            || self.clients.iter().any(|c| {
+                c.btn_hover_spring.iter().any(|s| s.is_active())
+                    || c.btn_press_spring.iter().any(|s| s.is_active())
+            })
+    }
+
+    pub fn step_animations(
+        &mut self,
+        conn: &RustConnection,
+        fonts: &mut FontCache,
+        dt: f32,
+    ) -> bool {
+        let dt = if dt.is_finite() { dt.clamp(0.0, MAX_DT_SECS) } else { 0.0 };
+        let mut flushed = false;
+        let mut any_active = false;
+        if self.snap_visible && self.snap_t_spring.is_active() {
+            let still = self.snap_t_spring.step_with_motion(dt, self.reduce_motion);
+            let (x, y, w, h) = lerp_snap_rect(self.snap_from, self.snap_to, self.snap_t_spring.value());
+            self.configure_snap_bars(conn, x, y, w, h, false);
+            flushed = true;
+            any_active |= still;
+        }
+        for idx in 0..self.clients.len() {
+            let mut changed = false;
+            let mut client_active = false;
+            {
+                let c = &mut self.clients[idx];
+                for b in 0..3 {
+                    if c.btn_hover_spring[b].is_active() {
+                        let still = c.btn_hover_spring[b].step_with_motion(dt, self.reduce_motion);
+                        let nh = c.btn_hover_spring[b].value();
+                        if (nh - c.btn_hover_t[b]).abs() > 0.001 || !still {
+                            c.btn_hover_t[b] = nh;
+                            changed = true;
+                        }
+                        client_active |= still;
+                    }
+                    if c.btn_press_spring[b].is_active() {
+                        let still = c.btn_press_spring[b].step_with_motion(dt, self.reduce_motion);
+                        let np = c.btn_press_spring[b].value();
+                        if (np - c.btn_press_t[b]).abs() > 0.001 || !still {
+                            c.btn_press_t[b] = np;
+                            changed = true;
+                        }
+                        client_active |= still;
+                    }
+                }
+            }
+            if changed {
+                self.draw_frame_region(conn, fonts, idx, true, false);
+                flushed = true;
+            }
+            any_active |= client_active;
+        }
+        if flushed {
+            let _ = conn.flush();
+        }
+        any_active
     }
 
     fn cancel_client_drag(&mut self, conn: &RustConnection, client: Window) {
@@ -2266,7 +2407,12 @@ impl WindowManager {
 
     /// Process an X11 event for managed windows / WM grabs.
     /// Returns `(consumed_by_wm, action_for_shell)`.
-    pub fn handle_event(&mut self, conn: &RustConnection, fonts: &mut FontCache, ev: &Event) -> (bool, WmAction) {
+    pub fn handle_event(
+        &mut self,
+        conn: &RustConnection,
+        fonts: &mut FontCache,
+        ev: &Event,
+    ) -> (bool, WmAction) {
         match ev {
             Event::MapRequest(e) => {
                 if self.clients.iter().any(|c| c.client == e.window && c.minimized) {
@@ -2532,14 +2678,32 @@ impl WindowManager {
                     if e.detail == 1 {
                         match hit {
                             FrameHit::BtnClose => {
+                                if !self.reduce_motion {
+                                    let c = &mut self.clients[idx];
+                                    c.btn_press_spring[2].snap(1.0);
+                                    c.btn_press_spring[2].set_target(0.0);
+                                    c.btn_press_t[2] = 1.0;
+                                }
                                 let act = self.close_client(conn, fonts, idx);
                                 return (true, act);
                             }
                             FrameHit::BtnMax => {
+                                if !self.reduce_motion {
+                                    let c = &mut self.clients[idx];
+                                    c.btn_press_spring[1].snap(1.0);
+                                    c.btn_press_spring[1].set_target(0.0);
+                                    c.btn_press_t[1] = 1.0;
+                                }
                                 self.toggle_maximize(conn, fonts, idx);
                                 return (true, WmAction::None);
                             }
                             FrameHit::BtnMin => {
+                                if !self.reduce_motion {
+                                    let c = &mut self.clients[idx];
+                                    c.btn_press_spring[0].snap(1.0);
+                                    c.btn_press_spring[0].set_target(0.0);
+                                    c.btn_press_t[0] = 1.0;
+                                }
                                 self.minimize_client(conn, fonts, idx);
                                 return (true, WmAction::None);
                             }
@@ -2695,7 +2859,13 @@ impl WindowManager {
                                 };
                                 if new_snap != d.armed_snap {
                                     d.armed_snap = new_snap;
-                                    self.show_snap_preview(conn, new_snap);
+                                    let origin = (
+                                        self.clients[idx].x,
+                                        self.clients[idx].y,
+                                        self.clients[idx].w,
+                                        self.clients[idx].h,
+                                    );
+                                    self.show_snap_preview(conn, new_snap, origin);
                                 }
                             }
                             DragKind::Resize(edge) => {
@@ -2773,8 +2943,21 @@ impl WindowManager {
                         flushed = true;
                     }
                     if self.clients[idx].hover_btn != new_btn {
-                        self.clients[idx].hover_btn = new_btn;
-                        self.draw_frame(conn, fonts, idx);
+                        let reduce = self.reduce_motion;
+                        {
+                            let c = &mut self.clients[idx];
+                            c.hover_btn = new_btn;
+                            for b in 0..3 {
+                                let target = if new_btn == (b + 1) as u8 { 1.0 } else { 0.0 };
+                                if reduce {
+                                    c.btn_hover_spring[b].snap(target);
+                                } else {
+                                    c.btn_hover_spring[b].set_target(target);
+                                }
+                                c.btn_hover_t[b] = c.btn_hover_spring[b].value();
+                            }
+                        }
+                        self.draw_frame_region(conn, fonts, idx, true, false);
                         flushed = true;
                     }
                     if flushed {
@@ -2798,8 +2981,20 @@ impl WindowManager {
                         flushed = true;
                     }
                     if self.clients[idx].hover_btn != 0 {
-                        self.clients[idx].hover_btn = 0;
-                        self.draw_frame(conn, fonts, idx);
+                        let reduce = self.reduce_motion;
+                        {
+                            let c = &mut self.clients[idx];
+                            c.hover_btn = 0;
+                            for b in 0..3 {
+                                if reduce {
+                                    c.btn_hover_spring[b].snap(0.0);
+                                } else {
+                                    c.btn_hover_spring[b].set_target(0.0);
+                                }
+                                c.btn_hover_t[b] = c.btn_hover_spring[b].value();
+                            }
+                        }
+                        self.draw_frame_region(conn, fonts, idx, true, false);
                         flushed = true;
                     }
                     if flushed {
@@ -2966,6 +3161,46 @@ fn clamp_drag_pos(
     (nx.clamp(min_x, max_x.max(min_x)), ny.clamp(area_top, max_y))
 }
 
+fn lerp_snap_rect(
+    from: (f32, f32, f32, f32),
+    to: (f32, f32, f32, f32),
+    t: f32,
+) -> (i32, i32, i32, i32) {
+    let x = (from.0 + (to.0 - from.0) * t).round() as i32;
+    let y = (from.1 + (to.1 - from.1) * t).round() as i32;
+    let w = (from.2 + (to.2 - from.2) * t).round().max(40.0) as i32;
+    let h = (from.3 + (to.3 - from.3) * t).round().max(40.0) as i32;
+    (x, y, w, h)
+}
+
+fn truncate_text_w(fonts: &mut FontCache, text: &str, size: f32, max_w: i32, bold: bool) -> String {
+    if max_w <= 0 || text.is_empty() {
+        return String::new();
+    }
+    if fonts.measure_text_w(text, size, bold) <= max_w {
+        return text.to_string();
+    }
+    let ell_w = fonts.measure_text_w("…", size, bold);
+    if ell_w >= max_w {
+        return String::new();
+    }
+    let mut out = String::new();
+    for ch in text.chars() {
+        let mut next = out.clone();
+        next.push(ch);
+        if fonts.measure_text_w(&next, size, bold) + ell_w > max_w {
+            break;
+        }
+        out = next;
+    }
+    if out.is_empty() {
+        String::new()
+    } else {
+        out.push('…');
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2994,5 +3229,46 @@ mod tests {
             let cut = &bytes[..bytes.len() - drop];
             assert_eq!(std::str::from_utf8(trim_incomplete_utf8_tail(cut)).unwrap(), "Hello ");
         }
+    }
+
+    #[test]
+    fn normalized_snap_spring_settles_at_qhd_4k_5k() {
+        for (res_w, res_h) in [(2560, 1440), (3840, 2160), (5120, 2880)] {
+            let from = (100.0, 120.0, 800.0, 600.0);
+            let to = (6.0, 38.0, (res_w - 12) as f32, (res_h - 96) as f32);
+            let mut s = Spring::with_preset(0.0, SNAPPY);
+            s.set_target(1.0);
+            let mut settled_at = None;
+            for tick in 1..=200 {
+                if !s.step(0.016) {
+                    settled_at = Some(tick);
+                    break;
+                }
+            }
+            assert!(
+                settled_at.is_some(),
+                "normalized snap spring failed to settle at {res_w}x{res_h} (pos={}, vel={})",
+                s.pos,
+                s.vel
+            );
+            assert_eq!(s.value(), 1.0);
+            assert_eq!(
+                lerp_snap_rect(from, to, s.value()),
+                (6, 38, res_w - 12, res_h - 96)
+            );
+        }
+    }
+
+    #[test]
+    fn titlebar_truncation_fits_min_win_width_for_wide_glyphs() {
+        let mut fonts = FontCache::new();
+        let max_w = MIN_WIN_W - 134;
+        let wide = "WWWWWWWWWMMMMMMMMM";
+        let truncated = truncate_text_w(&mut fonts, wide, 13.0, max_w, true);
+        let measured = fonts.measure_text_w(&truncated, 13.0, true);
+        assert!(
+            measured <= max_w,
+            "truncated title '{truncated}' measured {measured}px > {max_w}px"
+        );
     }
 }

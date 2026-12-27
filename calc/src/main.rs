@@ -3,10 +3,11 @@ mod ui;
 
 use engine::{eval_expr, format_number, AngleMode, CalcEnv, NumFormat};
 use rustx_common::app::{
-    AppCursor, AppFrame, AppWindow, WindowEvent, KEY_BACKSPACE, KEY_DELETE, KEY_ESCAPE,
-    KEY_KP_ENTER, KEY_RETURN,
+    next_poll_timeout_ms, AppCursor, AppFrame, AppWindow, WindowEvent, KEY_BACKSPACE, KEY_DELETE,
+    KEY_ESCAPE, KEY_KP_ENTER, KEY_RETURN,
 };
 use rustx_common::gfx::{FontCache, ScaledCanvas};
+use rustx_common::motion::load_reduced_motion;
 use ui::{draw_calc, hit_test_calc, CalcApp, CalcMode, HoverZone, BASIC_H, BASIC_W, SCI_H, SCI_W};
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
@@ -25,6 +26,40 @@ fn map_numpad_sym(sym: u32) -> Option<char> {
 }
 
 fn handle_char_input(app: &mut CalcApp, ch: char) {
+    let basic_idx = match ch {
+        '%' => Some(2),
+        '/' | '÷' => Some(3),
+        '7' => Some(4),
+        '8' => Some(5),
+        '9' => Some(6),
+        '*' | '×' => Some(7),
+        '4' => Some(8),
+        '5' => Some(9),
+        '6' => Some(10),
+        '-' | '−' => Some(11),
+        '1' => Some(12),
+        '2' => Some(13),
+        '3' => Some(14),
+        '+' => Some(15),
+        '0' => Some(17),
+        '.' => Some(18),
+        '=' => Some(19),
+        _ => None,
+    };
+    if let Some(i) = basic_idx {
+        app.pulse_key_spring(HoverZone::BasicKey(i));
+    } else if app.mode == CalcMode::Scientific {
+        let sci_idx = match ch {
+            '(' => Some(0),
+            ')' => Some(1),
+            '^' => Some(7),
+            '!' => Some(11),
+            _ => None,
+        };
+        if let Some(i) = sci_idx {
+            app.pulse_key_spring(HoverZone::SciKey(i));
+        }
+    }
     match ch {
         '0'..='9' | '.' => app.push_digit(ch),
         '+' => app.push_binary_op("+"),
@@ -100,9 +135,15 @@ fn main() {
     let mut canvas = win.init_canvas();
     let mut app = CalcApp::new(angle);
 
-    let mut frame = AppFrame::with_minimum_size(240, 320);
+    let mut frame = AppFrame::with_minimum_size(320, 420);
 
     'app: loop {
+        app.sync_targets();
+        let was_anim = app.springs.any_active();
+        let still_anim = app.springs.tick();
+        if was_anim || still_anim {
+            frame.invalidate();
+        }
         if app.clear_expired_copied() {
             frame.invalidate();
         }
@@ -112,12 +153,18 @@ fn main() {
             draw_calc(&mut sc, &mut fonts, &app, lw, lh, win.accent);
         });
 
-        if win.wait_for_work(None, 150).is_none() {
+        let timeout = next_poll_timeout_ms(app.springs.any_active(), app.copied_timeout_ms());
+        if win.wait_for_work(None, timeout).is_none() {
             break;
         }
         while let Ok(Some(event)) = win.poll_event() {
             match frame.handle_event(&mut win, &mut canvas, &event) {
                 WindowEvent::CloseRequested | WindowEvent::Destroyed => break 'app,
+                WindowEvent::SettingsChanged => {
+                    app.springs.set_reduced_motion(load_reduced_motion());
+                    frame.invalidate();
+                    continue;
+                }
                 WindowEvent::Unhandled => {}
                 _ => continue,
             }
@@ -130,9 +177,12 @@ fn main() {
                     }
                 }
                 Event::LeaveNotify(_) => {
-                    if app.hover != HoverZone::None || app.pressed.is_some() {
+                    if let Some(prev) = app.pressed.take() {
+                        app.set_press_spring(prev, false);
+                        frame.invalidate();
+                    }
+                    if app.hover != HoverZone::None {
                         app.hover = HoverZone::None;
-                        app.pressed = None;
                         win.set_cursor(AppCursor::Default);
                         frame.invalidate();
                     }
@@ -169,6 +219,7 @@ fn main() {
                     if e.detail == 1 {
                         let hit = hit_test_calc(&app, lx, ly, lw, lh);
                         app.pressed = Some(hit);
+                        app.set_press_spring(hit, true);
                         match hit {
                             HoverZone::ModeTab(m) => {
                                 if app.mode != m {
@@ -216,8 +267,11 @@ fn main() {
                     }
                 }
                 Event::ButtonRelease(e) => {
-                    if e.detail == 1 && app.pressed.take().is_some() {
-                        frame.invalidate();
+                    if e.detail == 1 {
+                        if let Some(prev) = app.pressed.take() {
+                            app.set_press_spring(prev, false);
+                            frame.invalidate();
+                        }
                     }
                 }
                 Event::KeyPress(e) => {
@@ -248,13 +302,16 @@ fn main() {
                     }
 
                     if sym == KEY_RETURN || sym == KEY_KP_ENTER {
+                        app.pulse_key_spring(HoverZone::BasicKey(19));
                         app.commit_eval();
                     } else if sym == KEY_BACKSPACE {
+                        app.pulse_key_spring(HoverZone::BasicKey(1));
                         app.backspace();
                     } else if sym == KEY_ESCAPE || sym == KEY_DELETE {
                         if app.show_history {
                             app.show_history = false;
                         } else {
+                            app.pulse_key_spring(HoverZone::BasicKey(0));
                             app.clear_all();
                         }
                     } else if let Some(kp) = map_numpad_sym(sym) {

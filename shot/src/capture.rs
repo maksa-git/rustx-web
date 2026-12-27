@@ -463,8 +463,8 @@ fn draw_loupe(
     }
     .max(8);
 
-    canvas.fill_rounded_rect(lx - 2, ly - 2, lw + 4, lh + 4, 16, accent.surface_elevated, 245);
-    canvas.stroke_rounded_rect(lx - 2, ly - 2, lw + 4, lh + 4, 16, accent.primary, 255);
+    canvas.fill_rounded_rect(lx - 2, ly - 2, lw + 4, lh + 4, 12, 0x1D1D20, 235);
+    canvas.stroke_rounded_rect(lx - 2, ly - 2, lw + 4, lh + 4, 12, accent.primary, 255);
 
     // 4x zoom of 26x26 pixels around cursor
     let box_sz = 104;
@@ -485,14 +485,14 @@ fn draw_loupe(
             );
         }
     }
-    canvas.stroke_rounded_rect(bx + 50, by + 50, 5, 5, 0, accent.border, 255);
+    canvas.stroke_rounded_rect(bx + 50, by + 50, 5, 5, 0, 0xFFFFFF, 220);
     let sx = mx.clamp(0, max_x) as u32;
     let sy = my.clamp(0, max_y) as u32;
     let (r, g, b, hex) = sample_pixel_hex(frozen, sx, sy);
     let sw_col = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
     canvas.fill_rounded_rect(lx + 6, ly + 113, 16, 16, 8, sw_col, 255);
-    canvas.stroke_rounded_rect(lx + 6, ly + 113, 16, 16, 8, accent.border_subtle, 255);
-    canvas.draw_text_bold(fonts, &hex, lx + 28, ly + 125, 11.5, accent.text_primary);
+    canvas.stroke_rounded_rect(lx + 6, ly + 113, 16, 16, 8, 0xFFFFFF, 90);
+    canvas.draw_text_bold(fonts, &hex, lx + 28, ly + 125, 11.5, 0xFFFFFF);
 }
 
 fn action_bar_rect(sx: i32, sy: i32, sw: i32, sh: i32, cw: i32, ch: i32) -> (i32, i32, i32, i32) {
@@ -552,13 +552,14 @@ pub fn run_region_selector_overlay(
                 let py = (sy - 28).max(8);
                 let bw = fonts.measure_text_bold(&badge, 11.5) + 20;
                 let bx = sx.clamp(8, (canvas.width as i32 - bw - 8).max(8));
-                canvas.fill_rounded_rect(bx, py, bw, 22, 11, accent.input_bg, 255);
-                canvas.draw_text_bold(&mut fonts, &badge, bx + 10, py + 15, 11.5, accent.text_primary);
+                canvas.fill_rounded_rect(bx, py, bw, 22, 9, 0x1D1D20, 225);
+                canvas.stroke_rounded_rect(bx, py, bw, 22, 9, 0xFFFFFF, 40);
+                canvas.draw_text_bold(&mut fonts, &badge, bx + 10, py + 15, 11.5, 0xFFFFFF);
 
                 if drag == DragAction::None && sw >= 16 && sh >= 16 {
                     let (ax, ay, aw, ah) = action_bar_rect(sx, sy, sw, sh, canvas.width as i32, canvas.height as i32);
-                    canvas.fill_rounded_rect(ax, ay, aw, ah, 18, accent.bg_header, 250);
-                    canvas.stroke_rounded_rect(ax, ay, aw, ah, 18, accent.border_subtle, 235);
+                    canvas.fill_rounded_rect(ax, ay, aw, ah, 12, 0x1D1D20, 230);
+                    canvas.stroke_rounded_rect(ax, ay, aw, ah, 12, 0xFFFFFF, 40);
                     let labels = ["Edit", "Copy", "Save", "Cancel"];
                     for (i, lbl) in labels.iter().enumerate() {
                         let bx = ax + 6 + (i as i32) * 61;
@@ -566,20 +567,31 @@ pub fn run_region_selector_overlay(
                         let (bg, fg) = if i == 0 {
                             (if hov { accent.hover } else { accent.primary }, accent.on_primary)
                         } else if hov {
-                            (accent.surface_active, accent.text_primary)
+                            (0x3D3D43, 0xFFFFFF)
                         } else {
-                            (accent.surface, accent.text_primary)
+                            (0x2D2D32, 0xFFFFFF)
                         };
-                        canvas.fill_rounded_rect(bx, ay + 5, 57, 26, 13, bg, 255);
-                        canvas.draw_text_bold(&mut fonts, lbl, bx + 13, ay + 22, 11.0, fg);
+                        canvas.fill_rounded_rect(bx, ay + 5, 57, 26, 9, bg, 255);
+                        let tw = fonts.measure_text_bold(lbl, 11.0);
+                        canvas.draw_text_bold(&mut fonts, lbl, bx + (57 - tw) / 2, ay + 22, 11.0, fg);
                     }
                 }
             } else {
                 let banner = "Drag to select region · Click right button or Esc to cancel";
-                let bx = (canvas.width as i32 - 380) / 2;
-                canvas.fill_rounded_rect(bx, 20, 380, 30, 15, accent.bg_deep, 230);
-                canvas.stroke_rounded_rect(bx, 20, 380, 30, 15, accent.border_subtle, 220);
-                canvas.draw_text_bold(&mut fonts, banner, bx + 20, 39, 11.5, accent.text_primary);
+                let bw = 380.min((canvas.width as i32 - 16).max(120));
+                let bx = (canvas.width as i32 - bw) / 2;
+                canvas.fill_rounded_rect(bx, 20, bw, 30, 12, 0x1D1D20, 225);
+                canvas.stroke_rounded_rect(bx, 20, bw, 30, 12, 0xFFFFFF, 40);
+                let mut bt = banner.to_string();
+                let max_tw = (bw - 20).max(60);
+                if fonts.measure_text_bold(&bt, 11.5) > max_tw {
+                    while !bt.is_empty() && fonts.measure_text_bold(&format!("{bt}…"), 11.5) > max_tw {
+                        bt.pop();
+                    }
+                    bt.push('…');
+                }
+                let tw = fonts.measure_text_bold(&bt, 11.5);
+                canvas.draw_text_bold(&mut fonts, &bt, bx + (bw - tw) / 2, 39, 11.5, 0xFFFFFF);
             }
 
             if drag != DragAction::None || sel.is_none() {
@@ -748,15 +760,26 @@ pub fn run_window_picker_overlay(
                 canvas.stroke_rounded_rect(w.x, w.y, w.w as i32, w.h as i32, 0, accent.primary, 255);
                 canvas.stroke_rounded_rect(w.x + 1, w.y + 1, (w.w as i32 - 2).max(1), (w.h as i32 - 2).max(1), 0, accent.primary, 255);
                 let label = format!("Click to capture: {} ({}×{})", w.title, w.w, w.h);
-                let bw = 420.min(canvas.width as i32 - 24);
-                let bx = (w.x + (w.w as i32 - bw) / 2).clamp(12, canvas.width as i32 - bw - 12);
-                let by = (w.y + 14).clamp(12, canvas.height as i32 - 44);
-                canvas.fill_rounded_rect(bx, by, bw, 32, 16, accent.bg_deep, 240);
-                canvas.stroke_rounded_rect(bx, by, bw, 32, 16, accent.primary, 255);
-                canvas.draw_text_bold(&mut fonts, &label, bx + 14, by + 21, 12.0, accent.text_primary);
+                let bw = 420.min((canvas.width as i32 - 24).max(120));
+                let bx = (w.x + (w.w as i32 - bw) / 2).clamp(12, (canvas.width as i32 - bw - 12).max(12));
+                let by = (w.y + 14).clamp(12, (canvas.height as i32 - 44).max(12));
+                canvas.fill_rounded_rect(bx, by, bw, 32, 12, 0x1D1D20, 225);
+                canvas.stroke_rounded_rect(bx, by, bw, 32, 12, accent.primary, 255);
+                let max_lw = (bw - 28).max(40);
+                let shown = if fonts.measure_text_bold(&label, 12.0) <= max_lw {
+                    label
+                } else {
+                    let mut s = label;
+                    while !s.is_empty() && fonts.measure_text_bold(&format!("{s}…"), 12.0) > max_lw {
+                        s.pop();
+                    }
+                    format!("{s}…")
+                };
+                canvas.draw_text_bold(&mut fonts, &shown, bx + 14, by + 21, 12.0, 0xFFFFFF);
             } else {
-                canvas.fill_rounded_rect(24, 24, 340, 32, 16, accent.bg_deep, 235);
-                canvas.draw_text_bold(&mut fonts, "Hover any window and click · Esc to cancel", 38, 45, 11.5, accent.text_primary);
+                canvas.fill_rounded_rect(24, 24, 340, 32, 12, 0x1D1D20, 225);
+                canvas.stroke_rounded_rect(24, 24, 340, 32, 12, 0xFFFFFF, 40);
+                canvas.draw_text_bold(&mut fonts, "Hover any window and click · Esc to cancel", 38, 45, 11.5, 0xFFFFFF);
             }
             canvas.put_to_x11(&conn, ov_win, gc, screen.root_depth);
             dirty = false;

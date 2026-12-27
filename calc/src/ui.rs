@@ -1,13 +1,27 @@
 use crate::engine::{close_open_parens, eval_expr, eval_forgiving, format_number, AngleMode, CalcEnv};
 use rustx_common::gfx::{FontCache, ScaledCanvas};
-use rustx_common::theme::AccentPalette;
-use rustx_common::ui::draw_btn;
 use rustx_common::icons::{draw_icon_badge, draw_icon_btn, draw_symbol, Symbol};
-use rustx_common::ui::Rect;
+use rustx_common::motion::{SpringPool, BOUNCY, PRESS, SETTLE, SNAPPY};
+use rustx_common::theme::{adwaita, state_layer, AccentPalette};
+use rustx_common::ui::{draw_btn, draw_toolbar_background, Rect};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+
+const S_TAB_X: u64 = 1;
+const S_TAB_W: u64 = 2;
+const S_HIST: u64 = 3;
+const S_RESULT_POP: u64 = 4;
+const S_BASIC_BASE: u64 = 100;
+const S_SCI_BASE: u64 = 200;
+const S_MEM_BASE: u64 = 300;
+const S_HIST_BTN: u64 = 310;
+const S_COPY_BTN: u64 = 311;
+const S_ANGLE_BTN: u64 = 312;
+const S_SECOND_BTN: u64 = 313;
+const S_HIST_CLOSE: u64 = 314;
+const S_HIST_CLEAR: u64 = 315;
 
 pub const BASIC_W: u32 = 340;
 pub const BASIC_H: u32 = 480;
@@ -117,6 +131,7 @@ pub struct CalcApp {
     pub hover: HoverZone,
     pub pressed: Option<HoverZone>,
     pub copied_until: Option<Instant>,
+    pub springs: SpringPool,
 }
 
 fn history_path() -> Option<PathBuf> {
@@ -154,6 +169,16 @@ impl CalcApp {
     pub fn new(angle: AngleMode) -> Self {
         let mut env = CalcEnv::default();
         env.angle = angle;
+        let (tab_basic, _) = header_rects();
+        let mut springs = if cfg!(test) {
+            SpringPool::with_reduced_motion(true)
+        } else {
+            SpringPool::new()
+        };
+        springs.snap(S_TAB_X, tab_basic.0 as f32);
+        springs.snap(S_TAB_W, tab_basic.2 as f32);
+        springs.snap(S_HIST, 0.0);
+        springs.snap(S_RESULT_POP, 0.0);
         Self {
             mode: CalcMode::Basic,
             env,
@@ -169,6 +194,60 @@ impl CalcApp {
             hover: HoverZone::None,
             pressed: None,
             copied_until: None,
+            springs,
+        }
+    }
+
+    pub fn sync_targets(&mut self) {
+        let (tab_basic, tab_sci) = header_rects();
+        let tab = match self.mode {
+            CalcMode::Basic => tab_basic,
+            CalcMode::Scientific => tab_sci,
+        };
+        self.springs.set_target(S_TAB_X, tab.0 as f32, SNAPPY);
+        self.springs.set_target(S_TAB_W, tab.2 as f32, SNAPPY);
+        self.springs.set_target(S_HIST, if self.show_history { 1.0 } else { 0.0 }, SETTLE);
+    }
+
+    pub fn press_key_id(zone: HoverZone) -> Option<u64> {
+        match zone {
+            HoverZone::BasicKey(i) if i < 20 => Some(S_BASIC_BASE + i as u64),
+            HoverZone::SciKey(i) if i < 15 => Some(S_SCI_BASE + i as u64),
+            HoverZone::MemBtn(i) if i < 4 => Some(S_MEM_BASE + i as u64),
+            HoverZone::HistoryBtn => Some(S_HIST_BTN),
+            HoverZone::CopyBtn => Some(S_COPY_BTN),
+            HoverZone::AngleBtn => Some(S_ANGLE_BTN),
+            HoverZone::SecondBtn => Some(S_SECOND_BTN),
+            HoverZone::HistClose => Some(S_HIST_CLOSE),
+            HoverZone::HistClear => Some(S_HIST_CLEAR),
+            _ => None,
+        }
+    }
+
+    pub fn set_press_spring(&mut self, zone: HoverZone, down: bool) {
+        if let Some(id) = Self::press_key_id(zone) {
+            self.springs.set_target(id, if down { 1.0 } else { 0.0 }, PRESS);
+        }
+    }
+
+    pub fn pulse_key_spring(&mut self, zone: HoverZone) {
+        if let Some(id) = Self::press_key_id(zone) {
+            self.springs.snap(id, 1.0);
+            self.springs.set_target(id, 0.0, PRESS);
+        }
+    }
+
+    pub fn copied_timeout_ms(&self) -> i32 {
+        match self.copied_until {
+            Some(until) => {
+                let now = Instant::now();
+                if now >= until {
+                    0
+                } else {
+                    until.duration_since(now).as_millis().clamp(1, i32::MAX as u128) as i32
+                }
+            }
+            None => -1,
         }
     }
 
@@ -537,6 +616,8 @@ impl CalcApp {
                 self.live_preview = None;
                 self.last_error = None;
                 self.just_evaluated = true;
+                self.springs.snap(S_RESULT_POP, 1.0);
+                self.springs.set_target(S_RESULT_POP, 0.0, BOUNCY);
             }
             Err(e) => {
                 self.last_error = Some(e);
@@ -953,18 +1034,38 @@ pub fn draw_calc(
 ) {
     sc.inner.clear(accent.bg_base);
 
-    // Header bar: M3 Expressive connected segmented control
+    // Flat AdwHeaderBar (42px) with AdwViewSwitcher Basic/Scientific pill tabs
+    draw_toolbar_background(sc, lw, TOP_H, accent);
     let (tab_basic, tab_sci) = header_rects();
-    let pill_w = 136;
-    sc.fill_rounded_rect(PAD, 8, pill_w, 26, 13, accent.bg_sidebar, 255);
+    let track_w = (tab_sci.0 + tab_sci.2) - tab_basic.0 + 4;
+    let track_r = adwaita::RADIUS_SM;
+    sc.fill_rounded_rect(PAD, 8, track_w, 26, track_r, accent.bg_sidebar, 255);
+    sc.stroke_rounded_rect(PAD, 8, track_w, 26, track_r, accent.border_hairline, 200);
 
-    for (mode, rect, label, is_left) in [
-        (CalcMode::Basic, tab_basic, "Basic", true),
-        (CalcMode::Scientific, tab_sci, "Scientific", false),
+    // Sliding active tab indicator pill
+    let ind_x = app.springs.get_or(S_TAB_X, match app.mode {
+        CalcMode::Basic => tab_basic.0 as f32,
+        CalcMode::Scientific => tab_sci.0 as f32,
+    }).round() as i32;
+    let ind_w = app.springs.get_or(S_TAB_W, match app.mode {
+        CalcMode::Basic => tab_basic.2 as f32,
+        CalcMode::Scientific => tab_sci.2 as f32,
+    }).round() as i32;
+    let ind_w = ind_w.max(12);
+    let ind_x = ind_x.clamp(PAD + 2, (PAD + track_w - 2 - ind_w).max(PAD + 2));
+    let ind_fill = if app.hover == HoverZone::ModeTab(app.mode) {
+        accent.hover
+    } else {
+        accent.primary
+    };
+    sc.fill_rounded_rect(ind_x, 10, ind_w, 22, 7, ind_fill, 255);
+
+    for (mode, rect, label) in [
+        (CalcMode::Basic, tab_basic, "Basic"),
+        (CalcMode::Scientific, tab_sci, "Scientific"),
     ] {
         let active = app.mode == mode;
         let hover = app.hover == HoverZone::ModeTab(mode);
-        let (rl, rr) = if is_left { (11, 4) } else { (4, 11) };
         let fg = if active {
             accent.on_primary
         } else if hover {
@@ -972,11 +1073,8 @@ pub fn draw_calc(
         } else {
             accent.text_secondary
         };
-        if active {
-            let fill = if hover { accent.hover } else { accent.primary };
-            sc.fill_rounded_rect_corners(rect.0, rect.1, rect.2, rect.3, rl, rr, rr, rl, fill, 255);
-        } else if hover {
-            sc.fill_rounded_rect_corners(rect.0, rect.1, rect.2, rect.3, rl, rr, rr, rl, accent.surface_elevated, 240);
+        if !active && hover {
+            sc.fill_rounded_rect(rect.0, rect.1, rect.2, rect.3, 7, accent.surface_active, 160);
         }
         let tw = sc.measure_text_w(fonts, label, 11.0, active);
         sc.draw_text_w(
@@ -991,20 +1089,41 @@ pub fn draw_calc(
     }
 
     let (hist_r, copy_r) = header_action_rects(lw);
-    draw_icon_btn(sc, fonts, Rect::new(hist_r.0, hist_r.1, hist_r.2, hist_r.3), "", Symbol::Timer, app.hover == HoverZone::HistoryBtn, app.show_history, accent);
-    draw_icon_btn(sc, fonts, Rect::new(copy_r.0, copy_r.1, copy_r.2, copy_r.3), "", Symbol::Copy, app.hover == HoverZone::CopyBtn, false, accent);
+    let hp = (app.springs.get(S_HIST_BTN).clamp(0.0, 1.0) * 1.5).round() as i32;
+    let cp = (app.springs.get(S_COPY_BTN).clamp(0.0, 1.0) * 1.5).round() as i32;
+    draw_icon_btn(
+        sc,
+        fonts,
+        Rect::new(hist_r.0 + hp, hist_r.1 + hp, hist_r.2 - hp * 2, hist_r.3 - hp * 2),
+        "",
+        Symbol::Timer,
+        app.hover == HoverZone::HistoryBtn,
+        app.show_history,
+        accent,
+    );
+    draw_icon_btn(
+        sc,
+        fonts,
+        Rect::new(copy_r.0 + cp, copy_r.1 + cp, copy_r.2 - cp * 2, copy_r.3 - cp * 2),
+        "",
+        Symbol::Copy,
+        app.hover == HoverZone::CopyBtn,
+        false,
+        accent,
+    );
 
-    // Display Card (M3 22px container)
+    // Display Card (Libadwaita 12px surface with 1px hairline border)
     let (disp_r, keypad_r, strip_y) = body_rects(app.mode, lw, lh);
     let (dx, dy, dw, dh) = disp_r;
-    sc.fill_rounded_rect(dx, dy, dw, dh, 20, accent.input_bg, 255);
+    sc.fill_rounded_rect(dx, dy, dw, dh, adwaita::RADIUS_MD, accent.input_bg, 255);
+    sc.stroke_rounded_rect(dx, dy, dw, dh, adwaita::RADIUS_MD, accent.border_hairline, 210);
 
     let inner_max_w = dw - 28;
     if app.copied_until.is_some_and(|t| Instant::now() < t) {
-        sc.fill_rounded_rect(dx + 12, dy + 10, 56, 20, 10, accent.tertiary_bg, 255);
-        sc.draw_text_bold(fonts, "Copied", dx + 19, dy + 24, 10.5, accent.tertiary_fg);
+        sc.fill_rounded_rect(dx + 12, dy + 10, 56, 20, adwaita::RADIUS_XS, accent.soft_bg, 255);
+        sc.draw_text_bold(fonts, "Copied", dx + 19, dy + 24, 10.5, accent.soft_fg);
     } else if app.mode == CalcMode::Scientific && app.env.memory != 0.0 {
-        sc.fill_rounded_rect(dx + 12, dy + 10, 22, 20, 10, accent.soft_bg, 255);
+        sc.fill_rounded_rect(dx + 12, dy + 10, 22, 20, adwaita::RADIUS_XS, accent.soft_bg, 255);
         sc.draw_text_bold(fonts, "M", dx + 18, dy + 24, 10.5, accent.soft_fg);
     }
 
@@ -1026,32 +1145,45 @@ pub fn draw_calc(
             break;
         }
     }
+    let pop = app.springs.get(S_RESULT_POP).clamp(-0.3, 1.25);
     let main_fitted = fit_right_text(sc, fonts, &main_txt, main_px, true, inner_max_w);
-    let main_w = sc.measure_text_bold(fonts, &main_fitted, main_px);
-    let main_y = if app.live_preview.is_some() {
+    let mut anim_px = (main_px * (1.0 + pop * 0.10)).clamp(14.0, 44.0);
+    if anim_px > main_px && sc.measure_text_bold(fonts, &main_fitted, anim_px) > inner_max_w {
+        let base_w = sc.measure_text_bold(fonts, &main_fitted, main_px).max(1) as f32;
+        let max_px = (main_px * (inner_max_w as f32 / base_w)).max(main_px);
+        anim_px = anim_px.min(max_px);
+        while anim_px > main_px && sc.measure_text_bold(fonts, &main_fitted, anim_px) > inner_max_w {
+            anim_px = (anim_px - 0.5).max(main_px);
+        }
+    }
+    let main_w = sc.measure_text_bold(fonts, &main_fitted, anim_px);
+    let base_y = if app.live_preview.is_some() {
         dy + dh - 28
     } else {
         dy + dh - 22
     };
-    sc.draw_text_bold(fonts, &main_fitted, dx + dw - 14 - main_w, main_y, main_px, accent.text_primary);
+    let main_y = base_y - (pop * 4.0).round() as i32;
+    sc.draw_text_bold(fonts, &main_fitted, dx + dw - 14 - main_w, main_y, anim_px, accent.text_primary);
 
     if let Some(ref preview) = app.live_preview {
         let ptxt = format!("= {}", preview);
         let pfitted = fit_right_text(sc, fonts, &ptxt, 12.5, false, inner_max_w);
         let pw = sc.measure_text(fonts, &pfitted, 12.5);
-        sc.draw_text(fonts, &pfitted, dx + dw - 14 - pw, dy + dh - 10, 12.5, accent.text_muted);
+        sc.draw_text(fonts, &pfitted, dx + dw - 14 - pw, dy + dh - 10, 12.5, accent.text_secondary);
     }
 
     // Scientific toolbar strip (Scientific mode only)
     if app.mode == CalcMode::Scientific {
         let (angle_r, sec_r, mem_rs) = strip_rects(strip_y, lw);
+        let ap = (app.springs.get(S_ANGLE_BTN).clamp(0.0, 1.0) * 1.5).round() as i32;
+        let sp = (app.springs.get(S_SECOND_BTN).clamp(0.0, 1.0) * 1.5).round() as i32;
         draw_btn(
             sc,
             fonts,
-            angle_r.0,
-            angle_r.1,
-            angle_r.2,
-            angle_r.3,
+            angle_r.0 + ap,
+            angle_r.1 + ap,
+            angle_r.2 - ap * 2,
+            angle_r.3 - ap * 2,
             app.env.angle.label(),
             app.hover == HoverZone::AngleBtn,
             false,
@@ -1060,10 +1192,10 @@ pub fn draw_calc(
         draw_btn(
             sc,
             fonts,
-            sec_r.0,
-            sec_r.1,
-            sec_r.2,
-            sec_r.3,
+            sec_r.0 + sp,
+            sec_r.1 + sp,
+            sec_r.2 - sp * 2,
+            sec_r.3 - sp * 2,
             "2nd",
             app.hover == HoverZone::SecondBtn,
             app.second_fn,
@@ -1072,21 +1204,22 @@ pub fn draw_calc(
         for (i, &mr) in mem_rs.iter().enumerate() {
             let dimmed = (i == 0 || i == 1) && app.env.memory == 0.0;
             let hov = app.hover == HoverZone::MemBtn(i);
-            let press = app.pressed == Some(HoverZone::MemBtn(i));
-            let rad = mr.3 / 2;
-            let (bg, brd, fg) = if press {
+            let pt = app.springs.get(S_MEM_BASE + i as u64).clamp(0.0, 1.2);
+            let inset = (pt.max(0.0) * 2.0).round() as i32;
+            let rad = (adwaita::RADIUS_SM - if pt > 0.2 { 2 } else { 0 }).max(5);
+            let (bg, brd, fg) = if app.pressed == Some(HoverZone::MemBtn(i)) {
                 (accent.surface_active, accent.border_subtle, accent.text_primary)
             } else if hov && !dimmed {
-                (accent.surface_elevated, accent.border_subtle, accent.text_primary)
+                (state_layer(accent.surface_elevated, accent.text_primary, 8), accent.border_subtle, accent.text_primary)
             } else {
                 (
-                    accent.surface,
+                    accent.surface_elevated,
                     accent.border_hairline,
                     if dimmed { accent.text_muted } else { accent.text_secondary },
                 )
             };
-            sc.fill_rounded_rect(mr.0, mr.1, mr.2, mr.3, rad, bg, 255);
-            sc.stroke_rounded_rect(mr.0, mr.1, mr.2, mr.3, rad, brd, 190);
+            sc.fill_rounded_rect(mr.0 + inset, mr.1 + inset, mr.2 - inset * 2, mr.3 - inset * 2, rad, bg, 255);
+            sc.stroke_rounded_rect(mr.0 + inset, mr.1 + inset, mr.2 - inset * 2, mr.3 - inset * 2, rad, brd, 170);
             let tw = sc.measure_text(fonts, MEM_LABELS[i], 11.0);
             sc.draw_text(
                 fonts,
@@ -1099,7 +1232,7 @@ pub fn draw_calc(
         }
     }
 
-    // Keypads: M3 Expressive pill / morphing squircle shapes
+    // Keypads: crisp Adwaita 9px rounded key grid with spring press squish
     let (sci_opt, (bx, bw)) = keypad_areas(app.mode, keypad_r.0, keypad_r.2);
     if let Some((sx, sw)) = sci_opt {
         let labels = if app.second_fn {
@@ -1115,18 +1248,18 @@ pub fn draw_calc(
                 let z = HoverZone::SciKey(idx);
                 let hov = app.hover == z;
                 let press = app.pressed == Some(z);
-                let rad = if press { 10 } else { (rh / 2).min(20) };
+                let pt = app.springs.get(S_SCI_BASE + idx as u64).clamp(0.0, 1.2);
+                let inset = (pt.max(0.0) * 2.5).round() as i32;
+                let rad = (adwaita::RADIUS_SM - (pt.max(0.0) * 2.0).round() as i32).max(6);
                 let (bg, brd, fg) = if press {
-                    (accent.input_bg, accent.border_subtle, accent.text_primary)
+                    (accent.surface_active, accent.border_subtle, accent.text_primary)
                 } else if hov {
-                    (accent.surface_elevated, accent.border_subtle, accent.text_primary)
+                    (state_layer(accent.surface_elevated, accent.text_primary, 8), accent.border_subtle, accent.text_primary)
                 } else {
-                    (accent.surface, accent.border_hairline, accent.text_secondary)
+                    (accent.surface_elevated, accent.border_hairline, accent.text_secondary)
                 };
-                sc.fill_rounded_rect(cx, ry, cw, rh, rad, bg, 255);
-                if hov || press {
-                    sc.stroke_rounded_rect(cx, ry, cw, rh, rad, brd, 190);
-                }
+                sc.fill_rounded_rect(cx + inset, ry + inset, cw - inset * 2, rh - inset * 2, rad, bg, 255);
+                sc.stroke_rounded_rect(cx + inset, ry + inset, cw - inset * 2, rh - inset * 2, rad, brd, 170);
                 let lbl = labels[idx];
                 let tw = sc.measure_text_w(fonts, lbl, 13.0, false);
                 sc.draw_text(fonts, lbl, cx + (cw - tw) / 2, ry + (rh + 9) / 2, 13.0, fg);
@@ -1148,7 +1281,10 @@ pub fn draw_calc(
             let z = HoverZone::BasicKey(idx);
             let hov = app.hover == z;
             let press = app.pressed == Some(z);
-            let rad = if press { 12 } else { (rh / 2).min(24) };
+            let pt = app.springs.get(S_BASIC_BASE + idx as u64).clamp(0.0, 1.2);
+            let inset = (pt.max(0.0) * 2.5).round() as i32;
+            let rad = (adwaita::RADIUS_SM - (pt.max(0.0) * 2.0).round() as i32).max(6);
+            let (kx, ky, kw, kh) = (cx + inset, ry + inset, cw - inset * 2, rh - inset * 2);
 
             match spec.kind {
                 BasicKind::Equals => {
@@ -1159,19 +1295,30 @@ pub fn draw_calc(
                     } else {
                         accent.primary
                     };
-                    sc.fill_rounded_rect(cx, ry, cw, rh, rad, bg, 255);
+                    sc.fill_rounded_rect(kx, ky, kw, kh, rad, bg, 255);
+                    sc.draw_top_specular(kx, ky, kw, rad, 0xFFFFFF, 26);
                     let tw = sc.measure_text_bold(fonts, label, 20.0);
                     sc.draw_text_bold(fonts, label, cx + (cw - tw) / 2, ry + (rh + 13) / 2, 20.0, accent.on_primary);
                 }
                 BasicKind::Operator => {
-                    let (bg, fg) = if press {
-                        (accent.surface_active, accent.soft_fg)
+                    let (bg, fg) = if accent.is_light() {
+                        let fg_base = accent.text_primary;
+                        if press {
+                            (state_layer(accent.soft_bg, fg_base, 14), fg_base)
+                        } else if hov {
+                            (state_layer(accent.soft_bg, fg_base, 8), fg_base)
+                        } else {
+                            (accent.soft_bg, fg_base)
+                        }
+                    } else if press {
+                        (state_layer(accent.soft_bg, 0x000000, 20), accent.soft_fg)
                     } else if hov {
-                        (accent.primary, accent.on_primary)
+                        (state_layer(accent.soft_bg, 0x000000, 12), accent.soft_fg)
                     } else {
                         (accent.soft_bg, accent.soft_fg)
                     };
-                    sc.fill_rounded_rect(cx, ry, cw, rh, rad, bg, 255);
+                    sc.fill_rounded_rect(kx, ky, kw, kh, rad, bg, 255);
+                    sc.stroke_rounded_rect(kx, ky, kw, kh, rad, accent.border_hairline, 120);
                     let tw = sc.measure_text_bold(fonts, label, 18.0);
                     sc.draw_text_bold(fonts, label, cx + (cw - tw) / 2, ry + (rh + 12) / 2, 18.0, fg);
                 }
@@ -1179,33 +1326,35 @@ pub fn draw_calc(
                     let is_clear = label == "C" || label == "AC";
                     let (bg, fg) = if is_clear {
                         if press {
-                            (accent.surface_active, accent.tertiary_fg)
+                            (state_layer(accent.tertiary_bg, accent.tertiary_fg, 16), accent.tertiary_fg)
                         } else if hov {
-                            (accent.tertiary, accent.on_tertiary)
+                            (state_layer(accent.tertiary_bg, accent.tertiary_fg, 10), accent.tertiary_fg)
                         } else {
                             (accent.tertiary_bg, accent.tertiary_fg)
                         }
                     } else if press {
-                        (accent.surface_active, accent.secondary_fg)
+                        (accent.surface_active, accent.text_primary)
                     } else if hov {
-                        (accent.surface_elevated, accent.text_primary)
+                        (state_layer(accent.surface_elevated, accent.text_primary, 10), accent.text_primary)
                     } else {
-                        (accent.secondary_bg, accent.secondary_fg)
+                        (accent.surface_elevated, accent.text_secondary)
                     };
-                    sc.fill_rounded_rect(cx, ry, cw, rh, rad, bg, 255);
+                    sc.fill_rounded_rect(kx, ky, kw, kh, rad, bg, 255);
+                    sc.stroke_rounded_rect(kx, ky, kw, kh, rad, accent.border_hairline, 150);
                     let px = if is_clear { 14.0 } else { 15.5 };
                     let tw = sc.measure_text_bold(fonts, label, px);
                     sc.draw_text_bold(fonts, label, cx + (cw - tw) / 2, ry + (rh + 10) / 2, px, fg);
                 }
                 BasicKind::Digit => {
                     let (bg, fg) = if press {
-                        (accent.input_bg, accent.text_primary)
-                    } else if hov {
                         (accent.surface_active, accent.text_primary)
+                    } else if hov {
+                        (state_layer(accent.surface_elevated, accent.text_primary, 8), accent.text_primary)
                     } else {
                         (accent.surface_elevated, accent.text_primary)
                     };
-                    sc.fill_rounded_rect(cx, ry, cw, rh, rad, bg, 255);
+                    sc.fill_rounded_rect(kx, ky, kw, kh, rad, bg, 255);
+                    sc.stroke_rounded_rect(kx, ky, kw, kh, rad, accent.border_hairline, 160);
                     let px = if label == "±" { 15.5 } else { 16.5 };
                     let tw = sc.measure_text_bold(fonts, label, px);
                     sc.draw_text_bold(fonts, label, cx + (cw - tw) / 2, ry + (rh + 11) / 2, px, fg);
@@ -1214,31 +1363,84 @@ pub fn draw_calc(
         }
     }
 
-    // Optional floating History popover over keypad
-    if app.show_history {
-        let ov = history_overlay_rect(disp_r, lw, lh);
-        sc.fill_rounded_rect(ov.0, ov.1, ov.2, ov.3, 22, accent.bg_sidebar, 252);
-        sc.stroke_rounded_rect(ov.0, ov.1, ov.2, ov.3, 22, accent.border_subtle, 235);
+    // Slide-over History panel (12px radius, 9px rows) animated via S_HIST spring
+    let hist_t = app.springs.get(S_HIST).clamp(0.0, 1.0);
+    if app.show_history || hist_t > 0.005 {
+        let base_ov = history_overlay_rect(disp_r, lw, lh);
+        let dy = ((1.0 - hist_t) * 24.0).round() as i32;
+        let ov = (base_ov.0, base_ov.1 + dy, base_ov.2, base_ov.3);
+        let bg_a = (hist_t * 252.0).round().clamp(0.0, 255.0) as u8;
+        let brd_a = (hist_t * 220.0).round().clamp(0.0, 255.0) as u8;
+        let txt_pct = (hist_t * 100.0).round().clamp(0.0, 100.0) as u32;
+        let fg_primary = state_layer(accent.bg_sidebar, accent.text_primary, txt_pct);
+        let fg_secondary = state_layer(accent.bg_sidebar, accent.text_secondary, txt_pct);
+        let fg_muted = state_layer(accent.bg_sidebar, accent.text_secondary, txt_pct);
 
-        sc.draw_text_bold(fonts, "History", ov.0 + 16, ov.1 + 23, 13.0, accent.text_primary);
-        let close_r = (ov.0 + ov.2 - 32, ov.1 + 6, 24, 24);
+        let shadow_alpha = if accent.is_light() { 42.0 } else { 70.0 };
+        sc.fill_rounded_rect(ov.0, ov.1 + 3, ov.2, ov.3, adwaita::RADIUS_MD, 0x000000, (hist_t * shadow_alpha).round() as u8);
+        sc.fill_rounded_rect(ov.0, ov.1, ov.2, ov.3, adwaita::RADIUS_MD, accent.bg_sidebar, bg_a);
+        sc.stroke_rounded_rect(ov.0, ov.1, ov.2, ov.3, adwaita::RADIUS_MD, accent.border_subtle, brd_a);
+
+        sc.draw_text_bold(fonts, "History", ov.0 + 16, ov.1 + 23, 13.0, fg_primary);
+        let close_p = (app.springs.get(S_HIST_CLOSE).clamp(0.0, 1.0) * 1.5).round() as i32;
+        let close_r = (ov.0 + ov.2 - 32 + close_p, ov.1 + 6 + close_p, 24 - close_p * 2, 24 - close_p * 2);
         let close_hov = app.hover == HoverZone::HistClose;
-        if close_hov {
-            sc.fill_circle(close_r.0 + 12, close_r.1 + 12, 12.0, accent.surface_active, 255);
+        if close_hov && hist_t > 0.1 {
+            sc.fill_circle(
+                close_r.0 + close_r.2 / 2,
+                close_r.1 + close_r.3 / 2,
+                (close_r.2 as f32 / 2.0).max(8.0),
+                accent.surface_active,
+                bg_a,
+            );
         }
-        draw_symbol(sc, Symbol::Close, close_r.0 + close_r.2 / 2, close_r.1 + close_r.3 / 2, 14, if close_hov { accent.text_primary } else { accent.text_secondary });
+        draw_symbol(
+            sc,
+            Symbol::Close,
+            close_r.0 + close_r.2 / 2,
+            close_r.1 + close_r.3 / 2,
+            (14 - close_p).max(10) as u32,
+            if close_hov { fg_primary } else { fg_secondary },
+        );
 
-        if !app.history.is_empty() {
-            let clear_r = (close_r.0 - 54, ov.1 + 6, 48, 24);
-            draw_icon_btn(sc, fonts, Rect::new(clear_r.0, clear_r.1, clear_r.2, clear_r.3), "", Symbol::Delete, app.hover == HoverZone::HistClear, false, accent);
+        if !app.history.is_empty() && hist_t > 0.05 {
+            let clear_p = (app.springs.get(S_HIST_CLEAR).clamp(0.0, 1.0) * 1.5).round() as i32;
+            let clear_r = (ov.0 + ov.2 - 86 + clear_p, ov.1 + 6 + clear_p, 48 - clear_p * 2, 24 - clear_p * 2);
+            let clear_bg = if app.hover == HoverZone::HistClear && hist_t > 0.5 {
+                accent.surface_active
+            } else {
+                accent.surface_elevated
+            };
+            sc.fill_rounded_rect(clear_r.0, clear_r.1, clear_r.2, clear_r.3, adwaita::RADIUS_SM, clear_bg, bg_a);
+            sc.stroke_rounded_rect(clear_r.0, clear_r.1, clear_r.2, clear_r.3, adwaita::RADIUS_SM, accent.border_hairline, brd_a);
+            draw_symbol(
+                sc,
+                Symbol::Delete,
+                clear_r.0 + clear_r.2 / 2,
+                clear_r.1 + clear_r.3 / 2,
+                (14 - clear_p).max(10) as u32,
+                if app.hover == HoverZone::HistClear { fg_primary } else { fg_secondary },
+            );
         }
 
-        sc.fill_rect(ov.0 + 12, ov.1 + 35, ov.2 - 24, 1, accent.border_hairline, 200);
+        sc.fill_rect(ov.0 + 12, ov.1 + 35, ov.2 - 24, 1, accent.border_hairline, brd_a);
 
         let list_y = ov.1 + 40;
         let row_h = 46;
         if app.history.is_empty() {
-            draw_icon_badge(sc, Rect::new(ov.0 + ov.2 / 2 - 18, ov.1 + ov.3 / 2 - 48, 36, 36), Symbol::Calc, true, accent.soft_bg, accent.primary, 20);
+            if hist_t > 0.05 {
+                let badge_bg = state_layer(accent.bg_sidebar, accent.soft_bg, txt_pct);
+                let badge_fg = state_layer(accent.bg_sidebar, accent.primary, txt_pct);
+                draw_icon_badge(
+                    sc,
+                    Rect::new(ov.0 + ov.2 / 2 - 18, ov.1 + ov.3 / 2 - 48, 36, 36),
+                    Symbol::Calc,
+                    true,
+                    badge_bg,
+                    badge_fg,
+                    20,
+                );
+            }
             let msg = "No history yet";
             let mw = sc.measure_text(fonts, msg, 12.0);
             sc.draw_text(
@@ -1247,7 +1449,7 @@ pub fn draw_calc(
                 ov.0 + (ov.2 - mw) / 2,
                 ov.1 + ov.3 / 2 + 4,
                 12.0,
-                accent.text_muted,
+                fg_muted,
             );
         } else {
             let max_vis = ((ov.3 - 48) / row_h).max(1) as usize;
@@ -1259,15 +1461,23 @@ pub fn draw_calc(
                 }
                 let ry = list_y + vi as i32 * row_h;
                 let entry = &app.history[idx];
-                if app.hover == HoverZone::HistRow(idx) {
-                    sc.fill_rounded_rect(ov.0 + 8, ry, row_w, row_h - 4, 12, accent.surface_elevated, 255);
+                if app.hover == HoverZone::HistRow(idx) && hist_t > 0.5 {
+                    sc.fill_rounded_rect(
+                        ov.0 + 8,
+                        ry,
+                        row_w,
+                        row_h - 4,
+                        adwaita::RADIUS_SM,
+                        accent.surface_elevated,
+                        bg_a,
+                    );
                 }
                 let e_disp = fit_right_text(sc, fonts, &format_display_expr(&entry.expr), 11.5, false, row_w - 16);
                 let r_disp = fit_right_text(sc, fonts, &format!("= {}", entry.result), 14.5, true, row_w - 16);
                 let ew = sc.measure_text(fonts, &e_disp, 11.5);
                 let rw = sc.measure_text_bold(fonts, &r_disp, 14.5);
-                sc.draw_text(fonts, &e_disp, ov.0 + ov.2 - 16 - ew, ry + 16, 11.5, accent.text_secondary);
-                sc.draw_text_bold(fonts, &r_disp, ov.0 + ov.2 - 16 - rw, ry + 35, 14.5, accent.text_primary);
+                sc.draw_text(fonts, &e_disp, ov.0 + ov.2 - 16 - ew, ry + 16, 11.5, fg_secondary);
+                sc.draw_text_bold(fonts, &r_disp, ov.0 + ov.2 - 16 - rw, ry + 35, 14.5, fg_primary);
             }
         }
     }

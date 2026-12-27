@@ -5,6 +5,7 @@ pub mod cram;
 pub mod gfx;
 #[cfg(feature = "icons")]
 pub mod icons;
+pub mod motion;
 pub mod notify;
 #[cfg(any(feature = "gfx", feature = "icons"))]
 mod pixels;

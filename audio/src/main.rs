@@ -1,14 +1,14 @@
 use rustx_common::app::{
-    fmt_duration, AppCursor, AppFrame, AppWindow, SelfPipe, WindowEvent, KEY_BACKSPACE, KEY_ESCAPE,
-    KEY_SPACE,
+    fmt_duration, next_poll_timeout_ms, AppCursor, AppFrame, AppWindow, SelfPipe, WindowEvent,
+    KEY_BACKSPACE, KEY_ESCAPE, KEY_SPACE,
 };
 use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_icon_badge, draw_icon_btn, Symbol};
-use rustx_common::theme::AccentPalette;
+use rustx_common::motion::{load_reduced_motion, SpringPool, BOUNCY, PRESS, SNAPPY};
+use rustx_common::theme::{adwaita, state_layer, AccentPalette};
 use rustx_common::ui::{
-    draw_input, draw_pill, draw_slider, draw_status_bar, draw_vscrollbar,
-    draw_wavy_slider, toolbar_hit, ContextMenu, FileDialog, FileDialogMode,
-    FileDialogOutcome, Rect, ToolbarButton,
+    draw_boxed_row, draw_card, draw_input, draw_pill, draw_status_bar, draw_vscrollbar,
+    toolbar_hit, ContextMenu, FileDialog, FileDialogMode, FileDialogOutcome, Rect, ToolbarButton,
 };
 use rustx_media::audio_decode::{probe_audio_meta, AudioPlayer, PlaybackState, TrackMeta};
 use rustx_media::classify::is_audio_ext;
@@ -21,6 +21,102 @@ const CARD_H: i32 = 228;
 const QUEUE_BAR_H: i32 = 38;
 const ROW_H: i32 = 32;
 const STATUS_H: i32 = 24;
+const SLIDER_PAD: i32 = 9;
+
+const SP_SEEK_THUMB: u64 = 1;
+const SP_VOL_THUMB: u64 = 2;
+const SP_BTN_PRESS: u64 = 3;
+const SP_PLAY_FEEDBACK: u64 = 4;
+const SP_ROW_HOVER: u64 = 5;
+
+fn mute_btn_width(vol_w: i32) -> i32 {
+    if vol_w > 0 { 48 } else { 36 }
+}
+
+fn slider_layout(win_w: i32) -> (i32, i32, i32, i32, i32) {
+    let seek_x = 190 + 42;
+    if win_w >= 540 {
+        let vol_w = 104;
+        let vol_x = win_w - 20 - vol_w;
+        let mute_x = vol_x - 54;
+        let seek_w = (mute_x - 56 - seek_x).max(60);
+        (seek_x, seek_w, mute_x, vol_x, vol_w)
+    } else {
+        let mute_w = mute_btn_width(0);
+        let mute_x = (win_w - 56).max(seek_x + 74).min(win_w - 10 - mute_w);
+        let seek_w = (mute_x - 46 - seek_x).max(28);
+        (seek_x, seek_w, mute_x, 0, 0)
+    }
+}
+
+fn search_rect(win_w: i32) -> Rect {
+    let x = (win_w - 220).max(230);
+    let w = (win_w - 14 - x).max(0);
+    Rect::new(x, CARD_H + 6, w, 26)
+}
+
+fn hero_btn_rects(win_w: i32) -> [Rect; 6] {
+    if win_w >= 640 {
+        [
+            Rect::new(190, 142, 48, 28),
+            Rect::new(244, 142, 78, 28),
+            Rect::new(328, 142, 48, 28),
+            Rect::new(382, 142, 48, 28),
+            Rect::new(440, 142, 66, 28),
+            Rect::new(512, 142, 106, 28),
+        ]
+    } else if win_w >= 480 {
+        [
+            Rect::new(190, 142, 34, 28),
+            Rect::new(228, 142, 78, 28),
+            Rect::new(310, 142, 34, 28),
+            Rect::new(348, 142, 34, 28),
+            Rect::new(388, 142, 34, 28),
+            Rect::new(426, 142, 34, 28),
+        ]
+    } else {
+        [
+            Rect::new(190, 142, 28, 28),
+            Rect::new(222, 142, 60, 28),
+            Rect::new(286, 142, 28, 28),
+            Rect::new(318, 142, 28, 28),
+            Rect::new(0, 0, 0, 0),
+            Rect::new(0, 0, 0, 0),
+        ]
+    }
+}
+
+fn slider_frac(lx: i32, x: i32, w: i32) -> f32 {
+    let usable = (w - SLIDER_PAD * 2).max(1) as f32;
+    ((lx - (x + SLIDER_PAD)) as f32 / usable).clamp(0.0, 1.0)
+}
+
+fn draw_scale_slider(
+    sc: &mut ScaledCanvas,
+    x: i32,
+    cy: i32,
+    w: i32,
+    frac: f32,
+    thumb_r: f32,
+    accent: AccentPalette,
+) {
+    let frac = frac.clamp(0.0, 1.0);
+    let track_h = 6;
+    let ty = cy - track_h / 2;
+    let r = thumb_r.clamp(8.0, 12.0);
+    let usable = (w - SLIDER_PAD * 2).max(0);
+    let kx = x + SLIDER_PAD + (usable as f32 * frac).round() as i32;
+    if w > 0 {
+        sc.fill_rounded_rect(x, ty, w, track_h, 3, accent.surface_active, 255);
+    }
+    let fill_w = (kx - x).clamp(0, w);
+    if fill_w > 2 {
+        sc.fill_rounded_rect(x, ty, fill_w, track_h, 3, accent.primary, 255);
+    }
+    sc.fill_circle(kx, cy + 1, r + 0.5, 0x000000, 75);
+    sc.fill_circle(kx, cy, r, 0xFFFFFF, 255);
+    sc.stroke_ring_arc(kx, cy, (r - 0.8).max(0.5), r, false, false, 0x000000, 50);
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RepeatMode {
@@ -146,9 +242,12 @@ struct AudioApp {
     dragging_vol: bool,
     status_msg: Option<String>,
     hover: HoverZone,
+    pressed: HoverZone,
+    last_hover_row: Option<usize>,
     ctx_menu: Option<(ContextMenu, usize)>,
     dialog: Option<(FileDialog, DialogPurpose)>,
     last_click: Option<(usize, std::time::Instant)>,
+    springs: SpringPool,
 }
 
 impl AudioApp {
@@ -221,38 +320,29 @@ impl AudioApp {
 
     fn hit_test(&self, lx: i32, ly: i32, win_w: i32, win_h: i32) -> HoverZone {
         if ly < CARD_H {
-            if ly >= 142 && ly <= 170 {
-                if lx >= 190 && lx <= 238 {
-                    return HoverZone::PrevBtn;
-                }
-                if lx >= 244 && lx <= 316 {
-                    return HoverZone::PlayBtn;
-                }
-                if lx >= 322 && lx <= 370 {
-                    return HoverZone::StopBtn;
-                }
-                if lx >= 376 && lx <= 424 {
-                    return HoverZone::NextBtn;
-                }
-                if lx >= 438 && lx <= 504 {
-                    return HoverZone::ShuffleBtn;
-                }
-                if lx >= 510 && lx <= 596 {
-                    return HoverZone::RepeatBtn;
+            let btns = hero_btn_rects(win_w);
+            let zones = [
+                HoverZone::PrevBtn,
+                HoverZone::PlayBtn,
+                HoverZone::StopBtn,
+                HoverZone::NextBtn,
+                HoverZone::ShuffleBtn,
+                HoverZone::RepeatBtn,
+            ];
+            for (r, z) in btns.iter().zip(zones) {
+                if r.width > 0 && r.contains(lx, ly) {
+                    return z;
                 }
             }
             if ly >= 182 && ly <= 210 {
-                let vol_w = 104;
-                let vol_x = win_w - 20 - vol_w;
-                let mute_x = vol_x - 54;
-                if lx >= mute_x && lx <= mute_x + 48 {
+                let (seek_x, seek_w, mute_x, vol_x, vol_w) = slider_layout(win_w);
+                let mute_w = mute_btn_width(vol_w);
+                if lx >= mute_x && lx <= mute_x + mute_w {
                     return HoverZone::MuteBtn;
                 }
-                if lx >= vol_x - 8 && lx <= vol_x + vol_w + 8 {
+                if vol_w > 0 && lx >= vol_x - 8 && lx <= vol_x + vol_w + 8 {
                     return HoverZone::VolSlider;
                 }
-                let seek_x = 190 + 42;
-                let seek_w = (mute_x - 56 - seek_x).max(60);
                 if lx >= seek_x - 8 && lx <= seek_x + seek_w + 8 {
                     return HoverZone::SeekSlider;
                 }
@@ -264,7 +354,8 @@ impl AudioApp {
             if let Some(action) = toolbar_hit(&Self::QUEUE_BUTTONS, lx, ly) {
                 return action;
             }
-            if Rect::new(win_w - 220, CARD_H + 6, 206, 26).contains(lx, ly) {
+            let sr = search_rect(win_w);
+            if sr.width >= 60 && sr.contains(lx, ly) {
                 return HoverZone::SearchInput;
             }
             return HoverZone::None;
@@ -294,22 +385,22 @@ fn draw_app(
     canvas.clear(accent.bg_base);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
-    // Player Hero Card (M3 22px flat tonal surface)
-    sc.fill_rounded_rect(10, 8, win_w - 20, CARD_H - 14, 22, accent.bg_header, 255);
-    sc.stroke_rounded_rect(10, 8, win_w - 20, CARD_H - 14, 22, accent.border_hairline, 190);
+    // Player Hero Card (Adwaita 12px bordered surface)
+    draw_card(&mut sc, Rect::new(10, 8, win_w - 20, CARD_H - 14), accent);
 
     // Artwork / Live Spectrum Card
-    sc.fill_rounded_rect(18, 16, 156, 194, 18, accent.bg_sidebar, 255);
-    sc.stroke_rounded_rect(18, 16, 156, 194, 18, accent.border_hairline, 210);
+    sc.fill_rounded_rect(18, 16, 156, 194, adwaita::RADIUS_MD, accent.bg_sidebar, 255);
+    sc.stroke_rounded_rect(18, 16, 156, 194, adwaita::RADIUS_MD, accent.border_hairline, 210);
     if app.active_idx.is_none() {
-        draw_icon_badge(&mut sc, Rect::new(72, 28, 48, 48), Symbol::Music, true, accent.soft_bg, accent.primary, 24);
+        draw_icon_badge(&mut sc, Rect::new(72, 28, 48, 48), Symbol::Music, true, accent.soft_bg, accent.soft_fg, 24);
     }
     let bars = app.player.spectrum_bars();
+    let alt_bar = accent.soft_fg;
     for (i, &val) in bars.iter().enumerate() {
         let bx = 28 + (i as i32) * 6;
         let bh = ((val * 124.0).round() as i32).clamp(4, 124);
         let by = 196 - bh;
-        let col = if i % 2 == 0 { accent.primary } else { accent.tertiary };
+        let col = if i % 2 == 0 { accent.primary } else { alt_bar };
         sc.fill_rounded_rect(bx, by, 4, bh, 2, col, 235);
     }
 
@@ -339,7 +430,10 @@ fn draw_app(
             it.meta.sample_rate,
             it.meta.channels
         );
-        draw_pill(&mut sc, fonts, 190, 84, 210, 24, &badge, true, false, accent);
+        let max_bw = (win_w - 214).max(100);
+        let bw = (sc.measure_text_bold(fonts, &badge, 11.0) + 24).min(max_bw);
+        let btxt = sc.truncate_text_bold(fonts, &badge, 11.0, (bw - 18).max(40));
+        draw_pill(&mut sc, fonts, 190, 84, bw, 24, &btxt, true, false, accent);
     }
 
     let st = app.player.state();
@@ -348,50 +442,65 @@ fn draw_app(
         PlaybackState::Paused => "Resume",
         PlaybackState::Stopped => "Play",
     };
-    draw_icon_btn(&mut sc, fonts, Rect::new(190, 142, 48, 28), "", Symbol::PrevTrack, app.hover == HoverZone::PrevBtn, false, accent);
-    let play_rad = if st == PlaybackState::Playing { 10 } else { 14 };
+    let press_dy = (app.springs.get(SP_BTN_PRESS).clamp(0.0, 1.0) * 1.5).round() as i32;
+    let btns = hero_btn_rects(win_w);
+    let btn_r = |idx: usize, zone: HoverZone| {
+        let mut r = btns[idx];
+        if app.pressed == zone {
+            r.y += press_dy;
+        }
+        r
+    };
+    draw_icon_btn(&mut sc, fonts, btn_r(0, HoverZone::PrevBtn), "", Symbol::PrevTrack, app.hover == HoverZone::PrevBtn, false, accent);
+    let play_fb = app.springs.get(SP_PLAY_FEEDBACK).clamp(0.0, 1.0);
     let play_bg = if app.hover == HoverZone::PlayBtn { accent.hover } else { accent.primary };
-    sc.fill_rounded_rect(244, 142, 72, 28, play_rad, play_bg, 255);
-    rustx_common::icons::draw_icon_label(&mut sc, fonts, Rect::new(244, 142, 72, 28), play_lbl, if st == PlaybackState::Playing { Symbol::Pause } else { Symbol::Play }, st == PlaybackState::Playing, accent.on_primary);
-    draw_icon_btn(&mut sc, fonts, Rect::new(322, 142, 48, 28), "", Symbol::Stop, app.hover == HoverZone::StopBtn, false, accent);
-    draw_icon_btn(&mut sc, fonts, Rect::new(376, 142, 48, 28), "", Symbol::NextTrack, app.hover == HoverZone::NextBtn, false, accent);
-    draw_icon_btn(&mut sc, fonts, Rect::new(438, 142, 66, 28), "", Symbol::Shuffle, app.hover == HoverZone::ShuffleBtn, app.shuffle, accent);
-    draw_icon_btn(&mut sc, fonts, Rect::new(510, 142, 86, 28), app.repeat.label(), Symbol::Repeat, app.hover == HoverZone::RepeatBtn, app.repeat != RepeatMode::Off, accent);
+    let play_pad = (play_fb * 2.0).round() as i32;
+    let base_play = btn_r(1, HoverZone::PlayBtn);
+    let play_rect = Rect::new(base_play.x - play_pad, base_play.y, base_play.width + play_pad * 2, base_play.height);
+    sc.fill_rounded_rect(play_rect.x, play_rect.y, play_rect.width, play_rect.height, 14, play_bg, 255);
+    let play_lbl_draw = if base_play.width < 70 { "" } else { play_lbl };
+    rustx_common::icons::draw_icon_label(&mut sc, fonts, play_rect, play_lbl_draw, if st == PlaybackState::Playing { Symbol::Pause } else { Symbol::Play }, st == PlaybackState::Playing, accent.on_primary);
+    draw_icon_btn(&mut sc, fonts, btn_r(2, HoverZone::StopBtn), "", Symbol::Stop, app.hover == HoverZone::StopBtn, false, accent);
+    draw_icon_btn(&mut sc, fonts, btn_r(3, HoverZone::NextBtn), "", Symbol::NextTrack, app.hover == HoverZone::NextBtn, false, accent);
+    if btns[4].width > 0 {
+        draw_icon_btn(&mut sc, fonts, btn_r(4, HoverZone::ShuffleBtn), "", Symbol::Shuffle, app.hover == HoverZone::ShuffleBtn, app.shuffle, accent);
+    }
+    if btns[5].width > 0 {
+        let rep_lbl = if btns[5].width >= 90 { app.repeat.label() } else { "" };
+        draw_icon_btn(&mut sc, fonts, btn_r(5, HoverZone::RepeatBtn), rep_lbl, Symbol::Repeat, app.hover == HoverZone::RepeatBtn, app.repeat != RepeatMode::Off, accent);
+    }
 
     // Seek + Volume Row
     let pos_s = app.player.position_secs();
     let dur_s = app.player.duration_secs();
-    let vol_w = 104;
-    let vol_x = win_w - 22 - vol_w;
-    let mute_x = vol_x - 54;
-    let seek_x = 190 + 42;
-    let seek_w = (mute_x - 56 - seek_x).max(60);
+    let (seek_x, seek_w, mute_x, vol_x, vol_w) = slider_layout(win_w);
 
     sc.draw_text(fonts, &fmt_duration(pos_s), 190, 200, 11.0, accent.text_secondary);
     let seek_frac = if dur_s > 0.1 { (pos_s / dur_s) as f32 } else { 0.0 };
-    let wave_phase = if st == PlaybackState::Playing { (pos_s as f32) * 3.0 } else { 0.0 };
-    draw_wavy_slider(
+    draw_scale_slider(
         &mut sc,
         seek_x,
         196,
         seek_w,
         seek_frac,
-        app.hover == HoverZone::SeekSlider,
-        wave_phase,
+        app.springs.get_or(SP_SEEK_THUMB, 9.0),
         accent,
     );
     sc.draw_text(fonts, &fmt_duration(dur_s), seek_x + seek_w + 10, 200, 11.0, accent.text_muted);
 
-    draw_icon_btn(&mut sc, fonts, Rect::new(mute_x, 184, 48, 24), "", if app.muted { Symbol::VolumeMute } else { Symbol::Volume }, app.hover == HoverZone::MuteBtn, app.muted, accent);
-    draw_slider(
-        &mut sc,
-        vol_x,
-        196,
-        vol_w,
-        app.volume as f32 / 100.0,
-        app.hover == HoverZone::VolSlider,
-        accent,
-    );
+    let mute_w = mute_btn_width(vol_w);
+    draw_icon_btn(&mut sc, fonts, Rect::new(mute_x, 184, mute_w, 24), "", if app.muted { Symbol::VolumeMute } else { Symbol::Volume }, app.hover == HoverZone::MuteBtn, app.muted, accent);
+    if vol_w > 0 {
+        draw_scale_slider(
+            &mut sc,
+            vol_x,
+            196,
+            vol_w,
+            app.volume as f32 / 100.0,
+            app.springs.get_or(SP_VOL_THUMB, 9.0),
+            accent,
+        );
+    }
 
     // Queue Toolbar
     sc.fill_rect(0, CARD_H, win_w, QUEUE_BAR_H, accent.bg_sidebar, 255);
@@ -404,33 +513,46 @@ fn draw_app(
         };
         draw_icon_btn(&mut sc, fonts, button.bounds, label, symbol, app.hover == button.action, false, accent);
     }
-    draw_input(
-        &mut sc,
-        fonts,
-        win_w - 220,
-        CARD_H + 6,
-        206,
-        26,
-        &app.filter,
-        "Filter playlist...",
-        app.filter_focused,
-        accent,
-    );
+    let sr = search_rect(win_w);
+    if sr.width >= 60 {
+        draw_input(
+            &mut sc,
+            fonts,
+            sr.x,
+            sr.y,
+            sr.width,
+            sr.height,
+            &app.filter,
+            "Filter playlist...",
+            app.filter_focused,
+            accent,
+        );
+    }
 
-    // Queue Rows (M3 14px pill items)
+    // Queue Rows (Adwaita boxed-list)
     let list_y = CARD_H + QUEUE_BAR_H;
     let vis = AudioApp::visible_rows(win_h);
-    for r in 0..vis {
+    let shown_count = app.filtered.len().saturating_sub(app.scroll).min(vis);
+    let row_hover_t = app.springs.get(SP_ROW_HOVER).clamp(0.0, 1.0);
+    for r in 0..shown_count {
         let Some(&q_idx) = app.filtered.get(app.scroll + r) else { break };
         let item = &app.queue[q_idx];
         let ry = list_y + (r as i32) * ROW_H;
         let act = app.active_idx == Some(q_idx);
         let hov = app.hover == HoverZone::QueueRow(app.scroll + r);
+        let row_rect = Rect::new(10, ry, win_w - 26, ROW_H);
+        let is_first = r == 0;
+        let is_last = r + 1 == shown_count;
+        draw_boxed_row(&mut sc, row_rect, is_first, is_last, false, accent);
         if act {
-            sc.fill_rounded_rect(10, ry + 2, win_w - 26, ROW_H - 4, 14, accent.soft_bg, 255);
-            sc.stroke_rounded_rect(10, ry + 2, win_w - 26, ROW_H - 4, 14, accent.primary, 190);
-        } else if hov {
-            sc.fill_rounded_rect(10, ry + 2, win_w - 26, ROW_H - 4, 14, accent.surface_elevated, 255);
+            let tr = if is_first { adwaita::RADIUS_MD } else { 0 };
+            let br = if is_last { adwaita::RADIUS_MD } else { 0 };
+            sc.fill_rounded_rect_corners(row_rect.x, row_rect.y, row_rect.width, row_rect.height - if is_last { 0 } else { 1 }, tr, tr, br, br, accent.soft_bg, 255);
+        } else if hov && row_hover_t > 0.02 {
+            let tr = if is_first { adwaita::RADIUS_MD } else { 0 };
+            let br = if is_last { adwaita::RADIUS_MD } else { 0 };
+            let bg = state_layer(accent.surface_elevated, accent.text_primary, (row_hover_t * 8.0).round() as u32);
+            sc.fill_rounded_rect_corners(row_rect.x, row_rect.y, row_rect.width, row_rect.height - if is_last { 0 } else { 1 }, tr, tr, br, br, bg, 255);
         }
         sc.draw_text(
             fonts,
@@ -445,7 +567,7 @@ fn draw_app(
         } else {
             format!("{} — {}", item.meta.artist, item.meta.title)
         };
-        let dt = sc.truncate_text_w(fonts, &title_str, 12.0, win_w - 150, act);
+        let dt = sc.truncate_text_w(fonts, &title_str, 12.0, (win_w - 150).max(60), act);
         sc.draw_text_w(fonts, &dt, 50, ry + 20, 12.0, if act { accent.soft_fg } else { accent.text_primary }, act);
         let d_lbl = if item.meta.duration_secs > 0.0 {
             fmt_duration(item.meta.duration_secs)
@@ -454,6 +576,9 @@ fn draw_app(
         };
         let dw = sc.measure_text(fonts, &d_lbl, 11.0);
         sc.draw_text(fonts, &d_lbl, win_w - 28 - dw, ry + 20, 11.0, accent.text_secondary);
+    }
+    if shown_count > 0 {
+        sc.stroke_rounded_rect(10, list_y, win_w - 26, (shown_count as i32) * ROW_H, adwaita::RADIUS_MD, accent.border_hairline, 200);
     }
 
     draw_vscrollbar(
@@ -519,10 +644,15 @@ fn main() {
         dragging_vol: false,
         status_msg: None,
         hover: HoverZone::None,
+        pressed: HoverZone::None,
+        last_hover_row: None,
         ctx_menu: None,
         dialog: None,
         last_click: None,
+        springs: SpringPool::with_reduced_motion(load_reduced_motion()),
     };
+    app.springs.snap(SP_SEEK_THUMB, 9.0);
+    app.springs.snap(SP_VOL_THUMB, 9.0);
 
     for p in &args {
         if p.is_file() {
@@ -562,10 +692,24 @@ fn main() {
                     should_exit = true;
                     break;
                 }
+                WindowEvent::SettingsChanged => {
+                    app.springs.set_reduced_motion(load_reduced_motion());
+                    frame.invalidate();
+                    continue;
+                }
                 WindowEvent::Unhandled => {}
                 _ => continue,
             }
             match event {
+                Event::LeaveNotify(_) => {
+                    if app.hover != HoverZone::None {
+                        app.hover = HoverZone::None;
+                        app.springs.set_target(SP_SEEK_THUMB, if app.dragging_seek { 11.5 } else { 9.0 }, BOUNCY);
+                        app.springs.set_target(SP_VOL_THUMB, if app.dragging_vol { 11.5 } else { 9.0 }, BOUNCY);
+                        app.springs.set_target(SP_ROW_HOVER, 0.0, SNAPPY);
+                        frame.invalidate();
+                    }
+                }
                 Event::MotionNotify(e) => {
                     let (lx, ly) = win.to_logical(e.event_x, e.event_y);
                     let (lw, lh) = win.logical_size(&canvas);
@@ -581,20 +725,16 @@ fn main() {
                         }
                         continue;
                     }
-                    let vol_w = 104;
-                    let vol_x = lw - 20 - vol_w;
-                    let mute_x = vol_x - 54;
-                    let seek_x = 190 + 42;
-                    let seek_w = (mute_x - 56 - seek_x).max(60);
+                    let (seek_x, seek_w, _mute_x, vol_x, vol_w) = slider_layout(lw);
                     if app.dragging_seek {
-                        let frac = ((lx - seek_x) as f64 / seek_w as f64).clamp(0.0, 1.0);
+                        let frac = slider_frac(lx, seek_x, seek_w) as f64;
                         let ms = (frac * app.player.duration_secs() * 1000.0).round() as u64;
                         app.player.seek_ms(ms);
                         frame.invalidate();
                         continue;
                     }
                     if app.dragging_vol {
-                        let frac = ((lx - vol_x) as f32 / vol_w as f32).clamp(0.0, 1.0);
+                        let frac = slider_frac(lx, vol_x, vol_w);
                         app.volume = (frac * 100.0).round() as u8;
                         app.player.set_volume(app.volume);
                         frame.invalidate();
@@ -603,6 +743,25 @@ fn main() {
                     let nh = app.hit_test(lx, ly, lw, lh);
                     if nh != app.hover {
                         app.hover = nh;
+                        app.springs.set_target(
+                            SP_SEEK_THUMB,
+                            if app.dragging_seek { 11.5 } else if nh == HoverZone::SeekSlider { 10.5 } else { 9.0 },
+                            BOUNCY,
+                        );
+                        app.springs.set_target(
+                            SP_VOL_THUMB,
+                            if app.dragging_vol { 11.5 } else if nh == HoverZone::VolSlider { 10.5 } else { 9.0 },
+                            BOUNCY,
+                        );
+                        if let HoverZone::QueueRow(r) = nh {
+                            if app.last_hover_row != Some(r) {
+                                app.last_hover_row = Some(r);
+                                app.springs.snap(SP_ROW_HOVER, 0.0);
+                            }
+                            app.springs.set_target(SP_ROW_HOVER, 1.0, SNAPPY);
+                        } else {
+                            app.springs.set_target(SP_ROW_HOVER, 0.0, SNAPPY);
+                        }
                         win.set_cursor(match nh {
                             HoverZone::SearchInput => AppCursor::Text,
                             HoverZone::None => AppCursor::Default,
@@ -614,6 +773,10 @@ fn main() {
                 Event::ButtonRelease(e) if e.detail == 1 => {
                     app.dragging_seek = false;
                     app.dragging_vol = false;
+                    app.pressed = HoverZone::None;
+                    app.springs.set_target(SP_SEEK_THUMB, if app.hover == HoverZone::SeekSlider { 10.5 } else { 9.0 }, BOUNCY);
+                    app.springs.set_target(SP_VOL_THUMB, if app.hover == HoverZone::VolSlider { 10.5 } else { 9.0 }, BOUNCY);
+                    frame.invalidate();
                 }
                 Event::ButtonPress(e) => {
                     let (lx, ly) = win.to_logical(e.event_x, e.event_y);
@@ -710,14 +873,27 @@ fn main() {
                     if e.detail == 1 {
                         let hit = app.hit_test(lx, ly, lw, lh);
                         app.filter_focused = hit == HoverZone::SearchInput;
-                        let vol_w = 104;
-                        let vol_x = lw - 20 - vol_w;
-                        let mute_x = vol_x - 54;
-                        let seek_x = 190 + 42;
-                        let seek_w = (mute_x - 56 - seek_x).max(60);
+                        let (seek_x, seek_w, _mute_x, vol_x, vol_w) = slider_layout(lw);
+                        if matches!(
+                            hit,
+                            HoverZone::PrevBtn
+                                | HoverZone::PlayBtn
+                                | HoverZone::StopBtn
+                                | HoverZone::NextBtn
+                                | HoverZone::ShuffleBtn
+                                | HoverZone::RepeatBtn
+                        ) {
+                            app.pressed = hit;
+                            app.springs.snap(SP_BTN_PRESS, 1.0);
+                            app.springs.set_target(SP_BTN_PRESS, 0.0, PRESS);
+                        }
 
                         match hit {
-                            HoverZone::PlayBtn => app.play_pause(&pipe, &win),
+                            HoverZone::PlayBtn => {
+                                app.play_pause(&pipe, &win);
+                                app.springs.snap(SP_PLAY_FEEDBACK, 1.0);
+                                app.springs.set_target(SP_PLAY_FEEDBACK, 0.0, SNAPPY);
+                            }
                             HoverZone::StopBtn => app.player.stop(),
                             HoverZone::PrevBtn if !app.queue.is_empty() => {
                                 let cur = app.active_idx.unwrap_or(0);
@@ -739,13 +915,15 @@ fn main() {
                             }
                             HoverZone::SeekSlider => {
                                 app.dragging_seek = true;
-                                let frac = ((lx - seek_x) as f64 / seek_w as f64).clamp(0.0, 1.0);
+                                app.springs.set_target(SP_SEEK_THUMB, 11.5, BOUNCY);
+                                let frac = slider_frac(lx, seek_x, seek_w) as f64;
                                 let ms = (frac * app.player.duration_secs() * 1000.0).round() as u64;
                                 app.player.seek_ms(ms);
                             }
                             HoverZone::VolSlider => {
                                 app.dragging_vol = true;
-                                let frac = ((lx - vol_x) as f32 / vol_w as f32).clamp(0.0, 1.0);
+                                app.springs.set_target(SP_VOL_THUMB, 11.5, BOUNCY);
+                                let frac = slider_frac(lx, vol_x, vol_w);
                                 app.volume = (frac * 100.0).round() as u8;
                                 app.player.set_volume(app.volume);
                             }
@@ -845,16 +1023,20 @@ fn main() {
             frame.invalidate();
         }
 
+        if app.springs.tick() {
+            frame.invalidate();
+        }
         frame.present(&win, &mut canvas, |canvas| {
             let (lw, lh) = win.logical_size(canvas);
             draw_app(canvas, &mut fonts, &app, lw, lh, win.win_scale, win.accent);
         });
 
-        let timeout = if app.player.state() == PlaybackState::Playing {
+        let idle_ms = if app.player.state() == PlaybackState::Playing {
             80
         } else {
             -1
         };
+        let timeout = next_poll_timeout_ms(app.springs.any_active(), idle_ms);
         let Some(pipe_in) = win.wait_for_work(Some(&pipe), timeout) else {
             break;
         };
@@ -888,5 +1070,57 @@ mod tests {
         assert_eq!(next_track_index(1, 3, RepeatMode::One, false, 0), Some(1));
         let s = next_track_index(1, 5, RepeatMode::All, true, 1).unwrap();
         assert_ne!(s, 1);
+    }
+
+    #[test]
+    fn narrow_viewport_layouts_never_overlap() {
+        for win_w in [360, 362, 365, 420, 480, 520, 540, 620, 640, 780] {
+            let btns = hero_btn_rects(win_w);
+            let active: Vec<Rect> = btns.into_iter().filter(|r| r.width > 0).collect();
+            for pair in active.windows(2) {
+                assert!(
+                    pair[0].x + pair[0].width <= pair[1].x,
+                    "hero button overlap at win_w={win_w}: {:?} vs {:?}",
+                    pair[0],
+                    pair[1]
+                );
+            }
+            let last = active.last().unwrap();
+            assert!(
+                last.x + last.width <= win_w - 10,
+                "hero button overflow at win_w={win_w}: {last:?}"
+            );
+
+            let (seek_x, seek_w, mute_x, vol_x, vol_w) = slider_layout(win_w);
+            let mute_w = mute_btn_width(vol_w);
+            assert!(
+                seek_x + seek_w + 46 <= mute_x,
+                "duration overlaps mute at win_w={win_w}: seek_x={seek_x} seek_w={seek_w} mute_x={mute_x}"
+            );
+            assert!(
+                mute_x + mute_w <= win_w - 10,
+                "mute overflows hero card at win_w={win_w}: mute_x={mute_x} mute_w={mute_w} limit={}",
+                win_w - 10
+            );
+            for r in &active {
+                assert!(
+                    r.y + r.height <= 182,
+                    "hero button overlaps slider/mute row at win_w={win_w}: {r:?}"
+                );
+            }
+            if vol_w > 0 {
+                assert!(
+                    mute_x + mute_w <= vol_x,
+                    "mute overlaps vol at win_w={win_w}: mute_x={mute_x} mute_w={mute_w} vol_x={vol_x}"
+                );
+                assert!(vol_x + vol_w <= win_w - 10, "vol overflows at win_w={win_w}");
+            }
+
+            let sr = search_rect(win_w);
+            if sr.width >= 60 {
+                assert!(sr.x >= 224, "search overlaps queue buttons at win_w={win_w}");
+                assert!(sr.x + sr.width <= win_w - 10, "search overflows at win_w={win_w}");
+            }
+        }
     }
 }

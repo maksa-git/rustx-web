@@ -4,12 +4,15 @@ use crate::model::{
 };
 use rustx_common::app::fmt_bytes;
 use rustx_common::gfx::{FontCache, ScaledCanvas};
-use rustx_common::icons::{draw_icon_badge, draw_icon_btn, draw_icon_input, Symbol};
-use rustx_common::theme::AccentPalette;
+use rustx_common::icons::{
+    draw_icon_badge, draw_icon_btn, draw_icon_input, draw_symbol_state, Symbol,
+};
+use rustx_common::motion::{load_reduced_motion, SpringPool};
+use rustx_common::theme::{adwaita, AccentPalette, ColorScheme};
 use rustx_common::ui::{
-    draw_btn, draw_input, draw_modal_surface, draw_pill, draw_primary_btn, draw_status_bar,
-    draw_toolbar_background, draw_vscrollbar, toolbar_hit, ButtonStyle, FileDialog, Rect,
-    ToolbarButton, ToolbarLayout,
+    draw_boxed_row, draw_btn, draw_card, draw_flat_btn, draw_input, draw_modal_surface,
+    draw_primary_btn, draw_spinner, draw_status_bar, draw_toolbar_background, draw_vscrollbar,
+    toolbar_hit, FileDialog, Rect, ToolbarButton, ToolbarLayout,
 };
 use rustx_media::image_decode::DecodedImage;
 use std::collections::HashMap;
@@ -19,7 +22,11 @@ use std::time::Instant;
 const INFO_MODAL_SIZE: (i32, i32) = (440, 320);
 const PASSWORD_MODAL_SIZE: (i32, i32) = (380, 180);
 
-pub const TOOLBAR_H: i32 = 44;
+pub const SP_FINDBAR: u64 = 1;
+pub const SP_SIDEBAR_TAB: u64 = 2;
+pub const SP_DIALOG: u64 = 3;
+
+pub const TOOLBAR_H: i32 = 46;
 pub const FINDBAR_H: i32 = 34;
 pub const SIDEBAR_W: i32 = 236;
 pub const STATUS_H: i32 = 24;
@@ -205,6 +212,8 @@ pub struct DocState {
     pub hover: HoverZone,
     pub dialog: Option<(FileDialog, DialogPurpose)>,
     pub last_click: Option<(Instant, i32, i32)>,
+    pub springs: SpringPool,
+    pub spinner_start: Instant,
 }
 
 impl DocState {
@@ -252,6 +261,8 @@ impl DocState {
             hover: HoverZone::None,
             dialog: None,
             last_click: None,
+            springs: SpringPool::with_reduced_motion(load_reduced_motion()),
+            spinner_start: Instant::now(),
         }
     }
 
@@ -289,6 +300,8 @@ impl DocState {
         self.find_hits.clear();
         self.find_cursor = 0;
         self.password_prompt = None;
+        self.springs.snap(SP_FINDBAR, 0.0);
+        self.springs.snap(SP_SIDEBAR_TAB, 0.0);
     }
 
     pub fn cache_page_image(&mut self, key: PageCacheKey, img: DecodedImage) {
@@ -362,7 +375,7 @@ impl DocState {
         }
     }
 
-    fn current_cached_image(&self, _vw: i32, _vh: i32) -> Option<&DecodedImage> {
+    pub fn current_cached_image(&self, _vw: i32, _vh: i32) -> Option<&DecodedImage> {
         self.page_cache
             .iter()
             .find(|(k, _)| k.page_idx == self.cur_page && k.rot == (self.rot_quarters % 4) && k.invert == self.night_visual)
@@ -866,7 +879,7 @@ fn toolbar_buttons(win_w: i32, state: &DocState) -> Vec<ToolbarButton<usize, &'s
         ("Info", 42, 15, has_doc),
     ];
 
-    let mut layout = ToolbarLayout::new(Rect::new(10, 9, win_w - 20, 26), 5);
+    let mut layout = ToolbarLayout::new(Rect::new(10, 10, win_w - 20, 26), 5);
     let mut buttons = Vec::new();
     for &(label, width, id, enabled) in defs {
         if !enabled {
@@ -881,10 +894,28 @@ fn toolbar_buttons(win_w: i32, state: &DocState) -> Vec<ToolbarButton<usize, &'s
     buttons
 }
 
+fn welcome_rect(win_w: i32, win_h: i32) -> Rect {
+    let cw = (win_w - 32).clamp(240, 680).min((win_w - 16).max(200));
+    let ch = (win_h - TOOLBAR_H - STATUS_H - 24).clamp(160, 430);
+    let cx = (win_w - cw) / 2;
+    let cy = TOOLBAR_H + ((win_h - TOOLBAR_H - STATUS_H - ch).max(12) / 2).min(34);
+    Rect::new(cx, cy, cw, ch)
+}
+
+fn visible_recent_count(ch: i32, total: usize) -> usize {
+    let max_fit = ((ch - 206) / 34).max(0) as usize;
+    total.min(6).min(max_fit)
+}
+
+fn clamped_modal_rect(win_w: i32, win_h: i32, size: (i32, i32)) -> Rect {
+    let bw = size.0.min((win_w - 16).max(180));
+    let bh = size.1.min((win_h - 16).max(120));
+    Rect::centered((win_w, win_h), (bw, bh))
+}
+
 pub fn hit_test_ui(state: &DocState, lx: i32, ly: i32, win_w: i32, win_h: i32) -> HoverZone {
     if state.password_prompt.is_some() {
-        let (bw, bh) = PASSWORD_MODAL_SIZE;
-        let Rect { x: bx, y: by, .. } = Rect::centered((win_w, win_h), (bw, bh));
+        let Rect { x: bx, y: by, width: bw, height: bh } = clamped_modal_rect(win_w, win_h, PASSWORD_MODAL_SIZE);
         if lx >= bx + 20 && lx <= bx + bw - 20 && ly >= by + 76 && ly <= by + 108 {
             return HoverZone::PwdInput;
         }
@@ -900,8 +931,7 @@ pub fn hit_test_ui(state: &DocState, lx: i32, ly: i32, win_w: i32, win_h: i32) -
     }
 
     if state.show_info {
-        let (bw, bh) = INFO_MODAL_SIZE;
-        let Rect { x: bx, y: by, .. } = Rect::centered((win_w, win_h), (bw, bh));
+        let Rect { x: bx, y: by, width: bw, height: bh } = clamped_modal_rect(win_w, win_h, INFO_MODAL_SIZE);
         if lx >= bx + bw - 96 && lx <= bx + bw - 16 && ly >= by + bh - 44 && ly <= by + bh - 14 {
             return HoverZone::ModalCancel;
         }
@@ -914,17 +944,17 @@ pub fn hit_test_ui(state: &DocState, lx: i32, ly: i32, win_w: i32, win_h: i32) -
     }
 
     if state.find_open && ly >= TOOLBAR_H && ly < TOOLBAR_H + FINDBAR_H {
-        let fy = TOOLBAR_H + 4;
-        if lx >= 12 && lx <= 268 && ly >= fy && ly <= fy + 26 {
+        let (in_r, prev_r, next_r, close_r, _) = findbar_layout(win_w, TOOLBAR_H + 4);
+        if in_r.contains(lx, ly) {
             return HoverZone::FindInput;
         }
-        if lx >= 276 && lx <= 306 && ly >= fy && ly <= fy + 26 {
+        if prev_r.contains(lx, ly) {
             return HoverZone::FindPrev;
         }
-        if lx >= 312 && lx <= 342 && ly >= fy && ly <= fy + 26 {
+        if next_r.contains(lx, ly) {
             return HoverZone::FindNext;
         }
-        if lx >= win_w - 68 && lx <= win_w - 12 && ly >= fy && ly <= fy + 26 {
+        if close_r.contains(lx, ly) {
             return HoverZone::FindClose;
         }
         return HoverZone::None;
@@ -932,16 +962,17 @@ pub fn hit_test_ui(state: &DocState, lx: i32, ly: i32, win_w: i32, win_h: i32) -
 
     let (vx, vy, vw, vh) = state.view_rect(win_w, win_h);
     if state.doc.is_none() {
-        let card_w = (win_w - 80).clamp(440, 680);
-        let card_x = (win_w - card_w) / 2;
-        let card_y = TOOLBAR_H + 34;
-        if lx >= card_x + 28 && lx <= card_x + 172 && ly >= card_y + 132 && ly <= card_y + 164 {
+        let card = welcome_rect(win_w, win_h);
+        let btn_y = if state.error_msg.is_some() { card.y + 132 } else { card.y + 124 }.min(card.y + card.height - 40);
+        let btn_w = 144.min((card.width - 56).max(100));
+        if lx >= card.x + 28 && lx <= card.x + 28 + btn_w && ly >= btn_y && ly <= btn_y + 32 {
             return HoverZone::WelcomeOpen;
         }
-        let rec_y = card_y + 198;
-        if lx >= card_x + 24 && lx <= card_x + card_w - 24 && ly >= rec_y {
-            let row = ((ly - rec_y) / 30) as usize;
-            if row < state.recent.len().min(8) {
+        let rec_y = card.y + 194;
+        let vis_rec = visible_recent_count(card.height, state.recent.len());
+        if vis_rec > 0 && lx >= card.x + 24 && lx <= card.x + card.width - 24 && ly >= rec_y {
+            let row = ((ly - rec_y) / 34) as usize;
+            if row < vis_rec {
                 return HoverZone::RecentItem(row);
             }
         }
@@ -1010,20 +1041,22 @@ pub fn draw_app(
     accent: AccentPalette,
 ) {
     sc.fill_rect(0, 0, win_w, win_h, accent.bg_base, 255);
-    draw_toolbar(sc, fonts, state, win_w, accent);
-    if state.find_open {
-        draw_findbar(sc, fonts, state, win_w, accent);
-    }
-
     let (vx, vy, vw, vh) = state.view_rect(win_w, win_h);
     if state.doc.is_none() {
-        draw_welcome(sc, fonts, state, win_w, accent);
+        draw_welcome(sc, fonts, state, win_w, win_h, accent);
     } else {
         if state.sidebar_open {
             draw_sidebar(sc, fonts, state, vy, win_h - STATUS_H, accent);
         }
         draw_viewport(sc, fonts, state, vx, vy, vw, vh, accent);
     }
+
+    let find_t = state.springs.get(SP_FINDBAR).clamp(0.0, 1.0);
+    if state.find_open || find_t > 0.01 {
+        draw_findbar(sc, fonts, state, win_w, find_t, accent);
+    }
+    // Paint headerbar last so sliding findbar emerges cleanly from beneath it.
+    draw_toolbar(sc, fonts, state, win_w, accent);
 
     draw_status(sc, fonts, state, win_w, win_h, accent);
 
@@ -1086,17 +1119,48 @@ fn draw_toolbar(
         if let Some(symbol) = symbol {
             draw_icon_btn(sc, fonts, button.bounds, "", symbol, hov, active, accent);
         } else {
-            button.draw(sc, fonts, hov, ButtonStyle::Tonal { selected: active }, accent);
+            draw_flat_btn(
+                sc,
+                fonts,
+                button.bounds.x,
+                button.bounds.y,
+                button.bounds.width,
+                button.bounds.height,
+                button.label,
+                hov,
+                active,
+                accent,
+            );
         }
         if id == 2 {
             let Rect { x, y: by, width, height: bh } = button.bounds;
             let px = x + width + 5;
-            sc.fill_rounded_rect(px, by, 72, bh, bh / 2, accent.input_bg, 255);
-            sc.stroke_rounded_rect(px, by, 72, bh, bh / 2, accent.border_hairline, 210);
+            sc.fill_rounded_rect(px, by, 72, bh, adwaita::RADIUS_SM, accent.input_bg, 255);
+            sc.stroke_rounded_rect(px, by, 72, bh, adwaita::RADIUS_SM, accent.border_hairline, 210);
             let txt = format!("{} / {}", cur, total_pages);
             let tw = sc.measure_text(fonts, &txt, 11.0);
             sc.draw_text(fonts, &txt, px + (72 - tw) / 2, by + 17, 11.0, accent.text_primary);
         }
+    }
+}
+
+fn findbar_layout(win_w: i32, fy: i32) -> (Rect, Rect, Rect, Rect, Option<i32>) {
+    let close_x = (win_w - 68).max(12);
+    let close_r = Rect::new(close_x, fy, 56.min((win_w - 24).max(40)), 26);
+    if win_w >= 460 {
+        let in_r = Rect::new(12, fy, 256, 26);
+        let prev_r = Rect::new(276, fy, 30, 26);
+        let next_r = Rect::new(312, fy, 30, 26);
+        let sum_x = if close_x - 354 >= 64 { Some(354) } else { None };
+        (in_r, prev_r, next_r, close_r, sum_x)
+    } else {
+        let next_x = (close_r.x - 36).max(12);
+        let prev_x = (next_x - 36).max(12);
+        let in_w = (prev_x - 20).max(60);
+        let in_r = Rect::new(12, fy, in_w, 26);
+        let prev_r = Rect::new(prev_x, fy, 30, 26);
+        let next_r = Rect::new(next_x, fy, 30, 26);
+        (in_r, prev_r, next_r, close_r, None)
     }
 }
 
@@ -1105,23 +1169,30 @@ fn draw_findbar(
     fonts: &mut FontCache,
     state: &DocState,
     win_w: i32,
+    find_t: f32,
     accent: AccentPalette,
 ) {
-    sc.fill_rect(0, TOOLBAR_H, win_w, FINDBAR_H, accent.bg_sidebar, 255);
-    sc.fill_rect(0, TOOLBAR_H + FINDBAR_H - 1, win_w, 1, accent.border_hairline, 255);
-    let fy = TOOLBAR_H + 4;
-    draw_icon_input(sc, fonts, Rect::new(12, fy, 256, 26), &state.find_query, "Search document text...", Symbol::Search, state.find_focused, accent);
-    draw_icon_btn(sc, fonts, Rect::new(276, fy, 30, 26), "", Symbol::ChevronLeft, state.hover == HoverZone::FindPrev, false, accent);
-    draw_icon_btn(sc, fonts, Rect::new(312, fy, 30, 26), "", Symbol::ChevronRight, state.hover == HoverZone::FindNext, false, accent);
-    let summary = if state.find_query.is_empty() {
-        "Type to search".to_string()
-    } else if state.find_hits.is_empty() {
-        "No matches".to_string()
-    } else {
-        format!("Hit {} of {}", state.find_cursor + 1, state.find_hits.len())
-    };
-    sc.draw_text(fonts, &summary, 354, fy + 17, 11.5, accent.text_secondary);
-    draw_btn(sc, fonts, win_w - 68, fy, 56, 26, "Close", state.hover == HoverZone::FindClose, false, accent);
+    let slide_y = TOOLBAR_H - ((1.0 - find_t) * FINDBAR_H as f32).round() as i32;
+    sc.fill_rect(0, slide_y, win_w, FINDBAR_H, accent.bg_sidebar, 255);
+    sc.fill_rect(0, slide_y + FINDBAR_H - 1, win_w, 1, accent.border_hairline, 255);
+    let fy = slide_y + 4;
+    let (in_r, prev_r, next_r, close_r, sum_x) = findbar_layout(win_w, fy);
+    draw_icon_input(sc, fonts, in_r, &state.find_query, "Search document text...", Symbol::Search, state.find_focused, accent);
+    draw_icon_btn(sc, fonts, prev_r, "", Symbol::ChevronLeft, state.hover == HoverZone::FindPrev, false, accent);
+    draw_icon_btn(sc, fonts, next_r, "", Symbol::ChevronRight, state.hover == HoverZone::FindNext, false, accent);
+    if let Some(sx) = sum_x {
+        let summary = if state.find_query.is_empty() {
+            "Type to search".to_string()
+        } else if state.find_hits.is_empty() {
+            "No matches".to_string()
+        } else {
+            format!("Hit {} of {}", state.find_cursor + 1, state.find_hits.len())
+        };
+        let max_sum = (close_r.x - sx - 10).max(0);
+        let sum_t = sc.truncate_text(fonts, &summary, 11.5, max_sum);
+        sc.draw_text(fonts, &sum_t, sx, fy + 17, 11.5, accent.text_secondary);
+    }
+    draw_btn(sc, fonts, close_r.x, close_r.y, close_r.width, close_r.height, "Close", state.hover == HoverZone::FindClose, false, accent);
 }
 
 fn draw_welcome(
@@ -1129,75 +1200,83 @@ fn draw_welcome(
     fonts: &mut FontCache,
     state: &DocState,
     win_w: i32,
+    win_h: i32,
     accent: AccentPalette,
 ) {
-    let cw = (win_w - 80).clamp(440, 680);
-    let cx = (win_w - cw) / 2;
-    let cy = TOOLBAR_H + 34;
-    let ch = 430;
-    sc.fill_rounded_rect(cx, cy, cw, ch, 24, accent.surface_elevated, 255);
-    sc.stroke_rounded_rect(cx, cy, cw, ch, 24, accent.border_hairline, 210);
+    let card = welcome_rect(win_w, win_h);
+    let (cx, cy, cw, ch) = (card.x, card.y, card.width, card.height);
+    draw_card(sc, card, accent);
 
-    draw_icon_badge(sc, Rect::new(cx + 28, cy + 12, 40, 40), Symbol::FileText, true, accent.soft_bg, accent.primary, 22);
-    sc.draw_text_bold(fonts, "RustX Documents", cx + 78, cy + 40, 20.0, accent.text_primary);
-    sc.draw_text(
+    draw_icon_badge(sc, Rect::new(cx + 28, cy + 16, 40, 40), Symbol::FileText, true, accent.soft_bg, accent.soft_fg, 22);
+    let title = sc.truncate_text_bold(fonts, "RustX Documents", 19.0, (cw - 104).max(80));
+    sc.draw_text_bold(fonts, &title, cx + 78, cy + 43, 19.0, accent.text_primary);
+    let sub = sc.truncate_text(
         fonts,
-        "Pure-Rust universal document, office, spreadsheet, presentation & e-book reader",
-        cx + 28,
-        cy + 64,
+        "Universal document, office, spreadsheet, presentation & e-book reader",
         12.0,
-        accent.text_secondary,
+        (cw - 56).max(80),
     );
-    sc.draw_text(
-        fonts,
-        "PDF (hayro) · DOCX · ODT · RTF · XLSX/XLSM/XLSB/XLS/ODS/CSV · PPTX/ODP · EPUB · FB2 · CBZ/CBT/CBR · MD · HTML · XPS",
-        cx + 28,
-        cy + 92,
-        11.0,
-        accent.soft_fg,
-    );
+    sc.draw_text(fonts, &sub, cx + 28, cy + 72, 12.0, accent.text_secondary);
+    let btn_y = if state.error_msg.is_some() { cy + 132 } else { cy + 124 }.min(cy + ch - 40);
+    let err_y = (btn_y - 30).min(cy + 102);
+    if state.error_msg.is_none() || err_y >= cy + 98 {
+        let fmts = sc.truncate_text(
+            fonts,
+            "PDF · DOCX · ODT · RTF · XLSX/ODS/CSV · PPTX/ODP · EPUB · FB2 · CBZ · MD · HTML · XPS",
+            11.0,
+            (cw - 56).max(80),
+        );
+        sc.draw_text(fonts, &fmts, cx + 28, cy + 94, 11.0, accent.soft_fg);
+    }
     if let Some(ref err) = state.error_msg {
-        sc.fill_rounded_rect(cx + 28, cy + 102, cw - 56, 24, 12, accent.danger_bg, 255);
-        let msg = sc.truncate_text(fonts, err, 11.0, cw - 72);
-        sc.draw_text(fonts, &msg, cx + 36, cy + 118, 11.0, accent.danger_fg);
+        sc.fill_rounded_rect(cx + 28, err_y, (cw - 56).max(80), 24, adwaita::RADIUS_SM, accent.danger_bg, 255);
+        let msg = sc.truncate_text(fonts, err, 11.0, (cw - 72).max(60));
+        sc.draw_text(fonts, &msg, cx + 36, err_y + 16, 11.0, accent.danger_fg);
     }
 
+    let btn_w = 144.min((cw - 56).max(100));
     draw_primary_btn(
         sc,
         fonts,
         cx + 28,
-        cy + 132,
-        144,
+        btn_y,
+        btn_w,
         32,
         "Open Document...",
         state.hover == HoverZone::WelcomeOpen,
         accent,
     );
 
-    sc.draw_text_bold(fonts, "Recent Documents", cx + 28, cy + 188, 12.5, accent.text_primary);
-    let rec_y = cy + 198;
-    if state.recent.is_empty() {
-        sc.draw_text(fonts, "No recent documents yet.", cx + 28, rec_y + 22, 11.5, accent.text_muted);
-    } else {
-        for (i, p) in state.recent.iter().take(7).enumerate() {
-            let ry = rec_y + (i as i32) * 30;
-            let hov = state.hover == HoverZone::RecentItem(i);
-            sc.fill_rounded_rect(
-                cx + 24,
-                ry,
-                cw - 48,
-                26,
-                13,
-                if hov { accent.surface_active } else { accent.surface },
-                255,
-            );
-            let name = std::path::Path::new(p)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or(p);
-            let line = format!("{}  —  {}", name, p);
-            let disp = sc.truncate_text(fonts, &line, 11.5, cw - 72);
-            sc.draw_text(fonts, &disp, cx + 36, ry + 17, 11.5, accent.text_primary);
+    let vis_rec = visible_recent_count(ch, state.recent.len());
+    if ch >= 220 {
+        sc.draw_text_bold(fonts, "Recent Documents", cx + 28, cy + 184, 12.5, accent.text_primary);
+        let rec_y = cy + 194;
+        if state.recent.is_empty() {
+            sc.draw_text(fonts, "No recent documents yet.", cx + 28, rec_y + 20, 11.5, accent.text_muted);
+        } else if vis_rec > 0 {
+            let list_w = cw - 48;
+            let list_h = (vis_rec as i32) * 34;
+            for (i, p) in state.recent.iter().take(vis_rec).enumerate() {
+                let ry = rec_y + (i as i32) * 34;
+                let hov = state.hover == HoverZone::RecentItem(i);
+                draw_boxed_row(
+                    sc,
+                    Rect::new(cx + 24, ry, list_w, 34),
+                    i == 0,
+                    i + 1 == vis_rec,
+                    hov,
+                    accent,
+                );
+                draw_symbol_state(sc, Symbol::FileText, false, cx + 40, ry + 17, 15, accent.soft_fg);
+                let name = std::path::Path::new(p)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(p);
+                let line = format!("{}  —  {}", name, p);
+                let disp = sc.truncate_text(fonts, &line, 11.5, (list_w - 46).max(40));
+                sc.draw_text(fonts, &disp, cx + 56, ry + 21, 11.5, accent.text_primary);
+            }
+            sc.stroke_rounded_rect(cx + 24, rec_y, list_w, list_h, adwaita::RADIUS_MD, accent.border_hairline, 200);
         }
     }
 }
@@ -1214,25 +1293,40 @@ fn draw_sidebar(
     sc.fill_rect(0, y0, SIDEBAR_W, h, accent.bg_sidebar, 255);
     sc.fill_rect(SIDEBAR_W - 1, y0, 1, h, accent.border_hairline, 255);
 
-    let tw = (SIDEBAR_W - 20) / 3;
+    let seg_x = 10;
+    let seg_y = y0 + 7;
+    let seg_w = SIDEBAR_W - 21;
+    let seg_h = 26;
+    let tw = seg_w / 3;
+    sc.fill_rounded_rect(seg_x, seg_y, seg_w, seg_h, adwaita::RADIUS_SM, accent.input_bg, 255);
+    sc.stroke_rounded_rect(seg_x, seg_y, seg_w, seg_h, adwaita::RADIUS_SM, accent.border_hairline, 180);
+
+    let tab_pos = state.springs.get(SP_SIDEBAR_TAB).clamp(0.0, 2.0);
+    let ind_x = seg_x + 2 + (tab_pos * tw as f32).round() as i32;
+    let ind_w = tw - 4;
+    sc.fill_rounded_rect(ind_x, seg_y + 2, ind_w, seg_h - 4, 7, accent.surface_active, 255);
+
     let tabs = [
         (SidebarTab::Contents, "TOC"),
         (SidebarTab::Pages, "Pages"),
         (SidebarTab::Bookmarks, "Marks"),
     ];
     for (i, &(tab, lbl)) in tabs.iter().enumerate() {
-        let tx = 10 + (i as i32) * tw;
-        draw_pill(
-            sc,
+        let tx = seg_x + (i as i32) * tw;
+        let selected = state.sidebar_tab == tab;
+        let hovered = state.hover == HoverZone::SidebarTab(tab);
+        if !selected && hovered {
+            sc.fill_rounded_rect(tx + 2, seg_y + 2, tw - 4, seg_h - 4, 7, accent.surface_active, 110);
+        }
+        let lw = sc.measure_text_w(fonts, lbl, 11.0, selected);
+        sc.draw_text_w(
             fonts,
-            tx,
-            y0 + 7,
-            tw - 4,
-            24,
             lbl,
-            state.sidebar_tab == tab,
-            state.hover == HoverZone::SidebarTab(tab),
-            accent,
+            tx + (tw - lw) / 2,
+            seg_y + 17,
+            11.0,
+            if selected { accent.text_primary } else { accent.text_secondary },
+            selected,
         );
     }
 
@@ -1284,10 +1378,9 @@ fn draw_sidebar(
             SidebarTab::Contents => false,
         };
         if active {
-            sc.fill_rounded_rect(8, ry + 1, SIDEBAR_W - 22, 24, 12, accent.soft_bg, 255);
-            sc.stroke_rounded_rect(8, ry + 1, SIDEBAR_W - 22, 24, 12, accent.primary, 175);
+            sc.fill_rounded_rect(8, ry + 1, SIDEBAR_W - 22, 24, adwaita::RADIUS_SM, accent.soft_bg, 255);
         } else if hov {
-            sc.fill_rounded_rect(8, ry + 1, SIDEBAR_W - 22, 24, 12, accent.surface_elevated, 255);
+            sc.fill_rounded_rect(8, ry + 1, SIDEBAR_W - 22, 24, adwaita::RADIUS_SM, accent.surface_active, 200);
         }
         let disp = sc.truncate_text(fonts, lbl, 11.2, SIDEBAR_W - 36);
         sc.draw_text_w(
@@ -1345,7 +1438,12 @@ fn draw_viewport(
             }
         }
         DocContent::NeedsExternalTool { format, message, .. } => {
-            draw_missing_tool_card(sc, fonts, format, message, state.installing_tool, state.hover == HoverZone::InstallToolBtn, vx, vy, vw, vh, accent);
+            let phase = if state.springs.reduced_motion {
+                0.0
+            } else {
+                state.spinner_start.elapsed().as_secs_f32() * 5.0
+            };
+            draw_missing_tool_card(sc, fonts, format, message, state.installing_tool, phase, state.hover == HoverZone::InstallToolBtn, vx, vy, vw, vh, accent);
         }
     }
 }
@@ -1367,13 +1465,28 @@ fn draw_visual_page(
         .get(&key)
         .or_else(|| state.current_cached_image(vw, vh));
     let Some(img) = img else {
-        sc.fill_rounded_rect(vx + vw / 2 - 120, vy + vh / 2 - 22, 240, 44, 22, accent.surface_elevated, 255);
+        let cw = 256.min((vw - 24).max(160));
+        let ch = if state.render_error.is_none() { 68 } else { 48 };
+        let cx = vx + (vw - cw) / 2;
+        let cy = vy + (vh - ch) / 2;
+        draw_card(sc, Rect::new(cx, cy, cw, ch), accent);
         let msg = match state.render_error.as_deref() {
-            Some(err) => sc.truncate_text(fonts, err, 12.5, 220),
+            Some(err) => sc.truncate_text(fonts, err, 12.0, cw - 28),
             None => format!("Rendering page {}...", state.cur_page + 1),
         };
-        let tw = sc.measure_text(fonts, &msg, 12.5);
-        sc.draw_text(fonts, &msg, vx + (vw - tw) / 2, vy + vh / 2 + 5, 12.5, accent.text_primary);
+        if state.render_error.is_none() {
+            let phase = if state.springs.reduced_motion {
+                0.0
+            } else {
+                state.spinner_start.elapsed().as_secs_f32() * 5.0
+            };
+            draw_spinner(sc, vx + vw / 2, cy + 24, 10.0, phase, accent);
+            let tw = sc.measure_text(fonts, &msg, 12.0);
+            sc.draw_text(fonts, &msg, vx + (vw - tw) / 2, cy + 52, 12.0, accent.text_primary);
+        } else {
+            let tw = sc.measure_text(fonts, &msg, 12.0);
+            sc.draw_text(fonts, &msg, vx + (vw - tw) / 2, cy + 29, 12.0, accent.text_primary);
+        }
         return;
     };
 
@@ -1464,10 +1577,15 @@ fn draw_slide_view(
     } else {
         (accent.surface_elevated, accent.border_subtle, accent.text_primary, accent.text_secondary)
     };
+    let paper_accent = if light_deck && !accent.is_light() {
+        AccentPalette::from_seed_with_scheme(accent.primary, accent.name, ColorScheme::Light)
+    } else {
+        accent
+    };
     sc.fill_rounded_rect(sx + 4, sy + 6, sw, sh, 12, 0x040508, 160);
     sc.fill_rounded_rect(sx, sy, sw, sh, 12, bg, 255);
     sc.stroke_rounded_rect(sx, sy, sw, sh, 12, brd, 255);
-    sc.fill_rect(sx, sy + 10, 5, 42, accent.primary, 255);
+    sc.fill_rect(sx, sy + 10, 5, 42, paper_accent.primary, 255);
 
     let title_disp = sc.truncate_text_bold(fonts, &slide.title, 20.0, sw - 70);
     sc.draw_text_bold(fonts, &title_disp, sx + 28, sy + 42, 20.0, fg);
@@ -1492,7 +1610,7 @@ fn draw_slide_view(
                         break;
                     }
                     if li == 0 {
-                        sc.fill_circle(indent - 10, cy - 4, 3.0, accent.primary, 255);
+                        sc.fill_circle(indent - 10, cy - 4, 3.0, paper_accent.primary, 255);
                     }
                     sc.draw_text(fonts, &line, indent, cy, 14.0, fg);
                     cy += 22;
@@ -1504,9 +1622,9 @@ fn draw_slide_view(
                 let cw = (sw - 60) / cols as i32;
                 for (ci, h) in headers.iter().enumerate() {
                     let hx = sx + 30 + (ci as i32) * cw;
-                    sc.fill_rect(hx, cy - 16, cw - 2, 22, accent.soft_bg, 220);
+                    sc.fill_rect(hx, cy - 16, cw - 2, 22, paper_accent.soft_bg, 220);
                     let hd = sc.truncate_text_bold(fonts, h, 11.5, cw - 8);
-                    sc.draw_text_bold(fonts, &hd, hx + 4, cy, 11.5, accent.soft_fg);
+                    sc.draw_text_bold(fonts, &hd, hx + 4, cy, 11.5, paper_accent.soft_fg);
                 }
                 cy += 24;
                 for r in rows.iter().take(6) {
@@ -1534,8 +1652,8 @@ fn draw_slide_view(
 
     if has_notes {
         let ny = vy + vh - notes_h + 4;
-        sc.fill_rounded_rect(vx + 16, ny, vw - 32, notes_h - 10, 14, accent.surface, 255);
-        sc.stroke_rounded_rect(vx + 16, ny, vw - 32, notes_h - 10, 14, accent.border_hairline, 210);
+        sc.fill_rounded_rect(vx + 16, ny, vw - 32, notes_h - 10, adwaita::RADIUS_MD, accent.surface, 255);
+        sc.stroke_rounded_rect(vx + 16, ny, vw - 32, notes_h - 10, adwaita::RADIUS_MD, accent.border_hairline, 210);
         sc.draw_text_bold(fonts, "Speaker Notes:", vx + 28, ny + 20, 11.0, accent.soft_fg);
         let nd = sc.truncate_text(fonts, &slide.notes.replace('\n', "  "), 11.0, vw - 60);
         sc.draw_text(fonts, &nd, vx + 28, ny + 40, 11.0, accent.text_secondary);
@@ -1564,6 +1682,11 @@ fn draw_reflow_view(
         (0xDFDCD3, 0xF7F5EE, 0xD0CCC0, 0x1E293B, 0x475569, 0xECE8DD)
     } else {
         (accent.bg_deep, accent.bg_base, accent.border_hairline, accent.text_primary, accent.text_secondary, accent.input_bg)
+    };
+    let paper_accent = if paper && !accent.is_light() {
+        AccentPalette::from_seed_with_scheme(accent.primary, accent.name, ColorScheme::Light)
+    } else {
+        accent
     };
 
     sc.fill_rect(vx, vy, vw, vh, bg_outer, 255);
@@ -1598,11 +1721,11 @@ fn draw_reflow_view(
                         sheet_w - 20,
                         item.h,
                         4,
-                        if cur_hit_blk == Some(*block_idx) { accent.soft_bg } else { accent.primary },
+                        if cur_hit_blk == Some(*block_idx) { paper_accent.soft_bg } else { paper_accent.primary },
                         if cur_hit_blk == Some(*block_idx) { 180 } else { 70 },
                     );
                 }
-                sc.draw_text_bold(fonts, text, sx + 14, top + (px * 1.1) as i32, px, if *level == 1 { accent.primary } else { fg_main });
+                sc.draw_text_bold(fonts, text, sx + 14, top + (px * 1.1) as i32, px, if *level == 1 { paper_accent.soft_fg } else { fg_main });
             }
             LayoutLine::TextLine { block_idx, indent, marker, quote, spans } => {
                 let px = if *quote { 12.0 } else { 12.5 } * z;
@@ -1615,15 +1738,15 @@ fn draw_reflow_view(
                         sheet_w - 28 - *indent,
                         item.h,
                         4,
-                        if cur_hit_blk == Some(*block_idx) { accent.soft_bg } else { accent.primary },
+                        if cur_hit_blk == Some(*block_idx) { paper_accent.soft_bg } else { paper_accent.primary },
                         if cur_hit_blk == Some(*block_idx) { 170 } else { 65 },
                     );
                 }
                 if *quote {
-                    sc.fill_rect(sx + 16, top, 3, item.h, accent.primary, 220);
+                    sc.fill_rect(sx + 16, top, 3, item.h, paper_accent.primary, 220);
                 }
                 if let Some(m) = marker {
-                    sc.draw_text_bold(fonts, m, tx_start - 16, top + (px * 1.1) as i32, px, accent.primary);
+                    sc.draw_text_bold(fonts, m, tx_start - 16, top + (px * 1.1) as i32, px, paper_accent.soft_fg);
                 }
                 let mut cx = tx_start;
                 for sp in spans {
@@ -1632,7 +1755,7 @@ fn draw_reflow_view(
                         sc.fill_rounded_rect(cx - 2, top + 2, sw + 4, item.h - 4, 4, code_bg, 230);
                     }
                     let col = if sp.link {
-                        accent.soft_fg
+                        paper_accent.soft_fg
                     } else if *quote {
                         fg_dim
                     } else {
@@ -1653,16 +1776,16 @@ fn draw_reflow_view(
                     sheet_w - 28,
                     item.h,
                     if hit && cur_hit_blk == Some(*block_idx) {
-                        accent.soft_bg
+                        paper_accent.soft_bg
                     } else if hit {
-                        accent.primary
+                        paper_accent.primary
                     } else {
                         code_bg
                     },
                     if hit && cur_hit_blk != Some(*block_idx) { 80 } else { 255 },
                 );
                 if let Some(lang) = header {
-                    sc.draw_text_bold(fonts, lang, sx + sheet_w - 72, top + 13, 9.5, accent.soft_fg);
+                    sc.draw_text_bold(fonts, lang, sx + sheet_w - 72, top + 13, 9.5, paper_accent.soft_fg);
                 }
                 let disp = sc.truncate_text(fonts, text, 11.2 * z, sheet_w - 50);
                 sc.draw_text(fonts, &disp, sx + 24, top + (11.2 * z * 1.15) as i32, 11.2 * z, fg_main);
@@ -1674,7 +1797,7 @@ fn draw_reflow_view(
                 for (ci, c) in cells.iter().enumerate() {
                     let cx = sx + 14 + (ci as i32) * tw;
                     let cell_bg = if *is_header || (row_hit && cur_hit_blk == Some(*block_idx)) {
-                        accent.soft_bg
+                        paper_accent.soft_bg
                     } else {
                         bg_sheet
                     };
@@ -1687,7 +1810,7 @@ fn draw_reflow_view(
                         cx + 6,
                         top + (item.h + 8) / 2,
                         11.2 * z,
-                        if *is_header { accent.soft_fg } else { fg_main },
+                        if *is_header { paper_accent.soft_fg } else { fg_main },
                         *is_header,
                     );
                 }
@@ -1704,7 +1827,7 @@ fn draw_reflow_view(
                 sc.fill_rect(sx + 16, top + 8, sheet_w - 32, 1, brd, 255);
             }
             LayoutLine::PageBreak(lbl) => {
-                sc.fill_rect(sx + 16, top + 16, sheet_w - 32, 1, accent.primary, 120);
+                sc.fill_rect(sx + 16, top + 16, sheet_w - 32, 1, paper_accent.primary, 120);
                 if !lbl.is_empty() {
                     sc.fill_rounded_rect(sx + sheet_w / 2 - 70, top + 6, 140, 20, 10, bg_outer, 255);
                     let dl = sc.truncate_text(fonts, lbl, 10.0, 124);
@@ -1752,7 +1875,7 @@ fn draw_spreadsheet_view(
         .and_then(|r| r.get(sc_col))
         .map(String::as_str)
         .unwrap_or("");
-    sc.fill_rounded_rect(vx + 8, vy + 4, 56, 22, 11, accent.soft_bg, 255);
+    sc.fill_rounded_rect(vx + 8, vy + 4, 56, 22, adwaita::RADIUS_XS, accent.soft_bg, 255);
     sc.draw_text_bold(fonts, &cell_ref, vx + 16, vy + 19, 11.0, accent.soft_fg);
     let disp_val = sc.truncate_text(fonts, cell_val, 11.5, vw - 90);
     sc.draw_text(fonts, &disp_val, vx + 74, vy + 19, 11.5, accent.text_primary);
@@ -1887,6 +2010,7 @@ fn draw_missing_tool_card(
     format: &str,
     message: &str,
     installing: bool,
+    spinner_phase: f32,
     hover: bool,
     vx: i32,
     vy: i32,
@@ -1894,17 +2018,19 @@ fn draw_missing_tool_card(
     vh: i32,
     accent: AccentPalette,
 ) {
-    let cw = 460.min(vw - 32);
+    let cw = 460.min((vw - 32).max(200));
     let ch = 170;
     let cx = vx + (vw - cw) / 2;
     let cy = vy + (vh - ch) / 2;
-    sc.fill_rounded_rect(cx, cy, cw, ch, 22, accent.surface_elevated, 255);
-    sc.stroke_rounded_rect(cx, cy, cw, ch, 22, accent.border_subtle, 220);
+    draw_card(sc, Rect::new(cx, cy, cw, ch), accent);
     sc.draw_text_bold(fonts, format, cx + 22, cy + 34, 15.0, accent.text_primary);
-    let disp = sc.truncate_text(fonts, message, 11.5, cw - 44);
+    let disp = sc.truncate_text(fonts, message, 11.5, (cw - 44).max(80));
     sc.draw_text(fonts, &disp, cx + 22, cy + 62, 11.5, accent.text_secondary);
     let btn_lbl = if installing { "Installing Helper Tool..." } else { "Install Helper Tool" };
     draw_primary_btn(sc, fonts, cx + cw / 2 - 105, vy + vh / 2 + 36, 210, 34, btn_lbl, hover && !installing, accent);
+    if installing {
+        draw_spinner(sc, cx + cw / 2 - 122, vy + vh / 2 + 53, 9.0, spinner_phase, accent);
+    }
 }
 
 fn draw_status(
@@ -1967,7 +2093,9 @@ fn draw_info_modal(
     accent: AccentPalette,
 ) {
     let Some(ref doc) = state.doc else { return };
-    let bounds = Rect::centered((win_w, win_h), INFO_MODAL_SIZE);
+    let mut bounds = clamped_modal_rect(win_w, win_h, INFO_MODAL_SIZE);
+    let dy = state.springs.get(SP_DIALOG).round() as i32;
+    bounds.y += dy;
     draw_modal_surface(sc, (win_w, win_h), bounds, accent);
     let Rect { x: bx, y: by, width: bw, height: bh } = bounds;
     sc.draw_text_bold(fonts, "Document Properties", bx + 20, by + 32, 15.0, accent.text_primary);
@@ -1988,8 +2116,11 @@ fn draw_info_modal(
     }
     for (i, (k, v)) in rows.iter().take(8).enumerate() {
         let ry = by + 68 + (i as i32) * 24;
+        if ry > by + bh - 54 {
+            break;
+        }
         sc.draw_text(fonts, k, bx + 20, ry, 11.5, accent.text_secondary);
-        let dv = sc.truncate_text(fonts, v, 11.5, bw - 160);
+        let dv = sc.truncate_text(fonts, v, 11.5, (bw - 160).max(40));
         sc.draw_text(fonts, &dv, bx + 135, ry, 11.5, accent.text_primary);
     }
     draw_btn(sc, fonts, bx + bw - 96, by + bh - 44, 80, 30, "Close", state.hover == HoverZone::ModalCancel, false, accent);
@@ -2004,10 +2135,12 @@ fn draw_password_modal(
     accent: AccentPalette,
 ) {
     let Some((_, ref pwd, ref err)) = state.password_prompt else { return };
-    let bounds = Rect::centered((win_w, win_h), PASSWORD_MODAL_SIZE);
+    let mut bounds = clamped_modal_rect(win_w, win_h, PASSWORD_MODAL_SIZE);
+    let dy = state.springs.get(SP_DIALOG).round() as i32;
+    bounds.y += dy;
     draw_modal_surface(sc, (win_w, win_h), bounds, accent);
     let Rect { x: bx, y: by, width: bw, height: bh } = bounds;
-    sc.draw_text_bold(fonts, "Encrypted PDF", bx + 20, by + 32, 14.5, accent.text_primary);
+    sc.draw_text_bold(fonts, "Encrypted PDF", bx + 20, by + 32, 15.0, accent.text_primary);
     sc.draw_text(fonts, "Enter password to unlock this document:", bx + 20, by + 56, 11.5, accent.text_secondary);
     let masked: String = "•".repeat(pwd.chars().count());
     draw_input(sc, fonts, bx + 20, by + 76, bw - 40, 32, &masked, "Password...", true, accent);
@@ -2016,4 +2149,15 @@ fn draw_password_modal(
     }
     draw_btn(sc, fonts, bx + bw - 196, by + bh - 44, 82, 30, "Cancel", state.hover == HoverZone::ModalCancel, false, accent);
     draw_primary_btn(sc, fonts, bx + bw - 104, by + bh - 44, 88, 30, "Unlock", state.hover == HoverZone::ModalOk, accent);
+}
+
+#[test]
+fn findbar_layout_never_overlaps_across_widths() {
+    for win_w in [320, 360, 400, 459, 460, 520, 900] {
+        let (in_r, prev_r, next_r, close_r, _) = findbar_layout(win_w, TOOLBAR_H + 4);
+        assert!(in_r.x + in_r.width <= prev_r.x, "input overlaps prev at {win_w}");
+        assert!(prev_r.x + prev_r.width <= next_r.x, "prev overlaps next at {win_w}");
+        assert!(next_r.x + next_r.width <= close_r.x, "next overlaps close at {win_w}");
+        assert!(close_r.x + close_r.width <= win_w, "close overflows at {win_w}");
+    }
 }

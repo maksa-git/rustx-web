@@ -1262,9 +1262,10 @@ async fn run_stream(mut config: AppConfig, worker_secret: Option<String>) -> Res
         .route("/favicon.svg", get(serve_favicon))
         .route("/player.js", get(serve_js))
         .route("/style.css", get(serve_css))
-        .route("/m3e-tokens.css", get(serve_tokens))
-        .route("/gsflex-regular.ttf", get(serve_regular_font))
-        .route("/gsflex-semibold.ttf", get(serve_semibold_font))
+        .route("/adwaita-tokens.css", get(serve_tokens))
+        .route("/springs.js", get(serve_springs_js))
+        .route("/font-regular.ttf", get(serve_inter_font))
+        .route("/mono.ttf", get(serve_mono_font))
         .route("/ui-version", get(serve_ui_version))
         .route("/api/status", get(api_status))
         .route(
@@ -1406,7 +1407,7 @@ const UI_VERSION: &str = env!("RUSTX_UI_VERSION");
 
 fn serve_index(kiosk: bool, supervised: bool) -> impl IntoResponse {
     let mut html = include_str!("../../web-client/index.html").to_owned();
-    for asset in ["m3e-tokens.css", "style.css", "player.js", "favicon.svg"] {
+    for asset in ["adwaita-tokens.css", "style.css", "springs.js", "player.js", "favicon.svg"] {
         html = html.replace(
             &format!("/{asset}\""),
             &format!("/{asset}?v={UI_VERSION}\""),
@@ -1435,21 +1436,31 @@ async fn serve_ui_version() -> impl IntoResponse {
 async fn serve_tokens() -> impl IntoResponse {
     (
         [("content-type", "text/css"), ("cache-control", "no-cache")],
-        include_str!("../../web-client/m3e-tokens.css"),
+        include_str!("../../web-client/adwaita-tokens.css"),
     )
 }
 
-async fn serve_regular_font() -> impl IntoResponse {
+async fn serve_springs_js() -> impl IntoResponse {
     (
-        [("content-type", "font/ttf"), ("cache-control", "no-cache")],
-        &include_bytes!("../../shell/assets/gsflex-regular.ttf")[..],
+        [
+            ("content-type", "application/javascript"),
+            ("cache-control", "no-cache"),
+        ],
+        include_str!("../../web-client/springs.js"),
     )
 }
 
-async fn serve_semibold_font() -> impl IntoResponse {
+async fn serve_inter_font() -> impl IntoResponse {
     (
         [("content-type", "font/ttf"), ("cache-control", "no-cache")],
-        &include_bytes!("../../shell/assets/gsflex-semibold.ttf")[..],
+        &include_bytes!("../../shell/assets/font-regular.ttf")[..],
+    )
+}
+
+async fn serve_mono_font() -> impl IntoResponse {
+    (
+        [("content-type", "font/ttf"), ("cache-control", "no-cache")],
+        &include_bytes!("../../terminal/assets/mono.ttf")[..],
     )
 }
 

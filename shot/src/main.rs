@@ -10,17 +10,18 @@ use capture::{
 };
 use chrono::Local;
 use rustx_common::app::{
-    fmt_bytes, AppCursor, AppFrame, AppWindow, WindowEvent, KEY_BACKSPACE, KEY_ESCAPE,
-    KEY_KP_ENTER, KEY_RETURN,
+    fmt_bytes, next_poll_timeout_ms, AppCursor, AppFrame, AppWindow, WindowEvent, KEY_BACKSPACE,
+    KEY_ESCAPE, KEY_KP_ENTER, KEY_RETURN,
 };
 use rustx_common::gfx::{FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_symbol, draw_symbol_state, Symbol};
+use rustx_common::motion::{load_reduced_motion, SpringPool, PRESS, SNAPPY};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
-use rustx_common::theme::AccentPalette;
+use rustx_common::theme::{adwaita, AccentPalette};
 use rustx_common::ui::{
-    draw_input, draw_status_bar, draw_tonal_segment, draw_toolbar_background, draw_toolbar_tooltip,
-    toolbar_hit, ButtonStyle, FileDialog, FileDialogMode, FileDialogOutcome, Rect, ToolbarButton,
-    ToolbarLayout,
+    draw_card, draw_input, draw_linked_btn, draw_status_bar, draw_toolbar_background,
+    draw_toolbar_tooltip, toolbar_hit, FileDialog, FileDialogMode, FileDialogOutcome, Rect,
+    ToolbarButton,
 };
 use rustx_media::classify::launch_app_with_args;
 use rustx_media::image_decode::{
@@ -34,13 +35,19 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 
-const TOP_H: i32 = 44;
+const TOP_H: i32 = 46;
 const STYLE_H: i32 = 38;
 const RAIL_W: i32 = 102;
 const TOOL_SIZE: i32 = 28;
 const TOOL_STEP: i32 = 32;
 const STRIP_H: i32 = 54;
 const STATUS_H: i32 = 24;
+
+const SP_TOOL_X: u64 = 1;
+const SP_TOOL_Y: u64 = 2;
+const SP_STROKE_IND: u64 = 3;
+const SP_STRIP_X: u64 = 4;
+const SP_BTN_PRESS: u64 = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
@@ -199,6 +206,7 @@ struct ShotApp {
     status_msg: Option<String>,
     hover: HoverZone,
     dialog: Option<(FileDialog, DialogPurpose)>,
+    springs: SpringPool,
 }
 
 impl ShotApp {
@@ -244,6 +252,7 @@ impl ShotApp {
             status_msg: None,
             hover: HoverZone::None,
             dialog: None,
+            springs: SpringPool::with_reduced_motion(load_reduced_motion()),
         }
     }
 
@@ -548,7 +557,7 @@ impl ShotApp {
                 y: y0.min(y1),
                 w: (x1 - x0).abs(),
                 h: (y1 - y0).abs(),
-                color: 0x090C12,
+                color: 0x1D1D20,
             }),
             _ => None,
         }
@@ -730,14 +739,18 @@ fn top_buttons(has_img: bool, delay: u64, cursor: bool, win_w: i32) -> Vec<Toolb
         ("Set as wallpaper".into(), 30, 9, has_img),
         ("Open in RustX Photo".into(), 30, 10, has_img),
     ];
-    let mut layout = ToolbarLayout::new(Rect::new(10, 9, win_w - 20, 26), 5);
+    let mut x = 10;
+    let right = win_w - 10;
     let mut buttons = Vec::new();
     for (label, width, id, enabled) in defs {
         if !enabled {
             continue;
         }
-        let Some(bounds) = layout.place(width) else { break };
-        buttons.push(ToolbarButton::new(id, bounds, label));
+        if x + width > right {
+            break;
+        }
+        buttons.push(ToolbarButton::new(id, Rect::new(x, 10, width, 26), label));
+        x += width + if id < 2 { 0 } else { 5 };
     }
     buttons
 }
@@ -823,6 +836,7 @@ fn draw_studio(
 
     // Top Capture Bar
     draw_toolbar_background(sc, win_w, TOP_H, accent);
+    let press_dy = (app.springs.get(SP_BTN_PRESS).clamp(0.0, 1.0) * 1.5).round() as i32;
     let delay = DELAYS[app.delay_idx % DELAYS.len()];
     for button in top_buttons(!app.captures.is_empty(), delay, app.include_cursor, win_w) {
         let id = button.action;
@@ -830,18 +844,37 @@ fn draw_studio(
         let hov = app.hover == HoverZone::TopBtn(id);
         let active = (id == 4 && app.include_cursor) || (id == 3 && delay > 0);
         if id <= 2 {
-            button.draw(sc, fonts, hov, ButtonStyle::Tonal { selected: id == 1 && app.captures.is_empty() }, accent);
+            let lr = if id == 0 { adwaita::RADIUS_SM } else { 0 };
+            let rr = if id == 2 { adwaita::RADIUS_SM } else { 0 };
+            let mut b = button.bounds;
+            if hov {
+                b.y += press_dy;
+            }
+            draw_linked_btn(
+                sc,
+                fonts,
+                b,
+                (lr, rr),
+                &button.label,
+                hov,
+                id == 1 && app.captures.is_empty(),
+                accent,
+            );
         } else {
+            let draw_y = if hov { by + press_dy } else { by };
             let (bg, fg) = if active || id == 6 {
                 (if hov { accent.hover } else { accent.primary }, accent.on_primary)
             } else {
                 (if hov { accent.surface_active } else { accent.secondary_bg }, accent.secondary_fg)
             };
-            sc.fill_rounded_rect(bx, by, bw, bh, if active { 9 } else { 13 }, bg, 255);
+            sc.fill_rounded_rect(bx, draw_y, bw, bh, adwaita::RADIUS_SM, bg, 255);
+            if !active && id != 6 {
+                sc.stroke_rounded_rect(bx, draw_y, bw, bh, adwaita::RADIUS_SM, accent.border_hairline, 160);
+            }
             let cx = if id == 3 { bx + 14 } else { bx + bw / 2 };
-            draw_symbol(sc, CAPTURE_SYMBOLS[id - 3], cx, by + bh / 2, 16, fg);
+            draw_symbol(sc, CAPTURE_SYMBOLS[id - 3], cx, draw_y + bh / 2, 16, fg);
             if id == 3 {
-                sc.draw_text_bold(fonts, &format!("{delay}s"), bx + 25, by + 17, 11.0, fg);
+                sc.draw_text_bold(fonts, &format!("{delay}s"), bx + 25, draw_y + 17, 11.0, fg);
             }
             if hov {
                 tooltip = Some((bx, TOP_H + STYLE_H + 4, button.label));
@@ -857,23 +890,30 @@ fn draw_studio(
         let sy = TOP_H + 9;
         sc.fill_rounded_rect(sx, sy, 20, 20, 10, col, 255);
         let sel = app.custom_color.is_none() && app.color_idx == i;
-        sc.stroke_rounded_rect(
-            sx,
-            sy,
-            20,
-            20,
-            10,
-            if sel { accent.text_primary } else { accent.border_subtle },
-            255,
-        );
+        if sel {
+            sc.stroke_rounded_rect(sx - 1, sy - 1, 22, 22, 11, accent.text_primary, 255);
+        } else {
+            sc.stroke_rounded_rect(sx, sy, 20, 20, 10, accent.border_subtle, 255);
+        }
     }
     let stroke_x = 12 + 8 * 23 + 8;
+    let stroke_group_w = STROKE_SIZES.len() as i32 * 33 - 3;
+    sc.fill_rounded_rect(stroke_x, TOP_H + 7, stroke_group_w, 24, adwaita::RADIUS_SM, accent.input_bg, 255);
+    sc.stroke_rounded_rect(stroke_x, TOP_H + 7, stroke_group_w, 24, adwaita::RADIUS_SM, accent.border_hairline, 180);
+    let st_ind_x = stroke_x + (app.springs.get(SP_STROKE_IND) * 33.0).round() as i32;
+    let clamped_st_x = st_ind_x.clamp(stroke_x + 1, stroke_x + stroke_group_w - 31);
+    sc.fill_rounded_rect(clamped_st_x, TOP_H + 8, 30, 22, 7, accent.primary, 255);
     for (i, &sz) in STROKE_SIZES.iter().enumerate() {
         let bx = stroke_x + (i as i32) * 33;
         let active = app.stroke_idx == i;
         let hot = app.hover == HoverZone::StrokeBtn(i);
-        let (l, r) = (if i == 0 { 12 } else { 4 }, if i + 1 == STROKE_SIZES.len() { 12 } else { 4 });
-        let fg = draw_tonal_segment(sc, Rect::new(bx, TOP_H + 7, 30, 24), (l, r), hot, active, accent);
+        if !active && hot {
+            sc.fill_rounded_rect(bx + 1, TOP_H + 8, 30, 22, 7, accent.surface_active, 140);
+        }
+        if i > 0 {
+            sc.fill_rect(bx - 2, TOP_H + 11, 1, 16, accent.border_hairline, 180);
+        }
+        let fg = if active { accent.on_primary } else { accent.text_secondary };
         let thickness = (sz * 0.6).ceil() as i32;
         sc.fill_rounded_rect(bx + 7, TOP_H + 19 - thickness / 2, 16, thickness, thickness / 2, fg, 255);
         if hot {
@@ -886,22 +926,30 @@ fn draw_studio(
         let hot = app.hover == HoverZone::StyleAction(id);
         let active = (id == 0 && beautify_on) || (id == 6 && app.fit_mode);
         let (bg, fg) = if active {
-            (accent.primary, accent.on_primary)
+            (if hot { accent.hover } else { accent.primary }, accent.on_primary)
         } else {
             (if hot { accent.surface_active } else { accent.secondary_bg }, accent.secondary_fg)
         };
-        sc.fill_rounded_rect(bx, TOP_H + 6, 26, 26, if active { 9 } else { 13 }, bg, 255);
+        sc.fill_rounded_rect(bx, TOP_H + 6, 26, 26, adwaita::RADIUS_SM, bg, 255);
+        if !active {
+            sc.stroke_rounded_rect(bx, TOP_H + 6, 26, 26, adwaita::RADIUS_SM, accent.border_hairline, 150);
+        }
         draw_symbol_state(sc, symbol, active, bx + 13, TOP_H + 19, 16, fg);
         if hot {
             tooltip = Some((bx, TOP_H + STYLE_H + 4, label.into()));
         }
     }
 
-    // Left Tool Rail
+    // Left Tool Rail with sliding active tool highlight
     let body_y = TOP_H + STYLE_H;
     let body_h = win_h - STATUS_H - body_y;
     sc.fill_rect(0, body_y, RAIL_W, body_h, accent.bg_sidebar, 255);
     sc.fill_rect(RAIL_W - 1, body_y, 1, body_h, accent.border_hairline, 255);
+    let hl_x = app.springs.get(SP_TOOL_X).round() as i32;
+    let hl_y = app.springs.get(SP_TOOL_Y).round() as i32;
+    if hl_y + TOOL_SIZE <= win_h - STATUS_H {
+        sc.fill_rounded_rect(hl_x, hl_y, TOOL_SIZE, TOOL_SIZE, adwaita::RADIUS_SM, accent.primary, 255);
+    }
     for (i, &(tool, label, symbol)) in TOOLS.iter().enumerate() {
         let (x, y) = tool_rect(i, win_h);
         if y + TOOL_SIZE > win_h - STATUS_H {
@@ -909,12 +957,11 @@ fn draw_studio(
         }
         let hot = app.hover == HoverZone::ToolBtn(i);
         let active = tool == app.tool;
-        let (bg, fg) = if active {
-            (if hot { accent.hover } else { accent.primary }, accent.on_primary)
-        } else {
-            (if hot { accent.surface_active } else { accent.secondary_bg }, accent.secondary_fg)
-        };
-        sc.fill_rounded_rect(x, y, TOOL_SIZE, TOOL_SIZE, if active { 12 } else { TOOL_SIZE / 2 }, bg, 255);
+        if !active {
+            let bg = if hot { accent.surface_active } else { accent.secondary_bg };
+            sc.fill_rounded_rect(x, y, TOOL_SIZE, TOOL_SIZE, adwaita::RADIUS_SM, bg, 255);
+        }
+        let fg = if active { accent.on_primary } else { accent.secondary_fg };
         draw_symbol_state(sc, symbol, active, x + TOOL_SIZE / 2, y + TOOL_SIZE / 2, 18, fg);
         if hot {
             tooltip = Some((RAIL_W + 5, y + 4, label.into()));
@@ -948,7 +995,7 @@ fn draw_studio(
                     app.base_to_logical(app.drag_start.0, app.drag_start.1, win_w, win_h),
                     app.base_to_logical(app.drag_cur.0, app.drag_cur.1, win_w, win_h),
                 ) {
-                    let col = if app.tool == Tool::Crop { 0x38BDF8 } else { app.active_color() };
+                    let col = if app.tool == Tool::Crop { 0x3584E4 } else { app.active_color() };
                     match app.tool {
                         Tool::Line | Tool::Arrow => {
                             sc.draw_line(lx0, ly0, lx1, ly1, col, 255);
@@ -993,31 +1040,34 @@ fn draw_studio(
             }
         }
     } else {
-        let cw = 440.min(vw - 32);
+        let cw = 440.min((vw - 24).max(160));
+        let ch = 144.min((vh - 12).max(48));
         let cx = vx + (vw - cw) / 2;
-        let cy = vy + (vh - 150) / 2;
-        sc.fill_rounded_rect(cx, cy, cw, 150, 22, accent.surface_elevated, 255);
-        sc.stroke_rounded_rect(cx, cy, cw, 150, 22, accent.border_hairline, 210);
-        sc.draw_text_bold(fonts, "RustX Shot Studio", cx + 24, cy + 38, 17.0, accent.text_primary);
-        sc.draw_text(
-            fonts,
-            "Capture Fullscreen, Region (4x Loupe) or Window, or Open an image.",
-            cx + 24,
-            cy + 68,
-            12.0,
-            accent.text_secondary,
-        );
-        sc.draw_text(
-            fonts,
-            "Annotate with Arrows, Steps #1-#N, Highlighter, Text, Pixelate & Redact.",
-            cx + 24,
-            cy + 92,
-            11.5,
-            accent.soft_fg,
-        );
+        let cy = vy + (vh - ch) / 2;
+        draw_card(sc, Rect::new(cx, cy, cw, ch), accent);
+        let title = sc.truncate_text_bold(fonts, "RustX Shot Studio", 17.0, (cw - 40).max(60));
+        sc.draw_text_bold(fonts, &title, cx + 20, cy + 32, 17.0, accent.text_primary);
+        if ch >= 72 {
+            let line1 = sc.truncate_text(
+                fonts,
+                "Capture Fullscreen, Region (4x Loupe) or Window, or Open an image.",
+                12.0,
+                (cw - 40).max(60),
+            );
+            sc.draw_text(fonts, &line1, cx + 20, cy + 62, 12.0, accent.text_secondary);
+        }
+        if ch >= 100 {
+            let line2 = sc.truncate_text(
+                fonts,
+                "Annotate with Arrows, Steps #1-#N, Highlighter, Text, Pixelate & Redact.",
+                11.5,
+                (cw - 40).max(60),
+            );
+            sc.draw_text(fonts, &line2, cx + 20, cy + 88, 11.5, accent.soft_fg);
+        }
     }
 
-    // Bottom Session Captures Strip (M3 14px pill items)
+    // Bottom Session Captures Strip (Adwaita 12px cards)
     let strip_y = win_h - STATUS_H - STRIP_H;
     sc.fill_rect(RAIL_W, strip_y, vw, STRIP_H, accent.bg_sidebar, 255);
     sc.fill_rect(RAIL_W, strip_y, vw, 1, accent.border_hairline, 255);
@@ -1025,20 +1075,33 @@ fn draw_studio(
         sc.draw_text(fonts, "Session captures appear here", RAIL_W + 14, strip_y + 32, 11.5, accent.text_muted);
     } else {
         let mut sx = RAIL_W + 10;
+        let mut active_vis = false;
         for (i, item) in app.captures.iter().enumerate().skip(app.strip_start) {
             if sx + 124 > win_w - 8 {
                 break;
             }
             let act = app.active_idx == i;
+            if act {
+                active_vis = true;
+            }
             let hov = app.hover == HoverZone::StripItem(i);
             sc.fill_rounded_rect(
                 sx,
                 strip_y + 10,
                 124,
                 34,
-                14,
-                if act { accent.soft_bg } else if hov { accent.surface_active } else { accent.surface },
+                adwaita::RADIUS_MD,
+                if act { accent.soft_bg } else if hov { accent.surface_active } else { accent.surface_elevated },
                 255,
+            );
+            sc.stroke_rounded_rect(
+                sx,
+                strip_y + 10,
+                124,
+                34,
+                adwaita::RADIUS_MD,
+                accent.border_hairline,
+                190,
             );
             let t = sc.truncate_text_w(fonts, &item.label, 10.5, 104, act);
             sc.draw_text_w(fonts, &t, sx + 10, strip_y + 24, 10.5, if act { accent.soft_fg } else { accent.text_primary }, act);
@@ -1046,6 +1109,12 @@ fn draw_studio(
             let sub = format!("{mark}{} × {}", item.base.width, item.base.height);
             sc.draw_text(fonts, &sub, sx + 10, strip_y + 37, 10.5, accent.text_secondary);
             sx += 132;
+        }
+        if active_vis {
+            let rx = app.springs.get(SP_STRIP_X).round() as i32;
+            let clamped_rx = rx.clamp(RAIL_W + 10, (win_w - 132).max(RAIL_W + 10));
+            sc.stroke_rounded_rect(clamped_rx, strip_y + 10, 124, 34, adwaita::RADIUS_MD, accent.primary, 255);
+            sc.stroke_rounded_rect(clamped_rx + 1, strip_y + 11, 122, 32, adwaita::RADIUS_MD - 1, accent.primary, 255);
         }
     }
 
@@ -1229,21 +1298,52 @@ fn main() {
     if clipboard { app.copy_image(&mut win, &mut fonts); }
 
     let mut frame = AppFrame::with_minimum_size(360, 260);
+    {
+        let (_lw, lh) = win.logical_size(&canvas);
+        let t_idx = TOOLS.iter().position(|(t, _, _)| *t == app.tool).unwrap_or(0);
+        let (tx, ty) = tool_rect(t_idx, lh);
+        app.springs.snap(SP_TOOL_X, tx as f32);
+        app.springs.snap(SP_TOOL_Y, ty as f32);
+        app.springs.snap(SP_STROKE_IND, app.stroke_idx as f32);
+        let strip_x = RAIL_W + 10 + (app.active_idx.saturating_sub(app.strip_start) as i32) * 132;
+        app.springs.snap(SP_STRIP_X, strip_x as f32);
+        app.springs.snap(SP_BTN_PRESS, 0.0);
+    }
 
     'app: loop {
         let (lw, lh) = win.logical_size(&canvas);
         app.strip_start = app.strip_start.min(app.strip_limit(lw));
+        if app.springs.tick() {
+            frame.invalidate();
+        }
         frame.present(&win, &mut canvas, |canvas| {
             let mut sc = ScaledCanvas::new(canvas, win.win_scale);
             draw_studio(&mut sc, &mut fonts, &mut app, lw, lh, win.accent);
         });
 
-        if win.wait_for_work(None, -1).is_none() {
+        let wait = next_poll_timeout_ms(app.springs.any_active(), -1);
+        if win.wait_for_work(None, wait).is_none() {
             break;
         }
         while let Ok(Some(event)) = win.poll_event() {
             match frame.handle_event(&mut win, &mut canvas, &event) {
                 WindowEvent::CloseRequested | WindowEvent::Destroyed => break 'app,
+                WindowEvent::SettingsChanged => {
+                    app.springs.set_reduced_motion(load_reduced_motion());
+                    frame.invalidate();
+                    continue;
+                }
+                WindowEvent::Resized => {
+                    let (_rw, rh) = win.logical_size(&canvas);
+                    let t_idx = TOOLS.iter().position(|(t, _, _)| *t == app.tool).unwrap_or(0);
+                    let (tx, ty) = tool_rect(t_idx, rh);
+                    app.springs.snap(SP_TOOL_X, tx as f32);
+                    app.springs.snap(SP_TOOL_Y, ty as f32);
+                    let strip_x = RAIL_W + 10 + (app.active_idx.saturating_sub(app.strip_start) as i32) * 132;
+                    app.springs.snap(SP_STRIP_X, strip_x as f32);
+                    frame.invalidate();
+                    continue;
+                }
                 WindowEvent::Unhandled => {}
                 _ => continue,
             }
@@ -1324,6 +1424,8 @@ fn main() {
                             } else {
                                 (app.strip_start + 1).min(app.strip_limit(lw))
                             };
+                            let strip_x = RAIL_W + 10 + (app.active_idx.saturating_sub(app.strip_start) as i32) * 132;
+                            app.springs.snap(SP_STRIP_X, strip_x as f32);
                             app.hover = hit_test_studio(&app, lx, ly, lw, lh);
                             frame.invalidate();
                         } else if app.hover == HoverZone::Canvas && app.composited.is_some() {
@@ -1340,8 +1442,15 @@ fn main() {
                         app.status_msg = None;
                         let hit = hit_test_studio(&app, lx, ly, lw, lh);
                         match hit {
-                            HoverZone::TopBtn(id) => match id {
-                                0..=2 => perform_capture_from_studio(&mut win, &mut app, &mut fonts, ["full", "region", "window"][id]),
+                            HoverZone::TopBtn(id) => {
+                                app.springs.snap(SP_BTN_PRESS, 1.0);
+                                app.springs.set_target(SP_BTN_PRESS, 0.0, PRESS);
+                                match id {
+                                0..=2 => {
+                                    perform_capture_from_studio(&mut win, &mut app, &mut fonts, ["full", "region", "window"][id]);
+                                    let strip_x = RAIL_W + 10 + (app.active_idx.saturating_sub(app.strip_start) as i32) * 132;
+                                    app.springs.snap(SP_STRIP_X, strip_x as f32);
+                                }
                                 3 => app.delay_idx = (app.delay_idx + 1) % DELAYS.len(),
                                 4 => app.include_cursor = !app.include_cursor,
                                 5 => {
@@ -1404,18 +1513,25 @@ fn main() {
                                     }
                                 }
                                 _ => {}
-                            },
+                            }
+                            }
                             HoverZone::ToolBtn(i) => {
                                 if let Some(&(t, _, _)) = TOOLS.get(i) {
                                     app.tool = t;
                                     app.text_edit = None;
+                                    let (tx, ty) = tool_rect(i, lh);
+                                    app.springs.set_target(SP_TOOL_X, tx as f32, SNAPPY);
+                                    app.springs.set_target(SP_TOOL_Y, ty as f32, SNAPPY);
                                 }
                             }
                             HoverZone::Swatch(i) => {
                                 app.color_idx = i;
                                 app.custom_color = None;
                             }
-                            HoverZone::StrokeBtn(i) => app.stroke_idx = i,
+                            HoverZone::StrokeBtn(i) => {
+                                app.stroke_idx = i;
+                                app.springs.set_target(SP_STROKE_IND, i as f32, SNAPPY);
+                            }
                             HoverZone::StyleAction(id) => match id {
                                 0 => {
                                     app.push_undo();
@@ -1479,6 +1595,8 @@ fn main() {
                                     app.pan_x = 0.0;
                                     app.pan_y = 0.0;
                                     app.comp_dirty = true;
+                                    let strip_x = RAIL_W + 10 + (i.saturating_sub(app.strip_start) as i32) * 132;
+                                    app.springs.set_target(SP_STRIP_X, strip_x as f32, SNAPPY);
                                 }
                             }
                             HoverZone::Canvas => {

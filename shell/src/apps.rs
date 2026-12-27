@@ -69,7 +69,10 @@ pub fn exec_binary_name(exec: &str) -> String {
 }
 
 pub fn color_for_name(name: &str) -> u32 {
-    let palette: [u32; 6] = [0x3584E4, 0x2EC27E, 0xE5A50A, 0x9141AC, 0xE66100, 0x62A0EA];
+    let palette: [u32; 9] = [
+        0x3584E4, 0x2190A4, 0x3A944A, 0xC88800, 0xED5B00,
+        0xE62D42, 0xD56199, 0x9141AC, 0x6F8396,
+    ];
     let hash: usize = name.bytes().map(|b| b as usize).sum();
     palette[hash % palette.len()]
 }
@@ -455,23 +458,23 @@ pub fn scan_applications() -> Vec<AppEntry> {
                 exec: detect_terminal_cmd(),
                 icon_name: "__rustx_terminal__".to_string(),
                 terminal: false,
-                color: 0x3B82F6,
+                color: 0x3584E4,
             },
         );
     }
 
     const FALLBACK_BUILTIN_APPS: &[(&str, &str, &str, &str, u32)] = &[
-        ("rustx-store", "RustX Store", "Curated bulk App Store (102 apps, 1-click bundles & updates)", "__rustx_store__", 0x10B981),
-        ("rustx-files", "RustX Files", "Pure-Rust file manager with archive actions", "__rustx_files__", 0x3B82F6),
-        ("rustx-notepad", "RustX Notepad", "Lightweight multi-tab text & code editor", "__rustx_notepad__", 0x6366F1),
-        ("rustx-archive", "RustX Archive", "Archive manager (ZIP, TAR, 7Z, RAR)", "__rustx_archive__", 0xD99343),
-        ("rustx-monitor", "RustX Monitor", "Live system telemetry, process & storage monitor", "__rustx_monitor__", 0x10B981),
-        ("rustx-photo", "RustX Photo", "Fast image viewer with zoom, rotate & slideshow", "__rustx_photo__", 0x2589D8),
-        ("rustx-audio", "RustX Audio", "Audio player with 24-band spectrum & queue", "__rustx_audio__", 0x6D3CC7),
-        ("rustx-video", "RustX Video", "Video player powered by FFmpeg & PulseAudio", "__rustx_video__", 0xD9384E),
-        ("rustx-documents", "RustX Documents", "Universal PDF, Office, Spreadsheet, Slides & E-Book reader", "__rustx_documents__", 0xDC2626),
-        ("rustx-shot", "RustX Shot", "Screenshot capture & annotation studio", "__rustx_shot__", 0x0EA5E9),
-        ("rustx-calc", "RustX Calc", "6-mode Scientific, Programmer, Graphing & Unit calculator", "__rustx_calc__", 0x10B981),
+        ("rustx-store", "RustX Store", "Curated bulk App Store (102 apps, 1-click bundles & updates)", "__rustx_store__", 0x3A944A),
+        ("rustx-files", "RustX Files", "Pure-Rust file manager with archive actions", "__rustx_files__", 0x3584E4),
+        ("rustx-notepad", "RustX Notepad", "Lightweight multi-tab text & code editor", "__rustx_notepad__", 0x9141AC),
+        ("rustx-archive", "RustX Archive", "Archive manager (ZIP, TAR, 7Z, RAR)", "__rustx_archive__", 0xC88800),
+        ("rustx-monitor", "RustX Monitor", "Live system telemetry, process & storage monitor", "__rustx_monitor__", 0x2190A4),
+        ("rustx-photo", "RustX Photo", "Fast image viewer with zoom, rotate & slideshow", "__rustx_photo__", 0x3584E4),
+        ("rustx-audio", "RustX Audio", "Audio player with 24-band spectrum & queue", "__rustx_audio__", 0x9141AC),
+        ("rustx-video", "RustX Video", "Video player powered by FFmpeg & PulseAudio", "__rustx_video__", 0xE62D42),
+        ("rustx-documents", "RustX Documents", "Universal PDF, Office, Spreadsheet, Slides & E-Book reader", "__rustx_documents__", 0xE62D42),
+        ("rustx-shot", "RustX Shot", "Screenshot capture & annotation studio", "__rustx_shot__", 0x2190A4),
+        ("rustx-calc", "RustX Calc", "6-mode Scientific, Programmer, Graphing & Unit calculator", "__rustx_calc__", 0x3A944A),
     ];
     let mut added_fallback = false;
     for &(id, name, comment, icon, color) in FALLBACK_BUILTIN_APPS {
@@ -728,14 +731,14 @@ pub fn default_pinned_apps(all_apps: &[AppEntry]) -> Vec<PinnedApp> {
             exec: detect_terminal_cmd(),
             icon_name: "__rustx_terminal__".to_string(),
             terminal: false,
-            color: 0x3B82F6,
+            color: 0x3584E4,
         });
     }
 
     for &(id, name, icon, color) in &[
-        ("rustx-store", "RustX Store", "__rustx_store__", 0x10B981u32),
-        ("rustx-files", "RustX Files", "__rustx_files__", 0x3B82F6u32),
-        ("rustx-notepad", "RustX Notepad", "__rustx_notepad__", 0x6366F1u32),
+        ("rustx-store", "RustX Store", "__rustx_store__", 0x3A944Au32),
+        ("rustx-files", "RustX Files", "__rustx_files__", 0x3584E4u32),
+        ("rustx-notepad", "RustX Notepad", "__rustx_notepad__", 0x9141ACu32),
     ] {
         let bin_path = format!("/usr/local/bin/{}", id);
         if let Some(app) = all_apps
@@ -768,7 +771,7 @@ pub fn default_pinned_apps(all_apps: &[AppEntry]) -> Vec<PinnedApp> {
                 exec: browser_cmd,
                 icon_name: browser_icon,
                 terminal: false,
-                color: 0xE66100,
+                color: 0xED5B00,
             });
         }
     }
@@ -782,7 +785,7 @@ pub fn default_pinned_apps(all_apps: &[AppEntry]) -> Vec<PinnedApp> {
             exec: "__rustx_settings__".to_string(),
             icon_name: "preferences-system".to_string(),
             terminal: false,
-            color: 0x5E5C64,
+            color: 0x6F8396,
         });
     }
 

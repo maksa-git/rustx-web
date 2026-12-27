@@ -7,6 +7,16 @@ use crate::theme::{self as th, AccentPalette};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+const SB_W: i32 = 148;
+const HDR_H: i32 = 44;
+const PATH_H: i32 = 38;
+const FOOT_H: i32 = 52;
+const ROW_H: i32 = 28;
+const PLACE_H: i32 = 30;
+const DIALOG_R: i32 = th::adwaita::RADIUS_LG; // 15px
+const VIEW_R: i32 = th::adwaita::RADIUS_MD; // 12px
+const ITEM_R: i32 = th::adwaita::RADIUS_SM; // 9px
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FileDialogMode {
     OpenFile,
@@ -120,13 +130,13 @@ impl FileDialog {
     }
 
     fn box_rect(win_w: i32, win_h: i32) -> (i32, i32, i32, i32) {
-        let bw = (win_w - 64).clamp(440, 660);
-        let bh = (win_h - 60).clamp(340, 460);
+        let bw = (win_w - 64).clamp(440, 680);
+        let bh = (win_h - 60).clamp(340, 480);
         ((win_w - bw) / 2, (win_h - bh) / 2, bw, bh)
     }
 
     fn visible_rows(bh: i32) -> usize {
-        ((bh - 148) / 26).max(4) as usize
+        ((bh - HDR_H - PATH_H - FOOT_H - 18) / ROW_H).max(4) as usize
     }
 
     pub fn hit_test(&self, lx: i32, ly: i32, win_w: i32, win_h: i32) -> DialogHover {
@@ -134,40 +144,40 @@ impl FileDialog {
         if lx < bx || lx >= bx + bw || ly < by || ly >= by + bh {
             return DialogHover::None;
         }
-        let sb_w = 136;
-        if lx >= bx + 12 && lx <= bx + sb_w - 8 && ly >= by + 54 {
-            let idx = ((ly - (by + 54)) / 30) as usize;
+        let places_y = by + HDR_H + 6;
+        if lx >= bx + 8 && lx < bx + SB_W - 8 && ly >= places_y {
+            let idx = ((ly - places_y) / PLACE_H) as usize;
             if idx < self.places.len() {
                 return DialogHover::Place(idx);
             }
         }
-        let up_x = bx + sb_w + 8;
-        let up_y = by + 48;
-        if lx >= up_x && lx <= up_x + 48 && ly >= up_y && ly <= up_y + 26 {
+        let up_x = bx + SB_W + 12;
+        let up_y = by + HDR_H + 6;
+        if lx >= up_x && lx <= up_x + 48 && ly >= up_y && ly <= up_y + 28 {
             return DialogHover::UpBtn;
         }
-        let list_x = bx + sb_w + 8;
-        let list_y = by + 82;
-        let list_w = bw - sb_w - 22;
+        let list_x = bx + SB_W + 12;
+        let list_y = by + HDR_H + PATH_H + 6;
+        let list_w = bw - SB_W - 24;
         let vis = Self::visible_rows(bh);
-        let list_h = (vis as i32) * 26;
+        let list_h = (vis as i32) * ROW_H;
         if lx >= list_x && lx <= list_x + list_w && ly >= list_y && ly < list_y + list_h {
-            let row = ((ly - list_y) / 26) as usize;
+            let row = ((ly - list_y) / ROW_H) as usize;
             if self.scroll + row < self.entries.len() {
                 return DialogHover::Row(self.scroll + row);
             }
         }
-        let foot_y = by + bh - 46;
+        let foot_y = by + bh - FOOT_H;
         if self.mode == FileDialogMode::SaveFile {
-            let in_x = bx + 14;
-            let in_w = bw - 210;
-            if lx >= in_x && lx <= in_x + in_w && ly >= foot_y + 4 && ly <= foot_y + 34 {
+            let in_x = bx + SB_W + 12;
+            let in_w = bw - SB_W - 200;
+            if lx >= in_x && lx <= in_x + in_w && ly >= foot_y + 11 && ly <= foot_y + 41 {
                 return DialogHover::Input;
             }
         }
-        let ok_x = bx + bw - 96;
+        let ok_x = bx + bw - 94;
         let can_x = ok_x - 86;
-        if ly >= foot_y + 4 && ly <= foot_y + 34 {
+        if ly >= foot_y + 11 && ly <= foot_y + 41 {
             if lx >= ok_x && lx <= ok_x + 82 {
                 return DialogHover::Confirm;
             }
@@ -189,7 +199,7 @@ impl FileDialog {
     }
 
     pub fn handle_wheel(&mut self, delta: i32, win_h: i32) -> bool {
-        let (_, _, _, bh) = Self::box_rect(660, win_h);
+        let (_, _, _, bh) = Self::box_rect(680, win_h);
         let vis = Self::visible_rows(bh);
         let max_s = self.entries.len().saturating_sub(vis);
         let next = if delta == 0 {
@@ -367,102 +377,139 @@ impl FileDialog {
         win_h: i32,
         accent: AccentPalette,
     ) {
-        sc.fill_rect(0, 0, win_w, win_h, accent.bg_deep, 140);
-        let (bx, by, bw, bh) = Self::box_rect(win_w, win_h);
-        let radius = th::m3e::SHAPE_EXTRA_LARGE;
-        sc.fill_rounded_rect(bx, by, bw, bh, radius, accent.surface_elevated, 255);
-        sc.stroke_rounded_rect(bx, by, bw, bh, radius, accent.border_subtle, 255);
+        let scrim_alpha = if accent.is_light() { 82 } else { 115 };
+        sc.fill_rect(0, 0, win_w, win_h, 0x000006, scrim_alpha);
 
+        let (bx, by, bw, bh) = Self::box_rect(win_w, win_h);
+        let dlg_bg = if accent.is_light() {
+            accent.bg_base
+        } else {
+            accent.surface
+        };
+
+        // Soft drop shadow + 15px outer dialog frame.
+        sc.fill_rounded_rect(bx, by + 6, bw, bh, DIALOG_R, 0x000000, 85);
+        sc.fill_rounded_rect(bx, by, bw, bh, DIALOG_R, dlg_bg, 255);
+
+        // Full-height Nautilus split left places sidebar + 1px vertical separator.
+        sc.fill_rounded_rect_corners(
+            bx,
+            by,
+            SB_W,
+            bh,
+            DIALOG_R,
+            0,
+            0,
+            DIALOG_R,
+            accent.bg_sidebar,
+            255,
+        );
+        sc.fill_rect(bx + SB_W - 1, by, 1, bh, accent.border_hairline, 255);
+        sc.draw_text_bold(fonts, "Places", bx + 16, by + 28, 12.5, accent.text_secondary);
+
+        let places_y = by + HDR_H + 6;
+        for (i, (label, path)) in self.places.iter().enumerate() {
+            let py = places_y + (i as i32) * PLACE_H;
+            let act = self.dir == *path;
+            let hov = self.hover == DialogHover::Place(i);
+            if act {
+                sc.fill_rounded_rect(bx + 8, py, SB_W - 16, PLACE_H - 2, ITEM_R, accent.soft_bg, 255);
+            } else if hov {
+                sc.fill_rounded_rect(
+                    bx + 8,
+                    py,
+                    SB_W - 16,
+                    PLACE_H - 2,
+                    ITEM_R,
+                    accent.surface_active,
+                    160,
+                );
+            }
+            let fg = if act {
+                accent.soft_fg
+            } else {
+                accent.text_primary
+            };
+            #[cfg(feature = "icons")]
+            let text_x = {
+                use crate::icons::{draw_symbol, Symbol};
+                let sym = match label.as_str() {
+                    "Home" => Symbol::Home,
+                    "Downloads" => Symbol::Download,
+                    "Pictures" => Symbol::Photo,
+                    "Music" => Symbol::Music,
+                    "Videos" => Symbol::Play,
+                    _ => Symbol::Folder,
+                };
+                draw_symbol(sc, sym, bx + 22, py + (PLACE_H - 2) / 2, 13, fg);
+                bx + 36
+            };
+            #[cfg(not(feature = "icons"))]
+            let text_x = bx + 18;
+            sc.draw_text_w(fonts, label, text_x, py + 18, 11.5, fg, act);
+        }
+
+        // Right pane header title.
         let title = if self.pending_replace.is_some() {
             "Replace existing file?"
         } else {
             &self.title
         };
-        sc.draw_text_bold(fonts, title, bx + 20, by + 28, 15.0, accent.text_primary);
-        sc.fill_rect(bx + 14, by + 40, bw - 28, 1, accent.border_hairline, 255);
+        sc.draw_text_bold(fonts, title, bx + SB_W + 14, by + 28, 14.0, accent.text_primary);
+        sc.fill_rect(bx + SB_W, by + HDR_H - 1, bw - SB_W, 1, accent.border_hairline, 255);
 
-        let sb_w = 136;
-        sc.fill_rounded_rect(
-            bx + 8,
-            by + 46,
-            sb_w - 12,
-            bh - 104,
-            16,
-            accent.bg_sidebar,
-            255,
-        );
-        for (i, (label, path)) in self.places.iter().enumerate() {
-            let py = by + 54 + (i as i32) * 30;
-            let act = self.dir == *path;
-            let hov = self.hover == DialogHover::Place(i);
-            if act {
-                sc.fill_rounded_rect(bx + 12, py, sb_w - 20, 26, 13, accent.soft_bg, 255);
-            } else if hov {
-                sc.fill_rounded_rect(bx + 12, py, sb_w - 20, 26, 13, accent.surface_active, 255);
-            }
-            sc.draw_text_w(
-                fonts,
-                label,
-                bx + 22,
-                py + 17,
-                11.5,
-                if act {
-                    accent.soft_fg
-                } else {
-                    accent.text_primary
-                },
-                act,
-            );
-        }
-
-        let up_x = bx + sb_w + 8;
-        let up_y = by + 48;
+        // Up button + 9px Adwaita path bar.
+        let up_x = bx + SB_W + 12;
+        let up_y = by + HDR_H + 6;
         draw_btn(
             sc,
             fonts,
             up_x,
             up_y,
             48,
-            26,
+            28,
             "Up",
             self.hover == DialogHover::UpBtn,
             false,
             accent,
         );
         let dir_str = self.dir.to_string_lossy();
-        let path_disp = sc.truncate_text(fonts, &dir_str, 11.5, bw - sb_w - 84);
-        sc.fill_rounded_rect(
+        let path_w = bw - SB_W - 80;
+        let path_disp = sc.truncate_text(fonts, &dir_str, 11.5, (path_w - 20).max(20));
+        sc.fill_rounded_rect(up_x + 56, up_y, path_w, 28, ITEM_R, accent.input_bg, 255);
+        sc.stroke_rounded_rect(
             up_x + 56,
             up_y,
-            bw - sb_w - 78,
-            26,
-            13,
-            accent.input_bg,
-            255,
+            path_w,
+            28,
+            ITEM_R,
+            accent.border_hairline,
+            200,
         );
         sc.draw_text(
             fonts,
             &path_disp,
-            up_x + 68,
-            up_y + 17,
+            up_x + 66,
+            up_y + 18,
             11.5,
             accent.text_secondary,
         );
 
-        let list_x = bx + sb_w + 8;
-        let list_y = by + 82;
-        let list_w = bw - sb_w - 22;
+        // 12px file list view container.
+        let list_x = bx + SB_W + 12;
+        let list_y = by + HDR_H + PATH_H + 6;
+        let list_w = bw - SB_W - 24;
         let vis = Self::visible_rows(bh);
-        let list_h = (vis as i32) * 26;
-        sc.fill_rounded_rect(list_x, list_y, list_w, list_h, 16, accent.input_bg, 255);
+        let list_h = (vis as i32) * ROW_H;
+        sc.fill_rounded_rect(list_x, list_y, list_w, list_h, VIEW_R, accent.input_bg, 255);
         sc.stroke_rounded_rect(
             list_x,
             list_y,
             list_w,
             list_h,
-            16,
+            VIEW_R,
             accent.border_hairline,
-            255,
+            200,
         );
 
         for row in 0..vis {
@@ -470,18 +517,26 @@ impl FileDialog {
             let Some(e) = self.entries.get(idx) else {
                 break;
             };
-            let ry = list_y + (row as i32) * 26;
+            let ry = list_y + (row as i32) * ROW_H;
             let sel = self.selected == Some(idx);
             let hov = self.hover == DialogHover::Row(idx);
             if sel {
-                sc.fill_rounded_rect(list_x + 4, ry + 1, list_w - 14, 24, 12, accent.soft_bg, 255);
+                sc.fill_rounded_rect(
+                    list_x + 4,
+                    ry + 2,
+                    list_w - 14,
+                    ROW_H - 4,
+                    ITEM_R,
+                    accent.soft_bg,
+                    255,
+                );
             } else if hov {
                 sc.fill_rounded_rect(
                     list_x + 4,
-                    ry + 1,
+                    ry + 2,
                     list_w - 14,
-                    24,
-                    12,
+                    ROW_H - 4,
+                    ITEM_R,
                     accent.surface_active,
                     255,
                 );
@@ -491,13 +546,26 @@ impl FileDialog {
             } else {
                 accent.text_muted
             };
-            sc.fill_rounded_rect(list_x + 12, ry + 7, 12, 12, 6, tag_col, 235);
-            let name_disp = sc.truncate_text(fonts, &e.name, 11.5, list_w - 96);
+            #[cfg(feature = "icons")]
+            {
+                use crate::icons::{draw_symbol, Symbol};
+                let sym = if e.is_dir {
+                    Symbol::Folder
+                } else {
+                    Symbol::File
+                };
+                draw_symbol(sc, sym, list_x + 19, ry + ROW_H / 2, 14, tag_col);
+            }
+            #[cfg(not(feature = "icons"))]
+            {
+                sc.fill_rounded_rect(list_x + 13, ry + 8, 12, 12, 3, tag_col, 235);
+            }
+            let name_disp = sc.truncate_text(fonts, &e.name, 11.5, list_w - 102);
             sc.draw_text_w(
                 fonts,
                 &name_disp,
-                list_x + 30,
-                ry + 17,
+                list_x + 32,
+                ry + 18,
                 11.5,
                 if sel {
                     accent.soft_fg
@@ -513,7 +581,7 @@ impl FileDialog {
                     fonts,
                     &sz,
                     list_x + list_w - sw - 16,
-                    ry + 17,
+                    ry + 18,
                     10.5,
                     accent.text_muted,
                 );
@@ -521,7 +589,7 @@ impl FileDialog {
         }
         draw_vscrollbar(
             sc,
-            list_x + list_w - 7,
+            list_x + list_w - 9,
             list_y + 6,
             list_h - 12,
             self.entries.len() as i32,
@@ -530,15 +598,16 @@ impl FileDialog {
             accent,
         );
 
-        let foot_y = by + bh - 46;
-        sc.fill_rect(bx + 14, foot_y - 6, bw - 28, 1, accent.border_hairline, 255);
+        // Footer bar.
+        let foot_y = by + bh - FOOT_H;
+        sc.fill_rect(bx + SB_W, foot_y, bw - SB_W, 1, accent.border_hairline, 255);
         if self.mode == FileDialogMode::SaveFile {
             draw_input(
                 sc,
                 fonts,
-                bx + 14,
-                foot_y + 4,
-                bw - 210,
+                bx + SB_W + 12,
+                foot_y + 11,
+                bw - SB_W - 200,
                 30,
                 &self.filename,
                 "Enter file name...",
@@ -551,13 +620,13 @@ impl FileDialog {
             FileDialogMode::SaveFile => "Save",
             FileDialogMode::PickDir => "Select",
         };
-        let ok_x = bx + bw - 96;
+        let ok_x = bx + bw - 94;
         let can_x = ok_x - 86;
         draw_outlined_btn(
             sc,
             fonts,
             can_x,
-            foot_y + 4,
+            foot_y + 11,
             78,
             30,
             "Cancel",
@@ -569,7 +638,7 @@ impl FileDialog {
                 sc,
                 fonts,
                 ok_x,
-                foot_y + 4,
+                foot_y + 11,
                 82,
                 30,
                 "Replace",
@@ -580,7 +649,7 @@ impl FileDialog {
                 sc,
                 fonts,
                 ok_x,
-                foot_y + 4,
+                foot_y + 11,
                 82,
                 30,
                 ok_lbl,
@@ -588,6 +657,10 @@ impl FileDialog {
                 accent,
             );
         }
+
+        // Crisp outer hairline border + top specular rim.
+        sc.stroke_rounded_rect(bx, by, bw, bh, DIALOG_R, accent.border_subtle, 190);
+        sc.draw_top_specular(bx, by, bw, DIALOG_R, 0xFFFFFF, 18);
     }
 }
 

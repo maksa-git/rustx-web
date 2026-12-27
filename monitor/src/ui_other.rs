@@ -6,7 +6,7 @@ use rustx_common::{
     gfx::{FontCache, ScaledCanvas},
     icons::{draw_icon_badge, draw_symbol_state, Symbol},
     theme::AccentPalette,
-    ui::{draw_vscrollbar, Rect},
+    ui::{draw_boxed_row, draw_card, draw_progress_bar, draw_vscrollbar, Rect},
 };
 
 pub fn mount_rows(body: Rect) -> usize {
@@ -18,25 +18,11 @@ pub fn summary_rows(body: Rect) -> usize {
 }
 
 pub fn capacity(sc: &mut ScaledCanvas, rect: Rect, fraction: f32, a: AccentPalette) {
-    let Rect {
-        x,
-        y,
-        width,
-        height,
-    } = rect;
-    sc.fill_rounded_rect(x, y, width, height, height / 2, a.bg_deep, 255);
-    let used = (fraction.clamp(0., 1.) * width as f32).round() as i32;
-    if used > 0 {
-        sc.fill_rounded_rect(
-            x,
-            y,
-            used,
-            height,
-            (height / 2).min(used / 2),
-            if fraction > 0.9 { a.danger } else { a.primary },
-            255,
-        );
+    let mut bar_accent = a;
+    if fraction > 0.9 {
+        bar_accent.primary = if a.is_light() { a.danger_solid } else { a.danger };
     }
+    draw_progress_bar(sc, rect.x, rect.y + rect.height / 2, rect.width, fraction, bar_accent);
 }
 
 pub fn mount_card(
@@ -46,9 +32,13 @@ pub fn mount_card(
     r: Rect,
     a: AccentPalette,
 ) {
-    sc.fill_rounded_rect(r.x, r.y, r.width, r.height, 16, a.surface, 255);
+    draw_card(sc, r, a);
     let used = mount.total_bytes.saturating_sub(mount.avail_bytes);
-    let fraction = used as f32 / mount.total_bytes as f32;
+    let fraction = if mount.total_bytes > 0 {
+        used as f32 / mount.total_bytes as f32
+    } else {
+        0.0
+    };
     draw_icon_badge(
         sc,
         Rect::new(r.x + 10, r.y + 8, 32, 32),
@@ -59,7 +49,7 @@ pub fn mount_card(
         } else {
             a.soft_bg
         },
-        if fraction > 0.9 { a.danger } else { a.primary },
+        if fraction > 0.9 { a.danger } else { a.soft_fg },
         18,
     );
     let right = format!(
@@ -89,7 +79,7 @@ pub fn mount_card(
     sc.draw_text(fonts, &meta, r.x + 50, r.y + 37, 10., a.text_secondary);
     capacity(
         sc,
-        Rect::new(r.x + 12, r.y + 45, r.width - 24, 7),
+        Rect::new(r.x + 12, r.y + 46, r.width - 24, 6),
         fraction,
         a,
     );
@@ -176,12 +166,16 @@ pub fn system(
     if visible == 0 {
         return;
     }
-    sc.fill_rounded_rect(x, y, width, visible as i32 * 38, 18, a.surface, 255);
     for (i, (name, value)) in rows.iter().skip(first).take(visible).enumerate() {
         let ty = y + i as i32 * 38;
-        if i != 0 {
-            sc.fill_rect(x + 12, ty, width - 24, 1, a.border_hairline, 170);
-        }
+        draw_boxed_row(
+            sc,
+            Rect::new(x, ty, width, 38),
+            i == 0,
+            i + 1 == visible,
+            false,
+            a,
+        );
         let icon = match *name {
             "Hostname" => Symbol::Display,
             "Operating System" => Symbol::Grid,
@@ -206,6 +200,7 @@ pub fn system(
             a.text_primary,
         );
     }
+    sc.stroke_rounded_rect(x, y, width, visible as i32 * 38, 12, a.border_hairline, 200);
     draw_vscrollbar(
         sc,
         body.x + body.width - 10,

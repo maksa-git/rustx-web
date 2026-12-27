@@ -11,12 +11,15 @@ use model::{
 };
 use render::{
     draw_app, hit_test_ui, DialogPurpose, DocState, HoverZone, PageCacheKey, SidebarTab, ZoomMode,
+    SP_DIALOG, SP_FINDBAR, SP_SIDEBAR_TAB,
 };
 use rustx_common::app::{
-    AppCursor, AppFrame, AppWindow, SelfPipe, WindowEvent, KEY_BACKSPACE, KEY_DOWN, KEY_ESCAPE,
-    KEY_KP_ENTER, KEY_LEFT, KEY_PAGE_DOWN, KEY_PAGE_UP, KEY_RETURN, KEY_RIGHT, KEY_UP,
+    next_poll_timeout_ms, AppCursor, AppFrame, AppWindow, SelfPipe, WindowEvent, KEY_BACKSPACE,
+    KEY_DOWN, KEY_ESCAPE, KEY_KP_ENTER, KEY_LEFT, KEY_PAGE_DOWN, KEY_PAGE_UP, KEY_RETURN,
+    KEY_RIGHT, KEY_UP,
 };
 use rustx_common::gfx::{FontCache, ScaledCanvas};
+use rustx_common::motion::{load_reduced_motion, SETTLE, SNAPPY};
 use rustx_common::notify::send_toast;
 use rustx_common::ui::{FileDialog, FileDialogMode, FileDialogOutcome};
 use rustx_media::classify::spawn_pkg_install;
@@ -231,12 +234,25 @@ fn main() {
             }
         }
 
+        let waiting_page_render = state.doc.as_ref().is_some_and(|d| {
+            matches!(d.content, DocContent::Pdf(_) | DocContent::RasterPages { .. })
+                && state.render_error.is_none()
+                && state.current_cached_image(vw, vh).is_none()
+        });
+        let spinning = (state.installing_tool || waiting_page_render) && !state.springs.reduced_motion;
+
+        if state.springs.tick() || spinning {
+            frame.invalidate();
+        }
+
         frame.present(&win, &mut canvas, |canvas| {
             let mut sc = ScaledCanvas::new(canvas, win.win_scale);
             draw_app(&mut sc, &mut fonts, &mut state, lw, lh, win.accent);
         });
 
-        let Some(worker_ready) = win.wait_for_work(Some(&pipe), -1) else {
+        let idle_ms = if spinning { 16 } else { -1 };
+        let wait = next_poll_timeout_ms(state.springs.any_active(), idle_ms);
+        let Some(worker_ready) = win.wait_for_work(Some(&pipe), wait) else {
             break;
         };
         if worker_ready {
@@ -260,6 +276,8 @@ fn main() {
                                 .as_ref()
                                 .map(|_| "Incorrect password. Try again.".to_string());
                             state.password_prompt = Some((path, String::new(), err));
+                            state.springs.snap(SP_DIALOG, 18.0);
+                            state.springs.set_target(SP_DIALOG, 0.0, SETTLE);
                             frame.invalidate();
                         }
                         DocOpenResult::Error(e) => {
@@ -302,6 +320,11 @@ fn main() {
         while let Ok(Some(event)) = win.poll_event() {
             match frame.handle_event(&mut win, &mut canvas, &event) {
                 WindowEvent::CloseRequested | WindowEvent::Destroyed => break 'app,
+                WindowEvent::SettingsChanged => {
+                    state.springs.set_reduced_motion(load_reduced_motion());
+                    frame.invalidate();
+                    continue;
+                }
                 WindowEvent::Unhandled => {}
                 _ => continue,
             }
@@ -338,6 +361,12 @@ fn main() {
                     win.set_cursor(cur);
                     if next != state.hover {
                         state.hover = next;
+                        frame.invalidate();
+                    }
+                }
+                Event::LeaveNotify(_) => {
+                    if state.hover != HoverZone::None {
+                        state.hover = HoverZone::None;
                         frame.invalidate();
                     }
                 }
@@ -522,6 +551,12 @@ fn main() {
                             HoverZone::SidebarTab(t) => {
                                 state.sidebar_tab = t;
                                 state.sidebar_scroll = 0;
+                                let idx = match t {
+                                    SidebarTab::Contents => 0.0,
+                                    SidebarTab::Pages => 1.0,
+                                    SidebarTab::Bookmarks => 2.0,
+                                };
+                                state.springs.set_target(SP_SIDEBAR_TAB, idx, SNAPPY);
                             }
                             HoverZone::SidebarRow(idx) => {
                                 if let Some(ref doc) = state.doc {
@@ -560,6 +595,7 @@ fn main() {
                             HoverZone::FindClose => {
                                 state.find_open = false;
                                 state.find_focused = false;
+                                state.springs.set_target(SP_FINDBAR, 0.0, SNAPPY);
                             }
                             HoverZone::SheetTab(idx) => {
                                 state.jump_to_target(JumpTarget::Sheet(idx));
@@ -666,6 +702,11 @@ fn main() {
                                 11 => {
                                     state.find_open = !state.find_open;
                                     state.find_focused = state.find_open;
+                                    state.springs.set_target(
+                                        SP_FINDBAR,
+                                        if state.find_open { 1.0 } else { 0.0 },
+                                        SNAPPY,
+                                    );
                                 }
                                 12 => copy_current_content(&mut win, &mut state),
                                 13 => {
@@ -702,7 +743,13 @@ fn main() {
                                         state.status_msg = Some(msg);
                                     }
                                 }
-                                15 => state.show_info = !state.show_info,
+                                15 => {
+                                    state.show_info = !state.show_info;
+                                    if state.show_info {
+                                        state.springs.snap(SP_DIALOG, 18.0);
+                                        state.springs.set_target(SP_DIALOG, 0.0, SETTLE);
+                                    }
+                                }
                                 _ => {}
                             },
                             HoverZone::Viewport => {
@@ -781,6 +828,7 @@ fn main() {
                         if sym == KEY_ESCAPE {
                             state.find_open = false;
                             state.find_focused = false;
+                            state.springs.set_target(SP_FINDBAR, 0.0, SNAPPY);
                         } else if sym == KEY_RETURN || sym == KEY_KP_ENTER {
                             state.step_find(if shift { -1 } else { 1 });
                         } else if sym == KEY_BACKSPACE {

@@ -10,7 +10,8 @@
     const isHidden = (el) => !el || el.classList.contains('hidden');
     const browserSettings = $('browser-settings');
     const root = document.documentElement;
-    const dawnSeed = getComputedStyle(root).getPropertyValue('--m3e-sys-color-primary').trim().toLowerCase();
+    const springs = window.RustXSprings;
+    springs?.bindPress?.(document);
     const uiVersion = document.querySelector('meta[name="rustx-ui-version"]').content;
     for (const [id, key, attribute, checkedValue, defaultChecked] of [
         ['transparency-switch', 'rustx-transparency', 'data-reduced-transparency', null, true],
@@ -31,7 +32,30 @@
             try { localStorage.setItem(key, String(control.checked)); } catch {}
         });
     }
-    on($('btn-settings'), 'click', () => browserSettings.showModal());
+    const cancelExit = (el) => {
+        if (!el) return;
+        if (springs?.cancelExit) springs.cancelExit(el);
+        else {
+            delete el.dataset.closing;
+            el.classList.remove('is-exiting');
+        }
+    };
+    const closeSettingsDialog = () => {
+        if (!browserSettings.open || browserSettings.dataset.closing === 'true') return;
+        springs?.animateExit(browserSettings, () => browserSettings.close(), { duration: 130 });
+    };
+    on($('btn-settings'), 'click', () => {
+        cancelExit(browserSettings);
+        browserSettings.showModal();
+    });
+    on(browserSettings, 'cancel', (e) => {
+        e.preventDefault();
+        closeSettingsDialog();
+    });
+    on($('btn-settings-done'), 'click', (e) => {
+        e.preventDefault();
+        closeSettingsDialog();
+    });
 
     function parseHexRgb(hex) {
         if (typeof hex !== 'string') return null;
@@ -42,21 +66,6 @@
             parseInt(clean.slice(2, 4), 16),
             parseInt(clean.slice(4, 6), 16),
         ];
-    }
-
-    function srgbToLin(c) {
-        const v = c / 255.0;
-        return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-    }
-
-    function relLum(rgb) {
-        return 0.2126 * srgbToLin(rgb[0]) + 0.7152 * srgbToLin(rgb[1]) + 0.0722 * srgbToLin(rgb[2]);
-    }
-
-    function contrastRatio(a, b) {
-        const la = relLum(a);
-        const lb = relLum(b);
-        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
     }
 
     function rgbToHsl(rgb) {
@@ -76,104 +85,51 @@
         return [((h * 60) % 360 + 360) % 360, s, l];
     }
 
-    function hue2rgb(p, q, t) {
-        if (t < 0) t += 1;
-        if (t > 1) t -= 1;
-        if (t < 1 / 6) return p + (q - p) * 6 * t;
-        if (t < 0.5) return q;
-        if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
-        return p;
-    }
-
-    function hslToRgb(hDeg, s, l) {
-        const h = (((hDeg % 360) + 360) % 360) / 360;
-        const sc = Math.max(0, Math.min(1, s));
-        const lc = Math.max(0, Math.min(1, l));
-        let r, g, b;
-        if (sc < 1e-5) {
-            r = g = b = lc;
-        } else {
-            const q = lc < 0.5 ? lc * (1 + sc) : lc + sc - lc * sc;
-            const p = 2 * lc - q;
-            r = hue2rgb(p, q, h + 1 / 3);
-            g = hue2rgb(p, q, h);
-            b = hue2rgb(p, q, h - 1 / 3);
-        }
-        return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
-    }
-
     function rgbHex(rgb) {
         return '#' + rgb.map((v) => v.toString(16).padStart(2, '0')).join('');
     }
 
-    function hslHex(h, s, l) {
-        return rgbHex(hslToRgb(h, s, l));
-    }
+    const GNOME_ACCENTS = [
+        ['blue', '#3584e4'],
+        ['teal', '#2190a4'],
+        ['green', '#3a944a'],
+        ['yellow', '#c88800'],
+        ['orange', '#ed5b00'],
+        ['red', '#e62d42'],
+        ['pink', '#d56199'],
+        ['purple', '#9141ac'],
+        ['slate', '#6f8396'],
+    ];
+    const ACCENT_BY_HEX = Object.fromEntries(GNOME_ACCENTS.map(([name, hex]) => [hex, name]));
+    ACCENT_BY_HEX['#7ba3ff'] = 'blue';
+    const ACCENT_HUES = GNOME_ACCENTS
+        .filter(([name]) => name !== 'slate')
+        .map(([name, hex]) => [name, rgbToHsl(parseHexRgb(hex))[0]]);
 
-    function calibrateBrightAccent(h, s, targetLum) {
-        let lo = 0.45;
-        let hi = 0.94;
-        for (let i = 0; i < 16; i++) {
-            const mid = (lo + hi) * 0.5;
-            if (relLum(hslToRgb(h, s, mid)) < targetLum) lo = mid;
-            else hi = mid;
-        }
-        return hslToRgb(h, s, (lo + hi) * 0.5);
-    }
-
-    function calibrateDarkOn(h, s, fgRgb, minContrast) {
-        let lo = 0.04;
-        let hi = 0.30;
-        for (let i = 0; i < 16; i++) {
-            const mid = (lo + hi) * 0.5;
-            if (contrastRatio(fgRgb, hslToRgb(h, s, mid)) >= minContrast) lo = mid;
-            else hi = mid;
-        }
-        return hslToRgb(h, s, lo);
-    }
-
-    const dynamicTheme = document.createElement('style');
-    document.head.append(dynamicTheme);
-
-    function applyM3Theme(seedHex) {
+    function applyAdwaitaTheme(seedHex) {
         const rgb = parseHexRgb(seedHex);
         if (!rgb) return;
-        if (rgbHex(rgb) === dawnSeed) {
-            dynamicTheme.textContent = '';
-            return;
+        const hex = rgbHex(rgb);
+        let accent = ACCENT_BY_HEX[hex];
+        if (!accent) {
+            const [h, s] = rgbToHsl(rgb);
+            if (s < 0.14) {
+                accent = 'slate';
+            } else {
+                accent = 'blue';
+                let best = Infinity;
+                for (const [name, ah] of ACCENT_HUES) {
+                    const diff = Math.abs(h - ah);
+                    const dist = Math.min(diff, 360 - diff);
+                    if (dist < best) {
+                        best = dist;
+                        accent = name;
+                    }
+                }
+            }
         }
-        const [h, rawS] = rgbToHsl(rgb);
-        const neutral = rawS < 0.12;
-        const surfS = neutral ? 0.36 : Math.max(0.31, Math.min(0.44, rawS * 0.48));
-        const accS = neutral ? 0.22 : Math.max(0.58, Math.min(0.90, rawS));
-        const effH = neutral ? 225.0 : h;
-        const hTert = (effH >= 340 || effH <= 25) ? (effH + 44) % 360 : (effH + 56) % 360;
-        const tertS = Math.max(0.42, Math.min(0.88, accS * 0.92));
-
-        const primaryRgb = calibrateBrightAccent(effH, accS, 0.52);
-        const onPrimaryRgb = calibrateDarkOn(effH, Math.min(0.65, accS * 0.68), primaryRgb, 7.5);
-        const tertRgb = calibrateBrightAccent(hTert, tertS, 0.50);
-        const onTertRgb = calibrateDarkOn(hTert, tertS * 0.65, tertRgb, 7.5);
-
-        const vars = {
-            'surface-dim': hslHex(effH, surfS * 0.95, 0.075),
-            'surface': hslHex(effH, surfS, 0.105),
-            'surface-container-low': hslHex(effH, surfS, 0.128),
-            'surface-container': hslHex(effH, surfS * 0.95, 0.165),
-            'surface-container-high': hslHex(effH, surfS * 0.90, 0.210),
-            'surface-container-highest': hslHex(effH, surfS * 0.85, 0.265),
-            'outline-variant': hslHex(effH, surfS * 0.72, 0.285),
-            'on-surface': hslHex(effH, surfS * 0.55, 0.930),
-            'on-surface-variant': hslHex(effH, surfS * 0.65, 0.760),
-            primary: rgbHex(primaryRgb),
-            'on-primary': rgbHex(onPrimaryRgb),
-            'primary-container': hslHex(effH, Math.max(0.16, accS * 0.58), 0.265),
-            'on-primary-container': rgbHex(calibrateBrightAccent(effH, Math.max(0.22, accS * 0.95), 0.72)),
-            tertiary: rgbHex(tertRgb),
-            'on-tertiary': rgbHex(onTertRgb),
-        };
-        const declarations = Object.entries(vars).map(([role, value]) => `--m3e-sys-color-${role}:${value}`);
-        dynamicTheme.textContent = `:root:not([data-theme="light"]) { ${declarations.join(';')} }`;
+        if (accent === 'blue') root.removeAttribute('data-accent');
+        else root.setAttribute('data-accent', accent);
     }
 
     let canvas = $('screen-canvas');
@@ -197,8 +153,9 @@
     const filesListEl = $('files-list');
     const filesProgress = $('files-progress');
     const setFilesProgress = (percent) => {
-        filesProgress.style.setProperty('--progress', `${percent}%`);
-        filesProgress.setAttribute('aria-valuenow', String(percent));
+        const clamped = Math.max(0, Math.min(100, percent));
+        filesProgress.style.setProperty('--progress-scale', String(clamped / 100));
+        filesProgress.setAttribute('aria-valuenow', String(clamped));
     };
     const fileUploadInput = $('file-upload-input');
     const dropOverlay = $('drop-overlay');
@@ -499,10 +456,17 @@
 
     function showToast(msg, ms = 3200) {
         if (!portalToast) return;
+        cancelExit(portalToast);
         portalToast.textContent = msg;
         portalToast.classList.remove('hidden');
         clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => portalToast.classList.add('hidden'), ms);
+        toastTimer = setTimeout(() => {
+            springs?.animateExit(
+                portalToast,
+                () => portalToast.classList.add('hidden'),
+                { duration: 140, transform: 'translate3d(-50%, 10px, 0) scale(0.96)' }
+            );
+        }, ms);
     }
 
     function showOverlay(msg) {
@@ -593,9 +557,9 @@
                 triggerAutoFitResize();
             }
             if (msg.auth_enabled) btnLogout?.classList.remove('hidden');
-            if (typeof msg.theme_seed === 'string') applyM3Theme(msg.theme_seed);
+            if (typeof msg.theme_seed === 'string') applyAdwaitaTheme(msg.theme_seed);
         } else if (msg.type === 'theme' && typeof msg.seed === 'string') {
-            applyM3Theme(msg.seed);
+            applyAdwaitaTheme(msg.seed);
         } else if (msg.type === 'cursor' && !isFpsMode && msg.cursor) {
             if (msg.cursor !== lastCursorCss) {
                 lastCursorCss = msg.cursor;
@@ -936,9 +900,12 @@
         else startAudio();
         collapseMenu();
     });
+    if (audioVol && audioSlider) {
+        audioSlider.style.setProperty('--vol', String((audioVol.valueAsNumber || 0) / 100));
+    }
     on(audioVol, 'input', () => {
         const value = audioVol.valueAsNumber;
-        audioSlider.style.setProperty('--fraction', `${value}%`);
+        audioSlider.style.setProperty('--vol', String(value / 100));
         audioSlider.querySelector('.slider-value').textContent = `${value}%`;
         if (gainNode) gainNode.gain.value = value / 100;
     });
@@ -1204,8 +1171,7 @@
 
             if (!data.entries.length) {
                 const empty = document.createElement('div');
-                empty.className = 'file-sub';
-                empty.style.padding = '16px';
+                empty.className = 'file-sub files-empty';
                 empty.textContent = 'Folder is empty. Drag files onto desktop or click Upload.';
                 filesListEl.appendChild(empty);
                 return;
@@ -1219,8 +1185,8 @@
                 const ico = document.createElement('span');
                 ico.className = entry.is_dir ? 'file-icon dir' : 'file-icon';
                 ico.innerHTML = entry.is_dir
-                    ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>'
-                    : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+                    ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>'
+                    : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
 
                 const meta = document.createElement('div');
                 meta.className = 'file-meta';
@@ -1274,6 +1240,7 @@
                 row.append(ico, meta, acts);
                 filesListEl.appendChild(row);
             }
+            springs?.staggerChildren?.(filesListEl, 18, 160);
         } catch (err) {
             showToast(`Loading files failed: ${err?.message || 'network error'}`);
         }
@@ -1326,21 +1293,33 @@
         if (!isHidden(filesDrawer)) loadFiles(currentFilesDir);
     }
 
+    const closeFilesDrawer = () => {
+        if (!filesDrawer || isHidden(filesDrawer)) return;
+        btnFiles?.classList.remove('active');
+        springs?.animateExit(
+            filesDrawer,
+            () => filesDrawer.classList.add('hidden'),
+            { duration: 150, transform: 'translate3d(18px, 0, 0) scale(0.98)' }
+        );
+    };
     on(btnFiles, 'click', () => {
-        const opening = isHidden(filesDrawer);
-        filesDrawer?.classList.toggle('hidden', !opening);
-        btnFiles.classList.toggle('active', opening);
+        const opening = isHidden(filesDrawer) || filesDrawer?.dataset.closing === 'true';
         if (opening) {
+            if (filesDrawer) {
+                cancelExit(filesDrawer);
+                filesDrawer.classList.remove('hidden');
+            }
+            btnFiles.classList.add('active');
             setMenuExpanded(false);
             $('btn-files-close').focus();
             loadFiles(currentFilesDir);
         } else {
+            closeFilesDrawer();
             collapseMenu();
         }
     });
     on($('btn-files-close'), 'click', () => {
-        filesDrawer?.classList.add('hidden');
-        btnFiles?.classList.remove('active');
+        closeFilesDrawer();
         btnToggleMenu.focus();
         collapseMenu();
     });
@@ -1383,7 +1362,10 @@
 
     // --- TWO-WAY CLIPBOARD MODAL ---
     on(btnPaste, 'click', async () => {
-        pasteModal?.classList.remove('hidden');
+        if (pasteModal) {
+            cancelExit(pasteModal);
+            pasteModal.classList.remove('hidden');
+        }
         pasteInput.value = '';
         if (latestRemoteClip) {
             remoteClipPreview.textContent = latestRemoteClip;
@@ -1408,7 +1390,11 @@
     });
 
     const closePaste = () => {
-        pasteModal?.classList.add('hidden');
+        springs?.animateExit(
+            pasteModal,
+            () => pasteModal?.classList.add('hidden'),
+            { duration: 140, transform: 'translate3d(0, 8px, 0) scale(0.96)' }
+        );
         canvas.focus();
     };
     on($('btn-paste-cancel'), 'click', closePaste);
@@ -1427,7 +1413,10 @@
     // --- AUTH LOGIN / LOGOUT ---
     function showLoginModal() {
         loginError?.classList.add('hidden');
-        loginModal?.classList.remove('hidden');
+        if (loginModal) {
+            cancelExit(loginModal);
+            loginModal.classList.remove('hidden');
+        }
         loginPassword.value = '';
         loginPassword.focus();
     }
@@ -1443,9 +1432,15 @@
             });
             const json = await res.json();
             if (res.ok && json.ok) {
-                loginModal?.classList.add('hidden');
                 btnLogout?.classList.remove('hidden');
-                connect();
+                springs?.animateExit(
+                    loginModal,
+                    () => {
+                        loginModal?.classList.add('hidden');
+                        connect();
+                    },
+                    { duration: 140, transform: 'translate3d(0, 8px, 0) scale(0.96)' }
+                );
             } else {
                 loginError.textContent = json.error || 'Authentication failed';
                 loginError.classList.remove('hidden');

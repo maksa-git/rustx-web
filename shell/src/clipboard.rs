@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 use rustx_common::app::KeymapCache;
 use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
+use rustx_common::icons::{draw_symbol, Symbol};
+use rustx_common::theme::{self as th, adwaita, AccentPalette};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
 use x11rb::protocol::xproto::*;
@@ -15,7 +17,11 @@ use x11rb::wrapper::ConnectionExt as _;
 
 pub const WIDTH: i32 = 340;
 pub const HEIGHT: i32 = 360;
-pub const RADIUS: i32 = 20;
+pub const RADIUS: i32 = adwaita::RADIUS_MD;
+
+// Disjoint spring key namespace 0x05__ reserved for clipboard.rs
+pub const KEY_CLIP_HOVER_Y: u64 = 0x0501_0000_0000_0000;
+pub const KEY_CLIP_HOVER_A: u64 = 0x0502_0000_0000_0000;
 const ROW_TOP: i32 = 62;
 const ROW_STEP: i32 = 36;
 const VISIBLE: usize = 8;
@@ -73,6 +79,9 @@ pub struct Clipboard {
     history: Vec<Item>,
     filter: String,
     scroll: usize,
+    hover_row: Option<usize>,
+    hover_del: bool,
+    hover_clear: bool,
     pub focus: Option<(Window, Window)>,
 }
 
@@ -119,6 +128,9 @@ impl Clipboard {
             history: Vec::new(),
             filter: String::new(),
             scroll: 0,
+            hover_row: None,
+            hover_del: false,
+            hover_clear: false,
             focus: None,
         };
         conn.xfixes_query_version(2, 0)?.reply()?;
@@ -619,36 +631,146 @@ impl Clipboard {
         Click::Stay
     }
 
-    pub fn draw(&self, canvas: &mut Canvas, fonts: &mut FontCache, scale: f32) {
+    pub fn set_hover(&mut self, x: i32, y: i32) -> bool {
+        let (row, del, clear) = hover_hit(x, y, self.visible_count());
+        let changed = row != self.hover_row || del != self.hover_del || clear != self.hover_clear;
+        self.hover_row = row;
+        self.hover_del = del;
+        self.hover_clear = clear;
+        changed
+    }
+
+    pub fn clear_hover(&mut self) -> bool {
+        let changed = self.hover_row.is_some() || self.hover_del || self.hover_clear;
+        self.hover_row = None;
+        self.hover_del = false;
+        self.hover_clear = false;
+        changed
+    }
+
+    pub fn hover_row(&self) -> Option<usize> {
+        self.hover_row
+    }
+
+    pub fn hover_row_y(row: usize) -> i32 {
+        ROW_TOP + row as i32 * ROW_STEP
+    }
+
+    fn visible_count(&self) -> usize {
+        self.filtered().skip(self.scroll).take(VISIBLE).count()
+    }
+
+    pub fn draw(
+        &self,
+        canvas: &mut Canvas,
+        fonts: &mut FontCache,
+        scale: f32,
+        accent: AccentPalette,
+        hover_y: f32,
+        hover_alpha: f32,
+    ) {
         let mut sc = ScaledCanvas::new(canvas, scale);
-        sc.fill_rounded_rect(12, 12, 244, 34, 10, 0x090B14, 255);
+        sc.fill_rounded_rect(12, 12, 244, 34, adwaita::RADIUS_SM, accent.input_bg, 255);
+        if !self.filter.is_empty() {
+            sc.stroke_rounded_rect(11, 11, 246, 36, adwaita::RADIUS_SM + 1, accent.primary, 75);
+            sc.stroke_rounded_rect(12, 12, 244, 34, adwaita::RADIUS_SM, accent.primary, 210);
+        } else {
+            sc.stroke_rounded_rect(12, 12, 244, 34, adwaita::RADIUS_SM, accent.border_subtle, 210);
+        }
         let filter = if self.filter.is_empty() {
             "Filter clipboard…"
         } else {
             &self.filter
         };
         let filter = sc.truncate_text(fonts, filter, 12.0, 224);
-        sc.draw_text(fonts, &filter, 22, 34, 12.0, 0xDCE4FF);
-        sc.fill_rounded_rect(264, 12, 64, 34, 10, 0x222645, 255);
-        sc.draw_text_bold(fonts, "Clear", 281, 34, 12.0, 0xAFC4FF);
-        let mut rows = self.filtered().skip(self.scroll).take(VISIBLE).peekable();
-        if rows.peek().is_none() {
-            sc.draw_text(fonts, "No clipboard items", 22, 84, 12.0, 0xDCE4FF);
+        sc.draw_text(
+            fonts,
+            &filter,
+            22,
+            34,
+            12.0,
+            if self.filter.is_empty() { accent.text_muted } else { accent.text_primary },
+        );
+        let clear_bg = if self.hover_clear { accent.danger_solid } else { accent.surface_elevated };
+        let clear_fg = if self.hover_clear { th::DANGER_TEXT } else { accent.text_primary };
+        sc.fill_rounded_rect(264, 12, 64, 34, adwaita::RADIUS_SM, clear_bg, 255);
+        sc.stroke_rounded_rect(264, 12, 64, 34, adwaita::RADIUS_SM, accent.border_hairline, 180);
+        sc.draw_text_bold(fonts, "Clear", 281, 34, 12.0, clear_fg);
+        let visible_rows: Vec<_> = self.filtered().skip(self.scroll).take(VISIBLE).collect();
+        if visible_rows.is_empty() {
+            sc.draw_text(fonts, "No clipboard items", 22, 84, 12.0, accent.text_muted);
+            return;
         }
-        for (row, (_, item)) in rows.enumerate() {
+        // Pass 1: base row cards
+        for row in 0..visible_rows.len() {
             let y = ROW_TOP + row as i32 * ROW_STEP;
-            sc.fill_rounded_rect(12, y, 316, ROW_STEP - 3, 8, 0x222645, 255);
+            sc.fill_rounded_rect(12, y, 316, ROW_STEP - 3, adwaita::RADIUS_SM, accent.surface_elevated, 255);
+        }
+        // Sliding spring hover highlight (fades smoothly in and out even after mouse leave)
+        let ha = (hover_alpha.clamp(0.0, 1.0) * 245.0).round() as u8;
+        if ha > 5 {
+            let hy = hover_y
+                .round()
+                .clamp(ROW_TOP as f32, (ROW_TOP + (visible_rows.len().saturating_sub(1) as i32) * ROW_STEP) as f32)
+                as i32;
+            sc.fill_rounded_rect(12, hy, 316, ROW_STEP - 3, adwaita::RADIUS_SM, accent.surface_active, ha);
+        }
+        // Pass 2: borders, icons, text, and delete buttons
+        for (row, (_, item)) in visible_rows.iter().enumerate() {
+            let y = ROW_TOP + row as i32 * ROW_STEP;
+            let del_hov = self.hover_row == Some(row) && self.hover_del;
+            sc.stroke_rounded_rect(12, y, 316, ROW_STEP - 3, adwaita::RADIUS_SM, accent.border_hairline, 160);
             let mut x = 22;
             if item.target == self.png || item.target == self.jpeg {
-                sc.stroke_rounded_rect(x, y + 9, 18, 14, 3, 0xAFC4FF, 255);
-                sc.fill_circle(x + 6, y + 14, 2.0, 0xAFC4FF, 255);
-                sc.fill_rect(x + 9, y + 17, 6, 3, 0xAFC4FF, 255);
+                sc.stroke_rounded_rect(x, y + 9, 18, 14, 3, accent.soft_fg, 255);
+                sc.fill_circle(x + 6, y + 14, 2.0, accent.soft_fg, 255);
+                sc.fill_rect(x + 9, y + 17, 6, 3, accent.soft_fg, 255);
                 x += 26;
             }
             let preview = sc.truncate_text(fonts, &item.preview, 12.0, 284 - x);
-            sc.draw_text(fonts, &preview, x, y + 21, 12.0, 0xDCE4FF);
-            sc.draw_text_bold(fonts, "×", 305, y + 22, 15.0, 0xAFC4FF);
+            sc.draw_text(fonts, &preview, x, y + 21, 12.0, accent.text_primary);
+            if del_hov {
+                sc.fill_circle(310, y + 16, 9.0, accent.danger_solid, 235);
+            }
+            draw_symbol(
+                &mut sc,
+                Symbol::Close,
+                310,
+                y + 16,
+                12,
+                if del_hov { th::DANGER_TEXT } else { accent.text_muted },
+            );
         }
+    }
+}
+
+fn hover_hit(x: i32, y: i32, visible_rows: usize) -> (Option<usize>, bool, bool) {
+    if (264..328).contains(&x) && (12..46).contains(&y) {
+        return (None, false, true);
+    }
+    if (12..328).contains(&x)
+        && (ROW_TOP..ROW_TOP + VISIBLE as i32 * ROW_STEP).contains(&y)
+        && (y - ROW_TOP) % ROW_STEP < ROW_STEP - 3
+    {
+        let row = (y - ROW_TOP) as usize / ROW_STEP as usize;
+        if row < visible_rows {
+            return (Some(row), x >= 292, false);
+        }
+    }
+    (None, false, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_hover_hit_matches_click_rects() {
+        assert_eq!(hover_hit(280, 28, 3), (None, false, true));
+        assert_eq!(hover_hit(100, ROW_TOP + 4, 3), (Some(0), false, false));
+        assert_eq!(hover_hit(300, ROW_TOP + 4, 3), (Some(0), true, false));
+        assert_eq!(hover_hit(100, ROW_TOP + 3 * ROW_STEP + 4, 3), (None, false, false));
+        assert_eq!(hover_hit(100, ROW_TOP + ROW_STEP - 1, 3), (None, false, false));
     }
 }
 

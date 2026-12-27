@@ -71,7 +71,7 @@ fn unpack_scroll_row(blob: &CramBlob, target_row: usize) -> Option<Vec<Cell>> {
 }
 
 const ANSI_16: [u32; 16] = [
-    0x1E222B, // 0 Black (Obsidian)
+    0x1E222B, // 0 Black (Adwaita Dark)
     0xF43F5E, // 1 Red
     0x10B981, // 2 Green
     0xF59E0B, // 3 Yellow
@@ -160,6 +160,7 @@ pub struct TermGrid {
     pub full_redraw: bool,
     pub title: String,
     pub title_changed: bool,
+    pub bell_pending: bool,
     pub pending_reply: Vec<u8>,
 }
 
@@ -199,6 +200,7 @@ impl TermGrid {
             full_redraw: true,
             title: "RustX Terminal".to_string(),
             title_changed: false,
+            bell_pending: false,
             pending_reply: Vec::new(),
         }
     }
@@ -566,6 +568,9 @@ impl Perform for TermGrid {
 
     fn execute(&mut self, byte: u8) {
         match byte {
+            0x07 => {
+                self.bell_pending = true;
+            }
             0x08 => {
                 self.pending_wrap = false;
                 if self.cur_col > 0 {
