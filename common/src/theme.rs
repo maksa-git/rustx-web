@@ -40,6 +40,19 @@ pub const UPSTREAM_BG: u32 = adwaita::WARNING_SUBTLE_BG;
 pub const BADGE_PASTELS: [u32; 4] = [0x78AEED, 0x7BDFF2, 0x8FF0A4, 0xDCBAEF];
 pub const BADGE_INK: u32 = 0x1D1D20;
 
+// Reference GNOME 47/48 dark Libadwaita surface & control constants.
+pub const CARD_DARK: u32 = 0x303034;
+pub const POPOVER_DARK: u32 = 0x2A2A2E;
+pub const PATHBAR_DARK: u32 = 0x36363A;
+pub const PANE_DIVIDER_DARK: u32 = 0x18181B;
+pub const SWITCH_OFF_DARK: u32 = 0x525256;
+pub const WIN_BTN_DARK: u32 = 0x343438;
+pub const SEG_TRACK_DARK: u32 = 0x3A3A3E;
+pub const SEG_ACTIVE_DARK: u32 = 0x555559;
+pub const FOLDER_BLUE_BACK: u32 = 0x3584E4;
+pub const FOLDER_BLUE_FRONT: u32 = 0x99C1F1;
+pub const FOLDER_BLUE_GLYPH: u32 = 0x2F6EC2;
+
 const fn state_layer_const(fill: u32, foreground: u32, percent: u32) -> u32 {
     let p = if percent > 100 { 100 } else { percent };
     let r = (((fill >> 16) & 255) * (100 - p) + ((foreground >> 16) & 255) * p + 50) / 100;

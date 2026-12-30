@@ -68,56 +68,48 @@ pub(crate) fn draw_app(
     scale: f32,
     accent: AccentPalette,
 ) {
-    canvas.clear(accent.bg_base);
+    canvas.clear(accent.bg_deep);
     let mut sc = ScaledCanvas::new(canvas, scale);
+    let shade = if accent.is_light() { 0x000000 } else { 0xFFFFFF };
+    let pill_surface = state_layer(accent.bg_deep, shade, if accent.is_light() { 6 } else { 9 });
 
-    // Top Toolbar
-    draw_toolbar_background(&mut sc, win_w, TOOLBAR_H, accent);
+    // Seamless content headerbar (same #1d1d20 surface as file view — no divider line or gradient!)
     extras::draw_tabs(&mut sc, fonts, app, win_w, accent);
     for (i, &(icon, _)) in NAV.iter().enumerate() {
         let x = nav_x(i);
         let ins = app.press_inset(HoverZone::NavBtn(i));
-        let left = if i == 0 { adwaita::RADIUS_SM } else { 0 };
-        let right = if i + 1 == NAV.len() { adwaita::RADIUS_SM } else { 0 };
-        let fg = draw_tonal_segment(
-            &mut sc,
-            Rect::new(x + ins, TAB_H + 8 + ins, 32 - ins * 2, 26 - ins * 2),
-            (left, right),
-            app.hover == HoverZone::NavBtn(i),
-            false,
-            accent,
-        );
-        if i > 0 {
-            sc.fill_rect(x, TAB_H + 12, 1, 18, accent.border_hairline, 255);
+        let hov = app.hover == HoverZone::NavBtn(i);
+        if hov {
+            sc.fill_rounded_rect(
+                x + ins,
+                TAB_H + 8 + ins,
+                30 - ins * 2,
+                26 - ins * 2,
+                adwaita::RADIUS_SM,
+                pill_surface,
+                255,
+            );
         }
-        draw_symbol(&mut sc, icon, x + 16, TAB_H + 21, 16, fg);
+        let fg = if hov { accent.text_primary } else { accent.text_secondary };
+        draw_symbol(&mut sc, icon, x + 15, TAB_H + 21, 16, fg);
     }
 
     let (filter_x, filter_w) = filter_rect(win_w, app.in_trash);
     if filter_w >= 28 {
         let filt_t = app.springs.get(S_FILTER_FOCUS).clamp(0.0, 1.0);
+        sc.fill_rounded_rect(filter_x, TAB_H + 8, filter_w, 26, adwaita::RADIUS_SM, pill_surface, 255);
         if filt_t > 0.02 {
-            let a = (filt_t * 90.0).round() as u8;
+            let a = (filt_t * 165.0).round() as u8;
             sc.stroke_rounded_rect(
-                filter_x - 1,
-                TAB_H + 7,
-                filter_w + 2,
-                28,
-                adwaita::RADIUS_SM + 1,
+                filter_x,
+                TAB_H + 8,
+                filter_w,
+                26,
+                adwaita::RADIUS_SM,
                 accent.primary,
                 a,
             );
         }
-        sc.fill_rounded_rect(filter_x, TAB_H + 8, filter_w, 26, adwaita::RADIUS_SM, accent.input_bg, 255);
-        sc.stroke_rounded_rect(
-            filter_x,
-            TAB_H + 8,
-            filter_w,
-            26,
-            adwaita::RADIUS_SM,
-            if app.filter_focused { accent.primary } else { accent.border_hairline },
-            if app.filter_focused { 240 } else { 200 },
-        );
         draw_symbol(
             &mut sc,
             Symbol::Search,
@@ -188,16 +180,30 @@ pub(crate) fn draw_app(
         }
     }
 
-    // Nautilus / Libadwaita places pane
-    let body_y = TOOLBAR_H;
-    let body_h = (win_h - TOOLBAR_H - STATUS_H).max(40);
-    sc.fill_rect(0, body_y, SIDEBAR_W, body_h, accent.bg_sidebar, 255);
-    sc.fill_rect(SIDEBAR_W, body_y, 1, body_h, accent.border_hairline, 255);
+    // Full-height GNOME 47/48 Nautilus sidebar (#2e2e32) with integrated headerbar
+    sc.fill_rect(0, 0, SIDEBAR_W, win_h, accent.bg_sidebar, 255);
+    sc.fill_rect(SIDEBAR_W, 0, 1, win_h, 0x000000, if accent.is_light() { 40 } else { 115 });
+    // Integrated sidebar headerbar: search left, bold "Files" center, hamburger menu right
+    let sb_search_hov = app.hover == HoverZone::FilterInput && app.last_ptr.1 < TAB_H && app.last_ptr.0 < 42;
+    let sb_menu_hov = app.hover == HoverZone::ToolBtn(1) && app.last_ptr.1 < TAB_H && app.last_ptr.0 < SIDEBAR_W;
+    if sb_search_hov {
+        sc.fill_rounded_rect(8, 4, 28, 26, adwaita::RADIUS_SM, state_layer(accent.bg_sidebar, shade, 10), 255);
+    }
+    if sb_menu_hov {
+        sc.fill_rounded_rect(SIDEBAR_W - 36, 4, 28, 26, adwaita::RADIUS_SM, state_layer(accent.bg_sidebar, shade, 10), 255);
+    }
+    draw_symbol(&mut sc, Symbol::Search, 22, 17, 15, accent.text_primary);
+    let sb_title = "Files";
+    let sb_tw = sc.measure_text_bold(fonts, sb_title, 13.5);
+    sc.draw_text_bold(fonts, sb_title, (SIDEBAR_W - sb_tw) / 2, 22, 13.5, accent.text_primary);
+    icons::draw_control(&mut sc, icons::Control::Menu, SIDEBAR_W - 22, 17, accent.text_primary);
 
+    let body_y = TOOLBAR_H;
     let places = app.sidebar_range(win_h);
     let vis_places = places.len();
     let place_hov_cur = app.springs.get(S_PLACE_HOV_CUR).clamp(0.0, 1.0);
     let place_hov_prev = app.springs.get(S_PLACE_HOV_PREV).clamp(0.0, 1.0);
+    let sb_sel_bg = state_layer(accent.bg_sidebar, shade, 11);
     for (slot, i) in places.enumerate() {
         let (lbl, path) = &app.places[i];
         let py = body_y + PATHBAR_H + 10 + (slot as i32) * 30;
@@ -211,10 +217,9 @@ pub(crate) fn draw_app(
             0.0
         };
         if act {
-            let sel_bg = state_layer(accent.bg_sidebar, accent.text_primary, 12);
-            sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, adwaita::RADIUS_SM, sel_bg, 255);
+            sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, adwaita::RADIUS_SM, sb_sel_bg, 255);
         } else if hov_t > 0.02 {
-            let bg = state_layer(accent.bg_sidebar, accent.text_primary, (hov_t * 7.0).round() as u32);
+            let bg = state_layer(accent.bg_sidebar, shade, (hov_t * 6.0).round() as u32);
             sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, adwaita::RADIUS_SM, bg, 255);
         }
         let fg = accent.text_primary;
@@ -229,8 +234,9 @@ pub(crate) fn draw_app(
         sc.draw_text_w(fonts, &disp, 44, py + 17, 11.5, fg, act);
     }
 
-    // Trash sidebar item right below visible Places
+    // Horizontal section divider before Trash & after Trash (authentic Nautilus rule)
     let trash_y = body_y + PATHBAR_H + 10 + (vis_places as i32) * 30;
+    sc.fill_rect(12, trash_y - 2, SIDEBAR_W - 24, 1, shade, 20);
     {
         let ty = trash_y;
         let act = app.in_trash;
@@ -242,10 +248,9 @@ pub(crate) fn draw_app(
             0.0
         };
         if act {
-            let sel_bg = state_layer(accent.bg_sidebar, accent.text_primary, 12);
-            sc.fill_rounded_rect(10, ty, SIDEBAR_W - 20, 26, adwaita::RADIUS_SM, sel_bg, 255);
+            sc.fill_rounded_rect(10, ty, SIDEBAR_W - 20, 26, adwaita::RADIUS_SM, sb_sel_bg, 255);
         } else if hov_t > 0.02 {
-            let bg = state_layer(accent.bg_sidebar, accent.text_primary, (hov_t * 7.0).round() as u32);
+            let bg = state_layer(accent.bg_sidebar, shade, (hov_t * 6.0).round() as u32);
             sc.fill_rounded_rect(10, ty, SIDEBAR_W - 20, 26, adwaita::RADIUS_SM, bg, 255);
         }
         let t_lbl = if app.trash_items_count > 0 {
@@ -261,37 +266,26 @@ pub(crate) fn draw_app(
     if let Some((avail, total)) = app.disk_free {
         let dy = win_h - STATUS_H - 44;
         if dy >= trash_y + 32 {
-        draw_card(&mut sc, Rect::new(10, dy, SIDEBAR_W - 20, 36), accent);
-        let used = total.saturating_sub(avail);
-        let frac = if total > 0 {
-            (used as f32 / total as f32).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        sc.draw_text(
-            fonts,
-            &format!("{} free", fmt_bytes(avail)),
-            18,
-            dy + 15,
-            10.5,
-            accent.text_secondary,
-        );
-        draw_progress_bar(&mut sc, 18, dy + 25, SIDEBAR_W - 36, frac, accent);
+            sc.fill_rounded_rect(10, dy, SIDEBAR_W - 20, 36, adwaita::RADIUS_MD, state_layer(accent.bg_sidebar, shade, 6), 255);
+            let used = total.saturating_sub(avail);
+            let frac = if total > 0 {
+                (used as f32 / total as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            sc.draw_text(
+                fonts,
+                &format!("{} free", fmt_bytes(avail)),
+                18,
+                dy + 15,
+                10.5,
+                accent.text_secondary,
+            );
+            draw_progress_bar(&mut sc, 18, dy + 25, SIDEBAR_W - 36, frac, accent);
         }
     }
 
-    // Pathbar
-    let pb_x = SIDEBAR_W + 1;
-    let pb_w = win_w - pb_x;
-    sc.fill_rect(pb_x, TOOLBAR_H, pb_w, PATHBAR_H, accent.surface, 255);
-    sc.fill_rect(
-        pb_x,
-        TOOLBAR_H + PATHBAR_H - 1,
-        pb_w,
-        1,
-        accent.border_hairline,
-        255,
-    );
+    // Seamless wide #36363a pill pathbar (no bottom border line!)
     if app.in_trash {
         sc.fill_rounded_rect(
             SIDEBAR_W + 10,
@@ -299,7 +293,7 @@ pub(crate) fn draw_app(
             62,
             24,
             adwaita::RADIUS_SM,
-            accent.tertiary_bg,
+            pill_surface,
             255,
         );
         sc.draw_text_bold(
@@ -308,7 +302,7 @@ pub(crate) fn draw_app(
             SIDEBAR_W + 22,
             TOOLBAR_H + 21,
             11.5,
-            accent.tertiary_fg,
+            accent.text_primary,
         );
         let cnt = format!(
             "{} item{}",
@@ -341,32 +335,32 @@ pub(crate) fn draw_app(
             accent,
         );
     } else {
+        let pb_pill_w = (app.pathbar_end(win_w) - SIDEBAR_W - 10).max(40);
+        sc.fill_rounded_rect(
+            SIDEBAR_W + 10,
+            TOOLBAR_H + 4,
+            pb_pill_w,
+            26,
+            adwaita::RADIUS_SM,
+            pill_surface,
+            255,
+        );
+        icons::draw_control(&mut sc, icons::Control::Home, SIDEBAR_W + 23, TOOLBAR_H + 17, accent.text_primary);
+        icons::draw_control(&mut sc, icons::Control::Overflow, SIDEBAR_W + pb_pill_w - 4, TOOLBAR_H + 17, accent.text_secondary);
         for (i, lbl, path, rect) in app.crumb_rects(win_w) {
             let (px, bw) = (rect.x, rect.width);
             let act = path == app.cur_dir;
             let hov = app.hover == HoverZone::PathSeg(i);
-            sc.fill_rounded_rect(
-                px,
-                TOOLBAR_H + 5,
-                bw,
-                24,
-                adwaita::RADIUS_SM,
-                if act {
-                    accent.soft_bg
-                } else if hov {
-                    accent.surface_active
-                } else {
-                    accent.bg_sidebar
-                },
-                255,
-            );
-            let txt = sc.truncate_text(fonts, &lbl, 11.0, bw - 10);
+            if hov && !act {
+                sc.fill_rounded_rect(px, TOOLBAR_H + 6, bw, 22, adwaita::RADIUS_XS, state_layer(pill_surface, shade, 10), 255);
+            }
+            let txt = sc.truncate_text(fonts, &lbl, 11.5, bw - 8);
             sc.draw_text_w(
                 fonts,
                 &txt,
-                px + 8,
+                px + 4,
                 TOOLBAR_H + 21,
-                11.0,
+                11.5,
                 if act {
                     accent.text_primary
                 } else {
@@ -391,16 +385,17 @@ pub(crate) fn draw_app(
         );
     }
 
-    // AdwViewSwitcher (Details / Medium / Large) with sliding active indicator pill
+    // Neutral AdwViewSwitcher (Details / Medium / Large — grey active pill, NO blue fill!)
     let vs_x = win_w - 112;
-    sc.fill_rounded_rect(vs_x, TOOLBAR_H + 5, 102, 24, adwaita::RADIUS_SM, accent.bg_sidebar, 255);
-    sc.stroke_rounded_rect(vs_x, TOOLBAR_H + 5, 102, 24, adwaita::RADIUS_SM, accent.border_hairline, 200);
+    let vs_track = state_layer(accent.bg_deep, shade, 8);
+    let vs_active = state_layer(accent.bg_deep, shade, 16);
+    sc.fill_rounded_rect(vs_x, TOOLBAR_H + 5, 102, 24, adwaita::RADIUS_SM, vs_track, 255);
     let view_ind_x = app
         .springs
         .get_or(S_VIEW_IND_X, vs_x as f32)
         .round()
         .clamp(vs_x as f32, (vs_x + 68) as f32) as i32;
-    sc.fill_rounded_rect(view_ind_x + 1, TOOLBAR_H + 6, 32, 22, 7, accent.primary, 255);
+    sc.fill_rounded_rect(view_ind_x + 1, TOOLBAR_H + 6, 32, 22, adwaita::RADIUS_SM - 2, vs_active, 255);
     for (i, (icon, mode)) in [
         (icons::Control::Details, ViewMode::Details),
         (icons::Control::Medium, ViewMode::Medium),
@@ -414,14 +409,9 @@ pub(crate) fn draw_app(
         let hov = app.hover == HoverZone::View(i);
         let ins = app.press_inset(HoverZone::View(i));
         if !active && hov {
-            sc.fill_rounded_rect(x + 1 + ins, TOOLBAR_H + 6 + ins, 32 - ins * 2, 22 - ins * 2, 7, accent.surface_active, 180);
+            sc.fill_rounded_rect(x + 1 + ins, TOOLBAR_H + 6 + ins, 32 - ins * 2, 22 - ins * 2, adwaita::RADIUS_SM - 2, state_layer(vs_track, shade, 8), 255);
         }
-        if i > 0 {
-            sc.fill_rect(x, TOOLBAR_H + 9, 1, 16, accent.border_hairline, 120);
-        }
-        let fg = if active {
-            accent.on_primary
-        } else if hov {
+        let fg = if active || hov {
             accent.text_primary
         } else {
             accent.text_secondary
@@ -429,30 +419,15 @@ pub(crate) fn draw_app(
         icons::draw_control(&mut sc, icon, x + 17, TOOLBAR_H + 17, fg);
     }
 
-    // Column Header & 12px view card
+    // Seamless borderless content pane (NO heavy outer card border — matches Ref 3!)
     let (pane_left, pane_right) = extras::active_bounds(app, win_w);
     let (pb_x, pb_w) = (pane_left + 3, pane_right - pane_left - 6);
     let hy = TOOLBAR_H + PATHBAR_H;
-    let body_card_h = (win_h - STATUS_H - hy).max(0);
-    sc.fill_rounded_rect(pb_x, hy, pb_w, body_card_h, adwaita::RADIUS_MD, accent.input_bg, 255);
-    sc.stroke_rounded_rect(pb_x, hy, pb_w, body_card_h, adwaita::RADIUS_MD, accent.border_hairline, 200);
     let cols = DetailsColumns::new(pane_left, pane_right, app.in_trash);
     let (col_name_x, col_kind_x, col_size_x, col_mod_x) =
         (cols.name, cols.kind, cols.size, cols.modified);
     if app.view == ViewMode::Details {
-        sc.fill_rounded_rect_corners(
-            pb_x + 1,
-            hy + 1,
-            (pb_w - 2).max(0),
-            HEADER_H - 1,
-            adwaita::RADIUS_MD - 1,
-            adwaita::RADIUS_MD - 1,
-            0,
-            0,
-            accent.bg_header,
-            255,
-        );
-        sc.fill_rect(pb_x + 1, hy + HEADER_H - 1, (pb_w - 2).max(0), 1, accent.border_hairline, 255);
+        sc.fill_rect(pb_x + 8, hy + HEADER_H - 1, (pb_w - 16).max(0), 1, shade, 18);
         draw_details_headers(&mut sc, fonts, &cols, hy + 17, accent.text_secondary);
     }
 

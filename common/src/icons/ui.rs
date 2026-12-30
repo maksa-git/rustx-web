@@ -209,7 +209,7 @@ pub fn draw_icon_label(sc: &mut ScaledCanvas, fonts: &mut FontCache, rect: Rect,
 #[allow(clippy::too_many_arguments)]
 pub fn draw_icon_btn(sc: &mut ScaledCanvas, fonts: &mut FontCache, rect: Rect, text: &str, symbol: Symbol, hovered: bool, active: bool, accent: AccentPalette) {
     draw_btn(sc, fonts, rect.x, rect.y, rect.width, rect.height, "", hovered, active, accent);
-    let color = if active { accent.on_primary } else { accent.text_primary };
+    let color = if active && !accent.is_light() { 0xFFFFFF } else { accent.text_primary };
     draw_icon_label(sc, fonts, rect, text, symbol, active, color);
 }
 
@@ -217,12 +217,17 @@ pub fn draw_icon_btn(sc: &mut ScaledCanvas, fonts: &mut FontCache, rect: Rect, t
 pub fn draw_icon_input(sc: &mut ScaledCanvas, fonts: &mut FontCache, rect: Rect, value: &str, placeholder: &str, symbol: Symbol, focused: bool, accent: AccentPalette) {
     let Rect { x, y, width, height } = rect;
     let rad = (height / 2).min(crate::theme::adwaita::RADIUS_SM);
-    sc.fill_rounded_rect(x, y, width, height, rad, accent.input_bg, 255);
-    if focused {
-        sc.stroke_rounded_rect(x - 1, y - 1, width + 2, height + 2, rad + 1, accent.primary, 90);
-        sc.stroke_rounded_rect(x, y, width, height, rad, accent.primary, 240);
+    let bg = if accent.is_light() {
+        accent.input_bg
     } else {
-        sc.stroke_rounded_rect(x, y, width, height, rad, accent.border_subtle, 200);
+        crate::theme::PATHBAR_DARK
+    };
+    sc.fill_rounded_rect(x, y, width, height, rad, bg, 255);
+    if focused {
+        sc.stroke_rounded_rect(x - 1, y - 1, width + 2, height + 2, rad + 1, accent.primary, 85);
+        sc.stroke_rounded_rect(x, y, width, height, rad, accent.primary, 235);
+    } else if accent.is_light() {
+        sc.stroke_rounded_rect(x, y, width, height, rad, accent.border_subtle, 180);
     }
     if width < 32 {
         return;

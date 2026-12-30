@@ -6,7 +6,7 @@ use rustx_common::theme::{adwaita, AccentPalette, BADGE_INK, BADGE_PASTELS};
 
 pub const LAUNCHER_W: u32 = 600;
 pub const LAUNCHER_H: u32 = 542;
-pub const LAUNCHER_RADIUS: i32 = adwaita::RADIUS_LG;
+pub const LAUNCHER_RADIUS: i32 = 20;
 pub const LAUNCHER_MAX_ROWS: usize = 7;
 pub const LAUNCHER_ROW_H: i32 = 58;
 pub const LAUNCHER_CARD_H: i32 = LAUNCHER_ROW_H - 4;
@@ -73,16 +73,20 @@ pub fn draw_launcher(
     accent: AccentPalette,
     anim: LauncherAnim,
 ) {
+    let is_light = accent.is_light();
+    let card_bg = if is_light { accent.bg_header } else { 0x242428 };
+    let rim_col = if is_light { 0x000000 } else { 0xFFFFFF };
+    let search_bg = if is_light { accent.input_bg } else { 0x3A3A3E };
     backdrop.fill_frosted_panel(
         canvas,
         win_x,
         win_y,
         scale_i32(LAUNCHER_RADIUS, scale),
-        accent.bg_header,
-        accent.bg_sidebar,
-        desktop_tint_alpha_for(transparency, accent.is_light()),
-        accent.border_hairline,
-        195,
+        card_bg,
+        card_bg,
+        desktop_tint_alpha_for(transparency, is_light),
+        rim_col,
+        if is_light { 28 } else { 22 },
         0,
     );
 
@@ -93,24 +97,30 @@ pub fn draw_launcher(
     let open_t = anim.open_t.clamp(0.0, 1.0);
     let dy = ((1.0 - open_t) * -6.0).round() as i32;
 
-    // Adwaita SearchEntry (9px radius) with crisp accent focus ring
+    // GNOME 47/48 centered pill search bar (Ref 4)
     let entry_y = 20 + dy;
-    sc.fill_rounded_rect(20, entry_y, w - 40, 44, adwaita::RADIUS_SM, accent.input_bg, 255);
-    sc.stroke_rounded_rect(19, entry_y - 1, w - 38, 46, adwaita::RADIUS_SM + 1, accent.primary, 55);
-    sc.stroke_rounded_rect(20, entry_y, w - 40, 44, adwaita::RADIUS_SM, accent.primary, 195);
+    let entry_r = 22;
+    let entry_w = w - 120;
+    let entry_x = (w - entry_w) / 2;
+    sc.fill_rounded_rect(entry_x, entry_y, entry_w, 44, entry_r, search_bg, 255);
+    if !query.is_empty() {
+        sc.stroke_rounded_rect(entry_x, entry_y, entry_w, 44, entry_r, accent.primary, 185);
+    } else {
+        sc.stroke_rounded_rect(entry_x, entry_y, entry_w, 44, entry_r, rim_col, 20);
+    }
 
     if query.is_empty() {
-        let placeholder = "Search apps & tools...";
-        let tw = sc.measure_text(fonts, placeholder, 14.0);
-        let group_w = 18 + 8 + tw;
-        let gx = 20 + ((w - 40) - group_w) / 2;
-        draw_symbol(&mut sc, Symbol::Search, gx + 9, entry_y + 22, 18, accent.text_secondary);
-        sc.draw_text(fonts, placeholder, gx + 26, entry_y + 27, 14.0, accent.text_muted);
+        let placeholder = "Type to search";
+        let tw = sc.measure_text(fonts, placeholder, 13.5);
+        let group_w = 16 + 8 + tw;
+        let gx = entry_x + (entry_w - group_w) / 2;
+        draw_symbol(&mut sc, Symbol::Search, gx + 8, entry_y + 22, 16, accent.text_secondary);
+        sc.draw_text(fonts, placeholder, gx + 24, entry_y + 27, 13.5, accent.text_muted);
     } else {
-        draw_symbol(&mut sc, Symbol::Search, 41, entry_y + 22, 18, accent.text_secondary);
-        let max_q_w = (w - 40) - (58 - 20) - 16;
-        let display = tail_fit_query(fonts, query, 14.0 * scale, scale_i32(max_q_w, scale));
-        sc.draw_text(fonts, &display, 58, entry_y + 27, 14.0, accent.text_primary);
+        draw_symbol(&mut sc, Symbol::Search, entry_x + 20, entry_y + 22, 16, accent.text_secondary);
+        let max_q_w = entry_w - 54;
+        let display = tail_fit_query(fonts, query, 13.5 * scale, scale_i32(max_q_w, scale));
+        sc.draw_text(fonts, &display, entry_x + 36, entry_y + 27, 13.5, accent.text_primary);
     }
 
     let row_h = LAUNCHER_ROW_H;
@@ -124,14 +134,15 @@ pub fn draw_launcher(
         let max_scroll = filtered.len().saturating_sub(max_rows);
         let eff_scroll = scroll.min(max_scroll);
 
-        // Single sliding GNOME/Libadwaita selection highlight
+        // Single sliding GNOME 47/48 neutral translucent selection pill
         if selected >= eff_scroll && selected < (eff_scroll + max_rows).min(filtered.len()) {
             let sel_y = (anim.sel_y.round() as i32 + dy).clamp(
                 start_y - 2,
                 start_y + ((max_rows as i32) - 1) * row_h + 2,
             );
-            sc.fill_rounded_rect(18, sel_y, w - 40, LAUNCHER_CARD_H, adwaita::RADIUS_SM, accent.surface_active, 240);
-            sc.stroke_rounded_rect(18, sel_y, w - 40, LAUNCHER_CARD_H, adwaita::RADIUS_SM, accent.border_subtle, 160);
+            let sel_col = if is_light { 0x000000 } else { 0xFFFFFF };
+            let sel_alpha = if is_light { 22 } else { 28 };
+            sc.fill_rounded_rect(18, sel_y, w - 40, LAUNCHER_CARD_H, adwaita::RADIUS_MD, sel_col, sel_alpha);
         }
 
         for (i, app) in filtered.iter().skip(eff_scroll).take(max_rows).enumerate() {
@@ -187,17 +198,16 @@ pub fn draw_launcher(
 
             if is_pinned {
                 let bg = if is_pin_hover { accent.hover } else { accent.primary };
-                sc.fill_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, adwaita::RADIUS_SM, bg, 255);
+                sc.fill_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, PIN_BTN_H / 2, bg, 255);
                 sc.fill_circle(PIN_BTN_X + 12, py + 13, 2.5, accent.on_primary, 255);
                 sc.draw_text_bold(fonts, "Pinned", PIN_BTN_X + 19, py + 17, 11.5, accent.on_primary);
             } else {
                 let (bg, txt) = if is_pin_hover {
-                    (accent.surface_active, accent.text_primary)
+                    (if is_light { accent.surface_active } else { 0x4A4A4F }, accent.text_primary)
                 } else {
-                    (accent.surface_elevated, accent.text_secondary)
+                    (if is_light { accent.surface_elevated } else { 0x3A3A3E }, accent.text_secondary)
                 };
-                sc.fill_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, adwaita::RADIUS_SM, bg, 220);
-                sc.stroke_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, adwaita::RADIUS_SM, accent.border_hairline, 190);
+                sc.fill_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, PIN_BTN_H / 2, bg, 255);
                 let label = if is_pin_hover { "+ Pin" } else { "Pin" };
                 let lw = sc.measure_text(fonts, label, 11.5);
                 sc.draw_text(
@@ -221,7 +231,7 @@ pub fn draw_launcher(
         }
     }
 
-    sc.fill_rect(20, h - 40, w - 40, 1, accent.border_hairline, 180);
+    sc.fill_rect(20, h - 40, w - 40, 1, rim_col, 20);
     sc.draw_text(
         fonts,
         "Type to search   Enter: Launch   Click Pin: Dock   Esc: Close",

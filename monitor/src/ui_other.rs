@@ -5,7 +5,7 @@ use rustx_common::{
     app::{fmt_bytes, fmt_duration},
     gfx::{FontCache, ScaledCanvas},
     icons::{draw_icon_badge, draw_symbol_state, Symbol},
-    theme::{adwaita, AccentPalette},
+    theme::AccentPalette,
     ui::{draw_boxed_row, draw_card, draw_progress_bar, draw_vscrollbar, Rect},
 };
 
@@ -200,7 +200,6 @@ pub fn system(
             a.text_primary,
         );
     }
-    sc.stroke_rounded_rect(x, y, width, visible as i32 * 38, adwaita::RADIUS_MD, a.border_hairline, 200);
     draw_vscrollbar(
         sc,
         body.x + body.width - 10,

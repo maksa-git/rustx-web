@@ -381,17 +381,13 @@ impl FileDialog {
         sc.fill_rect(0, 0, win_w, win_h, 0x000006, scrim_alpha);
 
         let (bx, by, bw, bh) = Self::box_rect(win_w, win_h);
-        let dlg_bg = if accent.is_light() {
-            accent.bg_base
-        } else {
-            accent.surface
-        };
+        let dlg_bg = accent.bg_base;
 
         // Soft drop shadow + 15px outer dialog frame.
-        sc.fill_rounded_rect(bx, by + 6, bw, bh, DIALOG_R, 0x000000, 85);
+        sc.fill_rounded_rect(bx, by + 5, bw, bh, DIALOG_R, 0x000000, 88);
         sc.fill_rounded_rect(bx, by, bw, bh, DIALOG_R, dlg_bg, 255);
 
-        // Full-height Nautilus split left places sidebar + 1px vertical separator.
+        // Full-height Nautilus split left places sidebar + crisp 1px dark vertical separator.
         sc.fill_rounded_rect_corners(
             bx,
             by,
@@ -404,16 +400,27 @@ impl FileDialog {
             accent.bg_sidebar,
             255,
         );
-        sc.fill_rect(bx + SB_W - 1, by, 1, bh, accent.border_hairline, 255);
-        sc.draw_text_bold(fonts, "Places", bx + 16, by + 28, 12.5, accent.text_secondary);
+        let split_col = if accent.is_light() { 0x000006 } else { 0x000000 };
+        let split_alpha = if accent.is_light() { 26 } else { 115 };
+        sc.fill_rect(bx + SB_W - 1, by, 1, bh, split_col, split_alpha);
+        sc.draw_text_bold(fonts, "Places", bx + 16, by + 28, 12.5, accent.text_primary);
 
         let places_y = by + HDR_H + 6;
         for (i, (label, path)) in self.places.iter().enumerate() {
             let py = places_y + (i as i32) * PLACE_H;
             let act = self.dir == *path;
             let hov = self.hover == DialogHover::Place(i);
+            let tint = if accent.is_light() { 0x000000 } else { 0xFFFFFF };
             if act {
-                sc.fill_rounded_rect(bx + 8, py, SB_W - 16, PLACE_H - 2, ITEM_R, accent.soft_bg, 255);
+                sc.fill_rounded_rect(
+                    bx + 8,
+                    py,
+                    SB_W - 16,
+                    PLACE_H - 2,
+                    ITEM_R,
+                    tint,
+                    if accent.is_light() { 23 } else { 28 },
+                );
             } else if hov {
                 sc.fill_rounded_rect(
                     bx + 8,
@@ -421,12 +428,12 @@ impl FileDialog {
                     SB_W - 16,
                     PLACE_H - 2,
                     ITEM_R,
-                    accent.surface_active,
-                    160,
+                    tint,
+                    if accent.is_light() { 13 } else { 15 },
                 );
             }
-            let fg = if act {
-                accent.soft_fg
+            let fg = if act && !accent.is_light() {
+                0xFFFFFF
             } else {
                 accent.text_primary
             };
@@ -449,16 +456,15 @@ impl FileDialog {
             sc.draw_text_w(fonts, label, text_x, py + 18, 11.5, fg, act);
         }
 
-        // Right pane header title.
+        // Seamless right pane header title (no horizontal divider when unscrolled).
         let title = if self.pending_replace.is_some() {
             "Replace existing file?"
         } else {
             &self.title
         };
         sc.draw_text_bold(fonts, title, bx + SB_W + 14, by + 28, 14.0, accent.text_primary);
-        sc.fill_rect(bx + SB_W, by + HDR_H - 1, bw - SB_W, 1, accent.border_hairline, 255);
 
-        // Up button + 9px Adwaita path bar.
+        // Flat Up button + Nautilus-style `#36363a` 9px pill pathbar.
         let up_x = bx + SB_W + 12;
         let up_y = by + HDR_H + 6;
         draw_btn(
@@ -475,42 +481,48 @@ impl FileDialog {
         );
         let dir_str = self.dir.to_string_lossy();
         let path_w = bw - SB_W - 80;
-        let path_disp = sc.truncate_text(fonts, &dir_str, 11.5, (path_w - 20).max(20));
-        sc.fill_rounded_rect(up_x + 56, up_y, path_w, 28, ITEM_R, accent.input_bg, 255);
-        sc.stroke_rounded_rect(
-            up_x + 56,
-            up_y,
-            path_w,
-            28,
-            ITEM_R,
-            accent.border_hairline,
-            200,
-        );
+        let path_disp = sc.truncate_text(fonts, &dir_str, 11.5, (path_w - 36).max(20));
+        let path_bg = if accent.is_light() {
+            accent.input_bg
+        } else {
+            th::PATHBAR_DARK
+        };
+        sc.fill_rounded_rect(up_x + 56, up_y, path_w, 28, ITEM_R, path_bg, 255);
+        #[cfg(feature = "icons")]
+        let path_tx = {
+            crate::icons::draw_symbol(
+                sc,
+                crate::icons::Symbol::Folder,
+                up_x + 70,
+                up_y + 14,
+                13,
+                accent.text_secondary,
+            );
+            up_x + 82
+        };
+        #[cfg(not(feature = "icons"))]
+        let path_tx = up_x + 66;
         sc.draw_text(
             fonts,
             &path_disp,
-            up_x + 66,
+            path_tx,
             up_y + 18,
             11.5,
-            accent.text_secondary,
+            accent.text_primary,
         );
 
-        // 12px file list view container.
+        // Borderless tonal file list container.
         let list_x = bx + SB_W + 12;
         let list_y = by + HDR_H + PATH_H + 6;
         let list_w = bw - SB_W - 24;
         let vis = Self::visible_rows(bh);
         let list_h = (vis as i32) * ROW_H;
-        sc.fill_rounded_rect(list_x, list_y, list_w, list_h, VIEW_R, accent.input_bg, 255);
-        sc.stroke_rounded_rect(
-            list_x,
-            list_y,
-            list_w,
-            list_h,
-            VIEW_R,
-            accent.border_hairline,
-            200,
-        );
+        let list_bg = if accent.is_light() {
+            accent.input_bg
+        } else {
+            accent.bg_deep
+        };
+        sc.fill_rounded_rect(list_x, list_y, list_w, list_h, VIEW_R, list_bg, 255);
 
         for row in 0..vis {
             let idx = self.scroll + row;
@@ -520,6 +532,7 @@ impl FileDialog {
             let ry = list_y + (row as i32) * ROW_H;
             let sel = self.selected == Some(idx);
             let hov = self.hover == DialogHover::Row(idx);
+            let row_tint = if accent.is_light() { 0x000000 } else { 0xFFFFFF };
             if sel {
                 sc.fill_rounded_rect(
                     list_x + 4,
@@ -527,8 +540,8 @@ impl FileDialog {
                     list_w - 14,
                     ROW_H - 4,
                     ITEM_R,
-                    accent.soft_bg,
-                    255,
+                    row_tint,
+                    if accent.is_light() { 23 } else { 28 },
                 );
             } else if hov {
                 sc.fill_rounded_rect(
@@ -537,28 +550,27 @@ impl FileDialog {
                     list_w - 14,
                     ROW_H - 4,
                     ITEM_R,
-                    accent.surface_active,
-                    255,
+                    row_tint,
+                    if accent.is_light() { 13 } else { 15 },
                 );
             }
-            let tag_col = if e.is_dir {
-                accent.primary
+            if e.is_dir {
+                // GNOME Nautilus two-tone blue folder (back tab #3584e4 + sky-blue front flap #99c1f1).
+                sc.fill_rounded_rect(list_x + 12, ry + 7, 7, 5, 1, th::FOLDER_BLUE_BACK, 255);
+                sc.fill_rounded_rect(list_x + 12, ry + 9, 14, 11, 2, th::FOLDER_BLUE_BACK, 255);
+                sc.fill_rounded_rect(list_x + 12, ry + 11, 14, 9, 2, th::FOLDER_BLUE_FRONT, 255);
             } else {
-                accent.text_muted
-            };
-            #[cfg(feature = "icons")]
-            {
-                use crate::icons::{draw_symbol, Symbol};
-                let sym = if e.is_dir {
-                    Symbol::Folder
-                } else {
-                    Symbol::File
-                };
-                draw_symbol(sc, sym, list_x + 19, ry + ROW_H / 2, 14, tag_col);
-            }
-            #[cfg(not(feature = "icons"))]
-            {
-                sc.fill_rounded_rect(list_x + 13, ry + 8, 12, 12, 3, tag_col, 235);
+                #[cfg(feature = "icons")]
+                crate::icons::draw_symbol(
+                    sc,
+                    crate::icons::Symbol::File,
+                    list_x + 19,
+                    ry + ROW_H / 2,
+                    14,
+                    accent.text_muted,
+                );
+                #[cfg(not(feature = "icons"))]
+                sc.fill_rounded_rect(list_x + 13, ry + 8, 12, 12, 3, accent.text_muted, 220);
             }
             let name_disp = sc.truncate_text(fonts, &e.name, 11.5, list_w - 102);
             sc.draw_text_w(
@@ -567,8 +579,8 @@ impl FileDialog {
                 list_x + 32,
                 ry + 18,
                 11.5,
-                if sel {
-                    accent.soft_fg
+                if sel && !accent.is_light() {
+                    0xFFFFFF
                 } else {
                     accent.text_primary
                 },
@@ -600,7 +612,8 @@ impl FileDialog {
 
         // Footer bar.
         let foot_y = by + bh - FOOT_H;
-        sc.fill_rect(bx + SB_W, foot_y, bw - SB_W, 1, accent.border_hairline, 255);
+        let div_col = if accent.is_light() { 0x000006 } else { 0xFFFFFF };
+        sc.fill_rect(bx + SB_W, foot_y, bw - SB_W, 1, div_col, 20);
         if self.mode == FileDialogMode::SaveFile {
             draw_input(
                 sc,
@@ -658,9 +671,12 @@ impl FileDialog {
             );
         }
 
-        // Crisp outer hairline border + top specular rim.
-        sc.stroke_rounded_rect(bx, by, bw, bh, DIALOG_R, accent.border_subtle, 190);
-        sc.draw_top_specular(bx, by, bw, DIALOG_R, 0xFFFFFF, 18);
+        // Subtle outer rim (no heavy border).
+        if accent.is_light() {
+            sc.stroke_rounded_rect(bx, by, bw, bh, DIALOG_R, accent.border_subtle, 140);
+        } else {
+            sc.stroke_rounded_rect(bx, by, bw, bh, DIALOG_R, 0xFFFFFF, 22);
+        }
     }
 }
 

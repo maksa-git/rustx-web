@@ -539,42 +539,28 @@ impl Performance {
             return;
         };
         let (rail, detail) = panes(body);
+        let shade = if a.is_light() { 0x000000 } else { 0xFFFFFF };
+        let sb_sel_bg = rustx_common::theme::state_layer(a.bg_sidebar, shade, 11);
+        let sb_hov_bg = rustx_common::theme::state_layer(a.bg_sidebar, shade, 6);
         sc.fill_rect(rail.x, rail.y, rail.width, rail.height, a.bg_sidebar, 255);
-        sc.fill_rect(rail.x + rail.width - 1, rail.y, 1, rail.height, a.border_hairline, 255);
+        sc.fill_rect(rail.x + rail.width - 1, rail.y, 1, rail.height, 0x000000, if a.is_light() { 40 } else { 115 });
         let visible = rail_rows(rail);
         let first = self.rail_scroll.min(cards.len().saturating_sub(visible));
-        let mut active_visible_r: Option<Rect> = None;
         for (i, card) in cards.iter().skip(first).take(visible).enumerate() {
             let r = rail_card(rail, i);
             let active = card.key == selected.key;
             let hovered = r.contains(pointer.0, pointer.1);
             let col = series_colors(&card.key, a);
-            sc.fill_rounded_rect(
-                r.x,
-                r.y,
-                r.width,
-                r.height,
-                adwaita::RADIUS_SM,
-                if active {
-                    a.soft_bg
-                } else if hovered {
-                    a.surface_active
-                } else {
-                    a.surface_elevated
-                },
-                255,
-            );
-            sc.stroke_rounded_rect(
-                r.x,
-                r.y,
-                r.width,
-                r.height,
-                adwaita::RADIUS_SM,
-                if active { a.primary } else { a.border_hairline },
-                if active { 160 } else { 150 },
-            );
-            if active {
-                active_visible_r = Some(r);
+            if active || hovered {
+                sc.fill_rounded_rect(
+                    r.x,
+                    r.y,
+                    r.width,
+                    r.height,
+                    adwaita::RADIUS_SM,
+                    if active { sb_sel_bg } else { sb_hov_bg },
+                    255,
+                );
             }
             draw_icon_badge(
                 sc,
@@ -582,12 +568,12 @@ impl Performance {
                 card.key.icon(),
                 active,
                 if active {
-                    a.surface_elevated
+                    rustx_common::theme::state_layer(sb_sel_bg, shade, 8)
                 } else {
-                    a.bg_sidebar
+                    rustx_common::theme::state_layer(a.bg_sidebar, shade, 6)
                 },
                 if active {
-                    if a.is_light() { col[0] } else { a.soft_fg }
+                    a.text_primary
                 } else {
                     a.text_secondary
                 },
@@ -612,13 +598,6 @@ impl Performance {
                     a,
                 );
             }
-        }
-        if let Some(ar) = active_visible_r {
-            let ind_y = springs
-                .get_or(SP_PERF_RAIL, (ar.y + 13) as f32)
-                .round() as i32;
-            let clamped_y = ind_y.clamp(rail.y + 6, (rail.y + rail.height - 44).max(rail.y + 6));
-            sc.fill_rounded_rect(ar.x + 3, clamped_y, 3, ar.height - 26, 1, a.primary, 255);
         }
         draw_vscrollbar(
             sc,
@@ -674,8 +653,9 @@ impl Performance {
         if cpu {
             let [t0, t1] = toggles(detail);
             let group_w = (t1.x + t1.width - t0.x).max(0);
-            sc.fill_rounded_rect(t0.x, t0.y, group_w, t0.height, adwaita::RADIUS_SM, a.surface_elevated, 255);
-            sc.stroke_rounded_rect(t0.x, t0.y, group_w, t0.height, adwaita::RADIUS_SM, a.border_hairline, 200);
+            let seg_track = rustx_common::theme::state_layer(a.bg_base, shade, 8);
+            let seg_active = rustx_common::theme::state_layer(a.bg_base, shade, 16);
+            sc.fill_rounded_rect(t0.x, t0.y, group_w, t0.height, adwaita::RADIUS_SM, seg_track, 255);
             let t = springs.get_or(SP_PERF_TOGGLE, if self.logical { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
             let pill_x = t0.x as f32 + (t1.x - t0.x) as f32 * t;
             let pill_w = t0.width as f32 + (t1.width - t0.width) as f32 * t;
@@ -690,10 +670,9 @@ impl Performance {
                 rr,
                 rr,
                 lr,
-                a.primary,
+                seg_active,
                 255,
             );
-            sc.fill_rect(t0.x + t0.width, t0.y + 5, 1, t0.height - 10, a.border_hairline, 180);
             for (i, (r, label)) in [t0, t1]
                 .into_iter()
                 .zip(["Overall", "Logical Processors"])
@@ -702,9 +681,9 @@ impl Performance {
                 let active = self.logical == (i == 1);
                 if !active && r.contains(pointer.0, pointer.1) {
                     let (lr, rr) = if i == 0 { (adwaita::RADIUS_SM, 0) } else { (0, adwaita::RADIUS_SM) };
-                    sc.fill_rounded_rect_corners(r.x, r.y, r.width, r.height, lr, rr, rr, lr, a.surface_active, 140);
+                    sc.fill_rounded_rect_corners(r.x, r.y, r.width, r.height, lr, rr, rr, lr, rustx_common::theme::state_layer(seg_track, shade, 6), 255);
                 }
-                let fg = if active { a.on_primary } else { a.text_primary };
+                let fg = if active { a.text_primary } else { a.text_secondary };
                 draw_icon_label(
                     sc,
                     fonts,

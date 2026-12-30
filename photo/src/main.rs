@@ -9,8 +9,8 @@ use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
 use rustx_common::theme::{adwaita, state_layer, AccentPalette};
 use rustx_common::trash::trash_move;
 use rustx_common::ui::{
-    draw_btn, draw_card, draw_danger_btn, draw_flat_btn, draw_linked_btn, draw_modal_surface,
-    draw_spinner, draw_status_bar, draw_toolbar_background, toolbar_hit, ContextMenu, FileDialog,
+    draw_btn, draw_danger_btn, draw_flat_btn, draw_linked_btn, draw_modal_surface,
+    draw_spinner, draw_status_bar, toolbar_hit, ContextMenu, FileDialog,
     FileDialogMode, FileDialogOutcome, Rect, ToolbarButton, ToolbarLayout,
 };
 use rustx_media::classify::is_image_ext;
@@ -293,11 +293,16 @@ fn draw_app(
                 let bx = r.x + ox;
                 let by = r.y + oy;
                 let rad = r.height / 2;
-                let bg_alpha = (182.0 + ht * 52.0).round() as u8;
-                sc.fill_rounded_rect(bx, by + 2, r.width, r.height, rad, 0x000000, (55.0 + ht * 25.0).round() as u8);
-                sc.fill_rounded_rect(bx, by, r.width, r.height, rad, adwaita::dark::POPOVER_BG_COLOR, bg_alpha);
-                sc.stroke_rounded_rect(bx, by, r.width, r.height, rad, 0xFFFFFF, (32.0 + ht * 30.0).round() as u8);
-                let fg = if ht > 0.25 { accent.text_primary } else { accent.text_secondary };
+                let bg_alpha = (218.0 + ht * 26.0).round() as u8;
+                let pill_bg = if ht > 0.25 {
+                    state_layer(0x2A2A2E, 0xFFFFFF, (ht * 10.0).round() as u32)
+                } else {
+                    0x2A2A2E
+                };
+                sc.fill_rounded_rect(bx, by + 2, r.width, r.height, rad, 0x000000, (52.0 + ht * 20.0).round() as u8);
+                sc.fill_rounded_rect(bx, by, r.width, r.height, rad, pill_bg, bg_alpha);
+                sc.stroke_rounded_rect(bx, by, r.width, r.height, rad, 0xFFFFFF, (18.0 + ht * 14.0).round() as u8);
+                let fg = if ht > 0.25 { 0xFFFFFF } else { accent.text_secondary };
                 draw_symbol_state(&mut sc, sym, false, bx + r.width / 2, by + r.height / 2, 18, fg);
             }
         }
@@ -309,18 +314,18 @@ fn draw_app(
             let ph = 26;
             let px = win_w / 2 - pw / 2;
             let py = win_h - STATUS_H - ph - 14 + ((1.0 - zoom_t) * 4.0).round() as i32;
-            let alpha = (zoom_t * 230.0).round() as u8;
-            sc.fill_rounded_rect(px, py, pw, ph, ph / 2, adwaita::dark::POPOVER_BG_COLOR, alpha);
-            sc.stroke_rounded_rect(px, py, pw, ph, ph / 2, accent.border_subtle, (zoom_t * 200.0).round() as u8);
+            let alpha = (zoom_t * 234.0).round() as u8;
+            sc.fill_rounded_rect(px, py, pw, ph, ph / 2, 0x2A2A2E, alpha);
+            sc.stroke_rounded_rect(px, py, pw, ph, ph / 2, 0xFFFFFF, (zoom_t * 20.0).round() as u8);
             let tw = sc.measure_text_bold(fonts, &ztxt, 11.5);
-            let fg = state_layer(adwaita::dark::POPOVER_BG_COLOR, accent.text_primary, (zoom_t * 100.0).round() as u32);
+            let fg = state_layer(0x2A2A2E, 0xFFFFFF, (zoom_t * 100.0).round() as u32);
             sc.draw_text_bold(fonts, &ztxt, px + (pw - tw) / 2, py + 17, 11.5, fg);
         }
     } else {
         let cw = 380.min((win_w - 24).max(220));
         let cx = win_w / 2 - cw / 2;
         let cy = view_y + view_h / 2 - 58;
-        draw_card(&mut sc, Rect::new(cx, cy, cw, 116), accent);
+        sc.fill_rounded_rect(cx, cy, cw, 116, adwaita::RADIUS_MD, 0x303034, 255);
         draw_icon_badge(&mut sc, Rect::new(cx + 28, cy + 16, 44, 44), Symbol::Photo, true, accent.soft_bg, accent.soft_fg, 24);
         let title = sc.truncate_text_bold(fonts, "RustX Photo Viewer", 15.5, (cw - 96).max(80));
         sc.draw_text_bold(fonts, &title, cx + 84, cy + 44, 15.5, accent.text_primary);
@@ -333,8 +338,8 @@ fn draw_app(
         sc.draw_text(fonts, &sub, cx + 24, cy + 82, 11.0, accent.text_secondary);
     }
 
-    // Paint the toolbar after the viewport so a panned image can't cover it.
-    draw_toolbar_background(&mut sc, win_w, TOOLBAR_H, accent);
+    // Paint the seamless headerbar after the viewport so a panned image can't cover it.
+    sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_deep, 255);
     for button in tool_buttons(win_w) {
         let hov = app.hover == HoverZone::ToolBtn(button.action);
         let mut bounds = button.bounds;
@@ -403,16 +408,16 @@ fn draw_app(
             let ih = 158;
             let ix = win_w - iw - 12 + ((1.0 - info_t) * 16.0).round() as i32;
             let iy = TOOLBAR_H + 12;
-            let bg_alpha = (info_t * 246.0).round() as u8;
-            let brd_alpha = (info_t * 215.0).round() as u8;
-            sc.fill_rounded_rect(ix + 1, iy + 3, iw, ih, adwaita::RADIUS_MD, 0x000000, (info_t * 68.0).round() as u8);
-            sc.fill_rounded_rect(ix, iy, iw, ih, adwaita::RADIUS_MD, accent.surface, bg_alpha);
-            sc.stroke_rounded_rect(ix, iy, iw, ih, adwaita::RADIUS_MD, accent.border_hairline, brd_alpha);
+            let bg_alpha = (info_t * 244.0).round() as u8;
+            let brd_alpha = (info_t * 22.0).round() as u8;
+            sc.fill_rounded_rect(ix + 1, iy + 3, iw, ih, adwaita::RADIUS_MD, 0x000000, (info_t * 64.0).round() as u8);
+            sc.fill_rounded_rect(ix, iy, iw, ih, adwaita::RADIUS_MD, 0x2A2A2E, bg_alpha);
+            sc.stroke_rounded_rect(ix, iy, iw, ih, adwaita::RADIUS_MD, 0xFFFFFF, brd_alpha);
             let fg_pct = (info_t * 100.0).round() as u32;
-            let fg_pri = state_layer(accent.surface, accent.text_primary, fg_pct);
-            let fg_sec = state_layer(accent.surface, accent.text_secondary, fg_pct);
+            let fg_pri = state_layer(0x2A2A2E, 0xFFFFFF, fg_pct);
+            let fg_sec = state_layer(0x2A2A2E, accent.text_secondary, fg_pct);
             sc.draw_text_bold(fonts, "Image Details", ix + 16, iy + 25, 12.5, fg_pri);
-            sc.fill_rect(ix + 1, iy + 36, iw - 2, 1, accent.border_hairline, (info_t * 190.0).round() as u8);
+            sc.fill_rect(ix + 1, iy + 36, iw - 2, 1, 0xFFFFFF, (info_t * 20.0).round() as u8);
             let mp = (img.width as f64 * img.height as f64) / 1_000_000.0;
             let rows = [
                 ("Format", img.format.clone()),

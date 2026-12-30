@@ -385,8 +385,9 @@ pub fn draw_overlays(
 
 pub fn tabs(app: &FilesApp, width: i32) -> impl Iterator<Item = (usize, Rect)> {
     let count = app.workspace.tabs.len();
-    let tab_width = ((width - 125) / count.min(8) as i32).clamp(55, 154);
-    let visible = ((width - 125) / tab_width).max(1) as usize;
+    let avail = (width - SIDEBAR_W - 125).max(55);
+    let tab_width = (avail / count.min(8) as i32).clamp(55, 160);
+    let visible = (avail / tab_width).max(1) as usize;
     let start = app
         .workspace
         .active
@@ -397,7 +398,7 @@ pub fn tabs(app: &FilesApp, width: i32) -> impl Iterator<Item = (usize, Rect)> {
         .map(move |(offset, index)| {
             (
                 index,
-                Rect::new(8 + offset as i32 * tab_width, 4, tab_width - 3, 26),
+                Rect::new(SIDEBAR_W + 10 + offset as i32 * tab_width, 5, tab_width - 4, 24),
             )
         })
 }
@@ -434,8 +435,7 @@ pub fn draw_preview(
     let x = width - drawer + slide_dx;
     let y = TOOLBAR_H + PATHBAR_H + 4;
     let ph = (height - STATUS_H - y).max(0);
-    sc.fill_rounded_rect(x + 4, y, drawer - 10, ph, adwaita::RADIUS_MD, accent.bg_sidebar, 255);
-    sc.stroke_rounded_rect(x + 4, y, drawer - 10, ph, adwaita::RADIUS_MD, accent.border_hairline, 210);
+    sc.fill_rounded_rect(x + 4, y, drawer - 10, ph, adwaita::RADIUS_MD, accent.surface_elevated, 255);
     let Some(item) = app.selected_items().first().copied() else {
         sc.draw_text(
             fonts,
@@ -603,14 +603,15 @@ pub fn draw_tabs(
     width: i32,
     accent: AccentPalette,
 ) {
-    let ind_x = app.springs.get_or(S_TAB_IND_X, 8.0).round() as i32;
-    let ind_w = app.springs.get_or(S_TAB_IND_W, 148.0).round().max(24.0) as i32;
-    let max_tab_r = (width - 116).max(8);
+    let ind_x = app.springs.get_or(S_TAB_IND_X, (SIDEBAR_W + 10) as f32).round() as i32;
+    let ind_w = app.springs.get_or(S_TAB_IND_W, 156.0).round().max(24.0) as i32;
+    let max_tab_r = (width - 116).max(SIDEBAR_W + 10);
+    let shade = if accent.is_light() { 0x000000 } else { 0xFFFFFF };
     if ind_x < max_tab_r {
-        let cx = ind_x.max(4);
+        let cx = ind_x.max(SIDEBAR_W + 6);
         let cw = (ind_w - (cx - ind_x)).min(max_tab_r - cx).max(16);
-        sc.fill_rounded_rect(cx, 4, cw, 26, adwaita::RADIUS_SM, accent.surface_elevated, 255);
-        sc.stroke_rounded_rect(cx, 4, cw, 26, adwaita::RADIUS_SM, accent.border_subtle, 220);
+        let pill_bg = state_layer(accent.bg_deep, shade, 9);
+        sc.fill_rounded_rect(cx, 5, cw, 24, adwaita::RADIUS_SM, pill_bg, 255);
     }
     for (i, rect) in tabs(app, width) {
         let active = i == app.workspace.active;
@@ -684,23 +685,10 @@ pub fn draw_other_pane(
     let (left, end) = pane_bounds(app, width, !tab.right);
     let top = TOOLBAR_H + PATHBAR_H;
     let ph = (height - STATUS_H - top).max(0);
-    sc.fill_rounded_rect(left + 3, top, end - left - 6, ph, adwaita::RADIUS_MD, accent.bg_sidebar, 255);
-    sc.stroke_rounded_rect(left + 3, top, end - left - 6, ph, adwaita::RADIUS_MD, accent.border_hairline, 200);
+    sc.fill_rounded_rect(left + 3, top, end - left - 6, ph, adwaita::RADIUS_MD, state_layer(accent.bg_deep, if accent.is_light() { 0x000000 } else { 0xFFFFFF }, 4), 255);
     let details = view::DetailsColumns::new(left, end, false);
     if app.view == ViewMode::Details {
-        sc.fill_rounded_rect_corners(
-            left + 4,
-            top + 1,
-            (end - left - 8).max(0),
-            HEADER_H - 1,
-            adwaita::RADIUS_MD - 1,
-            adwaita::RADIUS_MD - 1,
-            0,
-            0,
-            accent.bg_header,
-            255,
-        );
-        sc.fill_rect(left + 4, top + HEADER_H - 1, (end - left - 8).max(0), 1, accent.border_hairline, 255);
+        sc.fill_rect(left + 8, top + HEADER_H - 1, (end - left - 16).max(0), 1, if accent.is_light() { 0x000000 } else { 0xFFFFFF }, 18);
         ui::draw_details_headers(sc, fonts, &details, top + 17, accent.text_secondary);
     } else {
         let name = if other.in_trash {

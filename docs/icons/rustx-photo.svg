@@ -1,19 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
   <defs>
-    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#1c71d8"/>
-      <stop offset="100%" stop-color="#3584e4"/>
+    <linearGradient id="psky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3584e4"/>
+      <stop offset="100%" stop-color="#62a0ea"/>
     </linearGradient>
-    <linearGradient id="frame" x1="0" y1="0" x2="0" y2="1">
+    <linearGradient id="pfr" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#f6f5f4"/>
       <stop offset="100%" stop-color="#deddda"/>
     </linearGradient>
   </defs>
-  <rect x="4" y="8" width="56" height="50" rx="8" fill="#1d1d20" opacity="0.32"/>
-  <rect x="4" y="6" width="56" height="50" rx="8" fill="#9a9996"/>
-  <rect x="4" y="6" width="56" height="47" rx="8" fill="url(#frame)"/>
-  <rect x="8.5" y="10.5" width="47" height="38" rx="3.5" fill="url(#sky)"/>
-  <circle cx="43.5" cy="20.5" r="4.8" fill="#f5c211"/>
-  <path d="M26 48.5l13.5-17 16 17H26z" fill="#62a0ea"/>
-  <path d="M8.5 48.5l13.5-20 14.5 20h-28z" fill="#f6f5f4" opacity="0.92"/>
+  <rect x="5" y="9" width="54" height="48" rx="9" fill="#18181b" opacity="0.32"/>
+  <rect x="5" y="7" width="54" height="48" rx="9" fill="#9a9996"/>
+  <rect x="5" y="7" width="54" height="45.5" rx="9" fill="url(#pfr)"/>
+  <rect x="9.5" y="11.5" width="45" height="36.5" rx="4" fill="url(#psky)"/>
+  <circle cx="43.5" cy="21" r="4.6" fill="#f5c211"/>
+  <path d="M27 48l12.5-15.5L54.5 48H27z" fill="#99c1f1"/>
+  <path d="M9.5 48L22.5 29 36.5 48h-27z" fill="#f6f5f4" opacity="0.94"/>
 </svg>

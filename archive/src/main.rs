@@ -15,7 +15,7 @@ use rustx_common::notify::send_toast;
 use rustx_common::theme::{adwaita, state_layer, AccentPalette};
 use rustx_common::ui::{
     draw_btn, draw_input, draw_modal_surface, draw_primary_btn, draw_progress_bar, draw_spinner,
-    draw_status_bar, draw_toolbar_background, draw_vscrollbar, toolbar_hit, ButtonStyle,
+    draw_status_bar, draw_vscrollbar, toolbar_hit, ButtonStyle,
     ContextMenu, FileDialog, FileDialogMode, FileDialogOutcome, Rect, ToolbarButton, ToolbarLayout,
 };
 use rustx_media::classify::{classify_path, is_likely_text, open_file_in_rustx, spawn_pkg_install, FileKind};
@@ -518,7 +518,9 @@ fn draw_app(
     canvas.clear(accent.bg_base);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
-    draw_toolbar_background(&mut sc, win_w, TOOLBAR_H, accent);
+    let shade = if accent.is_light() { 0x000000 } else { 0xFFFFFF };
+    // Seamless flat content headerbar (#222226 bg_base, no bottom divider or gradient)
+    sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_base, 255);
     for button in app.toolbar_buttons(win_w) {
         let ins = app.press_inset(button.action);
         let b = Rect::new(
@@ -536,16 +538,11 @@ fn draw_app(
         }
     }
 
-    // AdwBanner info / stats strip with reveal animation on archive load
+    // Borderless tonal AdwBanner / info card (matches Ref 1 info banner!)
     let by = TOOLBAR_H;
     let banner_t = app.springs.get_or(KEY_BANNER_REVEAL, 1.0).clamp(0.0, 1.0);
-    let banner_bg = if app.stats.is_some() {
-        accent.soft_bg
-    } else {
-        accent.surface_elevated
-    };
-    sc.fill_rect(0, by, win_w, BANNER_H, banner_bg, 255);
-    sc.fill_rect(0, by + BANNER_H - 1, win_w, 1, accent.border_hairline, 255);
+    let banner_bg = state_layer(accent.bg_base, shade, if accent.is_light() { 4 } else { 7 });
+    sc.fill_rounded_rect(10, by + 3, (win_w - 20).max(0), BANNER_H - 6, adwaita::RADIUS_MD, banner_bg, 255);
     if let Some(ref st) = app.stats {
         let dy = ((1.0 - banner_t) * -5.0).round() as i32;
         let txt_pct = (banner_t * 100.0).round().clamp(0.0, 100.0) as u32;
@@ -599,10 +596,9 @@ fn draw_app(
         );
     }
 
-    // Inner path + Flat + GtkSearchEntry filter
+    // Seamless inner path + Flat + search filter
     let ny = by + BANNER_H;
-    sc.fill_rect(0, ny, win_w, NAV_H, accent.bg_sidebar, 255);
-    sc.fill_rect(0, ny + NAV_H - 1, win_w, 1, accent.border_hairline, 255);
+    sc.fill_rect(0, ny, win_w, NAV_H, accent.bg_base, 255);
     let inner_disp = if app.inner_dir.is_empty() {
         "Archive Root /".to_string()
     } else {
@@ -649,10 +645,10 @@ fn draw_app(
         accent,
     );
 
-    // Table column header
+    // Table column header (seamless bg_base with subtle hairline)
     let hy = ny + NAV_H;
-    sc.fill_rect(0, hy, win_w, HEADER_H, accent.bg_header, 255);
-    sc.fill_rect(0, hy + HEADER_H - 1, win_w, 1, accent.border_hairline, 255);
+    sc.fill_rect(0, hy, win_w, HEADER_H, accent.bg_base, 255);
+    sc.fill_rect(12, hy + HEADER_H - 1, (win_w - 24).max(0), 1, shade, 18);
     sc.draw_text_bold(fonts, "Entry Name", 16, hy + 17, 10.5, accent.text_secondary);
     sc.draw_text_bold(fonts, "Size", win_w - 220, hy + 17, 10.5, accent.text_secondary);
     sc.draw_text_bold(fonts, "Packed", win_w - 120, hy + 17, 10.5, accent.text_secondary);
@@ -701,15 +697,13 @@ fn draw_app(
             0.0
         };
         if sel {
-            let sel_bg = state_layer(accent.bg_base, accent.soft_bg, (sel_pop_t * 100.0).round() as u32);
-            let brd_a = (sel_pop_t * 155.0).round() as u8;
+            let sel_bg = state_layer(accent.bg_base, shade, (sel_pop_t * 11.0).round() as u32);
             sc.fill_rounded_rect(8, ry + 2, win_w - 24, ROW_H - 4, adwaita::RADIUS_SM, sel_bg, 255);
-            sc.stroke_rounded_rect(8, ry + 2, win_w - 24, ROW_H - 4, adwaita::RADIUS_SM, accent.primary, brd_a);
         } else if row_hov_t > 0.01 {
-            let hbg = state_layer(accent.bg_base, accent.surface_active, (row_hov_t * 75.0).round() as u32);
+            let hbg = state_layer(accent.bg_base, shade, (row_hov_t * 6.0).round() as u32);
             sc.fill_rounded_rect(8, ry + 2, win_w - 24, ROW_H - 4, adwaita::RADIUS_SM, hbg, 255);
         }
-        sc.fill_rect(10, ry + ROW_H - 1, (win_w - 26).max(1), 1, accent.border_hairline, 110);
+        sc.fill_rect(12, ry + ROW_H - 1, (win_w - 30).max(1), 1, shade, 18);
 
         let (bcol, bfg) = if row.is_dir {
             (
@@ -736,11 +730,7 @@ fn draw_app(
             row.display_name.clone()
         };
         let dn = sc.truncate_text_w(fonts, &label, 11.5, (win_w - 280).max(0), row.is_dir);
-        let name_fg = if sel {
-            if accent.is_light() { accent.text_primary } else { accent.soft_fg }
-        } else {
-            accent.text_primary
-        };
+        let name_fg = accent.text_primary;
         sc.draw_text_w(fonts, &dn, 44, ry + 18, 11.5, name_fg, row.is_dir);
         if !row.is_dir {
             sc.draw_text(fonts, &fmt_bytes(row.size), win_w - 220, ry + 18, 10.5, accent.text_secondary);

@@ -9,7 +9,7 @@ use rustx_common::gfx::{FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_icon_label, draw_symbol_state, Symbol};
 use rustx_common::motion::{load_reduced_motion, SpringPool, PRESS, SNAPPY};
 use rustx_common::theme::adwaita;
-use rustx_common::ui::{draw_flat_btn, draw_status_bar, draw_toolbar_background, Rect};
+use rustx_common::ui::{draw_flat_btn, draw_status_bar, Rect};
 use std::time::{Duration, Instant};
 use sysstat::SysMonitorState;
 use x11rb::protocol::Event;
@@ -269,21 +269,23 @@ fn main() {
             let body = Rect::new(0, HEADER, w, h - HEADER - STATUS);
             canvas.clear(a.bg_base);
             let mut sc = ScaledCanvas::new(canvas, win.win_scale);
-            draw_toolbar_background(&mut sc, w, HEADER, a);
+            let shade = if a.is_light() { 0x000000 } else { 0xFFFFFF };
+            // Seamless content headerbar (same #222226 bg_base — no divider line or gradient!)
+            sc.fill_rect(0, 0, w, HEADER, a.bg_base, 255);
 
-            // Centered 4-tab AdwViewSwitcher
+            // Centered 4-tab neutral AdwViewSwitcher (NO blue fill, NO heavy borders!)
             let (tabs, compact_tabs) = switcher_rects(w);
             let sw_x = tabs[0].x - 2;
             let sw_w = tabs[3].x + tabs[3].width - tabs[0].x + 4;
-            sc.fill_rounded_rect(sw_x, 6, sw_w, 34, adwaita::RADIUS_SM, a.surface_elevated, 200);
-            sc.stroke_rounded_rect(sw_x, 6, sw_w, 34, adwaita::RADIUS_SM, a.border_hairline, 180);
+            let sw_track = rustx_common::theme::state_layer(a.bg_base, shade, 8);
+            let sw_active = rustx_common::theme::state_layer(a.bg_base, shade, 16);
+            sc.fill_rounded_rect(sw_x, 6, sw_w, 34, adwaita::RADIUS_SM, sw_track, 255);
             let ind_x = shell
                 .springs
                 .get_or(SP_TAB_IND, tabs[shell.section].x as f32)
                 .round() as i32;
             let clamped_ind = ind_x.clamp(tabs[0].x, tabs[3].x);
-            sc.fill_rounded_rect(clamped_ind, 8, tabs[0].width, 30, adwaita::RADIUS_SM - 2, a.surface_active, 255);
-            sc.stroke_rounded_rect(clamped_ind, 8, tabs[0].width, 30, adwaita::RADIUS_SM - 2, a.border_subtle, 140);
+            sc.fill_rounded_rect(clamped_ind, 8, tabs[0].width, 30, adwaita::RADIUS_SM - 2, sw_active, 255);
             for (i, (&r, (&label, icon))) in tabs
                 .iter()
                 .zip(SECTIONS.iter().zip(SECTION_ICONS))
@@ -324,7 +326,7 @@ fn main() {
             let pause_press = shell.springs.get(SP_PAUSE_BTN).clamp(0.0, 1.0);
             let refresh_press = shell.springs.get(SP_REFRESH_BTN).clamp(0.0, 1.0);
 
-            // Interval button
+            // Interval button (borderless tonal pill)
             let r_int = controls[0];
             draw_flat_btn(
                 &mut sc,
@@ -338,7 +340,6 @@ fn main() {
                 false,
                 a,
             );
-            sc.stroke_rounded_rect(r_int.x, r_int.y, r_int.width, r_int.height, adwaita::RADIUS_SM, a.border_hairline, 170);
 
             // Pause / Resume & Refresh
             for (i, (r, (label, active, icon))) in [controls[1], controls[2]]

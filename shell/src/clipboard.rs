@@ -17,7 +17,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 pub const WIDTH: i32 = 340;
 pub const HEIGHT: i32 = 360;
-pub const RADIUS: i32 = adwaita::RADIUS_MD;
+pub const RADIUS: i32 = 20;
 
 // Disjoint spring key namespace 0x05__ reserved for clipboard.rs
 pub const KEY_CLIP_HOVER_Y: u64 = 0x0501_0000_0000_0000;
@@ -669,13 +669,17 @@ impl Clipboard {
         hover_y: f32,
         hover_alpha: f32,
     ) {
+        let is_light = accent.is_light();
+        let pill_bg = if is_light { accent.input_bg } else { 0x3A3A3E };
+        let row_bg = if is_light { accent.surface_elevated } else { 0x343438 };
+        let row_hover = if is_light { accent.surface_active } else { 0x454549 };
         let mut sc = ScaledCanvas::new(canvas, scale);
-        sc.fill_rounded_rect(12, 12, 244, 34, adwaita::RADIUS_SM, accent.input_bg, 255);
+        sc.fill_rounded_rect(12, 12, 244, 34, 17, pill_bg, 255);
         if !self.filter.is_empty() {
-            sc.stroke_rounded_rect(11, 11, 246, 36, adwaita::RADIUS_SM + 1, accent.primary, 55);
-            sc.stroke_rounded_rect(12, 12, 244, 34, adwaita::RADIUS_SM, accent.primary, 195);
+            sc.stroke_rounded_rect(12, 12, 244, 34, 17, accent.primary, 195);
         } else {
-            sc.stroke_rounded_rect(12, 12, 244, 34, adwaita::RADIUS_SM, accent.border_subtle, 190);
+            let rim = if is_light { 0x000000 } else { 0xFFFFFF };
+            sc.stroke_rounded_rect(12, 12, 244, 34, 17, rim, 20);
         }
         let filter = if self.filter.is_empty() {
             "Filter clipboard…"
@@ -686,51 +690,50 @@ impl Clipboard {
         sc.draw_text(
             fonts,
             &filter,
-            22,
+            24,
             34,
             12.0,
             if self.filter.is_empty() { accent.text_muted } else { accent.text_primary },
         );
-        let clear_bg = if self.hover_clear { accent.danger_solid } else { accent.surface_elevated };
-        let clear_fg = if self.hover_clear { th::DANGER_TEXT } else { accent.text_primary };
-        sc.fill_rounded_rect(264, 12, 64, 34, adwaita::RADIUS_SM, clear_bg, 255);
-        sc.stroke_rounded_rect(264, 12, 64, 34, adwaita::RADIUS_SM, accent.border_hairline, 180);
+        let clear_bg = if self.hover_clear { row_hover } else { pill_bg };
+        let clear_fg = accent.text_primary;
+        sc.fill_rounded_rect(264, 12, 64, 34, 17, clear_bg, 255);
         sc.draw_text_bold(fonts, "Clear", 281, 34, 12.0, clear_fg);
         let visible_rows: Vec<_> = self.filtered().skip(self.scroll).take(VISIBLE).collect();
         if visible_rows.is_empty() {
             sc.draw_text(fonts, "No clipboard items", 22, 84, 12.0, accent.text_muted);
             return;
         }
-        // Pass 1: base row cards
+        // Pass 1: borderless tonal row cards
         for row in 0..visible_rows.len() {
             let y = ROW_TOP + row as i32 * ROW_STEP;
-            sc.fill_rounded_rect(12, y, 316, ROW_STEP - 3, adwaita::RADIUS_SM, accent.surface_elevated, 255);
+            sc.fill_rounded_rect(12, y, 316, ROW_STEP - 3, adwaita::RADIUS_SM, row_bg, 255);
         }
-        // Sliding spring hover highlight (fades smoothly in and out even after mouse leave)
+        // Sliding spring hover highlight (neutral translucent lift)
         let ha = (hover_alpha.clamp(0.0, 1.0) * 245.0).round() as u8;
         if ha > 5 {
             let hy = hover_y
                 .round()
                 .clamp(ROW_TOP as f32, (ROW_TOP + (visible_rows.len().saturating_sub(1) as i32) * ROW_STEP) as f32)
                 as i32;
-            sc.fill_rounded_rect(12, hy, 316, ROW_STEP - 3, adwaita::RADIUS_SM, accent.surface_active, ha);
+            sc.fill_rounded_rect(12, hy, 316, ROW_STEP - 3, adwaita::RADIUS_SM, row_hover, ha);
         }
-        // Pass 2: borders, icons, text, and delete buttons
+        // Pass 2: icons, text, and monochrome circular delete buttons
         for (row, (_, item)) in visible_rows.iter().enumerate() {
             let y = ROW_TOP + row as i32 * ROW_STEP;
             let del_hov = self.hover_row == Some(row) && self.hover_del;
-            sc.stroke_rounded_rect(12, y, 316, ROW_STEP - 3, adwaita::RADIUS_SM, accent.border_hairline, 160);
             let mut x = 22;
             if item.target == self.png || item.target == self.jpeg {
-                sc.stroke_rounded_rect(x, y + 9, 18, 14, 3, accent.soft_fg, 255);
-                sc.fill_circle(x + 6, y + 14, 2.0, accent.soft_fg, 255);
-                sc.fill_rect(x + 9, y + 17, 6, 3, accent.soft_fg, 255);
+                sc.stroke_rounded_rect(x, y + 9, 18, 14, 3, accent.text_secondary, 255);
+                sc.fill_circle(x + 6, y + 14, 2.0, accent.text_secondary, 255);
+                sc.fill_rect(x + 9, y + 17, 6, 3, accent.text_secondary, 255);
                 x += 26;
             }
             let preview = sc.truncate_text(fonts, &item.preview, 12.0, 284 - x);
             sc.draw_text(fonts, &preview, x, y + 21, 12.0, accent.text_primary);
             if del_hov {
-                sc.fill_circle(310, y + 16, 9.0, accent.danger_solid, 235);
+                let d_bg = if is_light { th::state_layer(row_hover, 0x000000, 12) } else { 0x525256 };
+                sc.fill_circle(310, y + 16, 10.0, d_bg, 255);
             }
             draw_symbol(
                 &mut sc,
@@ -738,7 +741,7 @@ impl Clipboard {
                 310,
                 y + 16,
                 12,
-                if del_hov { th::DANGER_TEXT } else { accent.text_muted },
+                if del_hov { accent.text_primary } else { accent.text_muted },
             );
         }
     }

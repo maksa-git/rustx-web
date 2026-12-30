@@ -5,11 +5,10 @@
       <stop offset="100%" stop-color="#186978"/>
     </linearGradient>
   </defs>
-  <rect x="4" y="6" width="56" height="54" rx="14" fill="#1d1d20" opacity="0.38"/>
-  <rect x="4" y="4" width="56" height="54" rx="14" fill="#114a55"/>
-  <rect x="4" y="4" width="56" height="51" rx="14" fill="url(#cbg)"/>
-    <path d="M32 12l16 6v12.5c0 9.6-6.8 16.3-16 19.5-9.2-3.2-16-9.9-16-19.5V18l16-6z" fill="#f6f5f4"/>
-  <path d="M25 30l5 5 10-11" fill="none" stroke="#186978" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="5" y="7" width="54" height="52" rx="14" fill="#18181b" opacity="0.32"/>
+  <rect x="5" y="5" width="54" height="52" rx="14" fill="#114a55"/>
+  <rect x="5" y="5" width="54" height="49.5" rx="14" fill="url(#cbg)"/>
+    <path d="M32 13l15 5.6v11.8c0 9.1-6.4 15.4-15 18.6-8.6-3.2-15-9.5-15-18.6V18.6L32 13z" fill="#f6f5f4"/>
+  <path d="M25.5 30l4.6 4.6 9.4-10.2" fill="none" stroke="#186978" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
 
-  <rect x="4.75" y="4.75" width="54.5" height="49.5" rx="13.25" fill="none" stroke="#f6f5f4" stroke-opacity="0.15" stroke-width="1.5"/>
 </svg>

@@ -1,18 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
   <defs>
     <clipPath id="cardclip">
-      <rect x="4" y="9" width="56" height="44" rx="9"/>
+      <rect x="5" y="10" width="54" height="42" rx="9"/>
     </clipPath>
   </defs>
-  <rect x="4" y="11" width="56" height="44" rx="9" fill="#1d1d20" opacity="0.4"/>
+  <rect x="5" y="12" width="54" height="42" rx="9" fill="#18181b" opacity="0.38"/>
   <g clip-path="url(#cardclip)">
-    <rect x="4" y="9" width="28" height="44" fill="#242428"/>
-    <rect x="32" y="9" width="28" height="44" fill="#deddda"/>
-    <path d="M4 38c9-6 18-6 28 0v15H4V38z" fill="#3584e4" opacity="0.85"/>
-    <path d="M32 38c10-6 19-6 28 0v15H32V38z" fill="#62a0ea"/>
-    <circle cx="18" cy="23" r="6" fill="#78aeed" opacity="0.9"/>
-    <circle cx="46" cy="23" r="6" fill="#e5a50a"/>
-    <rect x="31.25" y="9" width="1.5" height="44" fill="#1d1d20" opacity="0.25"/>
+    <rect x="5" y="10" width="27" height="42" fill="#222226"/>
+    <rect x="32" y="10" width="27" height="42" fill="#deddda"/>
+    <path d="M5 38c9-5.5 18-5.5 27 0v14H5V38z" fill="#3584e4"/>
+    <path d="M32 38c9-5.5 18-5.5 27 0v14H32V38z" fill="#99c1f1"/>
+    <circle cx="18.5" cy="24" r="5.5" fill="#62a0ea"/>
+    <circle cx="45.5" cy="24" r="5.5" fill="#e5a50a"/>
   </g>
-  <rect x="4.75" y="9.75" width="54.5" height="42.5" rx="8.25" fill="none" stroke="#f6f5f4" stroke-opacity="0.16" stroke-width="1.5"/>
+  <rect x="5.75" y="10.75" width="52.5" height="40.5" rx="8.25" fill="none" stroke="#f6f5f4" stroke-opacity="0.12" stroke-width="1.5"/>
 </svg>

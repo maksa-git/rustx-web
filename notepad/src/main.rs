@@ -13,7 +13,7 @@ use rustx_common::notify::send_toast;
 use rustx_common::theme::{adwaita, state_layer, AccentPalette};
 use rustx_common::ui::{
     draw_btn, draw_danger_btn, draw_flat_btn, draw_input, draw_linked_btn, draw_modal_surface,
-    draw_primary_btn, draw_status_bar, draw_tonal_segment, draw_toolbar_background, toolbar_hit,
+    draw_primary_btn, draw_status_bar, toolbar_hit,
     ContextMenu, FileDialog, FileDialogMode, FileDialogOutcome, Rect, ToolbarButton, ToolbarLayout,
 };
 use std::path::PathBuf;
@@ -433,9 +433,12 @@ fn draw_app(
     canvas.clear(accent.input_bg);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
-    // Flat AdwHeaderBar (40px w/ hairline border) & 9px linked toolbar groups
-    draw_toolbar_background(&mut sc, win_w, TOOLBAR_H, accent);
+    // Seamless flat AdwHeaderBar (#222226 dark, no bottom divider line)
+    sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_base, 255);
     let buttons = tool_buttons(win_w);
+    let is_light = accent.is_light();
+    let seg_track = if is_light { accent.surface_elevated } else { 0x3A3A3E };
+    let seg_active = if is_light { state_layer(accent.bg_base, 0x000000, 14) } else { 0x555559 };
     for button in &buttons {
         let i = button.action;
         let lbl = button.label;
@@ -443,16 +446,30 @@ fn draw_app(
         let Rect { x: bx, y: by, width: bw, height: bh } = button.bounds;
         let draw_bounds = Rect::new(bx + ins, by + ins, (bw - ins * 2).max(12), (bh - ins * 2).max(12));
         let hov = app.hover == HoverZone::ToolBtn(i);
-        let active = (lbl == "Find" && app.find_open)
-            || (lbl == "Wrap" && app.wrap)
-            || (lbl == "Save" && app.cur().dirty);
+        let is_save_dirty = lbl == "Save" && app.cur().dirty;
+        let is_toggle_on = (lbl == "Find" && app.find_open) || (lbl == "Wrap" && app.wrap);
+        let active = is_save_dirty || is_toggle_on;
         let is_start = TOOL_GROUP_STARTS.contains(&i);
         let is_end = i + 1 == buttons.len() || TOOL_GROUP_STARTS.contains(&(i + 1));
         let left = if is_start { adwaita::RADIUS_SM } else { 0 };
         let right = if is_end { adwaita::RADIUS_SM } else { 0 };
-        let text = draw_tonal_segment(&mut sc, draw_bounds, (left, right), hov, active, accent);
+        // Neutral active grey for segmented toggles (Find/Wrap); accent blue only for dirty Save
+        let (fill, text) = if is_save_dirty {
+            (if hov { accent.hover } else { accent.primary }, accent.on_primary)
+        } else if is_toggle_on {
+            (if hov { state_layer(seg_active, accent.text_primary, 8) } else { seg_active }, accent.text_primary)
+        } else {
+            (if hov { state_layer(seg_track, accent.text_primary, 8) } else { seg_track }, accent.text_primary)
+        };
+        sc.fill_rounded_rect_corners(
+            draw_bounds.x, draw_bounds.y, draw_bounds.width, draw_bounds.height,
+            left, right, right, left, fill, 255,
+        );
         if !is_start {
-            sc.fill_rect(bx, draw_bounds.y + 4, 1, (draw_bounds.height - 8).max(4), accent.border_hairline, 255);
+            sc.fill_rect(bx, draw_bounds.y + 4, 1, (draw_bounds.height - 8).max(4), 0xFFFFFF, if is_light { 0 } else { 20 });
+            if is_light {
+                sc.fill_rect(bx, draw_bounds.y + 4, 1, (draw_bounds.height - 8).max(4), 0x000000, 22);
+            }
         }
         let tw = sc.measure_text_bold(fonts, lbl, 11.5);
         let tx = if let Some(symbol) = TOOL_SYMBOLS[i] {
@@ -465,17 +482,20 @@ fn draw_app(
         sc.draw_text_bold(fonts, lbl, tx, draw_bounds.y + (draw_bounds.height + 9) / 2, 11.5, text);
     }
 
-    // AdwTabBar (9px active tab pill with sliding spring indicator)
-    sc.fill_rect(0, TOOLBAR_H, win_w, TABBAR_H, accent.bg_sidebar, 255);
-    sc.fill_rect(0, TOOLBAR_H + TABBAR_H - 1, win_w, 1, accent.border_hairline, 255);
+    // AdwTabBar (seamless #222226 bar, borderless neutral translucent active pill)
+    sc.fill_rect(0, TOOLBAR_H, win_w, TABBAR_H, accent.bg_base, 255);
+    sc.fill_rect(0, TOOLBAR_H + TABBAR_H - 1, win_w, 1, if is_light { 0x000000 } else { 0xFFFFFF }, 20);
     let tab_ind_x = app.springs.get_or(S_TAB_X, NotepadApp::tab_rect(app.active_tab).0 as f32).round() as i32;
     let tab_ind_w = app.springs.get_or(S_TAB_W, 152.0).round() as i32;
     let max_tab_right = win_w - 40;
     if tab_ind_x < max_tab_right {
         let clamped_x = tab_ind_x.max(4);
         let clamped_w = (tab_ind_w - (clamped_x - tab_ind_x)).min(max_tab_right - clamped_x).max(12);
-        sc.fill_rounded_rect(clamped_x, TOOLBAR_H + 3, clamped_w, TABBAR_H - 6, adwaita::RADIUS_SM, accent.surface_elevated, 255);
-        sc.stroke_rounded_rect(clamped_x, TOOLBAR_H + 3, clamped_w, TABBAR_H - 6, adwaita::RADIUS_SM, accent.border_subtle, 220);
+        sc.fill_rounded_rect(
+            clamped_x, TOOLBAR_H + 3, clamped_w, TABBAR_H - 6, adwaita::RADIUS_SM,
+            if is_light { 0x000000 } else { 0xFFFFFF },
+            if is_light { 18 } else { 28 },
+        );
     }
     for (i, tab) in app.tabs.iter().enumerate() {
         let (tx, ty, tw, th_h) = NotepadApp::tab_rect(i);
@@ -485,7 +505,11 @@ fn draw_app(
         let act = i == app.active_tab;
         let hov = matches!(app.hover, HoverZone::Tab(t) | HoverZone::TabClose(t) if t == i);
         if !act && hov {
-            sc.fill_rounded_rect(tx, ty, tw, th_h, adwaita::RADIUS_SM, accent.surface_active, 165);
+            sc.fill_rounded_rect(
+                tx, ty, tw, th_h, adwaita::RADIUS_SM,
+                if is_light { 0x000000 } else { 0xFFFFFF },
+                15,
+            );
         }
         if tab.dirty {
             sc.fill_circle(tx + 12, ty + th_h / 2, 3.2, accent.primary, 255);
@@ -531,8 +555,8 @@ fn draw_app(
     };
     if cur_fb_h > 0 {
         let fy = TOOLBAR_H + TABBAR_H;
-        sc.fill_rect(0, fy, win_w, cur_fb_h, accent.bg_header, 255);
-        sc.fill_rect(0, fy + cur_fb_h - 1, win_w, 1, accent.border_hairline, 255);
+        sc.fill_rect(0, fy, win_w, cur_fb_h, accent.bg_base, 255);
+        sc.fill_rect(0, fy + cur_fb_h - 1, win_w, 1, if is_light { 0x000000 } else { 0xFFFFFF }, 20);
         if cur_fb_h >= 22 && find_t > 0.2 {
             let row_y = fy + (cur_fb_h - 26) / 2;
             let fw = ((win_w - 320) / 2).clamp(110, 220);
@@ -583,8 +607,8 @@ fn draw_app(
     let vis_lines = (ed_h / lh).max(1) as usize;
     let cw = ((mono.cell_w(phys_px) as f32) / scale).max(5.0);
 
-    sc.fill_rect(0, ed_top, gw, ed_h, accent.bg_sidebar, 255);
-    sc.fill_rect(gw, ed_top, 1, ed_h, accent.border_hairline, 255);
+    sc.fill_rect(0, ed_top, gw, ed_h, if is_light { accent.bg_sidebar } else { accent.bg_deep }, 255);
+    sc.fill_rect(gw, ed_top, 1, ed_h, if is_light { 0x000000 } else { 0xFFFFFF }, 18);
 
     for row in 0..=vis_lines {
         let li = buf.scroll_line + row;
@@ -597,7 +621,8 @@ fn draw_app(
         }
         if li == buf.cursor.0 {
             let active_line_bg = state_layer(accent.input_bg, accent.text_primary, 5);
-            sc.fill_rect(0, ry, gw, lh, state_layer(accent.bg_sidebar, accent.text_primary, 5), 255);
+            let gutter_base = if is_light { accent.bg_sidebar } else { accent.bg_deep };
+            sc.fill_rect(0, ry, gw, lh, state_layer(gutter_base, accent.text_primary, 5), 255);
             sc.fill_rect(gw + 1, ry, win_w - gw - 1, lh, active_line_bg, 255);
         }
         let num_str = format!("{}", li + 1);

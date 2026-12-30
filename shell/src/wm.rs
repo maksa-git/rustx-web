@@ -23,7 +23,7 @@ const MAX_SAVED_SIZES: usize = 512;
 pub const TITLE_H: i32 = 40;
 pub const BORDER: i32 = 1;
 pub const CSD_BORDER: i32 = 1;
-pub const WIN_RADIUS: i32 = 15;
+pub const WIN_RADIUS: i32 = 12;
 pub const CORNER_GRAB: i32 = 14;
 pub const MIN_WIN_W: i32 = 220;
 pub const MIN_WIN_H: i32 = 120;
@@ -1631,7 +1631,7 @@ impl WindowManager {
         draw_bottom: bool,
     ) {
         let s = |v: i32| scale_i32(v, self.scale);
-        let (frame, client, cw, ch, decorated, maximized, snapped, border_i32, hover_btn, btn_hover_t, btn_press_t, is_internal_settings, title_disp, icon_name) = {
+        let (frame, client, cw, ch, decorated, maximized, snapped, border_i32, _hover_btn, btn_hover_t, btn_press_t, is_internal_settings, title_disp, icon_name) = {
             let c = &self.clients[idx];
             if c.fullscreen || c.w <= 0 || c.h <= 0 {
                 return;
@@ -1664,20 +1664,28 @@ impl WindowManager {
         } else {
             0
         };
-        let border_col = self.accent.border_hairline;
-        let title_bg = match (is_active, self.accent.is_light()) {
-            (true, false) => th::adwaita::dark::HEADERBAR_BG_COLOR,
-            (false, false) => th::adwaita::dark::HEADERBAR_BACKDROP_COLOR,
+        let is_light = self.accent.is_light();
+        let border_col = if is_light {
+            th::state_layer(self.accent.bg_base, 0x000000, 14)
+        } else {
+            th::state_layer(self.accent.bg_base, 0xFFFFFF, 9)
+        };
+        let title_bg = match (is_active, is_light) {
+            (true, false) => if is_internal_settings { 0x222226 } else { 0x242428 },
+            (false, false) => 0x1E1E22,
             (true, true) => th::adwaita::light::HEADERBAR_BG_COLOR,
             (false, true) => th::adwaita::light::HEADERBAR_BACKDROP_COLOR,
         };
         let bg_col = if is_active {
-            self.accent.bg_base
+            if is_light { self.accent.bg_base } else { 0x222226 }
         } else {
             title_bg
         };
-        let title_hairline = self.accent.border_hairline;
-        let btn_close_fg = self.accent.danger;
+        let title_hairline = if is_light {
+            th::state_layer(title_bg, 0x000000, 10)
+        } else {
+            th::state_layer(title_bg, 0xFFFFFF, 7)
+        };
 
         // Clean 1px Libadwaita hairline border around sides, bottom, and top (cavity fill if HiDPI b >= 2).
         let b = border_i32 as u16;
@@ -1746,10 +1754,22 @@ impl WindowManager {
         }
 
         let tw = fonts.measure_text_w(&title_disp, 13.0 * self.scale, is_active);
-        let accent_primary = self.accent.primary;
         let accent_text = self.accent.text_primary;
         let accent_muted = self.accent.text_muted;
         let accent_sub = self.accent.text_secondary;
+        let sidebar_hdr_w = scale_i32(crate::settings::SIDEBAR_W, self.scale).min(cw);
+        let sidebar_hdr_bg = if is_light {
+            self.accent.bg_sidebar
+        } else if is_active {
+            0x2E2E32
+        } else {
+            0x26262A
+        };
+        let seam_col = if is_light {
+            th::state_layer(sidebar_hdr_bg, 0x000000, 12)
+        } else {
+            0x18181B
+        };
         let tb = &mut self.tb_canvas;
         tb.resize(cw as u32, th as u32);
         if rounded && win_r > 0 && cw > 6 {
@@ -1763,47 +1783,85 @@ impl WindowManager {
                 title_bg,
                 255,
             );
+            if is_internal_settings && sidebar_hdr_w > 4 {
+                tb.fill_rounded_rect(
+                    1,
+                    1,
+                    sidebar_hdr_w - 1,
+                    th + win_r + 2,
+                    (win_r - 1).max(1),
+                    sidebar_hdr_bg,
+                    255,
+                );
+                // Square off the right edge of the sidebar header slice where it meets the content pane
+                tb.fill_rect((sidebar_hdr_w - win_r).max(1), 1, win_r.min(sidebar_hdr_w), th - 1, sidebar_hdr_bg, 255);
+                tb.fill_rect(sidebar_hdr_w - 1, 1, 1, th - 1, seam_col, 255);
+            }
             tb.stroke_rounded_rect(0, 0, cw, th + win_r + 4, win_r, border_col, 255);
-            tb.fill_rect(1, th - 1, (cw - 2).max(0), 1, title_hairline, 255);
+            if !is_internal_settings {
+                tb.fill_rect(1, th - 1, (cw - 2).max(0), 1, title_hairline, 255);
+            }
         } else {
             // Use fill_rect (never fill_rounded_rect with radius 0, which gfx.rs clamps to >= 1).
             tb.fill_rect(0, 0, cw, th, title_bg, 255);
+            if is_internal_settings && sidebar_hdr_w > 4 {
+                tb.fill_rect(0, 0, sidebar_hdr_w, th, sidebar_hdr_bg, 255);
+                tb.fill_rect(sidebar_hdr_w - 1, 0, 1, th, seam_col, 255);
+            }
             tb.fill_rect(0, 0, cw, 1, border_col, 255);
             tb.fill_rect(0, 0, 1, th, border_col, 255);
             tb.fill_rect((cw - 1).max(0), 0, 1, th, border_col, 255);
-            tb.fill_rect(1, th - 1, (cw - 2).max(0), 1, title_hairline, 255);
+            if !is_internal_settings {
+                tb.fill_rect(1, th - 1, (cw - 2).max(0), 1, title_hairline, 255);
+            }
         }
 
         let cy = th / 2;
-        let ico_px = scale_u32(18, self.scale);
-        let ico_key = if icon_name.is_empty() {
-            "application-x-executable"
+        if is_internal_settings && sidebar_hdr_w > s(120) {
+            // Ref 1 & 2 integrated sidebar headerbar: Search icon left, bold "Settings" center, Menu icon right
+            let hdr_fg = if is_active { accent_text } else { accent_muted };
+            let lbl = "Settings";
+            let lw = fonts.measure_text_w(lbl, 13.5 * self.scale, true);
+            let lx = (sidebar_hdr_w - lw) / 2;
+            tb.draw_text_w(fonts, lbl, lx, s(25), 13.5 * self.scale, hdr_fg, true);
+            let mut sc = ScaledCanvas::new(tb, self.scale);
+            let log_sb = (sidebar_hdr_w as f32 / self.scale).round() as i32;
+            let log_cy = (cy as f32 / self.scale).round() as i32;
+            draw_symbol(&mut sc, Symbol::Search, 20, log_cy, 15, hdr_fg);
+            draw_symbol(&mut sc, Symbol::Menu, log_sb - 20, log_cy, 15, hdr_fg);
         } else {
-            icon_name.as_str()
-        };
-        if let Some(ico) = self.icons.get(ico_key, ico_px) {
-            let ix = s(14);
-            let iy = (th - ico.height as i32) / 2;
-            self.tb_canvas.blit_rgba(ix, iy, ico.width, ico.height, &ico.data);
-        } else {
-            self.tb_canvas.fill_circle(
-                s(18),
-                cy,
-                3.0 * self.scale,
-                if is_active { accent_primary } else { self.accent.border_strong },
-                255,
-            );
+            let ico_px = scale_u32(18, self.scale);
+            let ico_key = if icon_name.is_empty() {
+                "application-x-executable"
+            } else {
+                icon_name.as_str()
+            };
+            if let Some(ico) = self.icons.get(ico_key, ico_px) {
+                let ix = s(14);
+                let iy = (th - ico.height as i32) / 2;
+                self.tb_canvas.blit_rgba(ix, iy, ico.width, ico.height, &ico.data);
+            } else {
+                self.tb_canvas.fill_circle(
+                    s(18),
+                    cy,
+                    3.0 * self.scale,
+                    if is_active { accent_sub } else { self.accent.border_strong },
+                    255,
+                );
+            }
+
+            let tb = &mut self.tb_canvas;
+            if !title_disp.is_empty() && cw > s(134) {
+                let max_right = (cw - s(96) - tw).max(s(38));
+                let tx = ((cw - tw) / 2).clamp(s(38), max_right);
+                let title_col = if is_active { accent_text } else { accent_muted };
+                tb.draw_text_w(fonts, &title_disp, tx, s(24), 13.0 * self.scale, title_col, is_active);
+            }
         }
 
         let tb = &mut self.tb_canvas;
-        if !title_disp.is_empty() && cw > s(134) {
-            let max_right = (cw - s(96) - tw).max(s(38));
-            let tx = ((cw - tw) / 2).clamp(s(38), max_right);
-            let title_col = if is_active { accent_text } else { accent_muted };
-            tb.draw_text_w(fonts, &title_disp, tx, s(24), 13.0 * self.scale, title_col, is_active);
-        }
-
-        // GNOME/Libadwaita flat 24px circular window controls: Minimize (1), Maximize/Restore (2), Close (3)
+        // GNOME 47/48 flat circular #343438 24px window controls: Minimize (1), Maximize/Restore (2), Close (3)
+        // Always visible monochrome circles — NO colored close button (Refs 1, 2, 3, 4).
         let t = self.scale.round().max(1.0) as i32;
         let r_btn = 12.0 * self.scale;
         let close_cx = cw - s(22);
@@ -1817,35 +1875,53 @@ impl WindowManager {
         let p_max = btn_press_t[1].clamp(0.0, 1.25);
         let p_close = btn_press_t[2].clamp(0.0, 1.25);
 
-        let idle_fg = if is_active { accent_sub } else { accent_muted };
-        let min_fg = if hover_btn == 1 || h_min > 0.5 { accent_text } else { idle_fg };
+        let btn_rest = if is_light {
+            th::state_layer(title_bg, 0x000000, 7)
+        } else if is_active {
+            0x343438
+        } else {
+            0x2B2B2F
+        };
+        let btn_hov_col = if is_light {
+            th::state_layer(title_bg, 0x000000, 14)
+        } else {
+            0x444448
+        };
+        let idle_fg = if is_active { accent_text } else { accent_muted };
+        let min_fg = idle_fg;
         let max_fg = if is_internal_settings {
-            title_hairline
-        } else if hover_btn == 2 || h_max > 0.5 {
-            accent_text
+            if is_light { th::state_layer(title_bg, 0x000000, 22) } else { 0x626266 }
         } else {
             idle_fg
         };
-        let close_fg = if hover_btn == 3 || h_close > 0.5 { btn_close_fg } else { idle_fg };
+        let close_fg = idle_fg;
 
         // Minimize button
-        if h_min > 0.01 {
-            let bg = th::state_layer(title_bg, accent_text, (10.0 * h_min).round().clamp(0.0, 18.0) as u32);
-            let r = (r_btn * (0.90 + 0.10 * h_min - 0.08 * p_min)).max(2.0);
-            let a = (h_min * 255.0).round().clamp(0.0, 255.0) as u8;
-            tb.fill_circle(min_cx, cy, r, bg, a);
-        }
         {
+            let bg = if h_min > 0.01 {
+                th::state_layer(btn_rest, btn_hov_col, (h_min * 100.0).round().clamp(0.0, 100.0) as u32)
+            } else {
+                btn_rest
+            };
+            let r = (r_btn * (1.0 - 0.07 * p_min)).max(2.0);
+            tb.fill_circle(min_cx, cy, r, bg, 255);
             let mut sc = ScaledCanvas::new(tb, self.scale);
-            draw_symbol(&mut sc, Symbol::Minus, (min_cx as f32 / self.scale).round() as i32, (cy as f32 / self.scale).round() as i32, 12, min_fg);
+            draw_symbol(&mut sc, Symbol::Minus, (min_cx as f32 / self.scale).round() as i32, (cy as f32 / self.scale).round() as i32, 11, min_fg);
         }
 
-        // Fixed-size Settings shares the layout with a disabled maximize glyph.
-        if h_max > 0.01 && !is_internal_settings {
-            let bg = th::state_layer(title_bg, accent_text, (10.0 * h_max).round().clamp(0.0, 18.0) as u32);
-            let r = (r_btn * (0.90 + 0.10 * h_max - 0.08 * p_max)).max(2.0);
-            let a = (h_max * 255.0).round().clamp(0.0, 255.0) as u8;
-            tb.fill_circle(max_cx, cy, r, bg, a);
+        // Maximize / Restore button (disabled muted glyph for fixed-size Settings)
+        {
+            let bg = if h_max > 0.01 && !is_internal_settings {
+                th::state_layer(btn_rest, btn_hov_col, (h_max * 100.0).round().clamp(0.0, 100.0) as u32)
+            } else {
+                btn_rest
+            };
+            let r = if is_internal_settings {
+                r_btn
+            } else {
+                (r_btn * (1.0 - 0.07 * p_max)).max(2.0)
+            };
+            tb.fill_circle(max_cx, cy, r, bg, 255);
         }
         if maximized {
             let o = s(2).max(2);
@@ -1860,7 +1936,7 @@ impl WindowManager {
             tb.fill_rect(left, top + o, t, bx_s, max_fg, 255);
             tb.fill_rect(left + bx_s - t, top + o, t, bx_s, max_fg, 255);
         } else {
-            let full = s(9).max(7);
+            let full = s(8).max(6);
             let x0 = max_cx - full / 2;
             let y0 = cy - full / 2;
             tb.fill_rect(x0, y0, full, t, max_fg, 255);
@@ -1869,16 +1945,17 @@ impl WindowManager {
             tb.fill_rect(x0 + full - t, y0, t, full, max_fg, 255);
         }
 
-        // Close button
-        if h_close > 0.01 {
-            let bg = th::state_layer(title_bg, self.accent.danger, (16.0 * h_close).round().clamp(0.0, 24.0) as u32);
-            let r = (r_btn * (0.90 + 0.10 * h_close - 0.08 * p_close)).max(2.0);
-            let a = (h_close * 255.0).round().clamp(0.0, 255.0) as u8;
-            tb.fill_circle(close_cx, cy, r, bg, a);
-        }
+        // Close button (monochrome #343438 circle, NO red fill/tint per Refs 1–4)
         {
+            let bg = if h_close > 0.01 {
+                th::state_layer(btn_rest, btn_hov_col, (h_close * 100.0).round().clamp(0.0, 100.0) as u32)
+            } else {
+                btn_rest
+            };
+            let r = (r_btn * (1.0 - 0.07 * p_close)).max(2.0);
+            tb.fill_circle(close_cx, cy, r, bg, 255);
             let mut sc = ScaledCanvas::new(tb, self.scale);
-            draw_symbol(&mut sc, Symbol::Close, (close_cx as f32 / self.scale).round() as i32, (cy as f32 / self.scale).round() as i32, 12, close_fg);
+            draw_symbol(&mut sc, Symbol::Close, (close_cx as f32 / self.scale).round() as i32, (cy as f32 / self.scale).round() as i32, 11, close_fg);
         }
 
         tb.put_to_x11(conn, frame, gc, depth);

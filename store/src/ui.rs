@@ -3,7 +3,7 @@ use rustx_common::icons::{draw_icon_badge, draw_icon_btn, draw_icon_input, draw_
 use rustx_common::motion::{load_reduced_motion, SpringPool};
 use rustx_common::theme::{self as th, adwaita, AccentPalette};
 use rustx_common::ui::{
-    draw_btn, draw_card, draw_danger_btn, draw_modal_surface, draw_primary_btn, draw_progress_bar,
+    draw_btn, draw_danger_btn, draw_modal_surface, draw_primary_btn, draw_progress_bar,
     draw_spinner, Rect,
 };
 use crate::catalog::{parse_hex_color, Catalog, Category, InstalledPkgMeta, StoreApp};
@@ -483,10 +483,11 @@ fn draw_app_card(
         || state.hover == HitZone::CardLaunch(app_idx)
         || state.hover == HitZone::CardRemove(app_idx);
 
-    let card_rect = Rect::new(x, y, w, CARD_H);
+    let shade = if accent.is_light() { 0x000000 } else { 0xFFFFFF };
+    let card_bg = th::state_layer(accent.bg_base, shade, if accent.is_light() { 4 } else { 7 });
     if is_queued {
         sc.fill_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.soft_bg, 255);
-        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.primary, 220);
+        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.primary, 190);
     } else if card_hover {
         sc.fill_rounded_rect(
             x,
@@ -494,12 +495,11 @@ fn draw_app_card(
             w,
             CARD_H,
             adwaita::RADIUS_MD,
-            th::state_layer(accent.surface_elevated, accent.text_primary, 5),
+            th::state_layer(card_bg, shade, 5),
             255,
         );
-        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.border_subtle, 220);
     } else {
-        draw_card(sc, card_rect, accent);
+        sc.fill_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, card_bg, 255);
     }
 
     // Real SVG/PNG app icon
@@ -620,10 +620,11 @@ fn draw_apt_card(
     let accent = state.accent;
     let is_queued = state.apt_queued.contains(&hit.pkg);
     let is_hover = state.hover == HitZone::AptToggle(idx);
-    let card_rect = Rect::new(x, y, w, CARD_H);
+    let shade = if accent.is_light() { 0x000000 } else { 0xFFFFFF };
+    let card_bg = th::state_layer(accent.bg_base, shade, if accent.is_light() { 4 } else { 7 });
     if is_queued {
         sc.fill_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.soft_bg, 255);
-        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.primary, 220);
+        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.primary, 190);
     } else if is_hover {
         sc.fill_rounded_rect(
             x,
@@ -631,12 +632,11 @@ fn draw_apt_card(
             w,
             CARD_H,
             adwaita::RADIUS_MD,
-            th::state_layer(accent.surface_elevated, accent.text_primary, 5),
+            th::state_layer(card_bg, shade, 5),
             255,
         );
-        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.border_subtle, 220);
     } else {
-        draw_card(sc, card_rect, accent);
+        sc.fill_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, card_bg, 255);
     }
 
     if let Some(ico) = icons.get(&hit.pkg, ico_px) {
@@ -687,10 +687,11 @@ fn draw_update_card(
     let accent = state.accent;
     let is_queued = state.updates_queued.contains(&upd.pkg);
     let is_hover = state.hover == HitZone::UpdateToggle(idx);
-    let card_rect = Rect::new(x, y, w, CARD_H);
+    let shade = if accent.is_light() { 0x000000 } else { 0xFFFFFF };
+    let card_bg = th::state_layer(accent.bg_base, shade, if accent.is_light() { 4 } else { 7 });
     if is_queued {
         sc.fill_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.soft_bg, 255);
-        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.primary, 220);
+        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.primary, 190);
     } else if is_hover {
         sc.fill_rounded_rect(
             x,
@@ -698,12 +699,11 @@ fn draw_update_card(
             w,
             CARD_H,
             adwaita::RADIUS_MD,
-            th::state_layer(accent.surface_elevated, accent.text_primary, 5),
+            th::state_layer(card_bg, shade, 5),
             255,
         );
-        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.border_subtle, 220);
     } else {
-        draw_card(sc, card_rect, accent);
+        sc.fill_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, card_bg, 255);
     }
 
     if let Some(ico) = icons.get(&upd.pkg, ico_px) {
@@ -839,10 +839,8 @@ pub fn draw_ui(
         sc.fill_rounded_rect(w - 10, thumb_y, 4, thumb_h, 2, thumb_col, 235);
     }
 
-    // 3. Flat AdwHeaderBar + Sub-bar (drawn over scrolled grid overflow)
-    sc.fill_rect(SIDEBAR_W, 0, w - SIDEBAR_W, cy0, accent.bg_header, 255);
-    sc.fill_rect(SIDEBAR_W, HEADER_H - 1, w - SIDEBAR_W, 1, accent.border_hairline, 255);
-    sc.fill_rect(SIDEBAR_W, cy0 - 1, w - SIDEBAR_W, 1, accent.border_hairline, 255);
+    // 3. Seamless AdwHeaderBar + Sub-bar (same #222226 bg_base, no divider lines!)
+    sc.fill_rect(SIDEBAR_W, 0, w - SIDEBAR_W, cy0, accent.bg_base, 255);
 
     // Centered GtkSearchEntry
     let (sx, sy, sw, sh) = search_box_rect(w);
@@ -902,21 +900,29 @@ pub fn draw_ui(
         draw_btn(&mut sc, fonts, ax, ay, aw, ah, &label, sub_hov, false, accent);
     }
 
-    // 4. Adwaita Navigation Sidebar
+    // 4. Full-height GNOME 47/48 Adwaita Navigation Sidebar (#2e2e32)
+    let shade = if accent.is_light() { 0x000000 } else { 0xFFFFFF };
     sc.fill_rect(0, 0, SIDEBAR_W, h, accent.bg_sidebar, 255);
-    sc.fill_rect(SIDEBAR_W - 1, 0, 1, h, accent.border_hairline, 255);
-    if let Some(ico) = icons.get("rustx-store", card_ico_px) {
-        sc.blit_rgba_scaled(16, 11, ico.width, ico.height, &ico.data);
+    sc.fill_rect(SIDEBAR_W - 1, 0, 1, h, 0x000000, if accent.is_light() { 40 } else { 115 });
+    // Integrated sidebar headerbar: store icon left, bold centered title
+    if let Some(ico) = icons.get("rustx-store", scale_u32(28, scale)) {
+        sc.blit_rgba_scaled(16, 18, ico.width, ico.height, &ico.data);
     }
-    sc.draw_text_bold(fonts, "RustX Store", 62, 33, 21.0, accent.text_primary);
-    let sub_pkg = format!("{} · {} apps", state.pkg_mgr.name().split(' ').next().unwrap_or("Linux"), state.catalog.apps.len());
-    sc.draw_text(fonts, &sub_pkg, 62, 50, 11.0, accent.text_secondary);
+    let store_t = "Store";
+    let stw = sc.measure_text_bold(fonts, store_t, 14.5);
+    sc.draw_text_bold(fonts, store_t, (SIDEBAR_W - stw) / 2, 37, 14.5, accent.text_primary);
+    let sub_pkg = format!("{} apps", state.catalog.apps.len());
+    let spw = sc.measure_text(fonts, &sub_pkg, 10.5);
+    sc.draw_text(fonts, &sub_pkg, SIDEBAR_W - spw - 14, 36, 10.5, accent.text_muted);
 
-    sc.draw_text_bold(fonts, "Categories", 18, 78, 12.5, accent.text_secondary);
+    // Subtle horizontal section divider below header & before Installed/APT/Updates
+    sc.draw_text_bold(fonts, "Categories", 18, 78, 12.0, accent.text_secondary);
     let ind_y = state.springs.get_or(SP_CAT_IND_Y, cat_row_rect(0).1 as f32).round() as i32;
     let clamped_ind_y = ind_y.clamp(86, cat_row_rect(Category::SIDEBAR_LIST.len().saturating_sub(1)).1);
-    let sel_row_bg = th::state_layer(accent.bg_sidebar, accent.text_primary, 12);
+    let sel_row_bg = th::state_layer(accent.bg_sidebar, shade, 11);
     sc.fill_rounded_rect(12, clamped_ind_y, SIDEBAR_W - 24, 23, adwaita::RADIUS_SM, sel_row_bg, 255);
+    let div_y = cat_row_rect(10).1 - 5;
+    sc.fill_rect(14, div_y, SIDEBAR_W - 28, 1, shade, 20);
 
     for (idx, &cat) in Category::SIDEBAR_LIST.iter().enumerate() {
         let (bx, by, bw, bh) = cat_row_rect(idx);
@@ -960,7 +966,9 @@ pub fn draw_ui(
         }
     }
 
-    sc.draw_text_bold(fonts, "1-click bundles", 18, BUNDLES_Y - 8, 12.5, accent.text_secondary);
+    sc.fill_rect(14, BUNDLES_Y - 26, SIDEBAR_W - 28, 1, shade, 20);
+    sc.draw_text_bold(fonts, "1-click bundles", 18, BUNDLES_Y - 8, 12.0, accent.text_secondary);
+    let bundle_bg = th::state_layer(accent.bg_sidebar, shade, 6);
     for (b_idx, bundle) in state.catalog.bundles.iter().enumerate() {
         let Some((bx, by, bw, bh)) = bundle_row_rect(b_idx, h) else {
             break;
@@ -969,12 +977,11 @@ pub fn draw_ui(
         let hov = state.hover == HitZone::Bundle(b_idx);
         if active {
             sc.fill_rounded_rect(bx, by, bw, bh, adwaita::RADIUS_MD, accent.soft_bg, 255);
-            sc.stroke_rounded_rect(bx, by, bw, bh, adwaita::RADIUS_MD, accent.primary, 200);
+            sc.stroke_rounded_rect(bx, by, bw, bh, adwaita::RADIUS_MD, accent.primary, 190);
         } else if hov {
-            sc.fill_rounded_rect(bx, by, bw, bh, adwaita::RADIUS_MD, accent.surface_active, 255);
-            sc.stroke_rounded_rect(bx, by, bw, bh, adwaita::RADIUS_MD, accent.border_subtle, 200);
+            sc.fill_rounded_rect(bx, by, bw, bh, adwaita::RADIUS_MD, th::state_layer(bundle_bg, shade, 5), 255);
         } else {
-            draw_card(&mut sc, Rect::new(bx, by, bw, bh), accent);
+            sc.fill_rounded_rect(bx, by, bw, bh, adwaita::RADIUS_MD, bundle_bg, 255);
         }
         let bcol = parse_hex_color(&bundle.color);
         sc.fill_circle(bx + 12, by + 14, 3.5, bcol, 255);
@@ -1007,10 +1014,10 @@ pub fn draw_ui(
         }
     }
 
-    // 6. Sticky Footer Action Bar
+    // 6. Sticky Footer Action Bar (seamless bg_base with subtle hairline)
     let fy = h - FOOTER_H;
-    sc.fill_rect(SIDEBAR_W, fy, w - SIDEBAR_W, FOOTER_H, accent.bg_header, 255);
-    sc.fill_rect(SIDEBAR_W, fy, w - SIDEBAR_W, 1, accent.border_hairline, 255);
+    sc.fill_rect(SIDEBAR_W, fy, w - SIDEBAR_W, FOOTER_H, accent.bg_base, 255);
+    sc.fill_rect(SIDEBAR_W, fy, w - SIDEBAR_W, 1, shade, 18);
 
     let press_dy = (state.springs.get(SP_BTN_PRESS).clamp(0.0, 1.0) * 1.5).round() as i32;
     if state.busy {

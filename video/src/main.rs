@@ -8,8 +8,8 @@ use rustx_common::motion::{load_reduced_motion, SpringPool, BOUNCY, PRESS, SETTL
 use rustx_common::theme::{adwaita, state_layer, AccentPalette};
 use rustx_common::worker::LatestWorker;
 use rustx_common::ui::{
-    draw_btn, draw_card, draw_flat_btn, draw_linked_btn, draw_pill, draw_primary_btn,
-    draw_status_bar, draw_toolbar_background, toolbar_hit, ContextMenu, FileDialog, FileDialogMode,
+    draw_btn, draw_flat_btn, draw_linked_btn, draw_pill, draw_primary_btn,
+    draw_status_bar, toolbar_hit, ContextMenu, FileDialog, FileDialogMode,
     FileDialogOutcome, Rect, ToolbarButton,
 };
 use rustx_media::classify::{is_video_ext, spawn_pkg_install};
@@ -35,27 +35,25 @@ const SP_DOCK_PRESS: u64 = 4;
 const SP_PLAY_FEEDBACK: u64 = 5;
 const SP_STATUS_FADE: u64 = 6;
 
-const THUMB_REST: f32 = 7.0;
-const THUMB_HOVER: f32 = 8.5;
-const THUMB_DRAG: f32 = 9.5;
+const THUMB_REST: f32 = 6.5;
+const THUMB_HOVER: f32 = 8.0;
+const THUMB_DRAG: f32 = 9.0;
 
 fn osd_palette(base: AccentPalette) -> AccentPalette {
     let win = adwaita::dark::WINDOW_BG_COLOR;
-    let card = adwaita::dark::CARD_BG_COLOR;
-    let popover = adwaita::dark::POPOVER_BG_COLOR;
     AccentPalette {
         bg_deep: 0x000000,
-        bg_base: adwaita::dark::VIEW_BG_COLOR,
-        bg_header: adwaita::dark::HEADERBAR_BG_COLOR,
-        bg_sidebar: adwaita::dark::SIDEBAR_BG_COLOR,
-        surface: popover,
-        surface_elevated: card,
-        surface_active: state_layer(card, 0xFFFFFF, 10),
-        secondary_bg: card,
-        secondary_fg: adwaita::dark::WINDOW_FG_COLOR,
-        border_hairline: state_layer(win, 0xFFFFFF, 18),
-        border_subtle: state_layer(win, 0xFFFFFF, 26),
-        text_primary: adwaita::dark::WINDOW_FG_COLOR,
+        bg_base: 0x2A2A2E,
+        bg_header: 0x2A2A2E,
+        bg_sidebar: 0x2A2A2E,
+        surface: 0x2A2A2E,
+        surface_elevated: 0x3A3A3E,
+        surface_active: state_layer(0x3A3A3E, 0xFFFFFF, 10),
+        secondary_bg: 0x3A3A3E,
+        secondary_fg: 0xFFFFFF,
+        border_hairline: state_layer(win, 0xFFFFFF, 12),
+        border_subtle: state_layer(win, 0xFFFFFF, 18),
+        text_primary: 0xFFFFFF,
         text_secondary: adwaita::dark::DIM_LABEL_COLOR,
         text_muted: state_layer(win, 0xFFFFFF, 55),
         ..base
@@ -135,25 +133,23 @@ fn draw_scale_slider(
     w: i32,
     frac: f32,
     thumb_r: f32,
-    track_col: u32,
-    accent: AccentPalette,
+    fill_col: u32,
 ) {
     let frac = frac.clamp(0.0, 1.0);
-    let track_h = 4;
+    let track_h = 3;
     let ty = cy - track_h / 2;
-    let r = thumb_r.clamp(6.5, 10.5);
+    let r = thumb_r.clamp(6.0, 10.0);
     let usable = (w - SLIDER_PAD * 2).max(0);
     let kx = x + SLIDER_PAD + (usable as f32 * frac).round() as i32;
     if w > 0 {
-        sc.fill_rounded_rect(x, ty, w, track_h, 2, track_col, 255);
+        sc.fill_rounded_rect(x, ty, w, track_h, 2, 0xFFFFFF, 46);
     }
     let fill_w = (kx - x).clamp(0, w);
     if fill_w > 2 {
-        sc.fill_rounded_rect(x, ty, fill_w, track_h, 2, accent.primary, 255);
+        sc.fill_rounded_rect(x, ty, fill_w, track_h, 2, fill_col, 255);
     }
-    sc.fill_circle(kx, cy + 1, r + 0.5, 0x000000, 86);
+    sc.fill_circle(kx, cy + 1, r + 0.5, 0x000000, 68);
     sc.fill_circle(kx, cy, r, 0xFFFFFF, 255);
-    sc.stroke_ring_arc(kx, cy, (r - 0.8).max(0.5), r, false, false, 0x000000, 56);
 }
 
 const SPEEDS: [u32; 5] = [50, 100, 125, 150, 200];
@@ -388,8 +384,8 @@ fn draw_app(
     let mut sc = ScaledCanvas::new(canvas, scale);
     let osd = osd_palette(accent);
 
-    // Top bar (flat AdwHeaderBar)
-    draw_toolbar_background(&mut sc, win_w, TOPBAR_H, accent);
+    // Top bar (seamless flat AdwHeaderBar)
+    sc.fill_rect(0, 0, win_w, TOPBAR_H, if has_video_canvas { adwaita::dark::VIEW_BG_COLOR } else { accent.bg_deep }, 255);
     if let Some(ref m) = app.meta {
         let mid_max = (win_w - 148) - 166;
         if mid_max >= 60 {
@@ -448,12 +444,12 @@ fn draw_app(
         }
     }
 
-    // Missing FFmpeg or Empty Welcome Card (Adwaita 12px bordered surface)
+    // Missing FFmpeg or Empty Welcome Card (borderless tonal #303034, 12px radius)
     if !app.ffmpeg_ok {
         let cw = 390.min((win_w - 24).max(240));
         let cx = win_w / 2 - cw / 2;
         let cy = view_y + view_h / 2 - 68;
-        draw_card(&mut sc, Rect::new(cx, cy, cw, 136), accent);
+        sc.fill_rounded_rect(cx, cy, cw, 136, adwaita::RADIUS_MD, 0x303034, 255);
         draw_icon_badge(
             &mut sc,
             Rect::new(cx + 20, cy + 16, 32, 32),
@@ -478,7 +474,7 @@ fn draw_app(
         let cw = 350.min((win_w - 24).max(220));
         let cx = win_w / 2 - cw / 2;
         let cy = view_y + view_h / 2 - 54;
-        draw_card(&mut sc, Rect::new(cx, cy, cw, 108), accent);
+        sc.fill_rounded_rect(cx, cy, cw, 108, adwaita::RADIUS_MD, 0x303034, 255);
         draw_icon_badge(&mut sc, Rect::new(cx + 26, cy + 14, 44, 44), Symbol::Play, true, accent.soft_bg, accent.soft_fg, 22);
         let title = sc.truncate_text_bold(fonts, "RustX Video Player", 16.0, (cw - 98).max(80));
         sc.draw_text_bold(fonts, &title, cx + 84, cy + 40, 16.0, accent.text_primary);
@@ -497,9 +493,9 @@ fn draw_app(
             let (iw, ih) = (256, 142);
             let ix = win_w - iw - 14;
             let iy = view_y + 12 - ((1.0 - info_t) * 8.0).round() as i32;
-            sc.fill_rounded_rect(ix + 1, iy + 3, iw, ih, adwaita::RADIUS_MD, 0x000000, (70.0 * info_t).round() as u8);
-            sc.fill_rounded_rect(ix, iy, iw, ih, adwaita::RADIUS_MD, adwaita::dark::POPOVER_BG_COLOR, (232.0 * info_t).round() as u8);
-            sc.stroke_rounded_rect(ix, iy, iw, ih, adwaita::RADIUS_MD, 0xFFFFFF, (34.0 * info_t).round() as u8);
+            sc.fill_rounded_rect(ix + 1, iy + 3, iw, ih, 18, 0x000000, (68.0 * info_t).round() as u8);
+            sc.fill_rounded_rect(ix, iy, iw, ih, 18, 0x2A2A2E, (236.0 * info_t).round() as u8);
+            sc.stroke_rounded_rect(ix, iy, iw, ih, 18, 0xFFFFFF, (20.0 * info_t).round() as u8);
             let raw_pill = format!("{} / {}", m.vcodec, if m.has_audio { &m.acodec } else { "muted" });
             let pill_txt = sc.truncate_text_bold(fonts, &raw_pill, 11.0, iw - 48);
             let pill_w = (sc.measure_text_bold(fonts, &pill_txt, 11.0) + 20).clamp(64, iw - 28);
@@ -518,13 +514,12 @@ fn draw_app(
         }
     }
 
-    // Floating Showtime/Totem Dark Translucent OSD Control Dock
+    // Floating Ref 4 Rounded Pill OSD Control Dock (#2A2A2E, 22px radius, subtle hairline)
     let dl = dock_layout(win_w, win_h);
     let st = app.player.state();
-    let trough_col = state_layer(adwaita::dark::WINDOW_BG_COLOR, 0xFFFFFF, 26);
-    sc.fill_rounded_rect(dl.dock.x, dl.dock.y + 3, dl.dock.width, dl.dock.height, adwaita::RADIUS_LG, 0x000000, 82);
-    sc.fill_rounded_rect(dl.dock.x, dl.dock.y, dl.dock.width, dl.dock.height, adwaita::RADIUS_LG, adwaita::dark::POPOVER_BG_COLOR, 212);
-    sc.stroke_rounded_rect(dl.dock.x, dl.dock.y, dl.dock.width, dl.dock.height, adwaita::RADIUS_LG, 0xFFFFFF, 34);
+    sc.fill_rounded_rect(dl.dock.x, dl.dock.y + 3, dl.dock.width, dl.dock.height, 22, 0x000000, 72);
+    sc.fill_rounded_rect(dl.dock.x, dl.dock.y, dl.dock.width, dl.dock.height, 22, 0x2A2A2E, 232);
+    sc.stroke_rounded_rect(dl.dock.x, dl.dock.y, dl.dock.width, dl.dock.height, 22, 0xFFFFFF, 20);
 
     let pos_s = app.player.position_secs();
     let dur_s = app.player.duration_secs();
@@ -537,8 +532,7 @@ fn draw_app(
         dl.seek.width,
         seek_frac,
         app.springs.get_or(SP_SEEK_THUMB, THUMB_REST),
-        trough_col,
-        osd,
+        0xFFFFFF,
     );
     sc.draw_text(fonts, &fmt_duration(dur_s), dl.seek.x + dl.seek.width + 10, dl.dock.y + 18, 11.0, osd.text_muted);
 
@@ -557,7 +551,6 @@ fn draw_app(
     draw_btn(&mut sc, fonts, r_b10.x, r_b10.y, r_b10.width, r_b10.height, "-10s", app.hover == HoverZone::Back10Btn, false, osd);
     let play_bg = if app.hover == HoverZone::PlayBtn { osd.hover } else { osd.primary };
     sc.fill_rounded_rect(r_play.x, r_play.y, r_play.width, r_play.height, 14, play_bg, 255);
-    sc.draw_top_specular(r_play.x, r_play.y, r_play.width, 14, 0xFFFFFF, 28);
     draw_icon_label(&mut sc, fonts, r_play, play_lbl, if st == VideoState::Playing { Symbol::Pause } else { Symbol::Play }, st == VideoState::Playing, osd.on_primary);
     if r_step.width > 0 {
         draw_btn(&mut sc, fonts, r_step.x, r_step.y, r_step.width, r_step.height, "Step", app.hover == HoverZone::StepBtn, false, osd);
@@ -576,8 +569,7 @@ fn draw_app(
             dl.vol.width,
             app.volume as f32 / 100.0,
             app.springs.get_or(SP_VOL_THUMB, THUMB_REST),
-            trough_col,
-            osd,
+            0xFFFFFF,
         );
     }
 

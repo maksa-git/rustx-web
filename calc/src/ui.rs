@@ -3,7 +3,7 @@ use rustx_common::gfx::{FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_icon_badge, draw_icon_btn, draw_symbol, Symbol};
 use rustx_common::motion::{SpringPool, PRESS, SETTLE, SNAPPY};
 use rustx_common::theme::{adwaita, state_layer, AccentPalette};
-use rustx_common::ui::{draw_btn, draw_toolbar_background, Rect};
+use rustx_common::ui::{draw_btn, Rect};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -1034,15 +1034,29 @@ pub fn draw_calc(
 ) {
     sc.inner.clear(accent.bg_base);
 
-    // Flat AdwHeaderBar (42px) with AdwViewSwitcher Basic/Scientific pill tabs
-    draw_toolbar_background(sc, lw, TOP_H, accent);
+    // Seamless flat AdwHeaderBar (#222226 dark, no bottom divider line) with neutral segmented switcher
+    let is_light = accent.is_light();
+    let card_bg = if is_light { accent.input_bg } else { 0x303034 };
+    let key_bg = if is_light { accent.surface_elevated } else { 0x303034 };
+    let key_hov = if is_light {
+        state_layer(accent.surface_elevated, accent.text_primary, 8)
+    } else {
+        state_layer(0x303034, 0xFFFFFF, 9)
+    };
+    let key_press = if is_light {
+        accent.surface_active
+    } else {
+        state_layer(0x303034, 0xFFFFFF, 16)
+    };
+    let seg_track = if is_light { accent.surface_elevated } else { 0x3A3A3E };
+    let seg_active = if is_light { state_layer(accent.bg_base, 0x000000, 12) } else { 0x555559 };
+    sc.fill_rect(0, 0, lw, TOP_H, accent.bg_base, 255);
     let (tab_basic, tab_sci) = header_rects();
     let track_w = (tab_sci.0 + tab_sci.2) - tab_basic.0 + 4;
     let track_r = adwaita::RADIUS_SM;
-    sc.fill_rounded_rect(PAD, 8, track_w, 26, track_r, accent.bg_sidebar, 255);
-    sc.stroke_rounded_rect(PAD, 8, track_w, 26, track_r, accent.border_hairline, 200);
+    sc.fill_rounded_rect(PAD, 8, track_w, 26, track_r, seg_track, 255);
 
-    // Sliding active tab indicator pill
+    // Sliding active tab indicator pill (neutral grey, NO blue fill per GNOME 47/48)
     let ind_x = app.springs.get_or(S_TAB_X, match app.mode {
         CalcMode::Basic => tab_basic.0 as f32,
         CalcMode::Scientific => tab_sci.0 as f32,
@@ -1054,9 +1068,9 @@ pub fn draw_calc(
     let ind_w = ind_w.max(12);
     let ind_x = ind_x.clamp(PAD + 2, (PAD + track_w - 2 - ind_w).max(PAD + 2));
     let ind_fill = if app.hover == HoverZone::ModeTab(app.mode) {
-        accent.hover
+        state_layer(seg_active, accent.text_primary, 8)
     } else {
-        accent.primary
+        seg_active
     };
     sc.fill_rounded_rect(ind_x, 10, ind_w, 22, 7, ind_fill, 255);
 
@@ -1066,15 +1080,13 @@ pub fn draw_calc(
     ] {
         let active = app.mode == mode;
         let hover = app.hover == HoverZone::ModeTab(mode);
-        let fg = if active {
-            accent.on_primary
-        } else if hover {
+        let fg = if active || hover {
             accent.text_primary
         } else {
             accent.text_secondary
         };
         if !active && hover {
-            sc.fill_rounded_rect(rect.0, rect.1, rect.2, rect.3, 7, accent.surface_active, 160);
+            sc.fill_rounded_rect(rect.0, rect.1, rect.2, rect.3, 7, if is_light { 0x000000 } else { 0xFFFFFF }, 16);
         }
         let tw = sc.measure_text_w(fonts, label, 11.0, active);
         sc.draw_text_w(
@@ -1112,11 +1124,10 @@ pub fn draw_calc(
         accent,
     );
 
-    // Display Card (Libadwaita 12px surface with 1px hairline border)
+    // Display Card (borderless tonal #303034 12px card on #222226)
     let (disp_r, keypad_r, strip_y) = body_rects(app.mode, lw, lh);
     let (dx, dy, dw, dh) = disp_r;
-    sc.fill_rounded_rect(dx, dy, dw, dh, adwaita::RADIUS_MD, accent.input_bg, 255);
-    sc.stroke_rounded_rect(dx, dy, dw, dh, adwaita::RADIUS_MD, accent.border_hairline, 210);
+    sc.fill_rounded_rect(dx, dy, dw, dh, adwaita::RADIUS_MD, card_bg, 255);
 
     let inner_max_w = dw - 28;
     if app.copied_until.is_some_and(|t| Instant::now() < t) {
@@ -1207,19 +1218,17 @@ pub fn draw_calc(
             let pt = app.springs.get(S_MEM_BASE + i as u64).clamp(0.0, 1.0);
             let inset = (pt * 1.5).round() as i32;
             let rad = (adwaita::RADIUS_SM - if pt > 0.3 { 1 } else { 0 }).max(6);
-            let (bg, brd, fg) = if app.pressed == Some(HoverZone::MemBtn(i)) {
-                (accent.surface_active, accent.border_subtle, accent.text_primary)
+            let (bg, fg) = if app.pressed == Some(HoverZone::MemBtn(i)) {
+                (key_press, accent.text_primary)
             } else if hov && !dimmed {
-                (state_layer(accent.surface_elevated, accent.text_primary, 8), accent.border_subtle, accent.text_primary)
+                (key_hov, accent.text_primary)
             } else {
                 (
-                    accent.surface_elevated,
-                    accent.border_hairline,
+                    key_bg,
                     if dimmed { accent.text_muted } else { accent.text_secondary },
                 )
             };
             sc.fill_rounded_rect(mr.0 + inset, mr.1 + inset, mr.2 - inset * 2, mr.3 - inset * 2, rad, bg, 255);
-            sc.stroke_rounded_rect(mr.0 + inset, mr.1 + inset, mr.2 - inset * 2, mr.3 - inset * 2, rad, brd, 170);
             let tw = sc.measure_text(fonts, MEM_LABELS[i], 11.0);
             sc.draw_text(
                 fonts,
@@ -1232,7 +1241,7 @@ pub fn draw_calc(
         }
     }
 
-    // Keypads: crisp Adwaita 9px rounded key grid with spring press squish
+    // Keypads: borderless tonal Adwaita 9px rounded key grid with fast spring press squish
     let (sci_opt, (bx, bw)) = keypad_areas(app.mode, keypad_r.0, keypad_r.2);
     if let Some((sx, sw)) = sci_opt {
         let labels = if app.second_fn {
@@ -1251,15 +1260,14 @@ pub fn draw_calc(
                 let pt = app.springs.get(S_SCI_BASE + idx as u64).clamp(0.0, 1.0);
                 let inset = (pt * 1.5).round() as i32;
                 let rad = (adwaita::RADIUS_SM - if pt > 0.3 { 1 } else { 0 }).max(6);
-                let (bg, brd, fg) = if press {
-                    (accent.surface_active, accent.border_subtle, accent.text_primary)
+                let (bg, fg) = if press {
+                    (key_press, accent.text_primary)
                 } else if hov {
-                    (state_layer(accent.surface_elevated, accent.text_primary, 8), accent.border_subtle, accent.text_primary)
+                    (key_hov, accent.text_primary)
                 } else {
-                    (accent.surface_elevated, accent.border_hairline, accent.text_secondary)
+                    (key_bg, accent.text_secondary)
                 };
                 sc.fill_rounded_rect(cx + inset, ry + inset, cw - inset * 2, rh - inset * 2, rad, bg, 255);
-                sc.stroke_rounded_rect(cx + inset, ry + inset, cw - inset * 2, rh - inset * 2, rad, brd, 170);
                 let lbl = labels[idx];
                 let tw = sc.measure_text_w(fonts, lbl, 13.0, false);
                 sc.draw_text(fonts, lbl, cx + (cw - tw) / 2, ry + (rh + 9) / 2, 13.0, fg);
@@ -1296,7 +1304,6 @@ pub fn draw_calc(
                         accent.primary
                     };
                     sc.fill_rounded_rect(kx, ky, kw, kh, rad, bg, 255);
-                    sc.draw_top_specular(kx, ky, kw, rad, 0xFFFFFF, 26);
                     let tw = sc.measure_text_bold(fonts, label, 20.0);
                     sc.draw_text_bold(fonts, label, cx + (cw - tw) / 2, ry + (rh + 13) / 2, 20.0, accent.on_primary);
                 }
@@ -1318,7 +1325,6 @@ pub fn draw_calc(
                         (accent.soft_bg, accent.soft_fg)
                     };
                     sc.fill_rounded_rect(kx, ky, kw, kh, rad, bg, 255);
-                    sc.stroke_rounded_rect(kx, ky, kw, kh, rad, accent.border_hairline, 120);
                     let tw = sc.measure_text_bold(fonts, label, 18.0);
                     sc.draw_text_bold(fonts, label, cx + (cw - tw) / 2, ry + (rh + 12) / 2, 18.0, fg);
                 }
@@ -1333,28 +1339,26 @@ pub fn draw_calc(
                             (accent.tertiary_bg, accent.tertiary_fg)
                         }
                     } else if press {
-                        (accent.surface_active, accent.text_primary)
+                        (key_press, accent.text_primary)
                     } else if hov {
-                        (state_layer(accent.surface_elevated, accent.text_primary, 10), accent.text_primary)
+                        (key_hov, accent.text_primary)
                     } else {
-                        (accent.surface_elevated, accent.text_secondary)
+                        (key_bg, accent.text_secondary)
                     };
                     sc.fill_rounded_rect(kx, ky, kw, kh, rad, bg, 255);
-                    sc.stroke_rounded_rect(kx, ky, kw, kh, rad, accent.border_hairline, 150);
                     let px = if is_clear { 14.0 } else { 15.5 };
                     let tw = sc.measure_text_bold(fonts, label, px);
                     sc.draw_text_bold(fonts, label, cx + (cw - tw) / 2, ry + (rh + 10) / 2, px, fg);
                 }
                 BasicKind::Digit => {
                     let (bg, fg) = if press {
-                        (accent.surface_active, accent.text_primary)
+                        (key_press, accent.text_primary)
                     } else if hov {
-                        (state_layer(accent.surface_elevated, accent.text_primary, 8), accent.text_primary)
+                        (key_hov, accent.text_primary)
                     } else {
-                        (accent.surface_elevated, accent.text_primary)
+                        (key_bg, accent.text_primary)
                     };
                     sc.fill_rounded_rect(kx, ky, kw, kh, rad, bg, 255);
-                    sc.stroke_rounded_rect(kx, ky, kw, kh, rad, accent.border_hairline, 160);
                     let px = if label == "±" { 15.5 } else { 16.5 };
                     let tw = sc.measure_text_bold(fonts, label, px);
                     sc.draw_text_bold(fonts, label, cx + (cw - tw) / 2, ry + (rh + 11) / 2, px, fg);
@@ -1370,16 +1374,18 @@ pub fn draw_calc(
         let dy = ((1.0 - hist_t) * 10.0).round() as i32;
         let ov = (base_ov.0, base_ov.1 + dy, base_ov.2, base_ov.3);
         let bg_a = (hist_t * 252.0).round().clamp(0.0, 255.0) as u8;
-        let brd_a = (hist_t * 220.0).round().clamp(0.0, 255.0) as u8;
         let txt_pct = (hist_t * 100.0).round().clamp(0.0, 100.0) as u32;
-        let fg_primary = state_layer(accent.bg_sidebar, accent.text_primary, txt_pct);
-        let fg_secondary = state_layer(accent.bg_sidebar, accent.text_secondary, txt_pct);
-        let fg_muted = state_layer(accent.bg_sidebar, accent.text_secondary, txt_pct);
+        let hist_bg = if is_light { accent.bg_sidebar } else { 0x2A2A2E };
+        let fg_primary = state_layer(hist_bg, accent.text_primary, txt_pct);
+        let fg_secondary = state_layer(hist_bg, accent.text_secondary, txt_pct);
+        let fg_muted = state_layer(hist_bg, accent.text_secondary, txt_pct);
 
-        let shadow_alpha = if accent.is_light() { 42.0 } else { 70.0 };
+        let shadow_alpha = if is_light { 42.0 } else { 70.0 };
         sc.fill_rounded_rect(ov.0, ov.1 + 3, ov.2, ov.3, adwaita::RADIUS_MD, 0x000000, (hist_t * shadow_alpha).round() as u8);
-        sc.fill_rounded_rect(ov.0, ov.1, ov.2, ov.3, adwaita::RADIUS_MD, accent.bg_sidebar, bg_a);
-        sc.stroke_rounded_rect(ov.0, ov.1, ov.2, ov.3, adwaita::RADIUS_MD, accent.border_subtle, brd_a);
+        sc.fill_rounded_rect(ov.0, ov.1, ov.2, ov.3, adwaita::RADIUS_MD, hist_bg, bg_a);
+        if !is_light {
+            sc.stroke_rounded_rect(ov.0, ov.1, ov.2, ov.3, adwaita::RADIUS_MD, 0xFFFFFF, (hist_t * 22.0).round() as u8);
+        }
 
         sc.draw_text_bold(fonts, "History", ov.0 + 16, ov.1 + 23, 13.0, fg_primary);
         let close_p = (app.springs.get(S_HIST_CLOSE).clamp(0.0, 1.0) * 1.5).round() as i32;
@@ -1407,12 +1413,11 @@ pub fn draw_calc(
             let clear_p = (app.springs.get(S_HIST_CLEAR).clamp(0.0, 1.0) * 1.5).round() as i32;
             let clear_r = (ov.0 + ov.2 - 86 + clear_p, ov.1 + 6 + clear_p, 48 - clear_p * 2, 24 - clear_p * 2);
             let clear_bg = if app.hover == HoverZone::HistClear && hist_t > 0.5 {
-                accent.surface_active
+                state_layer(seg_track, accent.text_primary, 10)
             } else {
-                accent.surface_elevated
+                seg_track
             };
             sc.fill_rounded_rect(clear_r.0, clear_r.1, clear_r.2, clear_r.3, adwaita::RADIUS_SM, clear_bg, bg_a);
-            sc.stroke_rounded_rect(clear_r.0, clear_r.1, clear_r.2, clear_r.3, adwaita::RADIUS_SM, accent.border_hairline, brd_a);
             draw_symbol(
                 sc,
                 Symbol::Delete,
@@ -1423,14 +1428,14 @@ pub fn draw_calc(
             );
         }
 
-        sc.fill_rect(ov.0 + 12, ov.1 + 35, ov.2 - 24, 1, accent.border_hairline, brd_a);
+        sc.fill_rect(ov.0 + 12, ov.1 + 35, ov.2 - 24, 1, if is_light { 0x000000 } else { 0xFFFFFF }, (hist_t * 20.0).round() as u8);
 
         let list_y = ov.1 + 40;
         let row_h = 46;
         if app.history.is_empty() {
             if hist_t > 0.05 {
-                let badge_bg = state_layer(accent.bg_sidebar, accent.soft_bg, txt_pct);
-                let badge_fg = state_layer(accent.bg_sidebar, accent.primary, txt_pct);
+                let badge_bg = state_layer(hist_bg, accent.soft_bg, txt_pct);
+                let badge_fg = state_layer(hist_bg, accent.primary, txt_pct);
                 draw_icon_badge(
                     sc,
                     Rect::new(ov.0 + ov.2 / 2 - 18, ov.1 + ov.3 / 2 - 48, 36, 36),
@@ -1468,8 +1473,8 @@ pub fn draw_calc(
                         row_w,
                         row_h - 4,
                         adwaita::RADIUS_SM,
-                        accent.surface_elevated,
-                        bg_a,
+                        if is_light { 0x000000 } else { 0xFFFFFF },
+                        if is_light { 16 } else { 22 },
                     );
                 }
                 let e_disp = fit_right_text(sc, fonts, &format_display_expr(&entry.expr), 11.5, false, row_w - 16);

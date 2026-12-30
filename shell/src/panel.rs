@@ -36,7 +36,7 @@ pub const TOP_BAR_BOT: u32 = th::BG_DEEP;
 #[allow(dead_code)]
 pub const SURFACE_BOT: u32 = th::BG_SIDEBAR;
 
-pub const TOP_BAR_H: u32 = 32;
+pub const TOP_BAR_H: u32 = 30;
 
 /// Keep workspaces, restore, clock and the right-hand controls separately clickable.
 pub fn bar_scale(width: u32, requested: f32) -> f32 {
@@ -60,19 +60,19 @@ const ACT_PILL_W: i32 = (ACT_WS_X0 - ACT_PILL_X) + ACT_WS_SLOT_W * 4 + 6;
 
 pub const DOCK_H: u32 = 60;
 pub const DOCK_MARGIN_B: i32 = 12;
-pub const DOCK_RADIUS: i32 = adwaita::RADIUS_DOCK;
+pub const DOCK_RADIUS: i32 = 22;
 pub const DOCK_TILE: i32 = 42;
 pub const DOCK_PAD_X: i32 = 12;
 pub const DOCK_GAP: i32 = 6;
 pub const DOCK_DIV_GAP: i32 = 13;
 
 pub const TOOLTIP_H: i32 = 28;
-pub const TOOLTIP_RADIUS: i32 = adwaita::RADIUS_SM;
+pub const TOOLTIP_RADIUS: i32 = 10;
 
 pub const CTX_W: i32 = 212;
 pub const CTX_HEADER_H: i32 = 32;
 pub const CTX_ROW_H: i32 = 32;
-pub const CTX_RADIUS: i32 = adwaita::RADIUS_MD;
+pub const CTX_RADIUS: i32 = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BarHit {
@@ -523,8 +523,8 @@ pub fn draw_top_bar(
     canvas: &mut Canvas,
     fonts: &mut FontCache,
     icons: &mut IconCache,
-    backdrop: &BackdropBlur,
-    transparency: bool,
+    _backdrop: &BackdropBlur,
+    _transparency: bool,
     scale: f32,
     hover: BarHit,
     launcher_open: bool,
@@ -549,48 +549,34 @@ pub fn draw_top_bar(
     let phys_h = canvas.height as i32;
     let border_h = scale_i32(1, scale).max(1);
     let is_light = accent.is_light();
-
-    backdrop.fill_frosted_bar(
-        canvas,
-        0,
-        0,
-        accent.bg_deep,
-        accent.bg_deep,
-        crate::glass::desktop_tint_alpha_for(transparency, is_light),
-    );
-    canvas.fill_rect(
-        0,
-        phys_h - border_h,
-        phys_w,
-        border_h,
-        accent.border_hairline,
-        if is_light { 120 } else { 90 },
-    );
+    let bar_bg = if is_light { accent.bg_deep } else { 0x000000 };
+    canvas.clear(bar_bg);
+    if is_light {
+        canvas.fill_rect(0, phys_h - border_h, phys_w, border_h, accent.border_hairline, 110);
+    }
 
     let w = ((canvas.width as f32) / scale).round() as i32;
     let mut sc = ScaledCanvas::new(canvas, scale);
 
-    let py = 4;
+    let py = 3;
     let ph = 24;
     let prad = 12;
-    let cy = 16;
-    let by = 20;
+    let cy = 15;
+    let by = 19;
+    let pill_tint = if is_light { 0x000000 } else { 0xFFFFFF };
 
-    // GNOME Shell Activities pill with animated workspace dot/dash indicators
+    // GNOME 47/48 Activities workspace capsule (Ref 4: white pill active, dim dots inactive, flat at rest)
     let act_hovered = matches!(hover, BarHit::Activities | BarHit::Workspace(_));
     if switcher_open {
-        sc.fill_rounded_rect(ACT_PILL_X, py, ACT_PILL_W, ph, prad, accent.surface_active, 240);
-        sc.stroke_rounded_rect(ACT_PILL_X, py, ACT_PILL_W, ph, prad, accent.border_hairline, 160);
+        sc.fill_rounded_rect(ACT_PILL_X, py, ACT_PILL_W, ph, prad, pill_tint, 34);
     } else if act_hovered {
-        sc.fill_rounded_rect(ACT_PILL_X, py, ACT_PILL_W, ph, prad, accent.surface_active, 190);
-    } else {
-        sc.fill_rounded_rect(ACT_PILL_X, py, ACT_PILL_W, ph, prad, accent.surface_elevated, 120);
+        sc.fill_rounded_rect(ACT_PILL_X, py, ACT_PILL_W, ph, prad, pill_tint, 22);
     }
     let act_ico_px = scale_u32(14, scale);
     if let Some(ico) = icons.get("rustx-logo", act_ico_px) {
         sc.blit_rgba_scaled_fit(ACT_PILL_X + 8, py + 5, 14, 14, ico.width, ico.height, &ico.data, false);
     } else {
-        sc.fill_circle(ACT_PILL_X + 15, cy, 3.4, if switcher_open { accent.primary } else { accent.text_primary }, 240);
+        sc.fill_circle(ACT_PILL_X + 15, cy, 3.2, accent.text_primary, if switcher_open { 255 } else { 220 });
     }
 
     for ws in 0..4u8 {
@@ -599,51 +585,45 @@ pub fn draw_top_bar(
         let is_ws_hov = hover == BarHit::Workspace(ws);
         let default_t = if is_cur { 1.0 } else { 0.0 };
         let t = springs.get_or(ws_pill_key(ws), default_t).clamp(0.0, 1.0);
-        let base_w = if is_occ { 8.0 } else { 6.0 };
-        let ind_w = (base_w + (18.0 - base_w) * t).round() as i32;
+        let base_w = if is_occ { 7.0 } else { 6.0 };
+        let ind_w = (base_w + (20.0 - base_w) * t).round() as i32;
         let ind_h = 6;
         let slot_cx = ACT_WS_X0 + (ws as i32) * ACT_WS_SLOT_W + ACT_WS_SLOT_W / 2;
         let ind_x = slot_cx - ind_w / 2;
         let ind_y = cy - ind_h / 2;
         if is_ws_hov && !is_cur {
-            sc.fill_rounded_rect(slot_cx - 9, py + 3, 18, ph - 6, 9, accent.surface_elevated, 200);
+            sc.fill_rounded_rect(slot_cx - 9, py + 3, 18, ph - 6, 9, pill_tint, 24);
         }
-        let (dot_col, dot_alpha) = if t > 0.35 || is_cur {
-            (accent.primary, (170.0 + 85.0 * t.max(if is_cur { 1.0 } else { 0.0 })) as u8)
+        let dot_alpha = if t > 0.35 || is_cur {
+            (180.0 + 75.0 * t.max(if is_cur { 1.0 } else { 0.0 })) as u8
         } else if is_occ {
-            (accent.text_secondary, 200)
+            115
         } else {
-            (accent.text_muted, 150)
+            68
         };
-        sc.fill_rounded_rect(ind_x, ind_y, ind_w, ind_h, 3, dot_col, dot_alpha);
+        sc.fill_rounded_rect(ind_x, ind_y, ind_w, ind_h, 3, accent.text_primary, dot_alpha);
     }
 
     let mut left_x = ACT_PILL_X + ACT_PILL_W + 6;
     if minimized_count > 0 {
         let label = format!("Restore ({})", minimized_count);
         let bw = sc.measure_text_bold(fonts, &label, 11.5) + 18;
-        let bg = if hover == BarHit::Restore { accent.hover } else { accent.soft_bg };
-        let fg = if hover == BarHit::Restore { accent.on_primary } else { accent.soft_fg };
-        sc.fill_rounded_rect(left_x, py, bw, ph, prad, bg, 240);
-        sc.draw_text_bold(fonts, &label, left_x + 9, by, 11.5, fg);
+        let bg_a = if hover == BarHit::Restore { 42 } else { 26 };
+        sc.fill_rounded_rect(left_x, py, bw, ph, prad, pill_tint, bg_a);
+        sc.draw_text_bold(fonts, &label, left_x + 9, by, 11.5, accent.text_primary);
         left_x += bw + 6;
     }
 
-    // Center Date/Clock Pill (transparent at rest per GNOME Shell)
+    // Center Date/Clock Pill (transparent at rest per GNOME Shell Ref 4)
     let cw = sc.measure_text_bold(fonts, clock_str, 12.5);
     let clock_pill_w = cw + 24;
     let clock_pill_x = (w - clock_pill_w) / 2;
-    let clock_fg = if cal_open {
-        sc.fill_rounded_rect(clock_pill_x, py, clock_pill_w, ph, prad, accent.surface_active, 245);
-        sc.stroke_rounded_rect(clock_pill_x, py, clock_pill_w, ph, prad, accent.border_hairline, 165);
-        accent.text_primary
+    if cal_open {
+        sc.fill_rounded_rect(clock_pill_x, py, clock_pill_w, ph, prad, pill_tint, 34);
     } else if hover == BarHit::Clock {
-        sc.fill_rounded_rect(clock_pill_x, py, clock_pill_w, ph, prad, accent.surface_active, 200);
-        accent.text_primary
-    } else {
-        accent.text_primary
-    };
-    sc.draw_text_bold(fonts, clock_str, clock_pill_x + 12, by, 12.5, clock_fg);
+        sc.fill_rounded_rect(clock_pill_x, py, clock_pill_w, ph, prad, pill_tint, 22);
+    }
+    sc.draw_text_bold(fonts, clock_str, clock_pill_x + 12, by, 12.5, accent.text_primary);
 
     // Active Application Breadcrumb
     if let Some(title) = active_title {
@@ -657,27 +637,25 @@ pub fn draw_top_bar(
                 if let Some(ico) = icons.get(ikey, top_ico_px) {
                     sc.blit_rgba_scaled_fit(left_x + 6, py + 5, 14, 14, ico.width, ico.height, &ico.data, false);
                 } else {
-                    sc.fill_circle(left_x + 12, cy, 2.5, accent.primary, 255);
+                    sc.fill_circle(left_x + 12, cy, 2.5, accent.text_secondary, 255);
                 }
                 sc.draw_text(fonts, &disp, left_x + 25, by, 11.5, accent.text_secondary);
             }
         }
     }
 
-    // Right — Unified Quick Settings Pill
+    // Right — Clean monochrome GNOME 47/48 symbolic status cluster (no outer card/border at rest)
     let pow_x = w - QS_RIGHT_MARGIN - QS_PAD_X - TOP_POW_W;
     let apps_x = pow_x - QS_GAP - TOP_APPS_W;
     let kbd_x = apps_x - QS_GAP - TOP_KBD_W;
     let term_x = kbd_x - QS_GAP - TOP_TERM_W;
     let (screenshot_x, clipboard_x) = capture_buttons_x(w);
 
-    let mut qs_left = screenshot_x - QS_PAD_X;
     let ram_slot = if !ram_str.is_empty() {
-        let rw = sc.measure_text(fonts, ram_str, 11.5) + 22;
-        let cand_left = screenshot_x - 9 - rw - QS_PAD_X;
+        let rw = sc.measure_text(fonts, ram_str, 11.5) + 16;
+        let cand_left = screenshot_x - 8 - rw;
         if cand_left >= clock_pill_x + clock_pill_w + 8 {
-            qs_left = cand_left;
-            Some((cand_left + QS_PAD_X, rw))
+            Some((cand_left, rw))
         } else {
             None
         }
@@ -685,20 +663,13 @@ pub fn draw_top_bar(
         None
     };
 
-    let qs_w = (w - QS_RIGHT_MARGIN) - qs_left;
-    sc.fill_rounded_rect(qs_left, py, qs_w, ph, prad, accent.surface_elevated, 140);
-    sc.stroke_rounded_rect(qs_left, py, qs_w, ph, prad, accent.border_hairline, 110);
-
     if let Some((rx, _rw)) = ram_slot {
-        sc.fill_circle(rx + 8, cy, 2.6, accent.success, 255);
-        sc.draw_text(fonts, ram_str, rx + 15, by, 11.5, accent.text_secondary);
-        sc.fill_rect(screenshot_x - 5, py + 6, 1, ph - 12, accent.border_hairline, 140);
+        sc.draw_text(fonts, ram_str, rx + 6, by, 11.5, accent.text_muted);
     }
 
-    // Helper closure for compact icon buttons inside the Quick Settings pill
-    let item_py = py + 2;
-    let item_ph = ph - 4;
-    let item_rad = 10;
+    let item_py = py + 1;
+    let item_ph = ph - 2;
+    let item_rad = 11;
 
     for (x, hit, active, sym) in [
         (screenshot_x, BarHit::Screenshot, screenshot_running, Symbol::Camera),
@@ -713,34 +684,26 @@ pub fn draw_top_bar(
             BarHit::Apps => TOP_APPS_W,
             _ => TOP_POW_W,
         };
-        let fg = if active {
-            sc.fill_rounded_rect(x, item_py, btn_w, item_ph, item_rad, accent.primary, 255);
-            accent.on_primary
+        if active {
+            sc.fill_rounded_rect(x, item_py, btn_w, item_ph, item_rad, pill_tint, 38);
         } else if hover == hit {
-            sc.fill_rounded_rect(x, item_py, btn_w, item_ph, item_rad, accent.surface_active, 235);
-            accent.text_primary
-        } else {
-            accent.text_primary
-        };
-        draw_symbol_state(&mut sc, sym, active, x + btn_w / 2, cy, 14, fg);
+            sc.fill_rounded_rect(x, item_py, btn_w, item_ph, item_rad, pill_tint, 24);
+        }
+        draw_symbol_state(&mut sc, sym, active, x + btn_w / 2, cy, 14, accent.text_primary);
     }
 
-    // Keyboard Layout Segment (`[US ▾]`)
-    let k_fg = if kbd_open {
-        sc.fill_rounded_rect(kbd_x, item_py, TOP_KBD_W, item_ph, item_rad, accent.primary, 255);
-        accent.on_primary
+    // Keyboard Layout Segment (`US ▾`)
+    if kbd_open {
+        sc.fill_rounded_rect(kbd_x, item_py, TOP_KBD_W, item_ph, item_rad, pill_tint, 38);
     } else if hover == BarHit::Keyboard {
-        sc.fill_rounded_rect(kbd_x, item_py, TOP_KBD_W, item_ph, item_rad, accent.surface_active, 235);
-        accent.text_primary
-    } else {
-        accent.text_primary
-    };
+        sc.fill_rounded_rect(kbd_x, item_py, TOP_KBD_W, item_ph, item_rad, pill_tint, 24);
+    }
     let short_kbd = crate::settings::keyboard_short_code(kbd_code);
     let kw = sc.measure_text_bold(fonts, &short_kbd, 11.0);
     let tx_k = kbd_x + ((TOP_KBD_W - 10) - kw) / 2 + 1;
-    sc.draw_text_bold(fonts, &short_kbd, tx_k, by, 11.0, k_fg);
+    sc.draw_text_bold(fonts, &short_kbd, tx_k, by, 11.0, accent.text_primary);
     let cx_k = kbd_x + TOP_KBD_W - 9;
-    draw_symbol_state(&mut sc, Symbol::ChevronDown, kbd_open, cx_k, cy, 9, k_fg);
+    draw_symbol_state(&mut sc, Symbol::ChevronDown, kbd_open, cx_k, cy, 9, accent.text_primary);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -762,25 +725,27 @@ pub fn draw_dock(
     springs: &SpringPool,
 ) {
     let is_light = accent.is_light();
+    let dock_bg = if is_light { accent.bg_header } else { 0x222226 };
+    let rim_col = if is_light { 0x000000 } else { 0xFFFFFF };
+    let pill_tint = rim_col;
     backdrop.fill_frosted_panel(
         canvas,
         win_x,
         win_y,
         scale_i32(DOCK_RADIUS, scale),
-        accent.bg_header,
-        accent.surface,
-        crate::glass::desktop_tint_alpha_for(transparency, is_light),
-        accent.border_hairline,
-        if is_light { 130 } else { 110 },
+        dock_bg,
+        dock_bg,
+        if transparency { if is_light { 235 } else { 236 } } else { 255 },
+        rim_col,
+        if is_light { 28 } else { 22 },
         0,
     );
 
     let ico_px = scale_u32(42, scale);
-    let launch_ico_px = scale_u32(42, scale);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
     for &div_x in &layout.dividers {
-        sc.fill_rect(div_x, 14, 1, 32, accent.border_hairline, 170);
+        sc.fill_rect(div_x, 15, 1, 30, rim_col, 22);
     }
 
     let tile = DOCK_TILE;
@@ -798,34 +763,21 @@ pub fn draw_dock(
         let lift_y = (-2.0 * h).round() as i32;
 
         if slot.has_focused || (slot.kind == DockSlotKind::Launcher && launcher_open) {
-            sc.fill_rounded_rect(x - 3, ty - 2, tile + 6, tile + 4, adwaita::RADIUS_MD, accent.soft_bg, 220);
-            sc.stroke_rounded_rect(x - 3, ty - 2, tile + 6, tile + 4, adwaita::RADIUS_MD, accent.primary, if is_hover { 180 } else { 130 });
+            sc.fill_rounded_rect(x - 3, ty - 2, tile + 6, tile + 4, 14, pill_tint, if is_light { 24 } else { 28 });
         } else if h > 0.02 {
-            let ha = (190.0 * h.clamp(0.0, 1.0)) as u8;
-            sc.fill_rounded_rect(x - 3, ty - 2, tile + 6, tile + 4, adwaita::RADIUS_MD, accent.surface_active, ha);
-        } else if !slot.windows.is_empty() && !slot.all_minimized {
-            sc.fill_rounded_rect(x - 3, ty - 2, tile + 6, tile + 4, adwaita::RADIUS_MD, accent.surface_elevated, 110);
+            let ha = (if is_light { 16.0 } else { 22.0 } * h.clamp(0.0, 1.0)) as u8;
+            sc.fill_rounded_rect(x - 3, ty - 2, tile + 6, tile + 4, 14, pill_tint, ha);
         }
 
         if slot.kind == DockSlotKind::Launcher {
-            let bg_sz = (tile as f32 * (1.0 + 0.04 * h).clamp(0.96, 1.08) * (1.0 - 0.06 * p.clamp(-0.5, 1.5))).round().clamp(30.0, 44.0) as i32;
-            let bx = x + (tile - bg_sz) / 2;
-            let by_tile = (ty + (tile - bg_sz) / 2 + lift_y).clamp(1, DOCK_H as i32 - 9 - bg_sz);
-            sc.fill_rounded_rect(bx, by_tile, bg_sz, bg_sz, adwaita::RADIUS_MD, accent.surface_elevated, 255);
-            sc.stroke_rounded_rect(bx, by_tile, bg_sz, bg_sz, adwaita::RADIUS_MD, accent.border_hairline, 140);
-            if let Some(ico) = icons.get("rustx-launcher", launch_ico_px) {
-                let draw_sz = (32.0 * icon_scale).round().clamp(24.0, 40.0) as i32;
-                let dx = x + (tile - draw_sz) / 2;
-                let dy = (ty + (tile - draw_sz) / 2 + lift_y).clamp(2, DOCK_H as i32 - 10 - draw_sz);
-                sc.blit_rgba_scaled_fit(dx, dy, draw_sz, draw_sz, ico.width, ico.height, &ico.data, false);
-            } else {
-                let step = (8.0 * icon_scale).round() as i32;
-                let cx = x + tile / 2;
-                let cy_grid = ty + tile / 2 + lift_y;
-                for gy in -1..=1 {
-                    for gx in -1..=1 {
-                        sc.fill_circle(cx + gx * step, cy_grid + gy * step, 2.1, accent.text_primary, 240);
-                    }
+            // Ref 4 clean monochrome 3×3 Show Apps dots directly on the dock capsule
+            let step = (8.0 * icon_scale).round() as i32;
+            let cx = x + tile / 2;
+            let cy_grid = ty + tile / 2 + lift_y;
+            let dot_r = (2.3 * icon_scale).clamp(1.8, 2.8);
+            for gy in -1..=1 {
+                for gx in -1..=1 {
+                    sc.fill_circle(cx + gx * step, cy_grid + gy * step, dot_r, accent.text_primary, 245);
                 }
             }
         } else if let Some(ico) = icons.get_first(&[&slot.icon_name, &slot.id, "application-x-executable"], ico_px) {
@@ -837,15 +789,14 @@ pub fn draw_dock(
             let bg_sz = (tile as f32 * (1.0 + 0.04 * h).clamp(0.96, 1.08) * (1.0 - 0.06 * p.clamp(-0.5, 1.5))).round().clamp(30.0, 44.0) as i32;
             let bx = x + (tile - bg_sz) / 2;
             let by_tile = (ty + (tile - bg_sz) / 2 + lift_y).clamp(1, DOCK_H as i32 - 9 - bg_sz);
-            sc.fill_rounded_rect(bx, by_tile, bg_sz, bg_sz, adwaita::RADIUS_MD, accent.surface_elevated, 255);
-            sc.stroke_rounded_rect(bx, by_tile, bg_sz, bg_sz, adwaita::RADIUS_MD, accent.border_hairline, 120);
+            sc.fill_rounded_rect(bx, by_tile, bg_sz, bg_sz, adwaita::RADIUS_MD, if is_light { accent.surface_elevated } else { 0x343438 }, 255);
             let gw = sc.measure_text_bold(fonts, &slot.glyph, 15.0);
-            sc.draw_text_bold(fonts, &slot.glyph, x + (tile - gw) / 2, ty + 26 + lift_y, 15.0, accent.soft_fg);
+            sc.draw_text_bold(fonts, &slot.glyph, x + (tile - gw) / 2, ty + 26 + lift_y, 15.0, accent.text_primary);
         }
 
         if slot.kind == DockSlotKind::Trash && trash_count > 0 {
-            sc.fill_circle(x + tile - 8, ty + tile - 8 + lift_y, 5.2, accent.bg_deep, 235);
-            sc.fill_circle(x + tile - 8, ty + tile - 8 + lift_y, 3.8, accent.tertiary_fg, 255);
+            sc.fill_circle(x + tile - 8, ty + tile - 8 + lift_y, 5.2, dock_bg, 235);
+            sc.fill_circle(x + tile - 8, ty + tile - 8 + lift_y, 3.8, accent.text_primary, 240);
         }
 
         let iy = DOCK_H as i32 - 7;
@@ -861,22 +812,22 @@ pub fn draw_dock(
             };
             let d = springs.get_or(dock_dot_key(idx), d_target).clamp(0.0, 1.25);
             if slot.has_focused {
-                let dot_w = (4.0 + 10.0 * d).round().clamp(4.0, 18.0) as i32;
+                let dot_w = (4.0 + 8.0 * d).round().clamp(4.0, 14.0) as i32;
                 if count >= 2 {
-                    sc.fill_rounded_rect(cx - dot_w / 2 - 3, iy, dot_w, 3, 2, accent.primary, 255);
-                    sc.fill_rounded_rect(cx + dot_w / 2, iy, 3, 3, 2, accent.text_secondary, 220);
+                    sc.fill_rounded_rect(cx - dot_w / 2 - 3, iy, dot_w, 3, 2, accent.text_primary, 245);
+                    sc.fill_rounded_rect(cx + dot_w / 2, iy, 3, 3, 2, accent.text_secondary, 190);
                 } else {
-                    sc.fill_rounded_rect(cx - dot_w / 2, iy, dot_w, 3, 2, accent.primary, 255);
+                    sc.fill_rounded_rect(cx - dot_w / 2, iy, dot_w, 3, 2, accent.text_primary, 245);
                 }
             } else if !slot.all_minimized {
                 let dots = count.min(3) as i32;
                 let total_w = dots * 4 + (dots - 1) * 3;
                 let start_x = cx - total_w / 2;
                 for i in 0..dots {
-                    sc.fill_rounded_rect(start_x + i * 7, iy, 4, 3, 2, accent.text_secondary, 230);
+                    sc.fill_rounded_rect(start_x + i * 7, iy, 4, 3, 2, accent.text_primary, 190);
                 }
             } else {
-                sc.fill_rounded_rect(cx - 2, iy, 4, 3, 2, accent.text_muted, 210);
+                sc.fill_rounded_rect(cx - 2, iy, 4, 3, 2, accent.text_muted, 165);
             }
         }
     }
@@ -897,16 +848,19 @@ pub fn draw_dock_tooltip(
     scale: f32,
     accent: AccentPalette,
 ) {
+    let is_light = accent.is_light();
+    let tip_bg = if is_light { accent.surface_elevated } else { 0x2A2A2E };
+    let rim_col = if is_light { 0x000000 } else { 0xFFFFFF };
     backdrop.fill_frosted_panel(
         canvas,
         win_x,
         win_y,
         scale_i32(TOOLTIP_RADIUS, scale),
-        accent.surface_elevated,
-        accent.surface_elevated,
-        245,
-        accent.border_hairline,
-        175,
+        tip_bg,
+        tip_bg,
+        248,
+        rim_col,
+        if is_light { 28 } else { 26 },
         0,
     );
     let log_w = ((canvas.width as f32) / scale).round() as i32;
@@ -926,16 +880,20 @@ pub fn draw_ctx_menu(
     accent: AccentPalette,
 ) {
     let scale = state.scale;
+    let is_light = accent.is_light();
+    let menu_bg = if is_light { accent.bg_header } else { 0x2A2A2E };
+    let rim_col = if is_light { 0x000000 } else { 0xFFFFFF };
+    let hov_fill = if is_light { accent.surface_active } else { 0x3A3A3E };
     backdrop.fill_frosted_panel(
         canvas,
         win_x,
         win_y,
         scale_i32(CTX_RADIUS, scale),
-        accent.bg_header,
-        accent.bg_header,
-        248,
-        accent.border_hairline,
-        180,
+        menu_bg,
+        menu_bg,
+        250,
+        rim_col,
+        if is_light { 28 } else { 26 },
         0,
     );
 
@@ -944,7 +902,7 @@ pub fn draw_ctx_menu(
 
     let title = sc.truncate_text_bold(fonts, &state.slot.name, 11.5, w - 28);
     sc.draw_text_bold(fonts, &title, 14, 21, 11.5, accent.text_secondary);
-    sc.fill_rect(12, CTX_HEADER_H - 1, w - 24, 1, accent.border_hairline, 180);
+    sc.fill_rect(12, CTX_HEADER_H - 1, w - 24, 1, rim_col, 20);
 
     for (idx, item) in state.items.iter().enumerate() {
         let ry = CTX_HEADER_H + 4 + (idx as i32) * CTX_ROW_H;
@@ -953,14 +911,14 @@ pub fn draw_ctx_menu(
             if item.danger {
                 sc.fill_rounded_rect(7, ry + 2, w - 14, 28, adwaita::RADIUS_SM, accent.danger_solid, 240);
             } else {
-                sc.fill_rounded_rect(7, ry + 2, w - 14, 28, adwaita::RADIUS_SM, accent.soft_bg, 255);
+                sc.fill_rounded_rect(7, ry + 2, w - 14, 28, adwaita::RADIUS_SM, hov_fill, 255);
             }
         }
 
         let icon_col = if item.danger {
             if is_hover { th::DANGER_TEXT } else { accent.danger }
         } else if is_hover {
-            accent.soft_fg
+            accent.text_primary
         } else {
             accent.text_secondary
         };
@@ -994,8 +952,6 @@ pub fn draw_ctx_menu(
 
         let label_col = if item.danger {
             if is_hover { th::DANGER_TEXT } else { accent.danger_fg }
-        } else if is_hover {
-            accent.soft_fg
         } else {
             accent.text_primary
         };

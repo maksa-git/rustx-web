@@ -621,10 +621,12 @@ impl Processes {
             a,
         );
         let hovered = |r: Rect| r.contains(self.pointer.0, self.pointer.1);
+        let shade = if a.is_light() { 0x000000 } else { 0xFFFFFF };
+        let seg_track = rustx_common::theme::state_layer(a.bg_base, shade, 8);
+        let seg_active = rustx_common::theme::state_layer(a.bg_base, shade, 16);
         let [v0, v1] = layout.view;
         let vw = (v1.x + v1.width - v0.x).max(0);
-        sc.fill_rounded_rect(v0.x, v0.y, vw, v0.height, adwaita::RADIUS_SM, a.surface_elevated, 255);
-        sc.stroke_rounded_rect(v0.x, v0.y, vw, v0.height, adwaita::RADIUS_SM, a.border_hairline, 200);
+        sc.fill_rounded_rect(v0.x, v0.y, vw, v0.height, adwaita::RADIUS_SM, seg_track, 255);
         let t = springs.get_or(SP_PROC_VIEW, if self.tree { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
         let pill_x = v0.x as f32 + (v1.x - v0.x) as f32 * t;
         let lr = if t < 0.1 { adwaita::RADIUS_SM } else { 3 };
@@ -638,17 +640,16 @@ impl Processes {
             rr,
             rr,
             lr,
-            a.primary,
+            seg_active,
             255,
         );
-        sc.fill_rect(v0.x + v0.width, v0.y + 5, 1, v0.height - 10, a.border_hairline, 180);
         for (i, (r, label)) in layout.view.into_iter().zip(["Flat", "Tree"]).enumerate() {
             let active = self.tree == (i == 1);
             if !active && hovered(r) {
                 let (lr, rr) = if i == 0 { (adwaita::RADIUS_SM, 0) } else { (0, adwaita::RADIUS_SM) };
-                sc.fill_rounded_rect_corners(r.x, r.y, r.width, r.height, lr, rr, rr, lr, a.surface_active, 140);
+                sc.fill_rounded_rect_corners(r.x, r.y, r.width, r.height, lr, rr, rr, lr, rustx_common::theme::state_layer(seg_track, shade, 6), 255);
             }
-            let fg = if active { a.on_primary } else { a.text_primary };
+            let fg = if active { a.text_primary } else { a.text_secondary };
             draw_icon_label(
                 sc,
                 fonts,
@@ -782,9 +783,9 @@ impl Processes {
                     r.height,
                     adwaita::RADIUS_XS,
                     if selected {
-                        a.soft_bg
+                        rustx_common::theme::state_layer(a.bg_base, shade, 11)
                     } else {
-                        a.surface_elevated
+                        rustx_common::theme::state_layer(a.bg_base, shade, 6)
                     },
                     255,
                 );
@@ -859,7 +860,7 @@ impl Processes {
                     x,
                     y + 18,
                     11.,
-                    if selected && heat < 45. { a.soft_fg } else { a.text_primary },
+                    a.text_primary,
                 );
             }
         }

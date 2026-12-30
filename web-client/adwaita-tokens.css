@@ -11,32 +11,32 @@
     --window-fg-color: #ffffff;
     --view-bg-color: #1d1d20;
     --view-fg-color: #ffffff;
-    --headerbar-bg-color: #2e2e32;
+    --headerbar-bg-color: #222226;
     --headerbar-fg-color: #ffffff;
     --headerbar-backdrop-color: #222226;
     --headerbar-border-color: #ffffff;
-    --headerbar-shade-color: rgb(0 0 6 / 36%);
-    --headerbar-darker-shade-color: rgb(0 0 6 / 90%);
+    --headerbar-shade-color: rgb(0 0 0 / 45%);
+    --headerbar-darker-shade-color: rgb(0 0 0 / 90%);
     --sidebar-bg-color: #2e2e32;
     --sidebar-fg-color: #ffffff;
     --sidebar-backdrop-color: #28282c;
-    --sidebar-border-color: rgb(0 0 6 / 36%);
+    --sidebar-border-color: rgb(0 0 0 / 45%);
     --secondary-sidebar-bg-color: #28282c;
     --secondary-sidebar-fg-color: #ffffff;
 
     /* Cards, Popovers, Dialogs & Overlays */
-    --card-bg-color: rgb(255 255 255 / 8%);
+    --card-bg-color: #303034;
     --card-fg-color: #ffffff;
-    --card-shade-color: rgb(0 0 6 / 36%);
-    --popover-bg-color: #36363a;
+    --card-shade-color: rgb(0 0 0 / 36%);
+    --popover-bg-color: #2a2a2e;
     --popover-fg-color: #ffffff;
-    --popover-shade-color: rgb(0 0 6 / 25%);
-    --dialog-bg-color: #36363a;
+    --popover-shade-color: rgb(0 0 0 / 28%);
+    --dialog-bg-color: #2a2a2e;
     --dialog-fg-color: #ffffff;
     --thumbnail-bg-color: #39393d;
 
     /* Borders, Shades, Dim Labels, Focus & Scrim */
-    --border-color: rgb(255 255 255 / 15%);
+    --border-color: rgb(255 255 255 / 12%);
     --shade-color: rgb(0 0 6 / 36%);
     --scrollbar-outline-color: rgb(0 0 6 / 50%);
     --dim-label-color: #b8b8bd;

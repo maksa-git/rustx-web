@@ -7,7 +7,7 @@ use rustx_common::icons::{draw_icon_badge, draw_icon_btn, Symbol};
 use rustx_common::motion::{load_reduced_motion, SpringPool, BOUNCY, PRESS, SETTLE, SNAPPY};
 use rustx_common::theme::{adwaita, state_layer, AccentPalette};
 use rustx_common::ui::{
-    draw_boxed_row, draw_card, draw_input, draw_pill, draw_status_bar, draw_vscrollbar,
+    draw_input, draw_pill, draw_status_bar, draw_vscrollbar,
     toolbar_hit, ContextMenu, FileDialog, FileDialogMode, FileDialogOutcome, Rect, ToolbarButton,
 };
 use rustx_media::audio_decode::{probe_audio_meta, AudioPlayer, PlaybackState, TrackMeta};
@@ -31,9 +31,9 @@ const SP_ROW_HOVER: u64 = 5;
 const SP_TRACK_SWITCH: u64 = 6;
 const SP_STATUS_FADE: u64 = 7;
 
-const THUMB_REST: f32 = 7.0;
-const THUMB_HOVER: f32 = 8.5;
-const THUMB_DRAG: f32 = 9.5;
+const THUMB_REST: f32 = 6.5;
+const THUMB_HOVER: f32 = 8.0;
+const THUMB_DRAG: f32 = 9.0;
 
 fn mute_btn_width(vol_w: i32) -> i32 {
     if vol_w > 0 { 48 } else { 36 }
@@ -107,21 +107,20 @@ fn draw_scale_slider(
     accent: AccentPalette,
 ) {
     let frac = frac.clamp(0.0, 1.0);
-    let track_h = 4;
+    let track_h = 3;
     let ty = cy - track_h / 2;
-    let r = thumb_r.clamp(6.5, 10.5);
+    let r = thumb_r.clamp(6.0, 10.0);
     let usable = (w - SLIDER_PAD * 2).max(0);
     let kx = x + SLIDER_PAD + (usable as f32 * frac).round() as i32;
     if w > 0 {
-        sc.fill_rounded_rect(x, ty, w, track_h, 2, accent.surface_active, 255);
+        sc.fill_rounded_rect(x, ty, w, track_h, 2, 0xFFFFFF, 44);
     }
     let fill_w = (kx - x).clamp(0, w);
     if fill_w > 2 {
         sc.fill_rounded_rect(x, ty, fill_w, track_h, 2, accent.primary, 255);
     }
-    sc.fill_circle(kx, cy + 1, r + 0.5, 0x000000, 72);
+    sc.fill_circle(kx, cy + 1, r + 0.5, 0x000000, 64);
     sc.fill_circle(kx, cy, r, 0xFFFFFF, 255);
-    sc.stroke_ring_arc(kx, cy, (r - 0.8).max(0.5), r, false, false, 0x000000, 48);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -399,12 +398,11 @@ fn draw_app(
     canvas.clear(accent.bg_base);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
-    // Player Hero Card (Adwaita 12px bordered surface)
-    draw_card(&mut sc, Rect::new(10, 8, win_w - 20, CARD_H - 14), accent);
+    // Player Hero Card (borderless tonal AdwPreferencesGroup #303034, 12px radius)
+    sc.fill_rounded_rect(10, 8, win_w - 20, CARD_H - 14, adwaita::RADIUS_MD, 0x303034, 255);
 
-    // Artwork / Live Spectrum Card
-    sc.fill_rounded_rect(18, 16, 156, 194, adwaita::RADIUS_MD, accent.bg_sidebar, 255);
-    sc.stroke_rounded_rect(18, 16, 156, 194, adwaita::RADIUS_MD, accent.border_hairline, 210);
+    // Artwork / Live Spectrum Card (borderless tonal #2A2A2E)
+    sc.fill_rounded_rect(18, 16, 156, 194, adwaita::RADIUS_MD, 0x2A2A2E, 255);
     if app.active_idx.is_none() {
         draw_icon_badge(&mut sc, Rect::new(72, 89, 48, 48), Symbol::Music, true, accent.soft_bg, accent.soft_fg, 24);
     }
@@ -474,7 +472,6 @@ fn draw_app(
     let base_play = btn_r(1, HoverZone::PlayBtn);
     let play_rect = Rect::new(base_play.x - play_pad, base_play.y, base_play.width + play_pad * 2, base_play.height);
     sc.fill_rounded_rect(play_rect.x, play_rect.y, play_rect.width, play_rect.height, 14, play_bg, 255);
-    sc.draw_top_specular(play_rect.x, play_rect.y, play_rect.width, 14, 0xFFFFFF, 28);
     let play_lbl_draw = if base_play.width < 70 { "" } else { play_lbl };
     rustx_common::icons::draw_icon_label(&mut sc, fonts, play_rect, play_lbl_draw, if st == PlaybackState::Playing { Symbol::Pause } else { Symbol::Play }, st == PlaybackState::Playing, accent.on_primary);
     draw_icon_btn(&mut sc, fonts, btn_r(2, HoverZone::StopBtn), "", Symbol::Stop, app.hover == HoverZone::StopBtn, false, accent);
@@ -519,9 +516,8 @@ fn draw_app(
         );
     }
 
-    // Queue Toolbar
-    sc.fill_rect(0, CARD_H, win_w, QUEUE_BAR_H, accent.bg_sidebar, 255);
-    sc.fill_rect(0, CARD_H + QUEUE_BAR_H - 1, win_w, 1, accent.border_hairline, 255);
+    // Queue Toolbar (seamless with content surface)
+    sc.fill_rect(0, CARD_H, win_w, QUEUE_BAR_H, accent.bg_base, 255);
     for button in &AudioApp::QUEUE_BUTTONS {
         let (label, symbol) = match button.action {
             HoverZone::AddFileBtn => ("File", Symbol::Plus),
@@ -550,30 +546,33 @@ fn draw_app(
         );
     }
 
-    // Queue Rows (Adwaita boxed-list)
+    // Queue Rows (borderless tonal #303034 card with subtle internal row dividers)
     let list_y = CARD_H + QUEUE_BAR_H;
     let vis = AudioApp::visible_rows(win_h);
     let shown_count = app.filtered.len().saturating_sub(app.scroll).min(vis);
     let row_hover_t = app.springs.get(SP_ROW_HOVER).clamp(0.0, 1.0);
+    if shown_count > 0 {
+        sc.fill_rounded_rect(10, list_y, win_w - 26, (shown_count as i32) * ROW_H, adwaita::RADIUS_MD, 0x303034, 255);
+    }
     for r in 0..shown_count {
         let Some(&q_idx) = app.filtered.get(app.scroll + r) else { break };
         let item = &app.queue[q_idx];
         let ry = list_y + (r as i32) * ROW_H;
         let act = app.active_idx == Some(q_idx);
         let hov = app.hover == HoverZone::QueueRow(app.scroll + r);
-        let row_rect = Rect::new(10, ry, win_w - 26, ROW_H);
         let is_first = r == 0;
         let is_last = r + 1 == shown_count;
-        draw_boxed_row(&mut sc, row_rect, is_first, is_last, false, accent);
         if act {
             let tr = if is_first { adwaita::RADIUS_MD } else { 0 };
             let br = if is_last { adwaita::RADIUS_MD } else { 0 };
-            sc.fill_rounded_rect_corners(row_rect.x, row_rect.y, row_rect.width, row_rect.height - if is_last { 0 } else { 1 }, tr, tr, br, br, accent.soft_bg, 255);
+            sc.fill_rounded_rect_corners(10, ry, win_w - 26, ROW_H - if is_last { 0 } else { 1 }, tr, tr, br, br, 0xFFFFFF, 28);
         } else if hov && row_hover_t > 0.02 {
             let tr = if is_first { adwaita::RADIUS_MD } else { 0 };
             let br = if is_last { adwaita::RADIUS_MD } else { 0 };
-            let bg = state_layer(accent.surface_elevated, accent.text_primary, (row_hover_t * 8.0).round() as u32);
-            sc.fill_rounded_rect_corners(row_rect.x, row_rect.y, row_rect.width, row_rect.height - if is_last { 0 } else { 1 }, tr, tr, br, br, bg, 255);
+            sc.fill_rounded_rect_corners(10, ry, win_w - 26, ROW_H - if is_last { 0 } else { 1 }, tr, tr, br, br, 0xFFFFFF, (row_hover_t * 16.0).round() as u8);
+        }
+        if !is_last {
+            sc.fill_rect(20, ry + ROW_H - 1, win_w - 46, 1, 0xFFFFFF, 20);
         }
         sc.draw_text(
             fonts,
@@ -589,7 +588,7 @@ fn draw_app(
             format!("{} — {}", item.meta.artist, item.meta.title)
         };
         let dt = sc.truncate_text_w(fonts, &title_str, 12.0, (win_w - 150).max(60), act);
-        sc.draw_text_w(fonts, &dt, 50, ry + 20, 12.0, if act { accent.soft_fg } else { accent.text_primary }, act);
+        sc.draw_text_w(fonts, &dt, 50, ry + 20, 12.0, if act { 0xFFFFFF } else { accent.text_primary }, act);
         let d_lbl = if item.meta.duration_secs > 0.0 {
             fmt_duration(item.meta.duration_secs)
         } else {
@@ -598,9 +597,7 @@ fn draw_app(
         let dw = sc.measure_text(fonts, &d_lbl, 11.0);
         sc.draw_text(fonts, &d_lbl, win_w - 28 - dw, ry + 20, 11.0, accent.text_secondary);
     }
-    if shown_count > 0 {
-        sc.stroke_rounded_rect(10, list_y, win_w - 26, (shown_count as i32) * ROW_H, adwaita::RADIUS_MD, accent.border_hairline, 200);
-    } else {
+    if shown_count == 0 {
         let empty_msg = if app.queue.is_empty() {
             "Queue is empty — click File or Folder to add tracks"
         } else {

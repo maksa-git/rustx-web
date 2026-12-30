@@ -137,9 +137,22 @@ button:is(:disabled, [aria-disabled="true"]) {
     flex-shrink: 0;
     border-radius: var(--radius-pill);
 }
+.btn-icon-sm {
+    width: 28px;
+    height: 28px;
+    min-height: 28px;
+    background-color: #343438;
+    color: var(--window-fg-color);
+}
+.btn-icon-sm:hover {
+    background-color: #424247;
+}
+[data-theme="light"] .btn-icon-sm {
+    background-color: rgb(0 0 6 / 7%);
+}
 button svg { width: 15px; height: 15px; flex-shrink: 0; }
 
-/* GNOME OSD Floating Control Bar */
+/* GNOME OSD Floating Control Bar (pitch-dark dock capsule aesthetic, Ref 4) */
 #control-bar {
     position: absolute;
     bottom: 14px;
@@ -151,23 +164,29 @@ button svg { width: 15px; height: 15px; flex-shrink: 0; }
     min-height: 46px;
     max-width: calc(100% - 28px);
     padding: 5px;
-    background: var(--headerbar-bg-color);
-    border: 1px solid var(--border-color);
+    background: #141417;
+    border: 1px solid rgb(255 255 255 / 8%);
     border-radius: var(--radius-pill);
     box-shadow: var(--shadow-popover);
     transition: opacity var(--ease-fade), transform var(--spring-snappy);
 }
+[data-theme="light"] #control-bar {
+    background: #f4f4f6;
+    border-color: rgb(0 0 6 / 10%);
+}
 #control-bar.collapsed { gap: 0; }
 .btn-menu-icon {
-    background-color: var(--popover-bg-color);
-    border-color: rgb(255 255 255 / 14%);
-    color: var(--window-fg-color);
+    background-color: #2e2e32;
+    border-color: rgb(255 255 255 / 10%);
+    color: #ffffff;
 }
 [data-theme="light"] .btn-menu-icon {
-    border-color: rgb(0 0 6 / 14%);
+    background-color: #e4e4e8;
+    border-color: rgb(0 0 6 / 12%);
+    color: var(--window-fg-color);
 }
 .btn-menu-icon:hover {
-    background-color: color-mix(in srgb, var(--window-fg-color) 14%, var(--popover-bg-color));
+    background-color: #3a3a3e;
     transform: scale(1.03);
 }
 .btn-menu-icon.active {
@@ -186,12 +205,13 @@ button svg { width: 15px; height: 15px; flex-shrink: 0; }
     animation: adw-bar-in var(--spring-snappy) both;
 }
 #control-bar.collapsed .bar-content { display: none; }
-.bar-sep { width: 1px; height: 20px; background: var(--border-color); }
+.bar-sep { width: 1px; height: 20px; background: rgb(255 255 255 / 10%); }
+[data-theme="light"] .bar-sep { background: rgb(0 0 6 / 10%); }
 .badge {
     white-space: nowrap;
     padding: 4px 8px;
     border-radius: var(--radius-xs);
-    background: color-mix(in srgb, currentColor 9%, transparent);
+    background: rgb(255 255 255 / 8%);
     color: var(--dim-label-color);
     font-family: var(--font-mono);
     font-size: 11px;
@@ -199,6 +219,7 @@ button svg { width: 15px; height: 15px; flex-shrink: 0; }
     font-variant-numeric: tabular-nums;
     transition: background-color var(--ease-fade), color var(--ease-fade);
 }
+[data-theme="light"] .badge { background: rgb(0 0 6 / 6%); }
 .badge.low-fps {
     background: var(--warning-subtle-bg);
     color: var(--warning-color);
@@ -217,8 +238,14 @@ button svg { width: 15px; height: 15px; flex-shrink: 0; }
     min-height: 32px;
     padding: 0 12px;
     font-size: 12.5px;
+    background-color: #2e2e32;
     transition: transform var(--spring-press), background-color var(--ease-fade), color var(--ease-fade);
 }
+.btn-pill:hover {
+    background-color: #3a3a3e;
+}
+[data-theme="light"] .btn-pill { background-color: rgb(0 0 6 / 6%); }
+[data-theme="light"] .btn-pill:hover { background-color: rgb(0 0 6 / 11%); }
 .btn-pill:active, .btn-pill.is-pressed { transform: scale(0.96); }
 
 /* GtkScale Volume Slider (GPU scaleX fill + circular thumb spring) */
@@ -252,33 +279,35 @@ button svg { width: 15px; height: 15px; flex-shrink: 0; }
 .vol-slider::before, .vol-slider::after {
     content: "";
     position: absolute;
-    left: 9px;
-    right: 9px;
+    left: 8px;
+    right: 8px;
     top: 50%;
-    height: 5px;
+    height: 4px;
     border-radius: var(--radius-pill);
     pointer-events: none;
 }
 .vol-slider::before {
-    background: color-mix(in srgb, currentColor 22%, transparent);
+    background: rgb(255 255 255 / 22%);
     transform: translateY(-50%);
 }
 .vol-slider::after {
-    background: var(--accent-bg-color);
+    background: #ffffff;
     transform-origin: left center;
     transform: translateY(-50%) scaleX(var(--vol, 0.85));
     transition: transform var(--spring-press);
 }
+[data-theme="light"] .vol-slider::before { background: rgb(0 0 6 / 18%); }
+[data-theme="light"] .vol-slider::after { background: var(--accent-bg-color); }
 .slider-handle {
     position: absolute;
     top: 50%;
-    left: calc(9px + var(--vol, 0.85) * (100% - 18px));
-    width: 18px;
-    height: 18px;
+    left: calc(8px + var(--vol, 0.85) * (100% - 16px));
+    width: 15px;
+    height: 15px;
     border-radius: var(--radius-pill);
     background: #ffffff;
-    border: 1px solid rgb(0 0 6 / 16%);
-    box-shadow: 0 1px 3px rgb(0 0 0 / 32%);
+    border: 0;
+    box-shadow: 0 1px 3px rgb(0 0 0 / 34%);
     transform: translate(-50%, -50%) scale(1);
     transition: transform var(--spring-snappy);
     pointer-events: none;
@@ -341,9 +370,9 @@ button svg { width: 15px; height: 15px; flex-shrink: 0; }
     max-width: calc(100% - 32px);
     padding: 8px 16px;
     border-radius: var(--radius-pill);
-    background: rgb(28 28 32 / 94%);
+    background: rgb(20 20 24 / 94%);
     color: #ffffff;
-    border: 1px solid rgb(255 255 255 / 10%);
+    border: 1px solid rgb(255 255 255 / 8%);
     box-shadow: var(--shadow-toast);
     font-size: 13px;
     font-weight: 500;
@@ -351,7 +380,7 @@ button svg { width: 15px; height: 15px; flex-shrink: 0; }
     animation: adw-toast-in var(--spring-snappy) both;
 }
 
-/* Nautilus-Style Files Drawer */
+/* Nautilus-Style Files Drawer (seamless #222226 headerbar, #36363a pill pathbar, borderless #303034 list) */
 .drawer {
     position: absolute;
     inset: 14px 14px 72px auto;
@@ -362,11 +391,12 @@ button svg { width: 15px; height: 15px; flex-shrink: 0; }
     overflow: hidden;
     background: var(--window-bg-color);
     color: var(--window-fg-color);
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
+    border: 1px solid rgb(255 255 255 / 8%);
+    border-radius: 16px;
     box-shadow: var(--shadow-popover);
     animation: adw-drawer-in var(--spring-snappy) both;
 }
+[data-theme="light"] .drawer { border-color: rgb(0 0 6 / 10%); }
 .drawer-head, .clip-remote-head, .file-row {
     display: flex;
     align-items: center;
@@ -374,39 +404,54 @@ button svg { width: 15px; height: 15px; flex-shrink: 0; }
     gap: 8px;
 }
 .drawer-head {
-    background: var(--headerbar-bg-color);
-    border-bottom: 1px solid var(--headerbar-shade-color);
-    padding: 12px 14px;
+    background: var(--window-bg-color);
+    padding: 12px 14px 8px;
 }
-.drawer-title { display: grid; gap: 2px; min-width: 0; }
-.drawer-title strong { font-size: 15px; font-weight: 700; }
+.drawer-title { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
+.drawer-title strong { font-size: 14px; font-weight: 700; flex-shrink: 0; }
+.drawer-title span {
+    flex: 1;
+    min-width: 0;
+    padding: 5px 10px;
+    border-radius: var(--radius-sm);
+    background: #36363a;
+    color: var(--window-fg-color);
+    font-size: 12px;
+    font-weight: 500;
+}
+[data-theme="light"] .drawer-title span { background: #ebebee; }
 .drawer-title span, .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.drawer-title span, .file-sub, .login-sub, .clip-remote-head, .overlay p { color: var(--dim-label-color); }
+.file-sub, .login-sub, .clip-remote-head, .overlay p { color: var(--dim-label-color); }
 .drawer-toolbar {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-    padding: 10px 14px;
-    border-bottom: 1px solid var(--shade-color);
+    padding: 6px 14px 10px;
 }
-.drawer-toolbar button { min-height: 30px; padding-inline: 10px; font-size: 12px; }
+.drawer-toolbar button { min-height: 30px; padding-inline: 10px; font-size: 12px; background: #343438; }
+.drawer-toolbar button:hover { background: #424247; }
+.drawer-toolbar .btn-primary { background: var(--accent-bg-color); }
+.drawer-toolbar .btn-primary:hover { background: color-mix(in srgb, var(--accent-bg-color) 90%, #000000); }
+[data-theme="light"] .drawer-toolbar button { background: rgb(0 0 6 / 7%); }
+[data-theme="light"] .drawer-toolbar button:hover { background: rgb(0 0 6 / 12%); }
 .files-list {
     display: flex;
     flex: 1;
     flex-direction: column;
     overflow-y: auto;
-    margin: 12px;
+    margin: 0 12px 12px;
     background: var(--card-bg-color);
-    border: 1px solid var(--border-color);
+    border: 0;
     border-radius: var(--radius-md);
 }
 .file-row {
     flex-shrink: 0;
     min-height: 50px;
     padding: 6px 12px;
-    border-bottom: 1px solid var(--border-color);
+    border-bottom: 1px solid rgb(255 255 255 / 8%);
     transition: background-color var(--ease-fade), transform var(--spring-press);
 }
+[data-theme="light"] .file-row { border-bottom-color: rgb(0 0 6 / 8%); }
 .file-row:last-child { border-bottom: 0; }
 .file-row:hover { background-color: color-mix(in srgb, currentColor 6%, transparent); }
 .file-row:active { transform: scale(0.992); }
@@ -448,13 +493,14 @@ button svg { width: 15px; height: 15px; flex-shrink: 0; }
     max-height: calc(100% - 32px);
     overflow: auto;
     padding: 22px;
-    background: var(--dialog-bg-color);
+    background: var(--popover-bg-color);
     color: var(--dialog-fg-color);
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
+    border: 1px solid rgb(255 255 255 / 7%);
+    border-radius: 24px;
     box-shadow: var(--shadow-dialog);
     animation: adw-dialog-in var(--spring-bouncy) both;
 }
+[data-theme="light"] .modal-box { border-color: rgb(0 0 6 / 9%); }
 .modal-box h3 { margin: 0 0 12px; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; }
 .brand-lockup { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .brand-lockup h3, .brand-lockup p { margin: 0; }
@@ -471,8 +517,8 @@ button svg { width: 15px; height: 15px; flex-shrink: 0; }
     animation: adw-enter var(--spring-snappy) both;
 }
 .clip-remote {
-    background: var(--view-bg-color);
-    border: 1px solid var(--border-color);
+    background: var(--card-bg-color);
+    border: 0;
     border-radius: var(--radius-md);
     padding: 12px;
     margin-bottom: 14px;
@@ -490,17 +536,21 @@ button svg { width: 15px; height: 15px; flex-shrink: 0; }
 .modal-box textarea, .modal-box input[type="password"] {
     display: block;
     width: 100%;
-    background: var(--view-bg-color);
-    border: 1px solid var(--border-color);
+    background: #36363a;
+    border: 0;
     border-radius: var(--radius-sm);
     color: var(--view-fg-color);
     padding: 10px 12px;
     font-family: var(--font-ui);
     font-size: 13px;
-    transition: border-color var(--ease-fade), transform var(--spring-press);
+    transition: background-color var(--ease-fade), transform var(--spring-press);
+}
+[data-theme="light"] .modal-box textarea, [data-theme="light"] .modal-box input[type="password"] {
+    background: #ebebee;
 }
 .modal-box textarea:focus-visible, .modal-box input[type="password"]:focus-visible {
-    border-color: var(--accent-bg-color);
+    outline: 2px solid var(--focus-ring-color);
+    outline-offset: -1px;
 }
 .field-label { display: block; margin-bottom: 6px; font-size: 12px; font-weight: 600; color: var(--dim-label-color); }
 .modal-box textarea { min-height: 120px; resize: vertical; }
@@ -537,7 +587,7 @@ dialog::backdrop {
 .settings-description { margin: 0 0 16px; color: var(--dim-label-color); font-size: 13px; }
 .settings-group {
     background: var(--card-bg-color);
-    border: 1px solid var(--border-color);
+    border: 0;
     border-radius: var(--radius-md);
     overflow: hidden;
 }
@@ -549,14 +599,15 @@ dialog::backdrop {
     min-height: 52px;
     padding: 0 16px;
     cursor: pointer;
-    border-bottom: 1px solid var(--border-color);
+    border-bottom: 1px solid rgb(255 255 255 / 8%);
     transition: background-color var(--ease-fade), transform var(--spring-press);
 }
+[data-theme="light"] .settings-row { border-bottom-color: rgb(0 0 6 / 8%); }
 .settings-row:last-child { border-bottom: 0; }
 .settings-row:hover { background-color: color-mix(in srgb, currentColor 5%, transparent); }
 .settings-row:active { transform: scale(0.992); }
 
-/* Authentic GtkSwitch (46×26, NO checkmark, pure GPU translate3d) */
+/* Authentic GNOME 47/48 GtkSwitch (46×26, OFF #525256, ON #3584e4, crisp white circle knob) */
 .adw-switch {
     appearance: none;
     position: relative;
@@ -567,12 +618,12 @@ dialog::backdrop {
     margin: 0;
     border: 0;
     border-radius: var(--radius-pill);
-    background-color: rgb(255 255 255 / 20%);
+    background-color: #525256;
     cursor: pointer;
     transition: background-color var(--ease-standard), opacity var(--ease-fade);
 }
 [data-theme="light"] .adw-switch {
-    background-color: rgb(0 0 6 / 18%);
+    background-color: rgb(0 0 6 / 20%);
 }
 .adw-switch::before {
     content: "";
@@ -583,7 +634,7 @@ dialog::backdrop {
     height: 20px;
     border-radius: var(--radius-pill);
     background-color: #ffffff;
-    box-shadow: 0 1px 3px rgb(0 0 0 / 28%);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 26%);
     transform: translate3d(0, 0, 0);
     transition: transform var(--spring-snappy);
 }
@@ -600,7 +651,7 @@ dialog::backdrop {
     transform: translate3d(20px, 0, 0) scale(0.92);
 }
 .settings-row:hover .adw-switch:not(:checked) {
-    background-color: rgb(255 255 255 / 26%);
+    background-color: #5f5f64;
 }
 [data-theme="light"] .settings-row:hover .adw-switch:not(:checked) {
     background-color: rgb(0 0 6 / 24%);
@@ -622,10 +673,19 @@ dialog::backdrop {
 @keyframes adw-spin { to { transform: rotate(360deg); } }
 
 @supports (backdrop-filter: blur(8px)) {
-    :root:not([data-reduced-transparency="true"]):not([data-motion="low-fps"]):not([data-motion="reduced"]) :is(#control-bar, .modal-box) {
-        background: color-mix(in srgb, var(--headerbar-bg-color) 92%, transparent);
+    :root:not([data-reduced-transparency="true"]):not([data-motion="low-fps"]):not([data-motion="reduced"]) #control-bar {
+        background: rgb(18 18 22 / 86%);
         backdrop-filter: blur(8px);
-        border-color: color-mix(in srgb, var(--border-color) 90%, transparent);
+        border-color: rgb(255 255 255 / 8%);
+    }
+    :root:not([data-reduced-transparency="true"]):not([data-motion="low-fps"]):not([data-motion="reduced"]) .modal-box {
+        background: color-mix(in srgb, var(--popover-bg-color) 94%, transparent);
+        backdrop-filter: blur(8px);
+        border-color: rgb(255 255 255 / 7%);
+    }
+    [data-theme="light"]:not([data-reduced-transparency="true"]):not([data-motion="low-fps"]):not([data-motion="reduced"]) #control-bar {
+        background: rgb(244 244 246 / 90%);
+        border-color: rgb(0 0 6 / 10%);
     }
 }
 

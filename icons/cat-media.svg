@@ -5,11 +5,10 @@
       <stop offset="100%" stop-color="#c01c28"/>
     </linearGradient>
   </defs>
-  <rect x="4" y="6" width="56" height="54" rx="14" fill="#1d1d20" opacity="0.38"/>
-  <rect x="4" y="4" width="56" height="54" rx="14" fill="#80121b"/>
-  <rect x="4" y="4" width="56" height="51" rx="14" fill="url(#cbg)"/>
-    <rect x="14" y="15" width="36" height="29" rx="6" fill="none" stroke="#f6f5f4" stroke-width="3.8"/>
-  <path d="M28 22.5a1.5 1.5 0 0 1 2.2-1.3l11 6.7a1.5 1.5 0 0 1 0 2.6l-11 6.7A1.5 1.5 0 0 1 28 35.9V22.5z" fill="#f6f5f4"/>
+  <rect x="5" y="7" width="54" height="52" rx="14" fill="#18181b" opacity="0.32"/>
+  <rect x="5" y="5" width="54" height="52" rx="14" fill="#80121b"/>
+  <rect x="5" y="5" width="54" height="49.5" rx="14" fill="url(#cbg)"/>
+    <rect x="15" y="16" width="34" height="27" rx="5.5" fill="none" stroke="#f6f5f4" stroke-width="3.6"/>
+  <path d="M28.2 22.8a1.4 1.4 0 0 1 2.1-1.2l10.2 6.2a1.4 1.4 0 0 1 0 2.4l-10.2 6.2a1.4 1.4 0 0 1-2.1-1.2V22.8z" fill="#f6f5f4"/>
 
-  <rect x="4.75" y="4.75" width="54.5" height="49.5" rx="13.25" fill="none" stroke="#f6f5f4" stroke-opacity="0.15" stroke-width="1.5"/>
 </svg>

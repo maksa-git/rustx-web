@@ -74,8 +74,8 @@ pub fn draw(
     }
     let main_chart = pointer.is_some();
     let rad = if main_chart { adwaita::RADIUS_SM } else { adwaita::RADIUS_XS };
-    sc.fill_rounded_rect(x, y, width, height, rad, a.surface, 255);
-    sc.stroke_rounded_rect(x, y, width, height, rad, a.border_hairline, 180);
+    let shade = if a.is_light() { 0x000000 } else { 0xFFFFFF };
+    sc.fill_rounded_rect(x, y, width, height, rad, rustx_common::theme::state_layer(a.bg_base, shade, if a.is_light() { 4 } else { 7 }), 255);
     if main_chart {
         for quarter in 1..4 {
             sc.fill_rect(
@@ -83,8 +83,8 @@ pub fn draw(
                 y + (height - 1) * quarter / 4,
                 (width - 2).max(0),
                 1,
-                a.border_hairline,
-                75,
+                shade,
+                18,
             );
         }
         let top = if percent {

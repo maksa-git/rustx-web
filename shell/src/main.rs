@@ -33,9 +33,9 @@ use panel::{
     TOP_BAR_H, TOP_KBD_W,
 };
 use popups::{
-    draw_popup, popup_logical_size, winmenu_snap_for_row, PopupAnim, TopPopup, CAL_W,
-    KEY_POPUP_HOVER_A, KEY_POPUP_HOVER_Y, KEY_POPUP_OPEN, KBD_FOOT_H, KBD_HEAD_H, KBD_POPUP_W,
-    KBD_ROW_H, POW_ROW_H, POW_W, POWER_ITEMS, SW_FOOT_H, SW_HEAD_H, SW_ROW_H, SW_ROWS, SW_W,
+    draw_popup, popup_logical_size, quick_settings_hit, winmenu_snap_for_row, PopupAnim, QsHit,
+    TopPopup, CAL_W, KEY_POPUP_HOVER_A, KEY_POPUP_HOVER_Y, KEY_POPUP_OPEN, KBD_FOOT_H,
+    KBD_HEAD_H, KBD_POPUP_W, KBD_ROW_H, POW_W, SW_FOOT_H, SW_HEAD_H, SW_ROW_H, SW_ROWS, SW_W,
     WINMENU_HEAD_H, WINMENU_ITEMS, WINMENU_ROW_H,
 };
 use rustx_common::app::{next_poll_timeout_ms, KeymapCache};
@@ -2308,12 +2308,8 @@ fn main() {
                                 }
                                 pointer_cur = row.is_some() || hs;
                             }
-                            TopPopup::Power { hover } => {
-                                let nh = if inside && py >= 7 && py < 7 + (POWER_ITEMS.len() as i32) * POW_ROW_H {
-                                    Some(((py - 7) / POW_ROW_H) as usize)
-                                } else {
-                                    None
-                                };
+                            TopPopup::Power { hover, .. } => {
+                                let nh = if inside { quick_settings_hit(px, py) } else { None };
                                 if nh != *hover {
                                     *hover = nh;
                                     changed = true;
@@ -2682,7 +2678,7 @@ fn main() {
                             OpenLauncher,
                             SwitchKeyboard(String),
                             OpenKbdSettings,
-                            PowerRow(usize),
+                            PowerAction(QsHit),
                             WinSnap(Window, SnapZone),
                             WinMax(Window),
                             WinMin(Window),
@@ -2744,11 +2740,8 @@ fn main() {
                                 }
                             }
                             TopPopup::Power { .. } => {
-                                if py >= 7 {
-                                    let row = ((py - 7) / POW_ROW_H) as usize;
-                                    if row < POWER_ITEMS.len() {
-                                        act = PopExec::PowerRow(row);
-                                    }
+                                if let Some(hit) = quick_settings_hit(px, py) {
+                                    act = PopExec::PowerAction(hit);
                                 }
                             }
                             TopPopup::WinMenu { client, .. } => {
@@ -2770,7 +2763,13 @@ fn main() {
                             }
                             TopPopup::None | TopPopup::Clipboard => {}
                         }
-                        if !matches!(act, PopExec::None) {
+                        let keep_open = matches!(
+                            act,
+                            PopExec::PowerAction(
+                                QsHit::ToggleTransparency | QsHit::ToggleMotion | QsHit::ToggleDark
+                            )
+                        );
+                        if !matches!(act, PopExec::None) && !keep_open {
                             close_popup(&conn, popup_win, &mut active_popup, &mut popup_canvas, &mut popup_dirty, &mut bar_dirty, &mut grab_owner, &wm);
                         }
                         match act {
@@ -2849,51 +2848,147 @@ fn main() {
                                 settings_tab = SettingsTab::Keyboard;
                                 open_settings!();
                             }
-                            PopExec::PowerRow(row) => match row {
-                                0 => open_settings!(),
-                                1 => launches.launch("/usr/local/bin/rustx-store", false),
-                                2 => {
-                                    custom_wps = build_custom_wallpaper_list(custom_wp.as_deref(), &custom_wp_saved);
-                                    current_trash_count = trash_count();
-                                    apps_mtime = (None, None);
-                                    all_apps = load_all_apps();
-                                    wp_resize_due = None;
-                                    backdrop = refresh_desktop_backdrop(
-                                        &conn,
-                                        gc,
-                                        screen.root,
-                                        depth,
-                                        sw,
-                                        sh,
-                                        xrootpmap_atom,
-                                        active_wp,
-                                        custom_wp.as_deref(),
-                                        &mut prev_wp_pixmap,
-                                        &mut retired_wp_pixmaps,
-                                        &mut fonts,
-                                        &mut icons,
-                                        &mut live_toasts,
-                                        ui_scale,
-                                        active_accent,
-                                        theme_scheme,
-                                        &mut wp_seed,
-                                        &mut active_theme,
-                                        &mut wm,
+                            PopExec::PowerAction(hit) => match hit {
+                                QsHit::Screenshot => {
+                                    if !screenshot_running {
+                                        let _ = conn.get_input_focus().ok().and_then(|c| c.reply().ok());
+                                        screenshot_running = true;
+                                        bar_dirty = true;
+                                        let tx = shot_tx.clone();
+                                        let cancel = Arc::clone(&stop);
+                                        std::thread::spawn(move || {
+                                            let _ = tx.send(capture_fullscreen(&cancel));
+                                        });
+                                    }
+                                }
+                                QsHit::Settings => open_settings!(),
+                                QsHit::ScaleSettings => {
+                                    settings_tab = SettingsTab::Display;
+                                    open_settings!();
+                                }
+                                QsHit::Store => launches.launch("/usr/local/bin/rustx-store", false),
+                                QsHit::ToggleTransparency => {
+                                    transparency = !transparency;
+                                    springs.set_target(
+                                        KEY_SETTINGS_SWITCH_TRANSP,
+                                        if transparency { 1.0 } else { 0.0 },
+                                        PRESS,
                                     );
-                                    force_dock_sync = true;
+                                    save_current_settings(
+                                        active_wp,
+                                        &custom_wp,
+                                        &custom_wp_saved,
+                                        ui_scale,
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
+                                        Some(active_theme.seed),
+                                        transparency,
+                                        scheme_pref,
+                                        persisted_reduce_motion,
+                                    );
                                     bar_dirty = true;
                                     dock_dirty = true;
+                                    launch_dirty = true;
+                                    settings_dirty = true;
+                                    if let TopPopup::Power { transparency: t, .. } = &mut active_popup {
+                                        *t = transparency;
+                                    }
+                                    popup_dirty = true;
                                 }
-                                3 => {
-                                    // Exiting cleanly makes the supervisor restart this
-                                    // always-on desktop session without needing sudo.
+                                QsHit::ToggleMotion => {
+                                    let next = !reduce_motion;
+                                    persisted_reduce_motion = next;
+                                    reduce_motion_env_override = false;
+                                    reduce_motion = next;
+                                    springs.set_reduced_motion(reduce_motion);
+                                    wm.set_reduce_motion(&conn, &mut fonts, reduce_motion);
+                                    springs.set_target(
+                                        KEY_SETTINGS_SWITCH_REDUCE,
+                                        if reduce_motion { 1.0 } else { 0.0 },
+                                        PRESS,
+                                    );
+                                    save_current_settings(
+                                        active_wp,
+                                        &custom_wp,
+                                        &custom_wp_saved,
+                                        ui_scale,
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
+                                        Some(active_theme.seed),
+                                        transparency,
+                                        scheme_pref,
+                                        persisted_reduce_motion,
+                                    );
+                                    settings_dirty = true;
+                                    if let TopPopup::Power { smooth_motion, .. } = &mut active_popup {
+                                        *smooth_motion = !reduce_motion;
+                                    }
+                                    popup_dirty = true;
+                                }
+                                QsHit::ToggleDark => {
+                                    scheme_pref = if theme_scheme == th::ColorScheme::Dark {
+                                        SchemePref::Light
+                                    } else {
+                                        SchemePref::Dark
+                                    };
+                                    theme_scheme = scheme_pref.resolve();
+                                    active_theme = resolve_active_theme(active_accent, wp_seed, theme_scheme);
+                                    publish_x11_resources(&conn, screen.root, ui_scale, active_theme.seed, theme_scheme);
+                                    save_current_settings(
+                                        active_wp,
+                                        &custom_wp,
+                                        &custom_wp_saved,
+                                        ui_scale,
+                                        &active_kbd,
+                                        &kbd_layouts,
+                                        active_accent,
+                                        Some(active_theme.seed),
+                                        transparency,
+                                        scheme_pref,
+                                        persisted_reduce_motion,
+                                    );
+                                    sync_window_backgrounds(
+                                        &conn,
+                                        active_theme,
+                                        bar_win,
+                                        dock_win,
+                                        tooltip_win,
+                                        launch_win,
+                                        ctx_win,
+                                        popup_win,
+                                        settings_win,
+                                        &live_toasts,
+                                    );
+                                    wm.set_accent(&conn, &mut fonts, active_theme);
+                                    let all_idx: Vec<usize> = (0..live_toasts.len()).collect();
+                                    redraw_toasts_at(
+                                        &conn, gc, depth, &mut fonts, &mut icons, &backdrop,
+                                        &mut live_toasts, &all_idx, active_theme,
+                                    );
+                                    bar_dirty = true;
+                                    dock_dirty = true;
+                                    launch_dirty = true;
+                                    settings_dirty = true;
+                                    if ctx_menu.is_some() {
+                                        ctx_dirty = true;
+                                    }
+                                    if tooltip_slot.is_some() {
+                                        tooltip_dirty = true;
+                                    }
+                                    if let TopPopup::Power { is_dark, .. } = &mut active_popup {
+                                        *is_dark = theme_scheme == th::ColorScheme::Dark;
+                                    }
+                                    popup_dirty = true;
+                                }
+                                QsHit::Restart => {
                                     stop.store(true, Ordering::Relaxed);
                                     break 'main;
                                 }
-                                4 => {
+                                QsHit::Reboot => {
                                     launches.spawn_shell("sudo -n /usr/bin/systemctl reboot || sudo -n /sbin/reboot || sudo -n /usr/sbin/reboot || reboot");
                                 }
-                                _ => {}
                             },
                             PopExec::WinSnap(c, zone) => {
                                 wm.apply_snap_by_win(&conn, &mut fonts, c, zone);
@@ -3373,7 +3468,15 @@ fn main() {
                                     &mut bar_dirty,
                                     &mut grab_owner,
                                     &wm,
-                                    TopPopup::Power { hover: None },
+                                    TopPopup::Power {
+                                        hover: None,
+                                        transparency,
+                                        smooth_motion: !reduce_motion,
+                                        is_dark: theme_scheme == th::ColorScheme::Dark,
+                                        scale_frac: ((ui_scale - settings::SCALE_MIN)
+                                            / (settings::SCALE_MAX - settings::SCALE_MIN))
+                                            .clamp(0.0, 1.0),
+                                    },
                                     px,
                                     bar_h as i32 + 6,
                                     sw,
@@ -4651,9 +4754,6 @@ fn main() {
             }
             TopPopup::Keyboard { hover: Some(r), .. } => {
                 Some((KBD_HEAD_H + 4 + *r as i32 * KBD_ROW_H + 1) as f32)
-            }
-            TopPopup::Power { hover: Some(r) } => {
-                Some((7 + *r as i32 * POW_ROW_H + 1) as f32)
             }
             TopPopup::WinMenu { hover: Some(r), .. } => {
                 Some((WINMENU_HEAD_H + 4 + *r as i32 * WINMENU_ROW_H + 1) as f32)

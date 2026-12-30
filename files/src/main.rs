@@ -27,7 +27,7 @@ use rustx_common::trash::{
 };
 use rustx_common::ui::{
     draw_btn, draw_card, draw_danger_btn, draw_input, draw_modal_surface, draw_primary_btn,
-    draw_progress_bar, draw_spinner, draw_status_bar, draw_tonal_segment, draw_toolbar_background,
+    draw_progress_bar, draw_spinner, draw_status_bar, draw_tonal_segment,
     draw_toolbar_tooltip, draw_vscrollbar, Rect,
 };
 use rustx_media::classify::{
@@ -71,7 +71,7 @@ const NAV: [(Symbol, &str); 4] = [
 const TOOL_WIDTHS: [i32; 4] = [64, 54, 32, 72];
 
 fn nav_x(index: usize) -> i32 {
-    10 + index as i32 * 34
+    SIDEBAR_W + 10 + index as i32 * 32
 }
 
 fn toolbar_actions(win_w: i32, trash: bool) -> impl Iterator<Item = (usize, Rect)> {
@@ -702,8 +702,8 @@ impl FilesApp {
     }
 
     fn crumb_rects(&self, width: i32) -> Vec<(usize, String, PathBuf, Rect)> {
-        let start = SIDEBAR_W + 10;
-        let mut remaining = self.pathbar_end(width) - start;
+        let start = SIDEBAR_W + 32;
+        let mut remaining = (self.pathbar_end(width) - 28) - start;
         let mut visible = Vec::new();
         for (i, (name, path)) in self.breadcrumbs().into_iter().enumerate().rev() {
             if remaining < 24 {
@@ -887,12 +887,24 @@ impl FilesApp {
         }
 
         if ly < TAB_H {
+            if lx < SIDEBAR_W {
+                if lx < 42 {
+                    return HoverZone::FilterInput;
+                }
+                if lx >= SIDEBAR_W - 42 && !self.in_trash {
+                    return HoverZone::ToolBtn(1);
+                }
+                return HoverZone::None;
+            }
             return extras::top_buttons(win_w)
                 .iter()
                 .position(|r| r.contains(lx, ly))
                 .map_or(HoverZone::None, HoverZone::WindowTool);
         }
         if ly < TOOLBAR_H {
+            if lx < SIDEBAR_W {
+                return HoverZone::None;
+            }
             for i in 0..NAV.len() {
                 let x = nav_x(i);
                 if (x..x + 32).contains(&lx) && (TAB_H + 8..TAB_H + 34).contains(&ly) {
@@ -1554,6 +1566,57 @@ fn main() {
                             }
                         }
                         if ly < TAB_H && e.detail == 1 {
+                            if lx < SIDEBAR_W {
+                                if lx < 42 {
+                                    app.filter_focused = true;
+                                    frame.invalidate();
+                                } else if lx >= SIDEBAR_W - 42 && !app.in_trash {
+                                    let hidden = if app.show_hidden {
+                                        "Hide Hidden Files"
+                                    } else {
+                                        "Show Hidden Files"
+                                    };
+                                    let mut items = vec![
+                                        ("New Folder".into(), 25, true),
+                                        ("New Text File".into(), 26, true),
+                                        (hidden.into(), 27, true),
+                                    ];
+                                    items.extend(
+                                        [
+                                            SortKey::Name,
+                                            SortKey::Type,
+                                            SortKey::Size,
+                                            SortKey::Modified,
+                                        ]
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(|(i, key)| {
+                                            let direction = if app.sort_key != key {
+                                                ""
+                                            } else if app.sort_asc {
+                                                " (ascending)"
+                                            } else {
+                                                " (descending)"
+                                            };
+                                            (
+                                                format!("Sort by {}{direction}", key.label()),
+                                                28 + i,
+                                                true,
+                                            )
+                                        }),
+                                    );
+                                    app.ctx_menu = Some(extras::FileMenu::open(
+                                        items,
+                                        None,
+                                        SIDEBAR_W - 180,
+                                        TAB_H,
+                                        lw,
+                                        lh,
+                                    ));
+                                    frame.invalidate();
+                                }
+                                continue;
+                            }
                             if let Some(index) = extras::top_buttons(lw)
                                 .iter()
                                 .position(|r| r.contains(lx, ly))

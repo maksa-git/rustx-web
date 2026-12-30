@@ -187,8 +187,9 @@ impl TermMenu {
             let mut canvas = Canvas { width: w as u32, height: h as u32, data: std::mem::take(&mut self.buf) };
             let mut sc = ScaledCanvas::new(&mut canvas, 1.0);
             let r_md = (adwaita::RADIUS_MD as f32 * scale).round().max(4.0) as i32;
-            sc.fill_rounded_rect(0, 0, w as i32, h as i32, r_md, accent.surface, 255);
-            sc.stroke_rounded_rect(0, 0, w as i32, h as i32, r_md, accent.border_subtle, 235);
+            let pop_bg = if accent.is_light() { accent.surface } else { 0x2A2A2E };
+            sc.fill_rounded_rect(0, 0, w as i32, h as i32, r_md, pop_bg, 255);
+            sc.stroke_rounded_rect(0, 0, w as i32, h as i32, r_md, 0xFFFFFF, if accent.is_light() { 0 } else { 22 });
             self.buf = canvas.data;
         }
 
@@ -213,8 +214,8 @@ impl TermMenu {
                     (w as i32 - row_mx * 2).max(1),
                     (self.row_h - 2).max(1),
                     r_sm,
-                    accent.surface_active,
-                    255,
+                    0xFFFFFF,
+                    if accent.is_light() { 18 } else { 26 },
                 );
                 self.buf = canvas.data;
             }
@@ -404,8 +405,9 @@ impl CloseConfirmDialog {
         {
             let mut canvas = Canvas { width: w as u32, height: h as u32, data: std::mem::take(&mut self.buf) };
             let mut sc = ScaledCanvas::new(&mut canvas, 1.0);
-            sc.fill_rounded_rect(0, 0, w as i32, h as i32, r_lg, accent.surface, 255);
-            sc.stroke_rounded_rect(0, 0, w as i32, h as i32, r_lg, accent.border_subtle, 235);
+            let dlg_bg = if accent.is_light() { accent.surface } else { 0x2A2A2E };
+            sc.fill_rounded_rect(0, 0, w as i32, h as i32, r_lg, dlg_bg, 255);
+            sc.stroke_rounded_rect(0, 0, w as i32, h as i32, r_lg, 0xFFFFFF, if accent.is_light() { 0 } else { 22 });
             self.buf = canvas.data;
         }
 
@@ -475,14 +477,19 @@ impl CloseConfirmDialog {
             Self::draw_str(buf, w, h, font, body_px, label, tx, ty, fg);
         };
 
-        let cancel_bg = if self.hover == Some(0) { accent.surface_active } else { accent.surface_elevated };
+        let cancel_base = if accent.is_light() { accent.surface_elevated } else { 0x3A3A3E };
+        let cancel_bg = if self.hover == Some(0) {
+            state_layer(cancel_base, accent.text_primary, 10)
+        } else {
+            cancel_base
+        };
         let exit_bg = if self.hover == Some(1) {
             state_layer(accent.danger_solid, DANGER_TEXT, 10)
         } else {
             accent.danger_solid
         };
         let exit_fg = DANGER_TEXT;
-        draw_btn(&mut self.buf, self.cancel_rect, cancel_bg, Some(accent.border_subtle), "Cancel", &atlas.reg, accent.text_primary);
+        draw_btn(&mut self.buf, self.cancel_rect, cancel_bg, None, "Cancel", &atlas.reg, accent.text_primary);
         draw_btn(&mut self.buf, self.exit_rect, exit_bg, None, "Exit", &atlas.bold, exit_fg);
 
         let dy = ((1.0 - pop_t.clamp(0.0, 1.0)) * 7.0 * scale).round() as i32;

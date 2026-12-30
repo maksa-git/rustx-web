@@ -3,7 +3,7 @@ use crate::glass::BackdropBlur;
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_symbol, Symbol};
 use rustx_common::notify::{notification_path, MAX_NOTIFICATION};
-use rustx_common::theme::{self as th, adwaita, AccentPalette};
+use rustx_common::theme::{self as th, AccentPalette};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::io::AsRawFd;
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 pub const TOAST_W: i32 = 340;
 pub const TOAST_H: i32 = 76;
-pub const TOAST_RADIUS: i32 = adwaita::RADIUS_LG;
+pub const TOAST_RADIUS: i32 = 20;
 
 // Disjoint spring key namespace 0x06__ reserved for notify.rs
 #[inline]
@@ -874,22 +874,24 @@ pub fn draw_toast(
     accent: AccentPalette,
 ) {
     let scale = toast.scale;
+    let is_light = accent.is_light();
+    let card_bg = if is_light { accent.bg_header } else { 0x2A2A2E };
+    let rim_col = if is_light { 0x000000 } else { 0xFFFFFF };
     backdrop.fill_frosted_panel(
         &mut toast.canvas,
         toast.x,
         toast.target_y,
         scale_i32(TOAST_RADIUS, scale),
-        accent.bg_header,
-        accent.bg_header,
+        card_bg,
+        card_bg,
         248,
-        accent.border_hairline,
-        195,
+        rim_col,
+        if is_light { 28 } else { 26 },
         0,
     );
 
     let ico_px = scale_u32(34, scale);
     let mut sc = ScaledCanvas::new(&mut toast.canvas, scale);
-    sc.fill_rounded_rect(10, 14, 3, TOAST_H - 28, 2, accent.primary, 255);
     if let Some(ico) = icons.get(&toast.icon_name, ico_px) {
         sc.blit_rgba_scaled(18, 21, ico.width, ico.height, &ico.data);
     } else if let Some(ico) = icons.get("rustx-logo", ico_px) {
@@ -902,14 +904,18 @@ pub fn draw_toast(
     let body = sc.truncate_text(fonts, &toast.body, 11.5, TOAST_W - 74);
     sc.draw_text(fonts, &body, 60, 52, 11.5, accent.text_secondary);
 
-    // Close button (anti-aliased symbolic X)
-    let cx = TOAST_W - 20;
-    let cy = 18;
-    if toast.close_hover {
-        sc.fill_circle(cx, cy, 10.0, accent.danger_solid, 235);
-    }
-    let col = if toast.close_hover { th::DANGER_TEXT } else { accent.text_muted };
-    draw_symbol(&mut sc, Symbol::Close, cx, cy, 12, col);
+    // Monochrome circular close button (Ref 4 Libadwaita style)
+    let cx = TOAST_W - 22;
+    let cy = 22;
+    let btn_bg = if is_light {
+        if toast.close_hover { th::state_layer(card_bg, 0x000000, 14) } else { th::state_layer(card_bg, 0x000000, 7) }
+    } else if toast.close_hover {
+        0x48484C
+    } else {
+        0x3A3A3E
+    };
+    sc.fill_circle(cx, cy, 11.0, btn_bg, 255);
+    draw_symbol(&mut sc, Symbol::Close, cx, cy, 12, accent.text_primary);
 }
 
 #[cfg(test)]
