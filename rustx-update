@@ -5,7 +5,7 @@
 set -euo pipefail
 
 REPO="${RUSTX_REPO:-maksa-git/rustx-web}"
-BRANCH="${RUSTX_BRANCH:-master}"
+BRANCH="${RUSTX_BRANCH:-main}"
 VER_FILE="/etc/rustx-web/version"
 BINS=(
     rustx-web-daemon rustx-shell rustx-terminal rustx-store

@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Security fixes land on `master`. Source, checked-in x86_64 binaries and tagged ARM64 releases can differ. Build from reviewed source to get changes that have not yet shipped in the binary bundles. Rebuild container images to update them.
+Security fixes land on `main`. Source, checked-in x86_64 binaries and tagged ARM64 releases can differ. Build from reviewed source to get changes that have not yet shipped in the binary bundles. Rebuild container images to update them.
 
 ## Existing installations
 

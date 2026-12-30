@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const EMBEDDED_CATALOG: &str = include_str!("../../catalog.json");
 const REMOTE_CATALOG_URL: &str =
-    "https://raw.githubusercontent.com/maksa-git/rustx-web/master/catalog.json";
+    "https://raw.githubusercontent.com/maksa-git/rustx-web/main/catalog.json";
 
 #[derive(Clone, Deserialize)]
 pub struct Catalog {

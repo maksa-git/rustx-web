@@ -26,7 +26,7 @@ if [[ ! -f "${installer:-}" ]]; then
     trap 'rm -rf "$tmp"' EXIT
     installer="$tmp/install.sh"
     curl -q -fsSL --proto '=https' --max-time 60 \
-        "https://raw.githubusercontent.com/${RUSTX_REPO:-maksa-git/rustx-web}/${RUSTX_BRANCH:-master}/install.sh" \
+        "https://raw.githubusercontent.com/${RUSTX_REPO:-maksa-git/rustx-web}/${RUSTX_BRANCH:-main}/install.sh" \
         -o "$installer"
 fi
 "${sudo_cmd[@]}" bash "$installer" --cli-only

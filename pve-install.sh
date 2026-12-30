@@ -5,7 +5,7 @@
 # (Control Panel, App Portal, and full desktop with TurboJPEG streaming).
 #
 # Run on Proxmox VE host as root:
-#   bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/pve-install.sh)"
+#   bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/main/pve-install.sh)"
 # ==============================================================================
 set -eEuo pipefail
 
@@ -19,7 +19,7 @@ DIM='\033[2m'
 NC='\033[0m'
 
 REPO="${RUSTX_REPO:-maksa-git/rustx-web}"
-BRANCH="${RUSTX_BRANCH:-master}"
+BRANCH="${RUSTX_BRANCH:-main}"
 
 # High-contrast whiptail palette (xterm.js + SSH safe)
 export NEWT_COLORS='

@@ -692,7 +692,7 @@
       <div id="pane-pve" class="install-pane">
         <p class="pane-desc">Run as <code>root</code> on the Proxmox VE host:</p>
         <div class="cmd-row">
-          <code id="cmd-pve">bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/pve-install.sh)"</code>
+          <code id="cmd-pve">bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/main/pve-install.sh)"</code>
           <button class="copy-btn" data-copy="cmd-pve" type="button">Copy</button>
         </div>
         <p class="pane-note">Creates an unprivileged Debian LXC by default, asks for a browser password (4+ characters) and writes the portal URL to CT Notes. Use <code>pct enter</code> for administration. Host ZRAM is opt-in.</p>
@@ -701,7 +701,7 @@
       <div id="pane-ct" class="install-pane" hidden>
         <p class="pane-desc">Run as <code>root</code> on Debian, Ubuntu, Arch, Fedora, openSUSE, or Alpine:</p>
         <div class="cmd-row">
-          <code id="cmd-ct">curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/install.sh | bash -s -- --tls</code>
+          <code id="cmd-ct">curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/main/install.sh | bash -s -- --tls</code>
           <button class="copy-btn" data-copy="cmd-ct" type="button">Copy</button>
         </div>
         <p class="pane-note">Use <code>--password-file PATH</code> to set a browser password before first access. The service account gets scoped sudo rules for Store operations, update apply and container reboot; <code>--allow-sudo</code> grants unrestricted root. ARM64 requires a checksummed release or local build.</p>
@@ -710,7 +710,7 @@
       <div id="pane-arch" class="install-pane" hidden>
         <p class="pane-desc">Install on Arch Linux / CachyOS without touching your primary desktop session:</p>
         <div class="cmd-row">
-          <code id="cmd-arch">curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/arch-install.sh | bash</code>
+          <code id="cmd-arch">curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/main/arch-install.sh | bash</code>
           <button class="copy-btn" data-copy="cmd-arch" type="button">Copy</button>
         </div>
         <p class="pane-note">Launch as your regular user with <code>rustx --tls --password-file PATH</code>. Use <code>--bg</code> for background sessions and <code>rustx stop</code> to close them.</p>

@@ -2,7 +2,7 @@ name: Release static binaries
 
 on:
   push:
-    branches: [master]
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 

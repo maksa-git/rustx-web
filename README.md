@@ -24,7 +24,7 @@ One-liners download and run directly without cloning the repo (you can also down
 Run on the Proxmox host to create a Debian LXC container. **Unprivileged** is the default; choose **Hardware / Privileged** only for trusted tools such as LACT that require GPU device passthrough or sysfs write access.
 
 ```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/pve-install.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/main/pve-install.sh)"
 ```
 
 The wizard asks for a browser password (4+ characters). Use `pct enter <CTID>` on the host for administration. The guest downloads the installer from GitHub (`RUSTX_REPO` and `RUSTX_BRANCH` select the source). Host ZRAM is opt-in and persists after deleting the guest.
@@ -34,13 +34,13 @@ The wizard asks for a browser password (4+ characters). Use `pct enter <CTID>` o
 The installer uses apt, pacman, dnf, zypper or apk. Install Bash and curl first. On Alpine enable the community repository; on Arch start from an up-to-date system. GitHub hosts prebuilt x86_64 binaries; on aarch64 the installer needs a tagged ARM64 release with `SHA256SUMS` or a [local build](#building-from-source).
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/install.sh | sudo bash -s -- --tls
+curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/main/install.sh | sudo bash -s -- --tls
 ```
 
 Omit `sudo` if you are already running as `root`. For unattended installs, provision a private password file first. The installer strips trailing newlines. `--tls` creates a self-signed certificate; verify it before entering credentials.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/install.sh \
+curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/main/install.sh \
   | sudo bash -s -- -y --mode portal --res 1920x1080 --port 8080 \
   --fps 60 --quality 78 --password-file /root/rustx-password --tls
 ```
@@ -52,7 +52,7 @@ New service accounts have locked Linux passwords. By default, the installer adds
 Installs the `rustx` CLI launcher without modifying your primary desktop session:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/master/arch-install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/maksa-git/rustx-web/main/arch-install.sh | bash
 rustx --tls --password-file "$HOME/.config/rustx-password"
 ```
 
@@ -78,7 +78,7 @@ Rebuild with `docker compose up -d --build` to update. Named volumes persist `/v
 
 - Fresh service installs open a Setup Wizard at `https://<HOST_IP>:8080` with `--tls`, or `http://<HOST_IP>:8080` otherwise. Pass `--mode portal` or `--mode desktop` to skip the wizard. Use `/control` to manage pinned apps and switch modes.
 - `rustx-update --check` returns 0 for the same version, 10 for a different revision and other nonzero codes on error. `rustx-update --apply` (or **Apply** in Control Panel) replaces the installed bundle and restarts a registered service. Apply runs through `sudo rustx-update --apply` from the host or the scoped browser helper. Save your work first. Relaunch on-demand sessions manually.
-- x86_64 updates use the checked-in binaries at a single GitHub commit (`master` by default). ARM64 updates use the latest checksummed release. Local installs report `local`, so the next check reports a different revision. Rebuild and reinstall local source changes to keep them; applying a remote update replaces them.
+- x86_64 updates use the checked-in binaries at a single GitHub commit (`main` by default). ARM64 updates use the latest checksummed release. Local installs report `local`, so the next check reports a different revision. Rebuild and reinstall local source changes to keep them; applying a remote update replaces them.
 
 ## Components
 
