@@ -672,10 +672,10 @@ impl Clipboard {
         let mut sc = ScaledCanvas::new(canvas, scale);
         sc.fill_rounded_rect(12, 12, 244, 34, adwaita::RADIUS_SM, accent.input_bg, 255);
         if !self.filter.is_empty() {
-            sc.stroke_rounded_rect(11, 11, 246, 36, adwaita::RADIUS_SM + 1, accent.primary, 75);
-            sc.stroke_rounded_rect(12, 12, 244, 34, adwaita::RADIUS_SM, accent.primary, 210);
+            sc.stroke_rounded_rect(11, 11, 246, 36, adwaita::RADIUS_SM + 1, accent.primary, 55);
+            sc.stroke_rounded_rect(12, 12, 244, 34, adwaita::RADIUS_SM, accent.primary, 195);
         } else {
-            sc.stroke_rounded_rect(12, 12, 244, 34, adwaita::RADIUS_SM, accent.border_subtle, 210);
+            sc.stroke_rounded_rect(12, 12, 244, 34, adwaita::RADIUS_SM, accent.border_subtle, 190);
         }
         let filter = if self.filter.is_empty() {
             "Filter clipboard…"

@@ -1,7 +1,7 @@
 use rustx_common::{
     app::fmt_bytes,
     gfx::{FontCache, ScaledCanvas},
-    theme::AccentPalette,
+    theme::{adwaita, AccentPalette},
     ui::Rect,
 };
 use std::{
@@ -73,7 +73,7 @@ pub fn draw(
         return;
     }
     let main_chart = pointer.is_some();
-    let rad = if main_chart { 9 } else { 6 };
+    let rad = if main_chart { adwaita::RADIUS_SM } else { adwaita::RADIUS_XS };
     sc.fill_rounded_rect(x, y, width, height, rad, a.surface, 255);
     sc.stroke_rounded_rect(x, y, width, height, rad, a.border_hairline, 180);
     if main_chart {
@@ -198,8 +198,8 @@ pub fn draw(
             let th = readings.len() as i32 * 13 + 6;
             let tx = (sx + 8).clamp(x + 2, (x + width - tw - 2).max(x + 2));
             let ty = (my - th - 4).clamp(y + 2, (y + height - th - 2).max(y + 2));
-            sc.fill_rounded_rect(tx, ty, tw, th, 6, a.surface_elevated, 245);
-            sc.stroke_rounded_rect(tx, ty, tw, th, 6, a.border_subtle, 210);
+            sc.fill_rounded_rect(tx, ty, tw, th, adwaita::RADIUS_XS, a.surface_elevated, 245);
+            sc.stroke_rounded_rect(tx, ty, tw, th, adwaita::RADIUS_XS, a.border_subtle, 210);
             for (i, text) in readings.iter().enumerate() {
                 sc.draw_text(
                     fonts,

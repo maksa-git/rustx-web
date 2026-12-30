@@ -320,7 +320,8 @@ pub fn installed_apps(
 
 #[inline]
 pub fn parse_hex_color(s: &str) -> u32 {
-    u32::from_str_radix(s.trim().trim_start_matches('#'), 16).unwrap_or(0x3B82F6)
+    u32::from_str_radix(s.trim().trim_start_matches('#'), 16)
+        .unwrap_or(rustx_common::theme::adwaita::ACCENT_BLUE)
 }
 
 #[cfg(test)]

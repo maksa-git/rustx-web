@@ -48,6 +48,7 @@ const SP_TOOL_Y: u64 = 2;
 const SP_STROKE_IND: u64 = 3;
 const SP_STRIP_X: u64 = 4;
 const SP_BTN_PRESS: u64 = 5;
+const SP_FLASH: u64 = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tool {
@@ -115,14 +116,14 @@ fn tool_rect(index: usize, win_h: i32) -> (i32, i32) {
 }
 
 const PALETTE_SWATCHES: [u32; 8] = [
-    0xEF4444, // Red
-    0xF59E0B, // Amber
-    0xFACC15, // Yellow
-    0x10B981, // Emerald
-    0x3B82F6, // Cobalt
-    0x8B5CF6, // Violet
+    0xE01B24, // Adwaita Red
+    0xFF7800, // Adwaita Orange
+    0xF6D32D, // Adwaita Yellow
+    0x2EC27E, // Adwaita Green
+    0x3584E4, // Adwaita Blue
+    0x9141AC, // Adwaita Purple
     0xFFFFFF, // White
-    0x111827, // Black
+    0x1D1D20, // Adwaita Dark
 ];
 
 const STROKE_SIZES: [f32; 4] = [2.0, 4.0, 7.0, 12.0];
@@ -248,7 +249,7 @@ impl ShotApp {
             dragging_pan: false,
             pan_last: (0, 0),
             text_edit: None,
-            last_hex: "#3B82F6".into(),
+            last_hex: "#3584E4".into(),
             status_msg: None,
             hover: HoverZone::None,
             dialog: None,
@@ -318,6 +319,8 @@ impl ShotApp {
         self.pan_y = 0.0;
         self.text_edit = None;
         self.comp_dirty = true;
+        self.springs.snap(SP_FLASH, 1.0);
+        self.springs.set_target(SP_FLASH, 0.0, PRESS);
         Ok(())
     }
 
@@ -392,6 +395,8 @@ impl ShotApp {
                 self.captures[self.active_idx].unsaved = false;
                 let msg = format!("Saved {}", p.display());
                 send_toast("RustX Shot", "rustx-shot", "Screenshot Saved", &msg, 2600);
+                self.springs.snap(SP_FLASH, 1.0);
+                self.springs.set_target(SP_FLASH, 0.0, PRESS);
                 msg
             }
             Err(e) => e,
@@ -406,6 +411,8 @@ impl ShotApp {
                 let size = fmt_bytes(png.len() as u64);
                 win.copy_png_to_clipboard(png, format!("Screenshot {}x{}", img.width, img.height));
                 send_toast("RustX Shot", "rustx-shot", "Copied Image", "image/png ready in clipboard", 2400);
+                self.springs.snap(SP_FLASH, 1.0);
+                self.springs.set_target(SP_FLASH, 0.0, PRESS);
                 format!("Copied PNG ({size}) to X11 clipboard")
             }
             Err(err) => err,
@@ -995,7 +1002,7 @@ fn draw_studio(
                     app.base_to_logical(app.drag_start.0, app.drag_start.1, win_w, win_h),
                     app.base_to_logical(app.drag_cur.0, app.drag_cur.1, win_w, win_h),
                 ) {
-                    let col = if app.tool == Tool::Crop { 0x3584E4 } else { app.active_color() };
+                    let col = if app.tool == Tool::Crop { accent.primary } else { app.active_color() };
                     match app.tool {
                         Tool::Line | Tool::Arrow => {
                             sc.draw_line(lx0, ly0, lx1, ly1, col, 255);
@@ -1065,6 +1072,14 @@ fn draw_studio(
             );
             sc.draw_text(fonts, &line2, cx + 20, cy + 88, 11.5, accent.soft_fg);
         }
+    }
+
+    // Subtle 2-4 frame capture/copy/save feedback border flash
+    let flash_t = app.springs.get(SP_FLASH).clamp(0.0, 1.0);
+    if flash_t > 0.01 {
+        let a = (flash_t * 140.0).round() as u8;
+        sc.stroke_rounded_rect(vx + 1, vy + 1, (vw - 2).max(2), (vh - 2).max(2), 2, accent.primary, a);
+        sc.stroke_rounded_rect(vx + 2, vy + 2, (vw - 4).max(2), (vh - 4).max(2), 2, 0xFFFFFF, (flash_t * 75.0).round() as u8);
     }
 
     // Bottom Session Captures Strip (Adwaita 12px cards)
@@ -1308,12 +1323,15 @@ fn main() {
         let strip_x = RAIL_W + 10 + (app.active_idx.saturating_sub(app.strip_start) as i32) * 132;
         app.springs.snap(SP_STRIP_X, strip_x as f32);
         app.springs.snap(SP_BTN_PRESS, 0.0);
+        app.springs.snap(SP_FLASH, 0.0);
     }
 
     'app: loop {
         let (lw, lh) = win.logical_size(&canvas);
         app.strip_start = app.strip_start.min(app.strip_limit(lw));
-        if app.springs.tick() {
+        let was_anim = app.springs.any_active();
+        let still_anim = app.springs.tick();
+        if was_anim || still_anim {
             frame.invalidate();
         }
         frame.present(&win, &mut canvas, |canvas| {

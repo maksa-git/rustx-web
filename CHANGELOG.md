@@ -2,6 +2,14 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## v2.4.0 — Dark Libadwaita Unification & Analytical Micro-Motion
+
+- **Analytical Few-Frame Micro-Motion Engine (`common/src/motion.rs`):** Replaced multi-step Euler integration with exact closed-form damped harmonic oscillator stepping (underdamped, critically damped, and overdamped regimes) that stays unconditionally stable and frame-rate independent under dropped frames or low FPS. Tightened presets (`MICRO`, `PRESS`, `SNAPPY`, `SETTLE`, `SMOOTH`, `BOUNCY`) to crisp ~75–155 ms micro-animations, lowered active tick rate to `ACTIVE_TICK_MS = 24` (~41 Hz while animating, strictly asleep when idle), and raised `MAX_DT_SECS = 0.120` so frame drops converge in 1–2 ticks.
+- **Adaptive Low-FPS Web Client (`web-client/`):** Tightened CSS motion tokens to 65–120 ms, added `[data-motion="low-fps"]` / `[data-motion="reduced"]` modes, switched `springs.js` to analytical stepping with zero reflow stagger, and wired `player.js` to detect low active stream FPS / evicted batches / rAF gaps and gracefully throttle decorative transitions and blur (ignoring idle 1 FPS ticks). Unified viewer OSD bar, portal cards, dialogs, and favicon to restrained dark GNOME Libadwaita.
+- **GNOME / Libadwaita Dark UI Across Shell & All 12 Native Apps (`shell/`, `store/`, `files/`, `monitor/`, `archive/`, `terminal/`, `notepad/`, `calc/`, `shot/`, `photo/`, `audio/`, `video/`, `documents/`):** Unified dark surfaces, hairline borders, status-page empty states, linked headerbar/toolbar groups, pill/slider geometry, GNOME Console ANSI palette, anti-aliased WM window button symbols, and restrained translucent tint alphas with crisp 2–5 frame hover/press/reveal feedback and zero idle CPU spin.
+- **Refreshed SVG Icon Set (`icons/`, `docs/icons/`, `icons.tar.gz`):** Rebuilt 36 icon pairs (72 SVGs) — all 16 `rustx-*`, 12 `cat-*` rounded-squircle badges, 5 system icons, and 3 dark-mode logo visibility fixes (`docker`, `rust`, `tailscale`) — synced across `icons/`, `docs/icons/`, and `icons.tar.gz`, with zero SVG filters or embedded rasters for faster `resvg` rendering.
+- **Compile & Release Verification:** Fixed two borrow-checker errors caught during workspace compilation (`photo/src/main.rs`, `files/src/main.rs`), rebuilt all 14 stripped static `x86_64-unknown-linux-musl` binaries, and updated `SHA256SUMS`.
+
 ## Unreleased — Provisioning and packaging
 
 - New Linux service accounts have locked passwords and, by default, receive only scoped passwordless sudo rules for validated Store package operations, `rustx-update --apply` and container reboot. Unrestricted sudo requires `--allow-sudo`. Review [existing installations](SECURITY.md#existing-installations) for legacy credentials and permissions.

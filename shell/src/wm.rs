@@ -1,5 +1,6 @@
 use crate::apps::{AppEntry, IconCache};
-use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache};
+use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
+use rustx_common::icons::{draw_symbol, Symbol};
 use rustx_common::motion::{Spring, MAX_DT_SECS, PRESS, SNAPPY};
 use rustx_common::theme::{self as th, AccentPalette};
 use std::collections::HashMap;
@@ -1403,7 +1404,7 @@ impl WindowManager {
             hover_btn: 0,
             btn_hover_t: [0.0; 3],
             btn_press_t: [0.0; 3],
-            btn_hover_spring: [Spring::with_preset(0.0, SNAPPY); 3],
+            btn_hover_spring: [Spring::with_preset(0.0, PRESS); 3],
             btn_press_spring: [Spring::with_preset(0.0, PRESS); 3],
             ignore_unmap,
             is_internal_settings,
@@ -1829,19 +1830,20 @@ impl WindowManager {
 
         // Minimize button
         if h_min > 0.01 {
-            let bg = th::state_layer(title_bg, accent_text, (10.0 * h_min).round().clamp(0.0, 20.0) as u32);
-            let r = (r_btn * (0.85 + 0.15 * h_min - 0.10 * p_min)).max(2.0);
+            let bg = th::state_layer(title_bg, accent_text, (10.0 * h_min).round().clamp(0.0, 18.0) as u32);
+            let r = (r_btn * (0.90 + 0.10 * h_min - 0.08 * p_min)).max(2.0);
             let a = (h_min * 255.0).round().clamp(0.0, 255.0) as u8;
             tb.fill_circle(min_cx, cy, r, bg, a);
         }
-        let mw = s(9).max(5);
-        let mh = t.max(2);
-        tb.fill_rect(min_cx - mw / 2, cy - mh / 2, mw, mh, min_fg, 255);
+        {
+            let mut sc = ScaledCanvas::new(tb, self.scale);
+            draw_symbol(&mut sc, Symbol::Minus, (min_cx as f32 / self.scale).round() as i32, (cy as f32 / self.scale).round() as i32, 12, min_fg);
+        }
 
         // Fixed-size Settings shares the layout with a disabled maximize glyph.
         if h_max > 0.01 && !is_internal_settings {
-            let bg = th::state_layer(title_bg, accent_text, (10.0 * h_max).round().clamp(0.0, 20.0) as u32);
-            let r = (r_btn * (0.85 + 0.15 * h_max - 0.10 * p_max)).max(2.0);
+            let bg = th::state_layer(title_bg, accent_text, (10.0 * h_max).round().clamp(0.0, 18.0) as u32);
+            let r = (r_btn * (0.90 + 0.10 * h_max - 0.08 * p_max)).max(2.0);
             let a = (h_max * 255.0).round().clamp(0.0, 255.0) as u8;
             tb.fill_circle(max_cx, cy, r, bg, a);
         }
@@ -1869,16 +1871,14 @@ impl WindowManager {
 
         // Close button
         if h_close > 0.01 {
-            let bg = th::state_layer(title_bg, self.accent.danger, (18.0 * h_close).round().clamp(0.0, 28.0) as u32);
-            let r = (r_btn * (0.85 + 0.15 * h_close - 0.10 * p_close)).max(2.0);
+            let bg = th::state_layer(title_bg, self.accent.danger, (16.0 * h_close).round().clamp(0.0, 24.0) as u32);
+            let r = (r_btn * (0.90 + 0.10 * h_close - 0.08 * p_close)).max(2.0);
             let a = (h_close * 255.0).round().clamp(0.0, 255.0) as u8;
             tb.fill_circle(close_cx, cy, r, bg, a);
         }
-        let span = s(4).max(3);
-        let half_t = t / 2;
-        for d in -span..=span {
-            tb.fill_rect(close_cx + d - half_t, cy + d - half_t, t, t, close_fg, 255);
-            tb.fill_rect(close_cx + d - half_t, cy - d - half_t, t, t, close_fg, 255);
+        {
+            let mut sc = ScaledCanvas::new(tb, self.scale);
+            draw_symbol(&mut sc, Symbol::Close, (close_cx as f32 / self.scale).round() as i32, (cy as f32 / self.scale).round() as i32, 12, close_fg);
         }
 
         tb.put_to_x11(conn, frame, gc, depth);
@@ -2285,8 +2285,10 @@ impl WindowManager {
     pub fn has_active_animations(&self) -> bool {
         (self.snap_visible && self.snap_t_spring.is_active())
             || self.clients.iter().any(|c| {
-                c.btn_hover_spring.iter().any(|s| s.is_active())
-                    || c.btn_press_spring.iter().any(|s| s.is_active())
+                !c.minimized
+                    && !c.hidden
+                    && (c.btn_hover_spring.iter().any(|s| s.is_active())
+                        || c.btn_press_spring.iter().any(|s| s.is_active()))
             })
     }
 
@@ -2307,6 +2309,17 @@ impl WindowManager {
             any_active |= still;
         }
         for idx in 0..self.clients.len() {
+            if self.clients[idx].minimized || self.clients[idx].hidden {
+                let c = &mut self.clients[idx];
+                for b in 0..3 {
+                    let target_h = if c.hover_btn == (b + 1) as u8 { 1.0 } else { 0.0 };
+                    c.btn_hover_spring[b].snap(target_h);
+                    c.btn_hover_t[b] = target_h;
+                    c.btn_press_spring[b].snap(0.0);
+                    c.btn_press_t[b] = 0.0;
+                }
+                continue;
+            }
             let mut changed = false;
             let mut client_active = false;
             {

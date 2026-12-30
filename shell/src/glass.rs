@@ -85,18 +85,18 @@ pub fn desktop_tint_alpha_for(transparency: bool, is_light: bool) -> u8 {
     if !transparency {
         255
     } else if is_light {
-        218
+        238
     } else {
-        196
+        232
     }
 }
 
 /// Returns `(outer_col, outer_alpha, inner_col, inner_alpha)` neutral Adwaita rim colors.
 pub fn rim_colors(is_light: bool) -> (u32, u8, u32, u8) {
     if is_light {
-        (0x000000, 46, 0xFFFFFF, 90)
+        (0x000000, 36, 0xFFFFFF, 72)
     } else {
-        (0x000000, 96, 0xFFFFFF, GLASS_RIM_ALPHA)
+        (0x000000, 82, 0xFFFFFF, GLASS_RIM_ALPHA)
     }
 }
 

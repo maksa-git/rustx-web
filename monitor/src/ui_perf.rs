@@ -8,15 +8,13 @@ use rustx_common::icons::{draw_icon_badge, draw_icon_label, Symbol};
 use rustx_common::{
     app::{fmt_bytes, fmt_duration},
     gfx::{FontCache, ScaledCanvas},
-    motion::{SpringPool, SMOOTH, SNAPPY},
-    theme::AccentPalette,
+    motion::{SpringPool, SNAPPY},
+    theme::{adwaita, AccentPalette},
     ui::{draw_card, draw_vscrollbar, Rect},
 };
 
 pub const SP_PERF_RAIL: u64 = 10;
 pub const SP_PERF_TOGGLE: u64 = 11;
-pub const SP_CHART_VAL0: u64 = 12;
-pub const SP_CHART_VAL1: u64 = 13;
 
 fn series_colors(key: &Resource, a: AccentPalette) -> [u32; 2] {
     if a.is_light() {
@@ -447,17 +445,6 @@ impl Performance {
         } else {
             springs.set_target(SP_PERF_TOGGLE, toggle_target, SNAPPY);
         }
-        if let Some(card) = cards.get(sel_idx) {
-            if let Some((_, vals)) = card.history.back() {
-                if snap {
-                    springs.snap(SP_CHART_VAL0, vals[0]);
-                    springs.snap(SP_CHART_VAL1, vals[1]);
-                } else {
-                    springs.set_target(SP_CHART_VAL0, vals[0], SMOOTH);
-                    springs.set_target(SP_CHART_VAL1, vals[1], SMOOTH);
-                }
-            }
-        }
     }
 
     pub fn click(
@@ -483,10 +470,6 @@ impl Performance {
                         self.selected = card.key.clone();
                         self.detail_scroll = 0;
                         self.sync_springs(st, body, springs, false);
-                        if let Some((_, vals)) = card.history.back() {
-                            springs.snap(SP_CHART_VAL0, vals[0]);
-                            springs.snap(SP_CHART_VAL1, vals[1]);
-                        }
                         break;
                     }
                 }
@@ -571,7 +554,7 @@ impl Performance {
                 r.y,
                 r.width,
                 r.height,
-                9,
+                adwaita::RADIUS_SM,
                 if active {
                     a.soft_bg
                 } else if hovered {
@@ -586,7 +569,7 @@ impl Performance {
                 r.y,
                 r.width,
                 r.height,
-                9,
+                adwaita::RADIUS_SM,
                 if active { a.primary } else { a.border_hairline },
                 if active { 160 } else { 150 },
             );
@@ -691,13 +674,13 @@ impl Performance {
         if cpu {
             let [t0, t1] = toggles(detail);
             let group_w = (t1.x + t1.width - t0.x).max(0);
-            sc.fill_rounded_rect(t0.x, t0.y, group_w, t0.height, 9, a.surface_elevated, 255);
-            sc.stroke_rounded_rect(t0.x, t0.y, group_w, t0.height, 9, a.border_hairline, 200);
+            sc.fill_rounded_rect(t0.x, t0.y, group_w, t0.height, adwaita::RADIUS_SM, a.surface_elevated, 255);
+            sc.stroke_rounded_rect(t0.x, t0.y, group_w, t0.height, adwaita::RADIUS_SM, a.border_hairline, 200);
             let t = springs.get_or(SP_PERF_TOGGLE, if self.logical { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
             let pill_x = t0.x as f32 + (t1.x - t0.x) as f32 * t;
             let pill_w = t0.width as f32 + (t1.width - t0.width) as f32 * t;
-            let lr = if t < 0.1 { 9 } else { 3 };
-            let rr = if t > 0.9 { 9 } else { 3 };
+            let lr = if t < 0.1 { adwaita::RADIUS_SM } else { 3 };
+            let rr = if t > 0.9 { adwaita::RADIUS_SM } else { 3 };
             sc.fill_rounded_rect_corners(
                 pill_x.round() as i32,
                 t0.y,
@@ -718,7 +701,7 @@ impl Performance {
             {
                 let active = self.logical == (i == 1);
                 if !active && r.contains(pointer.0, pointer.1) {
-                    let (lr, rr) = if i == 0 { (9, 0) } else { (0, 9) };
+                    let (lr, rr) = if i == 0 { (adwaita::RADIUS_SM, 0) } else { (0, adwaita::RADIUS_SM) };
                     sc.fill_rounded_rect_corners(r.x, r.y, r.width, r.height, lr, rr, rr, lr, a.surface_active, 140);
                 }
                 let fg = if active { a.on_primary } else { a.text_primary };
@@ -744,12 +727,6 @@ impl Performance {
             if !selected.history.is_empty()
                 && chart.y + chart.height + 20 <= detail.y + detail.height
             {
-                let smooth_last = selected.history.back().map(|(_, vals)| {
-                    [
-                        springs.get_or(SP_CHART_VAL0, vals[0]),
-                        springs.get_or(SP_CHART_VAL1, vals[1]),
-                    ]
-                });
                 charts::draw(
                     sc,
                     fonts,
@@ -757,7 +734,7 @@ impl Performance {
                     selected.history,
                     selected.labels,
                     sel_col,
-                    smooth_last,
+                    None,
                     Some(pointer),
                     a,
                 );
@@ -856,12 +833,12 @@ impl Performance {
             let chart_color = if high {
                 if a.is_light() { a.danger_solid } else { a.danger }
             } else {
-                0x3584E4
+                adwaita::ACCENT_BLUE
             };
             let text_col = if high { a.danger } else { a.soft_fg };
             draw_card(sc, Rect::new(x, y, width - 6, 49), a);
             if high {
-                sc.stroke_rounded_rect(x, y, width - 6, 49, 12, a.danger, 175);
+                sc.stroke_rounded_rect(x, y, width - 6, 49, adwaita::RADIUS_MD, a.danger, 175);
             }
             sc.draw_text(
                 fonts,
@@ -916,9 +893,9 @@ fn draw_memory(
         // Account for every byte once; the kernel's Active counter also includes page cache.
         let active = mem.total_kb - free - buffers - cached;
         let parts = [
-            ("In use", active, 0x3584E4),
-            ("Buffers", buffers, 0x26A269),
-            ("Cached", cached, 0x9141AC),
+            ("In use", active, adwaita::ACCENT_BLUE),
+            ("Buffers", buffers, a.success),
+            ("Cached", cached, adwaita::ACCENT_PURPLE),
             ("Free", free, a.border_strong),
         ];
         sc.draw_text(

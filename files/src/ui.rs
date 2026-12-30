@@ -465,18 +465,38 @@ pub(crate) fn draw_app(
         .unwrap_or(0);
 
     if app.filtered_indices.is_empty() {
-        let empty_msg = if app.in_trash {
-            "Trash is empty"
+        let (sym, empty_msg, empty_hint) = if app.in_trash {
+            (Symbol::Delete, "Trash is empty", "Deleted items will appear here")
         } else {
-            "Folder is empty"
+            (Symbol::Folder, "Folder is empty", "Use + Folder or paste files here")
         };
-        let empty_w = sc.measure_text(fonts, empty_msg, 13.0);
-        sc.draw_text(
+        let cx = pane_left + pb_w / 2;
+        let cy = list_y + ((win_h - STATUS_H - list_y) / 2).min(140);
+        draw_icon_badge(
+            &mut sc,
+            Rect::new(cx - 22, cy - 48, 44, 44),
+            sym,
+            false,
+            accent.surface_elevated,
+            accent.text_muted,
+            22,
+        );
+        let empty_w = sc.measure_text_bold(fonts, empty_msg, 14.0);
+        sc.draw_text_bold(
             fonts,
             empty_msg,
-            pane_left + (pb_w - empty_w) / 2,
-            list_y + 80,
-            13.0,
+            cx - empty_w / 2,
+            cy + 18,
+            14.0,
+            accent.text_primary,
+        );
+        let hw = sc.measure_text(fonts, empty_hint, 11.5);
+        sc.draw_text(
+            fonts,
+            empty_hint,
+            cx - hw / 2,
+            cy + 36,
+            11.5,
             accent.text_secondary,
         );
     }

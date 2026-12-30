@@ -18,8 +18,8 @@ use rustx_common::app::{
     KEY_RETURN, KEY_RIGHT, KEY_UP,
 };
 use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
-use rustx_common::icons::{draw_symbol, Symbol};
-use rustx_common::motion::{load_reduced_motion, SpringPool, BOUNCY, MAX_DT_SECS, PRESS, SETTLE, SNAPPY};
+use rustx_common::icons::{draw_icon_badge, draw_symbol, Symbol};
+use rustx_common::motion::{load_reduced_motion, SpringPool, MAX_DT_SECS, PRESS, SNAPPY};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
 use rustx_common::theme::{adwaita, state_layer, AccentPalette};
 use rustx_common::trash::{
@@ -261,7 +261,7 @@ impl FilesApp {
             self.hover_prev_row = self.hover_cur_row;
             self.hover_cur_row = next_row;
             self.springs.snap(S_ROW_HOV_PREV, prev_t);
-            self.springs.set_target(S_ROW_HOV_PREV, 0.0, SETTLE);
+            self.springs.set_target(S_ROW_HOV_PREV, 0.0, SNAPPY);
             self.springs.snap(S_ROW_HOV_CUR, 0.0);
             self.springs.set_target(S_ROW_HOV_CUR, if next_row.is_some() { 1.0 } else { 0.0 }, SNAPPY);
         }
@@ -278,7 +278,7 @@ impl FilesApp {
             self.hover_prev_place = self.hover_cur_place;
             self.hover_cur_place = next_place;
             self.springs.snap(S_PLACE_HOV_PREV, prev_t);
-            self.springs.set_target(S_PLACE_HOV_PREV, 0.0, SETTLE);
+            self.springs.set_target(S_PLACE_HOV_PREV, 0.0, SNAPPY);
             self.springs.snap(S_PLACE_HOV_CUR, 0.0);
             self.springs.set_target(S_PLACE_HOV_CUR, if next_place.is_some() { 1.0 } else { 0.0 }, SNAPPY);
         }
@@ -304,7 +304,7 @@ impl FilesApp {
     }
 
     fn progress_dy(&self) -> i32 {
-        ((1.0 - self.springs.get(S_PROGRESS_REVEAL).clamp(0.0, 1.0)) * 20.0).round() as i32
+        ((1.0 - self.springs.get(S_PROGRESS_REVEAL).clamp(0.0, 1.0)) * 10.0).round() as i32
     }
 
     fn preview_slide_dx(&self, drawer: i32) -> i32 {
@@ -312,15 +312,15 @@ impl FilesApp {
     }
 
     fn modal_dy(&self) -> i32 {
-        ((1.0 - self.springs.get(S_MODAL_POP).clamp(0.0, 1.0)) * 14.0).round() as i32
+        ((1.0 - self.springs.get(S_MODAL_POP).clamp(0.0, 1.0)) * 8.0).round() as i32
     }
 
     fn menu_dy(&self) -> i32 {
-        ((1.0 - self.springs.get(S_MENU_POP).clamp(0.0, 1.0)) * -8.0).round() as i32
+        ((1.0 - self.springs.get(S_MENU_POP).clamp(0.0, 1.0)) * -5.0).round() as i32
     }
 
     fn view_dy(&self) -> i32 {
-        ((1.0 - self.springs.get_or(S_VIEW_XFADE, 1.0).clamp(0.0, 1.0)) * 8.0).round() as i32
+        ((1.0 - self.springs.get_or(S_VIEW_XFADE, 1.0).clamp(0.0, 1.0)) * 4.0).round() as i32
     }
 
     fn sync_springs(&mut self, win_w: i32) {
@@ -336,7 +336,7 @@ impl FilesApp {
         let view_x = win_w - 112 + view_idx * 34;
         self.springs.set_target(S_VIEW_IND_X, view_x as f32, SNAPPY);
         if self.preview {
-            self.springs.set_target(S_PREVIEW_SLIDE, 1.0, SETTLE);
+            self.springs.set_target(S_PREVIEW_SLIDE, 1.0, SNAPPY);
         } else {
             self.springs.snap(S_PREVIEW_SLIDE, 0.0);
         }
@@ -346,17 +346,17 @@ impl FilesApp {
             SNAPPY,
         );
         if self.progress.is_some() {
-            self.springs.set_target(S_PROGRESS_REVEAL, 1.0, SETTLE);
+            self.springs.set_target(S_PROGRESS_REVEAL, 1.0, SNAPPY);
         } else {
             self.springs.snap(S_PROGRESS_REVEAL, 0.0);
         }
         if self.ctx_menu.is_some() {
-            self.springs.set_target(S_MENU_POP, 1.0, BOUNCY);
+            self.springs.set_target(S_MENU_POP, 1.0, SNAPPY);
         } else {
             self.springs.snap(S_MENU_POP, 0.0);
         }
         if self.modal_open() {
-            self.springs.set_target(S_MODAL_POP, 1.0, BOUNCY);
+            self.springs.set_target(S_MODAL_POP, 1.0, SNAPPY);
         } else {
             self.springs.snap(S_MODAL_POP, 0.0);
         }
@@ -1375,6 +1375,21 @@ fn main() {
             };
             let Some(event) = ev else { break };
             match frame.handle_event(&mut win, &mut canvas, &event) {
+                WindowEvent::Resized => {
+                    let (lw, _) = win.logical_size(&canvas);
+                    if let Some((_, rect)) = extras::tabs(&app, lw).find(|(i, _)| *i == app.workspace.active) {
+                        app.springs.snap(S_TAB_IND_X, rect.x as f32);
+                        app.springs.snap(S_TAB_IND_W, rect.width as f32);
+                    }
+                    let view_idx = match app.view {
+                        ViewMode::Details => 0,
+                        ViewMode::Medium => 1,
+                        ViewMode::Large => 2,
+                    };
+                    app.springs.snap(S_VIEW_IND_X, (lw - 112 + view_idx * 34) as f32);
+                    frame.invalidate();
+                    continue;
+                }
                 WindowEvent::SettingsChanged => {
                     app.springs.set_reduced_motion(load_reduced_motion());
                     frame.invalidate();
@@ -1412,10 +1427,12 @@ fn main() {
                         }
                         frame.invalidate();
                     }
-                    if let Some(ref mut menu) = app.ctx_menu {
-                        let mdy = ((1.0 - app.springs.get(S_MENU_POP).clamp(0.0, 1.0)) * -8.0).round() as i32;
-                        if menu.set_hover(lx, ly - mdy) {
-                            frame.invalidate();
+                    if app.ctx_menu.is_some() {
+                        let mdy = app.menu_dy();
+                        if let Some(ref mut menu) = app.ctx_menu {
+                            if menu.set_hover(lx, ly - mdy) {
+                                frame.invalidate();
+                            }
                         }
                         continue;
                     }
@@ -1428,7 +1445,12 @@ fn main() {
                             _ => AppCursor::Pointer,
                         });
                         frame.invalidate();
-                    } else if ly < TAB_H || app.preview || app.progress.is_some() {
+                    } else if ly < TAB_H
+                        || (app.preview && lx >= lw - extras::preview_width(&app, lw))
+                        || (app.progress.is_some()
+                            && extras::progress_rect(lw - extras::preview_width(&app, lw), lh)
+                                .contains(lx, ly))
+                    {
                         frame.invalidate();
                     }
                 }
@@ -2016,7 +2038,7 @@ fn main() {
                                 if app.view != next_view {
                                     app.view = next_view;
                                     app.springs.snap(S_VIEW_XFADE, 0.0);
-                                    app.springs.set_target(S_VIEW_XFADE, 1.0, SETTLE);
+                                    app.springs.set_target(S_VIEW_XFADE, 1.0, SNAPPY);
                                 }
                                 app.scroll = 0;
                             }

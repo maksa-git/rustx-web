@@ -74,7 +74,7 @@ function cancelExit(el) {
 
 function closeDialog(dialog) {
     if (!dialog?.open || dialog.dataset.closing === 'true') return;
-    springs?.animateExit(dialog, () => dialog.close(), { className: 'is-exiting', duration: 150 });
+    springs?.animateExit(dialog, () => dialog.close(), { className: 'is-exiting', duration: 85 });
 }
 
 document.querySelectorAll('[data-close], [data-dismiss]').forEach((button) => {
@@ -212,7 +212,7 @@ async function refreshApps() {
     const signature = JSON.stringify(entries.map(({ app, status, error }) => [app, status, error]));
     if (rendered !== signature) {
         $('apps').replaceChildren(...entries.map(buildCard));
-        springs?.staggerChildren($('apps'), 35, 280);
+        springs?.staggerChildren($('apps'), 12, 60, 10);
         rendered = signature;
     }
     [...$('apps').querySelectorAll('[data-ram]')].forEach((pill, index) => {
@@ -510,8 +510,8 @@ function renderStore() {
     $('bundle-section').hidden = !bundles.length;
     $('store-apps').replaceChildren(...apps.map((app) => storeCard(app, false)));
     if (sig !== lastStoreSig) {
-        springs?.staggerChildren($('bundles'), 30, 210);
-        springs?.staggerChildren($('store-apps'), 25, 260);
+        springs?.staggerChildren($('bundles'), 10, 40, 8);
+        springs?.staggerChildren($('store-apps'), 8, 48, 10);
         lastStoreSig = sig;
     }
     message($('store-status'), apps.length || bundles.length ? '' : 'No matching apps or bundles.');
@@ -584,7 +584,7 @@ function resumeStorePolling() {
 }
 
 function triggerViewEnter(el) {
-    if (!el || springs?.prefersReducedMotion?.()) return;
+    if (!el || springs?.isConstrained?.() || springs?.prefersReducedMotion?.()) return;
     el.classList.remove('view-enter');
     void el.offsetWidth;
     el.classList.add('view-enter');

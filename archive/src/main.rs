@@ -10,7 +10,7 @@ use rustx_common::app::{
 };
 use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_icon_badge, draw_icon_btn, draw_icon_input, draw_symbol_state, Symbol};
-use rustx_common::motion::{load_reduced_motion, SpringPool, BOUNCY, MAX_DT_SECS, PRESS, SETTLE, SNAPPY};
+use rustx_common::motion::{load_reduced_motion, SpringPool, MAX_DT_SECS, PRESS, SNAPPY};
 use rustx_common::notify::send_toast;
 use rustx_common::theme::{adwaita, state_layer, AccentPalette};
 use rustx_common::ui::{
@@ -154,7 +154,7 @@ impl ArchiveApp {
                     name: format!("{stem}.zip"), dest_dir, sources: vec![path], format: CreateFormat::Zip,
                 });
                 self.springs.snap(KEY_MENU_POP, 0.0);
-                self.springs.set_target(KEY_MENU_POP, 1.0, BOUNCY);
+                self.springs.set_target(KEY_MENU_POP, 1.0, SNAPPY);
             }
             DialogPurpose::CreatePickDest => {
                 if let Some(cm) = &mut self.create_modal { cm.dest_dir = path; }
@@ -211,11 +211,11 @@ impl ArchiveApp {
     }
 
     fn menu_dy(&self) -> i32 {
-        ((1.0 - self.springs.get_or(KEY_MENU_POP, 1.0).clamp(0.0, 1.0)) * -8.0).round() as i32
+        ((1.0 - self.springs.get_or(KEY_MENU_POP, 1.0).clamp(0.0, 1.0)) * -5.0).round() as i32
     }
 
     fn modal_dy(&self) -> i32 {
-        ((1.0 - self.springs.get_or(KEY_MENU_POP, 1.0).clamp(0.0, 1.0)) * 14.0).round() as i32
+        ((1.0 - self.springs.get_or(KEY_MENU_POP, 1.0).clamp(0.0, 1.0)) * 8.0).round() as i32
     }
 
     fn create(&mut self, tx: mpsc::Sender<WorkerMsg>, pipe: SelfPipe) {
@@ -547,7 +547,7 @@ fn draw_app(
     sc.fill_rect(0, by, win_w, BANNER_H, banner_bg, 255);
     sc.fill_rect(0, by + BANNER_H - 1, win_w, 1, accent.border_hairline, 255);
     if let Some(ref st) = app.stats {
-        let dy = ((1.0 - banner_t) * -8.0).round() as i32;
+        let dy = ((1.0 - banner_t) * -5.0).round() as i32;
         let txt_pct = (banner_t * 100.0).round().clamp(0.0, 100.0) as u32;
         let fg_p = state_layer(banner_bg, accent.text_primary, txt_pct);
         let fg_s = state_layer(banner_bg, accent.text_secondary, txt_pct);
@@ -663,6 +663,31 @@ fn draw_app(
     let hov_cur_t = app.springs.get(KEY_HOVER_CUR).clamp(0.0, 1.0);
     let hov_prev_t = app.springs.get(KEY_HOVER_PREV).clamp(0.0, 1.0);
     let sel_pop_t = app.springs.get_or(KEY_SEL_POP, 1.0).clamp(0.0, 1.0);
+    if app.rows.is_empty() {
+        let (sym, title, hint) = if app.archive_path.is_none() {
+            (Symbol::Archive, "No Archive Open", "Open an archive file or create a new one from the toolbar")
+        } else if !app.filter.trim().is_empty() {
+            (Symbol::Search, "No Matching Entries", "Try a different filter keyword or press Escape to clear")
+        } else {
+            (Symbol::Folder, "Archive Is Empty", "Use Add Files to pack items into this archive")
+        };
+        let cx = win_w / 2;
+        let cy = list_y + ((win_h - STATUS_H - list_y) / 2).min(160);
+        draw_icon_badge(
+            &mut sc,
+            Rect::new(cx - 24, cy - 50, 48, 48),
+            sym,
+            false,
+            accent.surface_elevated,
+            accent.text_muted,
+            24,
+        );
+        let tw = sc.measure_text_bold(fonts, title, 15.0);
+        sc.draw_text_bold(fonts, title, cx - tw / 2, cy + 20, 15.0, accent.text_primary);
+        let sub = sc.truncate_text(fonts, hint, 12.0, (win_w - 48).max(40));
+        let sw = sc.measure_text(fonts, &sub, 12.0);
+        sc.draw_text(fonts, &sub, cx - sw / 2, cy + 40, 12.0, accent.text_secondary);
+    }
     for r in 0..vis {
         let Some(row) = app.rows.get(app.scroll + r) else { break };
         let ridx = app.scroll + r;
@@ -684,7 +709,7 @@ fn draw_app(
             let hbg = state_layer(accent.bg_base, accent.surface_active, (row_hov_t * 75.0).round() as u32);
             sc.fill_rounded_rect(8, ry + 2, win_w - 24, ROW_H - 4, adwaita::RADIUS_SM, hbg, 255);
         }
-        sc.fill_rect(10, ry + ROW_H - 1, (win_w - 26).max(1), 1, accent.border_hairline, 255);
+        sc.fill_rect(10, ry + ROW_H - 1, (win_w - 26).max(1), 1, accent.border_hairline, 110);
 
         let (bcol, bfg) = if row.is_dir {
             (
@@ -880,7 +905,7 @@ fn main() {
     springs.snap(KEY_SEL_POP, 1.0);
     if create_modal.is_some() {
         springs.snap(KEY_MENU_POP, 0.0);
-        springs.set_target(KEY_MENU_POP, 1.0, BOUNCY);
+        springs.set_target(KEY_MENU_POP, 1.0, SNAPPY);
     }
 
     let mut app = ArchiveApp {
@@ -1103,7 +1128,7 @@ fn main() {
                                 lh,
                             ));
                             app.springs.snap(KEY_MENU_POP, 0.0);
-                            app.springs.set_target(KEY_MENU_POP, 1.0, BOUNCY);
+                            app.springs.set_target(KEY_MENU_POP, 1.0, SNAPPY);
                             frame.invalidate();
                         }
                         continue;
@@ -1343,7 +1368,7 @@ fn main() {
                     app.status_msg = None;
                     app.rebuild_rows();
                     app.springs.snap(KEY_BANNER_REVEAL, 0.0);
-                    app.springs.set_target(KEY_BANNER_REVEAL, 1.0, SETTLE);
+                    app.springs.set_target(KEY_BANNER_REVEAL, 1.0, SNAPPY);
                 }
                 WorkerMsg::Preview(Ok((dir, path))) => {
                     app.busy = None;

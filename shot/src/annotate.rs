@@ -1,4 +1,5 @@
 use rustx_common::gfx::{unpack_rgb, Canvas, FontCache};
+use rustx_common::theme::adwaita;
 use rustx_media::image_decode::DecodedImage;
 
 #[derive(Clone, Debug)]
@@ -116,11 +117,11 @@ impl Default for BeautifyOpts {
 }
 
 pub const BEAUTIFY_PRESETS: &[(&str, u32, u32)] = &[
-    ("Cobalt Dusk", 0x1E3A8A, 0x0F172A),
-    ("Emerald Aurora", 0x047857, 0x071E1A),
-    ("Violet Nebula", 0x5B21B6, 0x17153B),
-    ("Amber Sunset", 0xB45309, 0x24120B),
-    ("Carbon Slate", 0x334155, 0x090D16),
+    ("Adwaita Blue", 0x1C71D8, 0x102038),
+    ("GNOME Teal", 0x1B7384, 0x0E2429),
+    ("Deep Emerald", 0x26A269, 0x10261D),
+    ("Royal Purple", 0x613583, 0x1E1429),
+    ("Graphite Dark", adwaita::dark::CARD_BG_COLOR, adwaita::dark::VIEW_BG_COLOR),
 ];
 
 pub fn sample_pixel_hex(img: &DecodedImage, x: u32, y: u32) -> (u8, u8, u8, String) {
@@ -427,7 +428,7 @@ pub fn render_annotation(canvas: &mut Canvas, ann: &Annotation, fonts: &mut Font
                 let px = (*size).clamp(10.0, 64.0);
                 let tw = fonts_measure(fonts, text, px);
                 if *backdrop {
-                    canvas.fill_rounded_rect(*x as i32 - 6, (*y - px * 0.9) as i32 - 4, tw + 12, (px * 1.35) as i32 + 6, 6, 0x1D1D20, 215);
+                    canvas.fill_rounded_rect(*x as i32 - 6, (*y - px * 0.9) as i32 - 4, tw + 12, (px * 1.35) as i32 + 6, adwaita::RADIUS_XS, adwaita::dark::VIEW_BG_COLOR, 215);
                 }
                 canvas.draw_text_bold(fonts, text, *x as i32, *y as i32, px, *color);
             }
@@ -436,7 +437,7 @@ pub fn render_annotation(canvas: &mut Canvas, ann: &Annotation, fonts: &mut Font
             let cx = *x as i32;
             let cy = *y as i32;
             let rad = (*radius).clamp(10.0, 32.0);
-            canvas.fill_circle(cx, cy + 2, rad + 1.5, 0x04060A, 140);
+            canvas.fill_circle(cx, cy + 2, rad + 1.5, 0x000000, 130);
             canvas.fill_circle(cx, cy, rad, *color, 255);
             canvas.fill_circle(cx, cy, (rad - 2.0).max(6.0), *color, 255);
             let lbl = number.to_string();
@@ -507,8 +508,8 @@ pub fn composite_screenshot(
                     work.width as i32,
                     work.height as i32,
                     rad + 2,
-                    0x040609,
-                    145,
+                    0x000000,
+                    140,
                 );
             }
             if rad > 0 {

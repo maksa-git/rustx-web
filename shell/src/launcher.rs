@@ -79,10 +79,10 @@ pub fn draw_launcher(
         win_y,
         scale_i32(LAUNCHER_RADIUS, scale),
         accent.bg_header,
-        accent.bg_deep,
+        accent.bg_sidebar,
         desktop_tint_alpha_for(transparency, accent.is_light()),
         accent.border_hairline,
-        200,
+        195,
         0,
     );
 
@@ -91,13 +91,13 @@ pub fn draw_launcher(
     let w = LAUNCHER_W as i32;
     let h = LAUNCHER_H as i32;
     let open_t = anim.open_t.clamp(0.0, 1.0);
-    let dy = ((1.0 - open_t) * -10.0).round() as i32;
+    let dy = ((1.0 - open_t) * -6.0).round() as i32;
 
     // Adwaita SearchEntry (9px radius) with crisp accent focus ring
     let entry_y = 20 + dy;
     sc.fill_rounded_rect(20, entry_y, w - 40, 44, adwaita::RADIUS_SM, accent.input_bg, 255);
-    sc.stroke_rounded_rect(19, entry_y - 1, w - 38, 46, adwaita::RADIUS_SM + 1, accent.primary, 75);
-    sc.stroke_rounded_rect(20, entry_y, w - 40, 44, adwaita::RADIUS_SM, accent.primary, 210);
+    sc.stroke_rounded_rect(19, entry_y - 1, w - 38, 46, adwaita::RADIUS_SM + 1, accent.primary, 55);
+    sc.stroke_rounded_rect(20, entry_y, w - 40, 44, adwaita::RADIUS_SM, accent.primary, 195);
 
     if query.is_empty() {
         let placeholder = "Search apps & tools...";

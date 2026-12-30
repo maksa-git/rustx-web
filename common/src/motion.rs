@@ -1,8 +1,9 @@
-//! Zero-dependency, zero-allocation damped harmonic oscillator spring engine.
+//! Zero-dependency, zero-allocation exact damped harmonic oscillator spring engine.
 //!
-//! Designed for integration with `libc::poll()` event loops: ticks at ~60 Hz
-//! (`ACTIVE_TICK_MS = 16`) only while springs are in motion and sleeps
-//! indefinitely when idle (0% idle CPU).
+//! Designed for integration with `libc::poll()` event loops: ticks at ~41 Hz
+//! (`ACTIVE_TICK_MS = 24`) only while springs are in motion and sleeps
+//! indefinitely when idle (0% idle CPU). Analytical closed-form stepping stays
+//! unconditionally stable and frame-rate independent when frames drop.
 
 use std::time::Instant;
 
@@ -13,40 +14,53 @@ pub struct SpringPreset {
     pub damping: f32,
 }
 
-/// Fast, crisp UI response matching CSS `--spring-snappy` (slight ~7% overshoot).
+/// Ultra-fast micro-bump for hover, focus, toggle, and subtle state ticks (~75–96 ms).
+pub const MICRO: SpringPreset = SpringPreset {
+    stiffness: 6400.0,
+    damping: 155.0,
+};
+/// Fast, crisp UI response matching CSS `--spring-snappy` (subtle ~3% bump, ~105–128 ms).
 pub const SNAPPY: SpringPreset = SpringPreset {
-    stiffness: 500.0,
-    damping: 28.0,
+    stiffness: 4200.0,
+    damping: 96.0,
 };
-/// Playful bounce matching CSS `--spring-bouncy` (~13% overshoot).
+/// Subtle tactile pop matching CSS `--spring-bouncy` (~9% bump, ~125–155 ms).
 pub const BOUNCY: SpringPreset = SpringPreset {
-    stiffness: 420.0,
-    damping: 22.0,
+    stiffness: 4200.0,
+    damping: 78.0,
 };
-/// Smooth, near-critically-damped transition matching CSS `--spring-smooth`.
+/// Smooth, near-critically-damped transition matching CSS `--spring-smooth` (~120–144 ms).
 pub const SMOOTH: SpringPreset = SpringPreset {
-    stiffness: 300.0,
-    damping: 28.0,
+    stiffness: 2900.0,
+    damping: 103.0,
 };
-/// Gentle settle matching CSS `--spring-settle`.
+/// Calm settle matching CSS `--spring-settle` (~110–128 ms).
 pub const SETTLE: SpringPreset = SpringPreset {
-    stiffness: 360.0,
-    damping: 32.0,
+    stiffness: 3400.0,
+    damping: 110.0,
 };
-/// Ultra-fast tactile press/release matching CSS `--spring-press`.
+/// Crisp tactile press/release matching CSS `--spring-press` (~80–96 ms).
 pub const PRESS: SpringPreset = SpringPreset {
-    stiffness: 700.0,
-    damping: 36.0,
+    stiffness: 5200.0,
+    damping: 132.0,
 };
 
-/// Upper bound on simulated step delta-time (prevents explosions after pauses).
-pub const MAX_DT_SECS: f32 = 0.032;
-/// Active poll timeout in milliseconds (~60 Hz) while any spring is animating.
-pub const ACTIVE_TICK_MS: i32 = 16;
+/// Reference Libadwaita micro-motion durations (milliseconds) for CSS/app parity.
+pub const DURATION_MICRO_MS: u32 = 85;
+pub const DURATION_PRESS_MS: u32 = 90;
+pub const DURATION_SNAPPY_MS: u32 = 120;
+pub const DURATION_SETTLE_MS: u32 = 120;
+pub const DURATION_SMOOTH_MS: u32 = 130;
+pub const DURATION_BOUNCY_MS: u32 = 140;
+
+/// Upper bound on simulated step delta-time (lets low FPS / dropped frames catch up in 1–2 ticks).
+pub const MAX_DT_SECS: f32 = 0.120;
+/// Active poll timeout in milliseconds (~41 Hz) while any spring is animating.
+pub const ACTIVE_TICK_MS: i32 = 24;
 /// Position settle epsilon.
-pub const POS_EPS: f32 = 0.002;
+pub const POS_EPS: f32 = 0.005;
 /// Velocity settle epsilon.
-pub const VEL_EPS: f32 = 0.01;
+pub const VEL_EPS: f32 = 0.30;
 
 /// Single-axis damped harmonic oscillator.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,6 +89,11 @@ impl Spring {
     #[inline]
     pub const fn with_preset(initial: f32, preset: SpringPreset) -> Self {
         Self::new(initial, preset.stiffness, preset.damping)
+    }
+
+    #[inline]
+    pub const fn micro() -> Self {
+        Self::with_preset(0.0, MICRO)
     }
 
     #[inline]
@@ -168,18 +187,41 @@ impl Spring {
             return self.is_active();
         }
 
-        const SUB_STEPS: usize = 4;
         let clamped = dt.min(MAX_DT_SECS);
-        let h = clamped / SUB_STEPS as f32;
-        for _ in 0..SUB_STEPS {
-            let force = (self.target - self.pos) * self.stiffness;
-            let accel = force - self.vel * self.damping;
-            self.vel += accel * h;
-            self.pos += self.vel * h;
-            if !self.pos.is_finite() || !self.vel.is_finite() {
-                self.snap(self.target);
-                return false;
-            }
+        let x0 = self.pos - self.target;
+        let v0 = self.vel;
+        let w0 = self.stiffness.sqrt();
+        let zeta = self.damping / (2.0 * w0);
+
+        let (x, v) = if zeta < 0.999 {
+            let wd = w0 * (1.0 - zeta * zeta).sqrt();
+            let decay = (-zeta * w0 * clamped).exp();
+            let (s, c) = (wd * clamped).sin_cos();
+            let b = (v0 + zeta * w0 * x0) / wd;
+            (
+                decay * (x0 * c + b * s),
+                decay * ((b * wd - zeta * w0 * x0) * c - (x0 * wd + zeta * w0 * b) * s),
+            )
+        } else if zeta <= 1.001 {
+            let decay = (-w0 * clamped).exp();
+            let b = v0 + w0 * x0;
+            (decay * (x0 + b * clamped), decay * (v0 - w0 * b * clamped))
+        } else {
+            let wd = w0 * (zeta * zeta - 1.0).sqrt();
+            let r1 = -w0 * zeta + wd;
+            let r2 = -w0 * zeta - wd;
+            let c1 = (v0 - r2 * x0) / (r1 - r2);
+            let c2 = x0 - c1;
+            let e1 = (r1 * clamped).exp();
+            let e2 = (r2 * clamped).exp();
+            (c1 * e1 + c2 * e2, c1 * r1 * e1 + c2 * r2 * e2)
+        };
+
+        self.pos = self.target + x;
+        self.vel = v;
+        if !self.pos.is_finite() || !self.vel.is_finite() {
+            self.snap(self.target);
+            return false;
         }
 
         if (self.pos - self.target).abs() <= POS_EPS && self.vel.abs() <= VEL_EPS {
@@ -365,7 +407,7 @@ impl SpringPool {
         self.slots.iter().any(|(_, s)| s.is_active())
     }
 
-    /// Returns `16` ms while active (bounded by positive `idle_ms`), or `idle_ms` when idle.
+    /// Returns `ACTIVE_TICK_MS` while active (bounded by positive `idle_ms`), or `idle_ms` when idle.
     pub fn next_timeout_ms(&self, idle_ms: i32) -> i32 {
         if self.any_active() {
             if idle_ms < 0 {
@@ -392,6 +434,7 @@ mod tests {
     #[test]
     fn all_presets_converge_within_budget() {
         let presets = [
+            ("MICRO", MICRO),
             ("SNAPPY", SNAPPY),
             ("BOUNCY", BOUNCY),
             ("SMOOTH", SMOOTH),
@@ -399,20 +442,110 @@ mod tests {
             ("PRESS", PRESS),
         ];
         for (name, preset) in presets {
-            let mut s = Spring::with_preset(0.0, preset);
-            s.set_target(1.0);
-            let mut settled = false;
-            for _ in 0..94 {
-                // 94 * 16ms = 1.504s
-                if !s.step(0.016) {
-                    settled = true;
+            let mut s60 = Spring::with_preset(0.0, preset);
+            s60.set_target(1.0);
+            let mut frames_60 = None;
+            for f in 1..=10 {
+                // <= 160ms at 60 Hz
+                if !s60.step(0.016) {
+                    frames_60 = Some(f);
                     break;
                 }
             }
-            assert!(settled, "{name} did not settle within 1.5s (pos={}, vel={})", s.pos, s.vel);
-            assert_eq!(s.pos, 1.0);
-            assert_eq!(s.vel, 0.0);
+            assert!(
+                frames_60.is_some(),
+                "{name} did not settle within 10 frames @ 60Hz (pos={}, vel={})",
+                s60.pos,
+                s60.vel
+            );
+            assert_eq!(s60.pos, 1.0);
+            assert_eq!(s60.vel, 0.0);
+
+            let mut s41 = Spring::with_preset(0.0, preset);
+            s41.set_target(1.0);
+            let mut frames_41 = None;
+            let dt41 = ACTIVE_TICK_MS as f32 / 1000.0;
+            for f in 1..=7 {
+                // <= 168ms at ACTIVE_TICK_MS (24ms / ~41 Hz)
+                if !s41.step(dt41) {
+                    frames_41 = Some(f);
+                    break;
+                }
+            }
+            assert!(
+                frames_41.is_some(),
+                "{name} did not settle within 7 frames @ {ACTIVE_TICK_MS}ms (pos={}, vel={})",
+                s41.pos,
+                s41.vel
+            );
         }
+    }
+
+    #[test]
+    fn low_fps_frame_drops_converge_cleanly_without_explosion() {
+        let presets = [
+            ("MICRO", MICRO),
+            ("SNAPPY", SNAPPY),
+            ("BOUNCY", BOUNCY),
+            ("SMOOTH", SMOOTH),
+            ("SETTLE", SETTLE),
+            ("PRESS", PRESS),
+        ];
+        for (name, preset) in presets {
+            // 15 fps (67 ms ticks): settle in <= 3 ticks without overshoot explosion
+            let mut s15 = Spring::with_preset(0.0, preset);
+            s15.set_target(1.0);
+            let mut settled_15 = None;
+            for f in 1..=3 {
+                let active = s15.step(0.067);
+                assert!(
+                    s15.pos.is_finite() && s15.pos > 0.0 && s15.pos < 1.15,
+                    "{name} @15fps tick {f} out of bounds: {}",
+                    s15.pos
+                );
+                if !active {
+                    settled_15 = Some(f);
+                    break;
+                }
+            }
+            assert!(settled_15.is_some(), "{name} @15fps took >3 ticks");
+
+            // 10 fps (100 ms ticks): settle in <= 2 ticks without overshoot explosion
+            let mut s10 = Spring::with_preset(0.0, preset);
+            s10.set_target(1.0);
+            let mut settled_10 = None;
+            for f in 1..=2 {
+                let active = s10.step(0.100);
+                assert!(
+                    s10.pos.is_finite() && s10.pos > 0.0 && s10.pos < 1.15,
+                    "{name} @10fps tick {f} out of bounds: {}",
+                    s10.pos
+                );
+                if !active {
+                    settled_10 = Some(f);
+                    break;
+                }
+            }
+            assert!(settled_10.is_some(), "{name} @10fps took >2 ticks");
+        }
+    }
+
+    #[test]
+    fn analytical_step_is_frame_rate_independent() {
+        let mut s_small = Spring::snappy();
+        let mut s_big = Spring::snappy();
+        s_small.set_target(1.0);
+        s_big.set_target(1.0);
+        for _ in 0..4 {
+            s_small.step(0.016);
+        }
+        s_big.step(0.064);
+        assert!(
+            (s_small.pos - s_big.pos).abs() < 1e-4,
+            "expected identical curve: {} vs {}",
+            s_small.pos,
+            s_big.pos
+        );
     }
 
     #[test]
@@ -420,25 +553,25 @@ mod tests {
         let mut bouncy = Spring::bouncy();
         bouncy.set_target(1.0);
         let mut b_peak = 0.0f32;
-        for _ in 0..60 {
+        for _ in 0..16 {
             bouncy.step(0.016);
             b_peak = b_peak.max(bouncy.value());
         }
-        assert!(b_peak > 1.08, "expected bouncy overshoot, got {b_peak}");
+        assert!(b_peak > 1.06 && b_peak < 1.12, "expected subtle bouncy overshoot, got {b_peak}");
 
         let mut snappy = Spring::snappy();
         snappy.set_target(1.0);
         let mut s_peak = 0.0f32;
         let mut settle_frames = 0;
-        for i in 1..=60 {
+        for i in 1..=16 {
             let active = snappy.step(0.016);
             s_peak = s_peak.max(snappy.value());
             if !active && settle_frames == 0 {
                 settle_frames = i;
             }
         }
-        assert!(s_peak < 1.10, "expected minimal overshoot on snappy, got {s_peak}");
-        assert!(settle_frames > 0 && settle_frames <= 45, "snappy took {settle_frames} frames");
+        assert!(s_peak < 1.06, "expected minimal overshoot on snappy, got {s_peak}");
+        assert!(settle_frames > 0 && settle_frames <= 9, "snappy took {settle_frames} frames");
     }
 
     #[test]

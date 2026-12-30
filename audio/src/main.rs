@@ -4,7 +4,7 @@ use rustx_common::app::{
 };
 use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_icon_badge, draw_icon_btn, Symbol};
-use rustx_common::motion::{load_reduced_motion, SpringPool, BOUNCY, PRESS, SNAPPY};
+use rustx_common::motion::{load_reduced_motion, SpringPool, BOUNCY, PRESS, SETTLE, SNAPPY};
 use rustx_common::theme::{adwaita, state_layer, AccentPalette};
 use rustx_common::ui::{
     draw_boxed_row, draw_card, draw_input, draw_pill, draw_status_bar, draw_vscrollbar,
@@ -28,6 +28,12 @@ const SP_VOL_THUMB: u64 = 2;
 const SP_BTN_PRESS: u64 = 3;
 const SP_PLAY_FEEDBACK: u64 = 4;
 const SP_ROW_HOVER: u64 = 5;
+const SP_TRACK_SWITCH: u64 = 6;
+const SP_STATUS_FADE: u64 = 7;
+
+const THUMB_REST: f32 = 7.0;
+const THUMB_HOVER: f32 = 8.5;
+const THUMB_DRAG: f32 = 9.5;
 
 fn mute_btn_width(vol_w: i32) -> i32 {
     if vol_w > 0 { 48 } else { 36 }
@@ -101,21 +107,21 @@ fn draw_scale_slider(
     accent: AccentPalette,
 ) {
     let frac = frac.clamp(0.0, 1.0);
-    let track_h = 6;
+    let track_h = 4;
     let ty = cy - track_h / 2;
-    let r = thumb_r.clamp(8.0, 12.0);
+    let r = thumb_r.clamp(6.5, 10.5);
     let usable = (w - SLIDER_PAD * 2).max(0);
     let kx = x + SLIDER_PAD + (usable as f32 * frac).round() as i32;
     if w > 0 {
-        sc.fill_rounded_rect(x, ty, w, track_h, 3, accent.surface_active, 255);
+        sc.fill_rounded_rect(x, ty, w, track_h, 2, accent.surface_active, 255);
     }
     let fill_w = (kx - x).clamp(0, w);
     if fill_w > 2 {
-        sc.fill_rounded_rect(x, ty, fill_w, track_h, 3, accent.primary, 255);
+        sc.fill_rounded_rect(x, ty, fill_w, track_h, 2, accent.primary, 255);
     }
-    sc.fill_circle(kx, cy + 1, r + 0.5, 0x000000, 75);
+    sc.fill_circle(kx, cy + 1, r + 0.5, 0x000000, 72);
     sc.fill_circle(kx, cy, r, 0xFFFFFF, 255);
-    sc.stroke_ring_arc(kx, cy, (r - 0.8).max(0.5), r, false, false, 0x000000, 50);
+    sc.stroke_ring_arc(kx, cy, (r - 0.8).max(0.5), r, false, false, 0x000000, 48);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -256,6 +262,10 @@ impl AudioApp {
             PlaybackState::Playing | PlaybackState::Paused => self.player.toggle_pause(),
             PlaybackState::Stopped => self.play_idx(self.active_idx.unwrap_or(0), pipe, win),
         }
+        self.springs.snap(SP_PLAY_FEEDBACK, 1.0);
+        self.springs.set_target(SP_PLAY_FEEDBACK, 0.0, SNAPPY);
+        self.springs.snap(SP_STATUS_FADE, 0.0);
+        self.springs.set_target(SP_STATUS_FADE, 1.0, SETTLE);
     }
 
     fn clear_queue(&mut self, win: &AppWindow) {
@@ -305,6 +315,10 @@ impl AudioApp {
         self.status_msg = None;
         let p = pipe.clone();
         self.player.play(item.path.clone(), item.meta.duration_secs, move || p.wake());
+        self.springs.snap(SP_TRACK_SWITCH, 0.0);
+        self.springs.set_target(SP_TRACK_SWITCH, 1.0, SNAPPY);
+        self.springs.snap(SP_STATUS_FADE, 0.0);
+        self.springs.set_target(SP_STATUS_FADE, 1.0, SETTLE);
         win.set_title(&format!("{} — RustX Audio", item.meta.title));
     }
 
@@ -392,7 +406,7 @@ fn draw_app(
     sc.fill_rounded_rect(18, 16, 156, 194, adwaita::RADIUS_MD, accent.bg_sidebar, 255);
     sc.stroke_rounded_rect(18, 16, 156, 194, adwaita::RADIUS_MD, accent.border_hairline, 210);
     if app.active_idx.is_none() {
-        draw_icon_badge(&mut sc, Rect::new(72, 28, 48, 48), Symbol::Music, true, accent.soft_bg, accent.soft_fg, 24);
+        draw_icon_badge(&mut sc, Rect::new(72, 89, 48, 48), Symbol::Music, true, accent.soft_bg, accent.soft_fg, 24);
     }
     let bars = app.player.spectrum_bars();
     let alt_bar = accent.soft_fg;
@@ -418,10 +432,12 @@ fn draw_app(
         })
         .unwrap_or_else(|| "Open an MP3, FLAC, OGG, WAV, or AAC track".to_string());
 
+    let track_t = app.springs.get_or(SP_TRACK_SWITCH, 1.0).clamp(0.0, 1.0);
+    let track_dy = ((1.0 - track_t) * 3.0).round() as i32;
     let t_disp = sc.truncate_text_bold(fonts, title, 18.0, win_w - 220);
-    sc.draw_text_bold(fonts, &t_disp, 190, 44, 18.0, accent.text_primary);
+    sc.draw_text_bold(fonts, &t_disp, 190, 44 + track_dy, 18.0, accent.text_primary);
     let a_disp = sc.truncate_text(fonts, &artist, 12.5, win_w - 220);
-    sc.draw_text(fonts, &a_disp, 190, 68, 12.5, accent.text_secondary);
+    sc.draw_text(fonts, &a_disp, 190, 68 + track_dy, 12.5, accent.text_secondary);
 
     if let Some(it) = cur_item {
         let badge = format!(
@@ -458,6 +474,7 @@ fn draw_app(
     let base_play = btn_r(1, HoverZone::PlayBtn);
     let play_rect = Rect::new(base_play.x - play_pad, base_play.y, base_play.width + play_pad * 2, base_play.height);
     sc.fill_rounded_rect(play_rect.x, play_rect.y, play_rect.width, play_rect.height, 14, play_bg, 255);
+    sc.draw_top_specular(play_rect.x, play_rect.y, play_rect.width, 14, 0xFFFFFF, 28);
     let play_lbl_draw = if base_play.width < 70 { "" } else { play_lbl };
     rustx_common::icons::draw_icon_label(&mut sc, fonts, play_rect, play_lbl_draw, if st == PlaybackState::Playing { Symbol::Pause } else { Symbol::Play }, st == PlaybackState::Playing, accent.on_primary);
     draw_icon_btn(&mut sc, fonts, btn_r(2, HoverZone::StopBtn), "", Symbol::Stop, app.hover == HoverZone::StopBtn, false, accent);
@@ -483,7 +500,7 @@ fn draw_app(
         196,
         seek_w,
         seek_frac,
-        app.springs.get_or(SP_SEEK_THUMB, 9.0),
+        app.springs.get_or(SP_SEEK_THUMB, THUMB_REST),
         accent,
     );
     sc.draw_text(fonts, &fmt_duration(dur_s), seek_x + seek_w + 10, 200, 11.0, accent.text_muted);
@@ -497,7 +514,7 @@ fn draw_app(
             196,
             vol_w,
             app.volume as f32 / 100.0,
-            app.springs.get_or(SP_VOL_THUMB, 9.0),
+            app.springs.get_or(SP_VOL_THUMB, THUMB_REST),
             accent,
         );
     }
@@ -511,7 +528,11 @@ fn draw_app(
             HoverZone::AddFolderBtn => ("Folder", Symbol::Folder),
             _ => ("", Symbol::Delete),
         };
-        draw_icon_btn(&mut sc, fonts, button.bounds, label, symbol, app.hover == button.action, false, accent);
+        let mut r = button.bounds;
+        if app.pressed == button.action {
+            r.y += press_dy;
+        }
+        draw_icon_btn(&mut sc, fonts, r, label, symbol, app.hover == button.action, false, accent);
     }
     let sr = search_rect(win_w);
     if sr.width >= 60 {
@@ -579,6 +600,16 @@ fn draw_app(
     }
     if shown_count > 0 {
         sc.stroke_rounded_rect(10, list_y, win_w - 26, (shown_count as i32) * ROW_H, adwaita::RADIUS_MD, accent.border_hairline, 200);
+    } else {
+        let empty_msg = if app.queue.is_empty() {
+            "Queue is empty — click File or Folder to add tracks"
+        } else {
+            "No tracks match your filter"
+        };
+        let ey = list_y + ((win_h - STATUS_H - list_y) / 2).max(24);
+        let disp = sc.truncate_text(fonts, empty_msg, 12.0, (win_w - 48).max(80));
+        let tw = sc.measure_text(fonts, &disp, 12.0);
+        sc.draw_text(fonts, &disp, win_w / 2 - tw / 2, ey, 12.0, accent.text_muted);
     }
 
     draw_vscrollbar(
@@ -603,7 +634,16 @@ fn draw_app(
             PlaybackState::Stopped => "Ready",
         });
     let right = format!("{} tracks  ·  Vol {}%", app.queue.len(), app.volume);
-    draw_status_bar(&mut sc, fonts, win_w, win_h, STATUS_H, left, &right, accent);
+    let fade_t = app.springs.get_or(SP_STATUS_FADE, 1.0).clamp(0.0, 1.0);
+    let mut status_accent = accent;
+    if fade_t < 0.99 {
+        status_accent.text_secondary = state_layer(
+            accent.bg_sidebar,
+            accent.text_secondary,
+            (fade_t * 100.0).round() as u32,
+        );
+    }
+    draw_status_bar(&mut sc, fonts, win_w, win_h, STATUS_H, left, &right, status_accent);
 
     if let Some((ref menu, _)) = app.ctx_menu {
         menu.draw(&mut sc, fonts, accent);
@@ -651,8 +691,10 @@ fn main() {
         last_click: None,
         springs: SpringPool::with_reduced_motion(load_reduced_motion()),
     };
-    app.springs.snap(SP_SEEK_THUMB, 9.0);
-    app.springs.snap(SP_VOL_THUMB, 9.0);
+    app.springs.snap(SP_SEEK_THUMB, THUMB_REST);
+    app.springs.snap(SP_VOL_THUMB, THUMB_REST);
+    app.springs.snap(SP_TRACK_SWITCH, 1.0);
+    app.springs.snap(SP_STATUS_FADE, 1.0);
 
     for p in &args {
         if p.is_file() {
@@ -704,8 +746,8 @@ fn main() {
                 Event::LeaveNotify(_) => {
                     if app.hover != HoverZone::None {
                         app.hover = HoverZone::None;
-                        app.springs.set_target(SP_SEEK_THUMB, if app.dragging_seek { 11.5 } else { 9.0 }, BOUNCY);
-                        app.springs.set_target(SP_VOL_THUMB, if app.dragging_vol { 11.5 } else { 9.0 }, BOUNCY);
+                        app.springs.set_target(SP_SEEK_THUMB, if app.dragging_seek { THUMB_DRAG } else { THUMB_REST }, BOUNCY);
+                        app.springs.set_target(SP_VOL_THUMB, if app.dragging_vol { THUMB_DRAG } else { THUMB_REST }, BOUNCY);
                         app.springs.set_target(SP_ROW_HOVER, 0.0, SNAPPY);
                         frame.invalidate();
                     }
@@ -745,12 +787,12 @@ fn main() {
                         app.hover = nh;
                         app.springs.set_target(
                             SP_SEEK_THUMB,
-                            if app.dragging_seek { 11.5 } else if nh == HoverZone::SeekSlider { 10.5 } else { 9.0 },
+                            if app.dragging_seek { THUMB_DRAG } else if nh == HoverZone::SeekSlider { THUMB_HOVER } else { THUMB_REST },
                             BOUNCY,
                         );
                         app.springs.set_target(
                             SP_VOL_THUMB,
-                            if app.dragging_vol { 11.5 } else if nh == HoverZone::VolSlider { 10.5 } else { 9.0 },
+                            if app.dragging_vol { THUMB_DRAG } else if nh == HoverZone::VolSlider { THUMB_HOVER } else { THUMB_REST },
                             BOUNCY,
                         );
                         if let HoverZone::QueueRow(r) = nh {
@@ -774,8 +816,8 @@ fn main() {
                     app.dragging_seek = false;
                     app.dragging_vol = false;
                     app.pressed = HoverZone::None;
-                    app.springs.set_target(SP_SEEK_THUMB, if app.hover == HoverZone::SeekSlider { 10.5 } else { 9.0 }, BOUNCY);
-                    app.springs.set_target(SP_VOL_THUMB, if app.hover == HoverZone::VolSlider { 10.5 } else { 9.0 }, BOUNCY);
+                    app.springs.set_target(SP_SEEK_THUMB, if app.hover == HoverZone::SeekSlider { THUMB_HOVER } else { THUMB_REST }, BOUNCY);
+                    app.springs.set_target(SP_VOL_THUMB, if app.hover == HoverZone::VolSlider { THUMB_HOVER } else { THUMB_REST }, BOUNCY);
                     frame.invalidate();
                 }
                 Event::ButtonPress(e) => {
@@ -882,6 +924,9 @@ fn main() {
                                 | HoverZone::NextBtn
                                 | HoverZone::ShuffleBtn
                                 | HoverZone::RepeatBtn
+                                | HoverZone::AddFileBtn
+                                | HoverZone::AddFolderBtn
+                                | HoverZone::ClearBtn
                         ) {
                             app.pressed = hit;
                             app.springs.snap(SP_BTN_PRESS, 1.0);
@@ -891,10 +936,12 @@ fn main() {
                         match hit {
                             HoverZone::PlayBtn => {
                                 app.play_pause(&pipe, &win);
-                                app.springs.snap(SP_PLAY_FEEDBACK, 1.0);
-                                app.springs.set_target(SP_PLAY_FEEDBACK, 0.0, SNAPPY);
                             }
-                            HoverZone::StopBtn => app.player.stop(),
+                            HoverZone::StopBtn => {
+                                app.player.stop();
+                                app.springs.snap(SP_STATUS_FADE, 0.0);
+                                app.springs.set_target(SP_STATUS_FADE, 1.0, SETTLE);
+                            }
                             HoverZone::PrevBtn if !app.queue.is_empty() => {
                                 let cur = app.active_idx.unwrap_or(0);
                                 let prev = if cur == 0 { app.queue.len() - 1 } else { cur - 1 };
@@ -915,14 +962,14 @@ fn main() {
                             }
                             HoverZone::SeekSlider => {
                                 app.dragging_seek = true;
-                                app.springs.set_target(SP_SEEK_THUMB, 11.5, BOUNCY);
+                                app.springs.set_target(SP_SEEK_THUMB, THUMB_DRAG, BOUNCY);
                                 let frac = slider_frac(lx, seek_x, seek_w) as f64;
                                 let ms = (frac * app.player.duration_secs() * 1000.0).round() as u64;
                                 app.player.seek_ms(ms);
                             }
                             HoverZone::VolSlider => {
                                 app.dragging_vol = true;
-                                app.springs.set_target(SP_VOL_THUMB, 11.5, BOUNCY);
+                                app.springs.set_target(SP_VOL_THUMB, THUMB_DRAG, BOUNCY);
                                 let frac = slider_frac(lx, vol_x, vol_w);
                                 app.volume = (frac * 100.0).round() as u8;
                                 app.player.set_volume(app.volume);
@@ -1023,7 +1070,9 @@ fn main() {
             frame.invalidate();
         }
 
-        if app.springs.tick() {
+        let was_anim = app.springs.any_active();
+        let still_anim = app.springs.tick();
+        if was_anim || still_anim {
             frame.invalidate();
         }
         frame.present(&win, &mut canvas, |canvas| {

@@ -148,7 +148,7 @@ pub fn draw_modal_surface(
     let Rect { x, y, width, height } = bounds;
     let scrim_alpha = if accent.is_light() { 82 } else { 115 };
     sc.fill_rect(0, 0, view_width, view_height, 0x000006, scrim_alpha);
-    sc.fill_rounded_rect(x + 2, y + 6, width, height, DIALOG_RADIUS, 0x000000, 70);
+    sc.fill_rounded_rect(x, y + 4, width, height, DIALOG_RADIUS, 0x000000, 65);
     sc.fill_rounded_rect(x, y, width, height, DIALOG_RADIUS, dialog_bg(accent), 255);
     sc.stroke_rounded_rect(x, y, width, height, DIALOG_RADIUS, accent.border_subtle, 180);
     sc.draw_top_specular(x, y, width, DIALOG_RADIUS, 0xFFFFFF, 18);
@@ -627,7 +627,7 @@ pub fn draw_toolbar_tooltip(
 ) {
     let w = sc.measure_text(fonts, label, 11.0) + 18;
     let x = x.clamp(4, (window_w - w - 4).max(4));
-    sc.fill_rounded_rect(x, y, w, 24, TOOLTIP_RADIUS, 0x1C1C20, 235);
+    sc.fill_rounded_rect(x, y, w, 24, TOOLTIP_RADIUS, th::adwaita::dark::VIEW_BG_COLOR, 235);
     sc.stroke_rounded_rect(x, y, w, 24, TOOLTIP_RADIUS, 0xFFFFFF, 30);
     sc.draw_text(fonts, label, x + 9, y + 16, 11.0, 0xFFFFFF);
 }

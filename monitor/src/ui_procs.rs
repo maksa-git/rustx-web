@@ -8,7 +8,8 @@ use rustx_common::icons::{
 use rustx_common::{
     app::*,
     gfx::{FontCache, ScaledCanvas},
-    motion::{SpringPool, SETTLE, SNAPPY},
+    motion::{SpringPool, SNAPPY},
+    theme::adwaita,
     theme::AccentPalette,
     ui::{
         draw_btn, draw_danger_btn, draw_modal_surface, draw_primary_btn,
@@ -370,8 +371,8 @@ impl Processes {
                         libc::SIGKILL
                     },
                 ));
-                springs.snap(SP_DIALOG, 18.0);
-                springs.set_target(SP_DIALOG, 0.0, SETTLE);
+                springs.snap(SP_DIALOG, 8.0);
+                springs.set_target(SP_DIALOG, 0.0, SNAPPY);
             }
             3 => {
                 let details = process_details(st, &p);
@@ -385,8 +386,8 @@ impl Processes {
                     });
                 self.details = Some(details);
                 self.pending_details = Some((id, rx));
-                springs.snap(SP_DIALOG, 18.0);
-                springs.set_target(SP_DIALOG, 0.0, SETTLE);
+                springs.snap(SP_DIALOG, 8.0);
+                springs.set_target(SP_DIALOG, 0.0, SNAPPY);
             }
             4 if p.can_signal() => self.signal(
                 &p,
@@ -622,12 +623,12 @@ impl Processes {
         let hovered = |r: Rect| r.contains(self.pointer.0, self.pointer.1);
         let [v0, v1] = layout.view;
         let vw = (v1.x + v1.width - v0.x).max(0);
-        sc.fill_rounded_rect(v0.x, v0.y, vw, v0.height, 9, a.surface_elevated, 255);
-        sc.stroke_rounded_rect(v0.x, v0.y, vw, v0.height, 9, a.border_hairline, 200);
+        sc.fill_rounded_rect(v0.x, v0.y, vw, v0.height, adwaita::RADIUS_SM, a.surface_elevated, 255);
+        sc.stroke_rounded_rect(v0.x, v0.y, vw, v0.height, adwaita::RADIUS_SM, a.border_hairline, 200);
         let t = springs.get_or(SP_PROC_VIEW, if self.tree { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
         let pill_x = v0.x as f32 + (v1.x - v0.x) as f32 * t;
-        let lr = if t < 0.1 { 9 } else { 3 };
-        let rr = if t > 0.9 { 9 } else { 3 };
+        let lr = if t < 0.1 { adwaita::RADIUS_SM } else { 3 };
+        let rr = if t > 0.9 { adwaita::RADIUS_SM } else { 3 };
         sc.fill_rounded_rect_corners(
             pill_x.round() as i32,
             v0.y,
@@ -644,7 +645,7 @@ impl Processes {
         for (i, (r, label)) in layout.view.into_iter().zip(["Flat", "Tree"]).enumerate() {
             let active = self.tree == (i == 1);
             if !active && hovered(r) {
-                let (lr, rr) = if i == 0 { (9, 0) } else { (0, 9) };
+                let (lr, rr) = if i == 0 { (adwaita::RADIUS_SM, 0) } else { (0, adwaita::RADIUS_SM) };
                 sc.fill_rounded_rect_corners(r.x, r.y, r.width, r.height, lr, rr, rr, lr, a.surface_active, 140);
             }
             let fg = if active { a.on_primary } else { a.text_primary };
@@ -666,8 +667,8 @@ impl Processes {
             .enumerate()
         {
             if !enabled {
-                sc.fill_rounded_rect(r.x, r.y, r.width, r.height, 9, a.surface, 155);
-                sc.stroke_rounded_rect(r.x, r.y, r.width, r.height, 9, a.border_hairline, 140);
+                sc.fill_rounded_rect(r.x, r.y, r.width, r.height, adwaita::RADIUS_SM, a.surface, 155);
+                sc.stroke_rounded_rect(r.x, r.y, r.width, r.height, adwaita::RADIUS_SM, a.border_hairline, 140);
                 draw_icon_label(
                     sc,
                     fonts,
@@ -742,6 +743,25 @@ impl Processes {
             }
         }
         let first = self.first(&layout);
+        if self.rows.is_empty() {
+            let cx = layout.list.x + layout.list.width / 2;
+            let cy = layout.list.y + (layout.list.height / 2).min(120);
+            draw_icon_badge(
+                sc,
+                Rect::new(cx - 22, cy - 46, 44, 44),
+                Symbol::Search,
+                false,
+                a.surface_elevated,
+                a.text_muted,
+                22,
+            );
+            let title = "No Matching Processes";
+            let tw = sc.measure_text_bold(fonts, title, 14.0);
+            sc.draw_text_bold(fonts, title, cx - tw / 2, cy + 18, 14.0, a.text_primary);
+            let hint = "Try clearing the search filter";
+            let hw = sc.measure_text(fonts, hint, 11.5);
+            sc.draw_text(fonts, hint, cx - hw / 2, cy + 36, 11.5, a.text_secondary);
+        }
         for (i, row) in self
             .rows
             .iter()
@@ -760,7 +780,7 @@ impl Processes {
                     r.y,
                     r.width,
                     r.height,
-                    6,
+                    adwaita::RADIUS_XS,
                     if selected {
                         a.soft_bg
                     } else {
@@ -802,7 +822,7 @@ impl Processes {
                         y + 3,
                         cell.width - 2,
                         ROW - 6,
-                        6,
+                        adwaita::RADIUS_XS,
                         if heat >= 45. { a.danger } else { a.primary },
                         if heat >= 45. { 60 } else { 32 },
                     );

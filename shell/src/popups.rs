@@ -239,14 +239,14 @@ pub fn draw_popup(
         win_y,
         scale_i32(popup_radius(popup), scale),
         accent.bg_header,
-        accent.bg_sidebar,
+        accent.bg_header,
         if matches!(popup, TopPopup::Calendar { .. } | TopPopup::Clipboard) {
             desktop_tint_alpha_for(transparency, accent.is_light())
         } else {
-            242
+            248
         },
         accent.border_hairline,
-        200,
+        190,
         0,
     );
 
@@ -254,7 +254,7 @@ pub fn draw_popup(
     let ico_px = scale_u32(20, scale);
     let mut sc = ScaledCanvas::new(canvas, scale);
     let open_t = anim.open_t.clamp(0.0, 1.0);
-    let dy = ((1.0 - open_t) * -8.0).round() as i32;
+    let dy = ((1.0 - open_t) * -5.0).round() as i32;
     let hover_a = (anim.hover_alpha.clamp(0.0, 1.0) * 240.0).round() as u8;
 
     match popup {

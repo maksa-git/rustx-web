@@ -7,8 +7,8 @@ use rustx_common::gfx::{FontCache, ScaledCanvas};
 use rustx_common::icons::{
     draw_icon_badge, draw_icon_btn, draw_icon_input, draw_symbol_state, Symbol,
 };
-use rustx_common::motion::{load_reduced_motion, SpringPool};
-use rustx_common::theme::{adwaita, AccentPalette, ColorScheme};
+use rustx_common::motion::{load_reduced_motion, SpringPool, SETTLE};
+use rustx_common::theme::{adwaita, state_layer, AccentPalette, ColorScheme};
 use rustx_common::ui::{
     draw_boxed_row, draw_btn, draw_card, draw_flat_btn, draw_input, draw_modal_surface,
     draw_primary_btn, draw_spinner, draw_status_bar, draw_toolbar_background, draw_vscrollbar,
@@ -25,6 +25,10 @@ const PASSWORD_MODAL_SIZE: (i32, i32) = (380, 180);
 pub const SP_FINDBAR: u64 = 1;
 pub const SP_SIDEBAR_TAB: u64 = 2;
 pub const SP_DIALOG: u64 = 3;
+pub const SP_SIDEBAR_SLIDE: u64 = 4;
+pub const SP_BTN_PRESS: u64 = 5;
+pub const SP_PAGE_HINT: u64 = 6;
+pub const SP_STATUS_FADE: u64 = 7;
 
 pub const TOOLBAR_H: i32 = 46;
 pub const FINDBAR_H: i32 = 34;
@@ -210,6 +214,7 @@ pub struct DocState {
     pub password_prompt: Option<(PathBuf, String, Option<String>)>,
     pub installing_tool: bool,
     pub hover: HoverZone,
+    pub pressed: HoverZone,
     pub dialog: Option<(FileDialog, DialogPurpose)>,
     pub last_click: Option<(Instant, i32, i32)>,
     pub springs: SpringPool,
@@ -259,11 +264,23 @@ impl DocState {
             password_prompt: None,
             installing_tool: false,
             hover: HoverZone::None,
+            pressed: HoverZone::None,
             dialog: None,
             last_click: None,
             springs: SpringPool::with_reduced_motion(load_reduced_motion()),
             spinner_start: Instant::now(),
         }
+    }
+
+    pub fn set_status(&mut self, msg: impl Into<String>) {
+        self.status_msg = Some(msg.into());
+        self.springs.snap(SP_STATUS_FADE, 0.0);
+        self.springs.set_target(SP_STATUS_FADE, 1.0, SETTLE);
+    }
+
+    pub fn pulse_page_hint(&mut self) {
+        self.springs.snap(SP_PAGE_HINT, 1.0);
+        self.springs.set_target(SP_PAGE_HINT, 0.0, SETTLE);
     }
 
     pub fn set_loaded_doc(&mut self, doc: LoadedDoc, bookmarks: Vec<usize>, recent: Vec<String>) {
@@ -302,6 +319,10 @@ impl DocState {
         self.password_prompt = None;
         self.springs.snap(SP_FINDBAR, 0.0);
         self.springs.snap(SP_SIDEBAR_TAB, 0.0);
+        self.springs.snap(SP_SIDEBAR_SLIDE, if self.sidebar_open { 1.0 } else { 0.0 });
+        self.springs.snap(SP_PAGE_HINT, 0.0);
+        self.springs.snap(SP_STATUS_FADE, 1.0);
+        self.pressed = HoverZone::None;
     }
 
     pub fn cache_page_image(&mut self, key: PageCacheKey, img: DecodedImage) {
@@ -860,6 +881,10 @@ fn toolbar_buttons(win_w: i32, state: &DocState) -> Vec<ToolbarButton<usize, &'s
         state.doc.as_ref().map(|d| &d.content),
         Some(DocContent::Pdf(_)) | Some(DocContent::RasterPages { .. }) | Some(DocContent::Slides(_))
     );
+    let is_reflow = matches!(
+        state.doc.as_ref().map(|d| &d.content),
+        Some(DocContent::Reflow { .. })
+    );
     let defs: &[(&str, i32, usize, bool)] = &[
         ("Open", 54, 0, true),
         ("Side", 46, 1, has_doc),
@@ -871,7 +896,7 @@ fn toolbar_buttons(win_w: i32, state: &DocState) -> Vec<ToolbarButton<usize, &'s
         ("100%", 46, 7, has_doc),
         ("+", 26, 8, has_doc),
         ("Rot", 38, 9, has_doc && is_visual),
-        ("Night", 48, 10, has_doc),
+        (if is_reflow { "Paper" } else { "Night" }, 48, 10, has_doc),
         ("Find", 44, 11, has_doc),
         ("Copy", 48, 12, has_doc),
         ("Export", 56, 13, has_doc),
@@ -1045,10 +1070,15 @@ pub fn draw_app(
     if state.doc.is_none() {
         draw_welcome(sc, fonts, state, win_w, win_h, accent);
     } else {
-        if state.sidebar_open {
-            draw_sidebar(sc, fonts, state, vy, win_h - STATUS_H, accent);
-        }
         draw_viewport(sc, fonts, state, vx, vy, vw, vh, accent);
+        let sidebar_t = state
+            .springs
+            .get_or(SP_SIDEBAR_SLIDE, if state.sidebar_open { 1.0 } else { 0.0 })
+            .clamp(0.0, 1.0);
+        if state.sidebar_open || sidebar_t > 0.01 {
+            let offset_x = -((1.0 - sidebar_t) * SIDEBAR_W as f32).round() as i32;
+            draw_sidebar_at(sc, fonts, state, offset_x, vy, win_h - STATUS_H, sidebar_t, accent);
+        }
     }
 
     let find_t = state.springs.get(SP_FINDBAR).clamp(0.0, 1.0);
@@ -1093,9 +1123,15 @@ fn draw_toolbar(
         _ => state.cur_page + 1,
     };
 
+    let press_dy = (state.springs.get(SP_BTN_PRESS).clamp(0.0, 1.0) * 1.5).round() as i32;
+    let page_hint = state.springs.get(SP_PAGE_HINT).clamp(0.0, 1.0);
     for button in btns {
         let id = button.action;
         let hov = state.hover == HoverZone::Tool(id);
+        let mut bounds = button.bounds;
+        if state.pressed == HoverZone::Tool(id) {
+            bounds.y += press_dy;
+        }
         let active = match id {
             1 => state.sidebar_open,
             5 => state.zoom_mode == ZoomMode::FitWidth,
@@ -1117,15 +1153,15 @@ fn draw_toolbar(
             _ => None,
         };
         if let Some(symbol) = symbol {
-            draw_icon_btn(sc, fonts, button.bounds, "", symbol, hov, active, accent);
+            draw_icon_btn(sc, fonts, bounds, "", symbol, hov, active, accent);
         } else {
             draw_flat_btn(
                 sc,
                 fonts,
-                button.bounds.x,
-                button.bounds.y,
-                button.bounds.width,
-                button.bounds.height,
+                bounds.x,
+                bounds.y,
+                bounds.width,
+                bounds.height,
                 button.label,
                 hov,
                 active,
@@ -1135,8 +1171,13 @@ fn draw_toolbar(
         if id == 2 {
             let Rect { x, y: by, width, height: bh } = button.bounds;
             let px = x + width + 5;
+            let pill_brd = if page_hint > 0.02 {
+                state_layer(accent.border_hairline, accent.primary, (page_hint * 85.0).round() as u32)
+            } else {
+                accent.border_hairline
+            };
             sc.fill_rounded_rect(px, by, 72, bh, adwaita::RADIUS_SM, accent.input_bg, 255);
-            sc.stroke_rounded_rect(px, by, 72, bh, adwaita::RADIUS_SM, accent.border_hairline, 210);
+            sc.stroke_rounded_rect(px, by, 72, bh, adwaita::RADIUS_SM, pill_brd, 215);
             let txt = format!("{} / {}", cur, total_pages);
             let tw = sc.measure_text(fonts, &txt, 11.0);
             sc.draw_text(fonts, &txt, px + (72 - tw) / 2, by + 17, 11.0, accent.text_primary);
@@ -1176,7 +1217,11 @@ fn draw_findbar(
     sc.fill_rect(0, slide_y, win_w, FINDBAR_H, accent.bg_sidebar, 255);
     sc.fill_rect(0, slide_y + FINDBAR_H - 1, win_w, 1, accent.border_hairline, 255);
     let fy = slide_y + 4;
-    let (in_r, prev_r, next_r, close_r, sum_x) = findbar_layout(win_w, fy);
+    let press_dy = (state.springs.get(SP_BTN_PRESS).clamp(0.0, 1.0) * 1.5).round() as i32;
+    let (in_r, mut prev_r, mut next_r, mut close_r, sum_x) = findbar_layout(win_w, fy);
+    if state.pressed == HoverZone::FindPrev { prev_r.y += press_dy; }
+    if state.pressed == HoverZone::FindNext { next_r.y += press_dy; }
+    if state.pressed == HoverZone::FindClose { close_r.y += press_dy; }
     draw_icon_input(sc, fonts, in_r, &state.find_query, "Search document text...", Symbol::Search, state.find_focused, accent);
     draw_icon_btn(sc, fonts, prev_r, "", Symbol::ChevronLeft, state.hover == HoverZone::FindPrev, false, accent);
     draw_icon_btn(sc, fonts, next_r, "", Symbol::ChevronRight, state.hover == HoverZone::FindNext, false, accent);
@@ -1281,19 +1326,24 @@ fn draw_welcome(
     }
 }
 
-fn draw_sidebar(
+fn draw_sidebar_at(
     sc: &mut ScaledCanvas,
     fonts: &mut FontCache,
     state: &DocState,
+    x0: i32,
     y0: i32,
     y1: i32,
+    slide_t: f32,
     accent: AccentPalette,
 ) {
     let h = y1 - y0;
-    sc.fill_rect(0, y0, SIDEBAR_W, h, accent.bg_sidebar, 255);
-    sc.fill_rect(SIDEBAR_W - 1, y0, 1, h, accent.border_hairline, 255);
+    if slide_t > 0.01 && slide_t < 0.99 {
+        sc.fill_rect(x0 + SIDEBAR_W, y0, 6, h, 0x000000, (slide_t * 48.0).round() as u8);
+    }
+    sc.fill_rect(x0, y0, SIDEBAR_W, h, accent.bg_sidebar, 255);
+    sc.fill_rect(x0 + SIDEBAR_W - 1, y0, 1, h, accent.border_hairline, 255);
 
-    let seg_x = 10;
+    let seg_x = x0 + 10;
     let seg_y = y0 + 7;
     let seg_w = SIDEBAR_W - 21;
     let seg_h = 26;
@@ -1363,7 +1413,7 @@ fn draw_sidebar(
     };
 
     if entries.is_empty() {
-        sc.draw_text(fonts, "No items", 18, list_y + 20, 11.5, accent.text_muted);
+        sc.draw_text(fonts, "No items", x0 + 18, list_y + 20, 11.5, accent.text_muted);
         return;
     }
 
@@ -1378,15 +1428,15 @@ fn draw_sidebar(
             SidebarTab::Contents => false,
         };
         if active {
-            sc.fill_rounded_rect(8, ry + 1, SIDEBAR_W - 22, 24, adwaita::RADIUS_SM, accent.soft_bg, 255);
+            sc.fill_rounded_rect(x0 + 8, ry + 1, SIDEBAR_W - 22, 24, adwaita::RADIUS_SM, accent.soft_bg, 255);
         } else if hov {
-            sc.fill_rounded_rect(8, ry + 1, SIDEBAR_W - 22, 24, adwaita::RADIUS_SM, accent.surface_active, 200);
+            sc.fill_rounded_rect(x0 + 8, ry + 1, SIDEBAR_W - 22, 24, adwaita::RADIUS_SM, accent.surface_active, 200);
         }
         let disp = sc.truncate_text(fonts, lbl, 11.2, SIDEBAR_W - 36);
         sc.draw_text_w(
             fonts,
             &disp,
-            16,
+            x0 + 16,
             ry + 17,
             11.2,
             if active { accent.soft_fg } else { accent.text_primary },
@@ -1395,7 +1445,7 @@ fn draw_sidebar(
     }
     draw_vscrollbar(
         sc,
-        SIDEBAR_W - 9,
+        x0 + SIDEBAR_W - 9,
         list_y,
         h - 48,
         entries.len() as i32,
@@ -1526,7 +1576,7 @@ fn draw_visual_page(
         vy + 12 - state.scroll_y.clamp(0, max_sy)
     };
 
-    sc.fill_rect(dx + 4, dy + 6, disp_w, disp_h, 0x030407, 130);
+    sc.fill_rect(dx + 4, dy + 6, disp_w, disp_h, 0x000000, 110);
     sc.blit_rgba_scaled_clipped(
         dx,
         dy,
@@ -1573,7 +1623,12 @@ fn draw_slide_view(
     let sy = vy + (vh - notes_h - sh) / 2;
 
     let (bg, brd, fg, fg_dim) = if light_deck {
-        (0xF8FAFC, 0xCBD5E1, 0x0F172A, 0x475569)
+        (
+            adwaita::light::VIEW_BG_COLOR,
+            adwaita::light::BORDER_COLOR,
+            adwaita::light::WINDOW_FG_COLOR,
+            adwaita::light::DIM_LABEL_COLOR,
+        )
     } else {
         (accent.surface_elevated, accent.border_subtle, accent.text_primary, accent.text_secondary)
     };
@@ -1582,7 +1637,7 @@ fn draw_slide_view(
     } else {
         accent
     };
-    sc.fill_rounded_rect(sx + 4, sy + 6, sw, sh, 12, 0x040508, 160);
+    sc.fill_rounded_rect(sx + 4, sy + 6, sw, sh, 12, 0x000000, 120);
     sc.fill_rounded_rect(sx, sy, sw, sh, 12, bg, 255);
     sc.stroke_rounded_rect(sx, sy, sw, sh, 12, brd, 255);
     sc.fill_rect(sx, sy + 10, 5, 42, paper_accent.primary, 255);
@@ -2081,7 +2136,16 @@ fn draw_status(
     } else {
         "RustX Documents v2.1".to_string()
     };
-    draw_status_bar(sc, fonts, win_w, win_h, STATUS_H, &left, &right, accent);
+    let fade_t = state.springs.get_or(SP_STATUS_FADE, 1.0).clamp(0.0, 1.0);
+    let mut status_accent = accent;
+    if fade_t < 0.99 {
+        status_accent.text_secondary = state_layer(
+            accent.bg_sidebar,
+            accent.text_secondary,
+            (fade_t * 100.0).round() as u32,
+        );
+    }
+    draw_status_bar(sc, fonts, win_w, win_h, STATUS_H, &left, &right, status_accent);
 }
 
 fn draw_info_modal(

@@ -554,7 +554,7 @@ pub fn draw_top_bar(
         canvas,
         0,
         0,
-        accent.bg_header,
+        accent.bg_deep,
         accent.bg_deep,
         crate::glass::desktop_tint_alpha_for(transparency, is_light),
     );
@@ -564,7 +564,7 @@ pub fn draw_top_bar(
         phys_w,
         border_h,
         accent.border_hairline,
-        if is_light { 140 } else { 110 },
+        if is_light { 120 } else { 90 },
     );
 
     let w = ((canvas.width as f32) / scale).round() as i32;
@@ -767,11 +767,11 @@ pub fn draw_dock(
         win_x,
         win_y,
         scale_i32(DOCK_RADIUS, scale),
+        accent.bg_header,
         accent.surface,
-        accent.bg_deep,
         crate::glass::desktop_tint_alpha_for(transparency, is_light),
         accent.border_hairline,
-        if is_light { 130 } else { 90 },
+        if is_light { 130 } else { 110 },
         0,
     );
 
@@ -794,8 +794,8 @@ pub fn draw_dock(
         let h_default = if is_hover { 1.0 } else { 0.0 };
         let h = springs.get_or(dock_hover_key(idx), h_default);
         let p = springs.get_or(dock_press_key(idx), 0.0);
-        let icon_scale = (1.0 + 0.14 * h).clamp(0.92, 1.22) * (1.0 - 0.08 * p.clamp(-0.5, 1.5));
-        let lift_y = (-3.0 * h).round() as i32;
+        let icon_scale = (1.0 + 0.06 * h).clamp(0.94, 1.10) * (1.0 - 0.06 * p.clamp(-0.5, 1.5));
+        let lift_y = (-2.0 * h).round() as i32;
 
         if slot.has_focused || (slot.kind == DockSlotKind::Launcher && launcher_open) {
             sc.fill_rounded_rect(x - 3, ty - 2, tile + 6, tile + 4, adwaita::RADIUS_MD, accent.soft_bg, 220);
@@ -808,7 +808,7 @@ pub fn draw_dock(
         }
 
         if slot.kind == DockSlotKind::Launcher {
-            let bg_sz = (tile as f32 * (1.0 + 0.07 * h).clamp(0.94, 1.12) * (1.0 - 0.07 * p.clamp(-0.5, 1.5))).round().clamp(30.0, 46.0) as i32;
+            let bg_sz = (tile as f32 * (1.0 + 0.04 * h).clamp(0.96, 1.08) * (1.0 - 0.06 * p.clamp(-0.5, 1.5))).round().clamp(30.0, 44.0) as i32;
             let bx = x + (tile - bg_sz) / 2;
             let by_tile = (ty + (tile - bg_sz) / 2 + lift_y).clamp(1, DOCK_H as i32 - 9 - bg_sz);
             sc.fill_rounded_rect(bx, by_tile, bg_sz, bg_sz, adwaita::RADIUS_MD, accent.surface_elevated, 255);
@@ -834,7 +834,7 @@ pub fn draw_dock(
             let dy = (ty + (tile - draw_sz) / 2 + lift_y).clamp(1, DOCK_H as i32 - 9 - draw_sz);
             sc.blit_rgba_scaled_fit(dx, dy, draw_sz, draw_sz, ico.width, ico.height, &ico.data, false);
         } else {
-            let bg_sz = (tile as f32 * (1.0 + 0.07 * h).clamp(0.94, 1.12) * (1.0 - 0.07 * p.clamp(-0.5, 1.5))).round().clamp(30.0, 46.0) as i32;
+            let bg_sz = (tile as f32 * (1.0 + 0.04 * h).clamp(0.96, 1.08) * (1.0 - 0.06 * p.clamp(-0.5, 1.5))).round().clamp(30.0, 44.0) as i32;
             let bx = x + (tile - bg_sz) / 2;
             let by_tile = (ty + (tile - bg_sz) / 2 + lift_y).clamp(1, DOCK_H as i32 - 9 - bg_sz);
             sc.fill_rounded_rect(bx, by_tile, bg_sz, bg_sz, adwaita::RADIUS_MD, accent.surface_elevated, 255);
@@ -903,10 +903,10 @@ pub fn draw_dock_tooltip(
         win_y,
         scale_i32(TOOLTIP_RADIUS, scale),
         accent.surface_elevated,
-        accent.bg_sidebar,
-        235,
+        accent.surface_elevated,
+        245,
         accent.border_hairline,
-        165,
+        175,
         0,
     );
     let log_w = ((canvas.width as f32) / scale).round() as i32;
@@ -932,10 +932,10 @@ pub fn draw_ctx_menu(
         win_y,
         scale_i32(CTX_RADIUS, scale),
         accent.bg_header,
-        accent.bg_sidebar,
-        236,
+        accent.bg_header,
+        248,
         accent.border_hairline,
-        165,
+        180,
         0,
     );
 

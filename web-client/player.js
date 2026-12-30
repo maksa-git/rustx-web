@@ -42,7 +42,7 @@
     };
     const closeSettingsDialog = () => {
         if (!browserSettings.open || browserSettings.dataset.closing === 'true') return;
-        springs?.animateExit(browserSettings, () => browserSettings.close(), { duration: 130 });
+        springs?.animateExit(browserSettings, () => browserSettings.close(), { duration: 85 });
     };
     on($('btn-settings'), 'click', () => {
         cancelExit(browserSettings);
@@ -200,6 +200,56 @@
     let rafScheduled = false;
     let frameCount = 0;
     let lastFpsUpdate = performance.now();
+    let targetStreamFps = 60;
+    let streamIdle = false;
+    let lastPresentTs = 0;
+    let stallGapStreak = 0;
+    let lowFpsStreak = 0;
+    let healthyFpsStreak = 0;
+    let recentMotionCount = 0;
+    let motionWindowStart = performance.now();
+    const dropTimestamps = [];
+    let adaptiveConstrained = false;
+
+    function recordFrameDrop(nowTs = performance.now()) {
+        dropTimestamps.push(nowTs);
+        const cutoff = nowTs - 1500;
+        while (dropTimestamps.length && dropTimestamps[0] < cutoff) dropTimestamps.shift();
+        evaluateAdaptiveMotion(nowTs);
+    }
+
+    function evaluateAdaptiveMotion(nowTs = performance.now()) {
+        const cutoff = nowTs - 1500;
+        while (dropTimestamps.length && dropTimestamps[0] < cutoff) dropTimestamps.shift();
+        const heavyDrops = dropTimestamps.length >= 2;
+        const heavyMotion = nowTs - motionWindowStart <= 1000 && recentMotionCount >= 18;
+        const shouldConstrain = !streamIdle && (heavyDrops || lowFpsStreak >= 1 || stallGapStreak >= 2 || (heavyMotion && lowFpsStreak > 0));
+        const canRecover = streamIdle || (!heavyDrops && stallGapStreak === 0 && healthyFpsStreak >= 2);
+
+        if (!adaptiveConstrained && shouldConstrain) {
+            adaptiveConstrained = true;
+            springs?.setMotionMode?.('low-fps');
+            fpsBadge?.classList.add('low-fps');
+        } else if (adaptiveConstrained && canRecover) {
+            adaptiveConstrained = false;
+            springs?.setMotionMode?.('normal');
+            fpsBadge?.classList.remove('low-fps');
+        }
+    }
+
+    function resetAdaptiveMotion() {
+        streamIdle = false;
+        lastPresentTs = 0;
+        stallGapStreak = 0;
+        lowFpsStreak = 0;
+        healthyFpsStreak = 0;
+        recentMotionCount = 0;
+        motionWindowStart = performance.now();
+        dropTimestamps.length = 0;
+        adaptiveConstrained = false;
+        springs?.setMotionMode?.('normal');
+        fpsBadge?.classList.remove('low-fps');
+    }
 
     let pendingMouseX = null;
     let pendingMouseY = null;
@@ -464,7 +514,7 @@
             springs?.animateExit(
                 portalToast,
                 () => portalToast.classList.add('hidden'),
-                { duration: 140, transform: 'translate3d(-50%, 10px, 0) scale(0.96)' }
+                { duration: 80, transform: 'translate3d(-50%, 6px, 0) scale(0.97)' }
             );
         }, ms);
     }
@@ -500,6 +550,9 @@
             hasAckSent = false;
             lastCursorCss = '';
             didInitialAutoFit = false;
+            frameCount = 0;
+            lastFpsUpdate = performance.now();
+            resetAdaptiveMotion();
             statusDot?.classList.add('live');
             if (fpsBadge) fpsBadge.textContent = 'Connected';
             refreshCanvasRect();
@@ -508,6 +561,7 @@
         ws.onclose = async () => {
             if (socket !== ws || locking) return;
             stopAudio();
+            resetAdaptiveMotion();
             statusDot?.classList.remove('live');
             if (fpsBadge) fpsBadge.textContent = 'Offline';
             // A password may have been enabled while this tab was connected.
@@ -546,6 +600,7 @@
         if (msg.type === 'init') {
             screenWidth = msg.width;
             screenHeight = msg.height;
+            if (Number.isFinite(msg.fps) && msg.fps > 0) targetStreamFps = Math.min(120, msg.fps);
             resizeRenderer(screenWidth, screenHeight);
             if (resBadge) resBadge.textContent = `${screenWidth}x${screenHeight}`;
             virtualX = Math.floor(screenWidth / 2);
@@ -566,6 +621,11 @@
                 canvas.style.cursor = msg.cursor;
             }
         } else if (msg.type === 'idle') {
+            streamIdle = true;
+            lowFpsStreak = 0;
+            stallGapStreak = 0;
+            healthyFpsStreak = 2;
+            evaluateAdaptiveMotion(performance.now());
             if (fpsBadge) fpsBadge.textContent = '1 FPS (Idle)';
             frameCount = 0;
             lastFpsUpdate = performance.now();
@@ -614,16 +674,22 @@
     function evictStalePendingBatches(nowTs = performance.now()) {
         while (pendingBatches.length > 4 && !pendingBatches[0].ready && nowTs - pendingBatches[0].createdAt > STALE_BATCH_MS) {
             discardBatch(pendingBatches.shift());
+            recordFrameDrop(nowTs);
         }
         while (pendingBatches.length > MAX_PENDING_BATCHES) {
             discardBatch(pendingBatches.shift());
+            recordFrameDrop(nowTs);
         }
     }
 
     on(document, 'visibilitychange', () => {
         if (document.hidden) {
             pendingBatches.splice(0).forEach(discardBatch);
+            lastPresentTs = 0;
+            stallGapStreak = 0;
         } else {
+            lastFpsUpdate = performance.now();
+            frameCount = 0;
             evictStalePendingBatches();
             if (pendingBatches.length > 0 && pendingBatches[0].ready) schedulePresent();
         }
@@ -670,6 +736,14 @@
         const flags = dv.getUint8(6);
         const count = dv.getUint8(7);
         const isKf = (flags & 1) !== 0;
+        const isMotion = (flags & 2) !== 0;
+        if (isMotion) {
+            if (nowTs - motionWindowStart > 1000) {
+                motionWindowStart = nowTs;
+                recentMotionCount = 0;
+            }
+            recentMotionCount++;
+        }
         if (isKf) {
             minValidFrameId = frameId;
             if (hasAckSent && seqBefore(frameId, highestAckSent)) {
@@ -780,8 +854,34 @@
         if (drewAny) {
             if (renderer?.mode === 'webgl') presentWebGL();
             const now = performance.now();
-            if (now - lastFpsUpdate >= 1000) {
-                if (fpsBadge) fpsBadge.textContent = `${Math.round((frameCount * 1000) / (now - lastFpsUpdate))} FPS`;
+            if (streamIdle) {
+                streamIdle = false;
+                lastPresentTs = now;
+            } else if (lastPresentTs > 0) {
+                const gapMs = now - lastPresentTs;
+                if (gapMs > 90 && gapMs < 1500) stallGapStreak = Math.min(4, stallGapStreak + 1);
+                else if (gapMs <= 50) stallGapStreak = Math.max(0, stallGapStreak - 1);
+                lastPresentTs = now;
+            } else {
+                lastPresentTs = now;
+            }
+            const elapsed = now - lastFpsUpdate;
+            if (elapsed > 5000) {
+                frameCount = 0;
+                lastFpsUpdate = now;
+            } else if (elapsed >= 1000) {
+                const fps = Math.round((frameCount * 1000) / elapsed);
+                const lowThreshold = Math.max(12, Math.min(22, Math.round(targetStreamFps * 0.45)));
+                const recoverThreshold = Math.max(18, Math.min(28, Math.round(targetStreamFps * 0.6)));
+                if (fps < lowThreshold && frameCount >= 2) {
+                    lowFpsStreak = Math.min(4, lowFpsStreak + 1);
+                    healthyFpsStreak = 0;
+                } else if (fps >= recoverThreshold) {
+                    healthyFpsStreak = Math.min(4, healthyFpsStreak + 1);
+                    lowFpsStreak = 0;
+                }
+                evaluateAdaptiveMotion(now);
+                if (fpsBadge) fpsBadge.textContent = `${fps} FPS`;
                 frameCount = 0;
                 lastFpsUpdate = now;
             }
@@ -1040,6 +1140,18 @@
     }, { passive: false });
 
     on(window, 'keydown', (e) => {
+        if (e.code === 'Escape') {
+            if (!isHidden(pasteModal)) {
+                e.preventDefault();
+                closePaste();
+                return;
+            }
+            if (!isHidden(filesDrawer) && !isModalOpen()) {
+                e.preventDefault();
+                closeFilesDrawer();
+                return;
+            }
+        }
         if (isModalOpen() || document.activeElement !== canvas) return;
         if (['Tab', 'ArrowUp', 'ArrowDown', 'Space', 'Backspace'].includes(e.code)) {
             e.preventDefault();
@@ -1240,7 +1352,7 @@
                 row.append(ico, meta, acts);
                 filesListEl.appendChild(row);
             }
-            springs?.staggerChildren?.(filesListEl, 18, 160);
+            springs?.staggerChildren?.(filesListEl, 10, 50, 10);
         } catch (err) {
             showToast(`Loading files failed: ${err?.message || 'network error'}`);
         }
@@ -1299,7 +1411,7 @@
         springs?.animateExit(
             filesDrawer,
             () => filesDrawer.classList.add('hidden'),
-            { duration: 150, transform: 'translate3d(18px, 0, 0) scale(0.98)' }
+            { duration: 95, transform: 'translate3d(12px, 0, 0) scale(0.99)' }
         );
     };
     on(btnFiles, 'click', () => {
@@ -1393,7 +1505,7 @@
         springs?.animateExit(
             pasteModal,
             () => pasteModal?.classList.add('hidden'),
-            { duration: 140, transform: 'translate3d(0, 8px, 0) scale(0.96)' }
+            { duration: 85, transform: 'translate3d(0, 5px, 0) scale(0.97)' }
         );
         canvas.focus();
     };
@@ -1439,7 +1551,7 @@
                         loginModal?.classList.add('hidden');
                         connect();
                     },
-                    { duration: 140, transform: 'translate3d(0, 8px, 0) scale(0.96)' }
+                    { duration: 85, transform: 'translate3d(0, 5px, 0) scale(0.97)' }
                 );
             } else {
                 loginError.textContent = json.error || 'Authentication failed';

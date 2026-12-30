@@ -40,7 +40,7 @@ use popups::{
 };
 use rustx_common::app::{next_poll_timeout_ms, KeymapCache};
 use rustx_common::gfx::{scale_i32, scale_u32, union_expose_rect, Canvas, FontCache, ScaledCanvas};
-use rustx_common::motion::{SpringPool, BOUNCY, PRESS, SETTLE, SMOOTH, SNAPPY};
+use rustx_common::motion::{SpringPool, PRESS, SNAPPY};
 use rustx_common::notify::send_toast;
 use rustx_common::theme as th;
 use rustx_common::trash::{trash_count, trash_empty};
@@ -762,7 +762,7 @@ fn push_toast(
 
     let tw = scale_u32(TOAST_W as u32, scale);
     let th_px = scale_u32(TOAST_H as u32, scale);
-    let start_y = bar_h as i32 - th_px as i32;
+    let start_y = bar_h as i32 - scale_i32(18, scale);
     let init_x = ((sw as i32 - tw as i32) / 2).max(8);
     let Ok(win) = conn.generate_id() else { return };
     if conn
@@ -1327,6 +1327,7 @@ fn main() {
     let mut settings_tab = SettingsTab::Appearance;
     let mut settings_hover = SettingsHit::None;
     let mut was_animating = false;
+    let mut was_wm_animating = false;
     let mut last_wm_spring_tick = Instant::now();
     let mut prev_launcher_open = false;
     let mut prev_popup_kind: u8 = 0;
@@ -1351,7 +1352,7 @@ fn main() {
     springs.snap(KEY_SETTINGS_SWITCH_REDUCE, if reduce_motion { 1.0 } else { 0.0 });
     springs.snap(KEY_SETTINGS_SLIDER_KNOB, 9.0);
     for i in 0..th::ACCENT_COUNT {
-        springs.snap(key_settings_accent_scale(i), if i == active_accent { 1.12 } else { 1.0 });
+        springs.snap(key_settings_accent_scale(i), if i == active_accent { 1.06 } else { 1.0 });
     }
     let mut query = String::new();
     let mut selected: usize = 0;
@@ -1851,7 +1852,7 @@ fn main() {
                 springs.set_target(
                     KEY_SETTINGS_SWITCH_TRANSP,
                     if transparency { 1.0 } else { 0.0 },
-                    SNAPPY,
+                    PRESS,
                 );
                 bar_dirty = true;
                 dock_dirty = true;
@@ -1868,7 +1869,7 @@ fn main() {
                 springs.set_target(
                     KEY_SETTINGS_SWITCH_REDUCE,
                     if reduce_motion { 1.0 } else { 0.0 },
-                    SNAPPY,
+                    PRESS,
                 );
                 settings_dirty = true;
             }
@@ -2337,11 +2338,16 @@ fn main() {
                                     if nh {
                                         changed = true;
                                         if let Some(row) = cb.hover_row() {
-                                            springs.set_target(
-                                                clipboard::KEY_CLIP_HOVER_Y,
-                                                clipboard::Clipboard::hover_row_y(row) as f32,
-                                                SNAPPY,
-                                            );
+                                            let hy = clipboard::Clipboard::hover_row_y(row) as f32;
+                                            if springs.get_or(clipboard::KEY_CLIP_HOVER_A, 0.0) < 0.05 {
+                                                springs.snap(clipboard::KEY_CLIP_HOVER_Y, hy);
+                                            } else {
+                                                springs.set_target(
+                                                    clipboard::KEY_CLIP_HOVER_Y,
+                                                    hy,
+                                                    PRESS,
+                                                );
+                                            }
                                             springs.set_target(clipboard::KEY_CLIP_HOVER_A, 1.0, PRESS);
                                         } else {
                                             springs.set_target(clipboard::KEY_CLIP_HOVER_A, 0.0, PRESS);
@@ -2420,10 +2426,10 @@ fn main() {
                         let new_idx = hit_dock_slot(&dock_layout, mx);
                         if new_idx != dock_hover {
                             if let Some(prev) = dock_hover {
-                                springs.set_target(panel::dock_hover_key(prev), 0.0, SNAPPY);
+                                springs.set_target(panel::dock_hover_key(prev), 0.0, PRESS);
                             }
                             if let Some(idx) = new_idx {
-                                springs.set_target(panel::dock_hover_key(idx), 1.0, SNAPPY);
+                                springs.set_target(panel::dock_hover_key(idx), 1.0, PRESS);
                             }
                             dock_hover = new_idx;
                             set_win_cursor(
@@ -2600,7 +2606,7 @@ fn main() {
                         bar_dirty = true;
                     } else if e.event == dock_win && (dock_hover.is_some() || tooltip_slot.is_some()) {
                         if let Some(prev) = dock_hover {
-                            springs.set_target(panel::dock_hover_key(prev), 0.0, SNAPPY);
+                            springs.set_target(panel::dock_hover_key(prev), 0.0, PRESS);
                         }
                         dock_hover = None;
                         set_win_cursor(&conn, dock_win, cur_default);
@@ -3151,8 +3157,7 @@ fn main() {
                                 active_theme,
                             );
                         } else if !live_toasts[pos].exiting {
-                            let th_px = scale_u32(TOAST_H as u32, live_toasts[pos].scale) as i32;
-                            let exit_y = bar_h as i32 - th_px;
+                            let exit_y = bar_h as i32 - scale_i32(18, live_toasts[pos].scale);
                             let id = live_toasts[pos].id;
                             let cur_y = springs.get_or(toast_y_key(id), live_toasts[pos].y as f32);
                             if (cur_y - exit_y as f32).abs() < 0.5 && !springs.any_active() {
@@ -3230,7 +3235,7 @@ fn main() {
                                     springs.set_target(
                                         panel::ws_pill_key(i),
                                         if i == ws { 1.0 } else { 0.0 },
-                                        SMOOTH,
+                                        SNAPPY,
                                     );
                                 }
                                 force_dock_sync = true;
@@ -3384,7 +3389,7 @@ fn main() {
                         let mx = to_logical_i32(e.event_x, ui_scale);
                         if let Some(idx) = hit_dock_slot(&dock_layout, mx) {
                             springs.snap(panel::dock_press_key(idx), 1.0);
-                            springs.set_target(panel::dock_press_key(idx), 0.0, BOUNCY);
+                            springs.set_target(panel::dock_press_key(idx), 0.0, PRESS);
                             dock_dirty = true;
                             if let Some(slot) = dock_slots.get(idx).cloned() {
                                 match slot.kind {
@@ -3590,7 +3595,7 @@ fn main() {
                                 springs.set_target(
                                     KEY_SETTINGS_SWITCH_TRANSP,
                                     if transparency { 1.0 } else { 0.0 },
-                                    SNAPPY,
+                                    PRESS,
                                 );
                                 save_current_settings(
                                     active_wp,
@@ -3621,7 +3626,7 @@ fn main() {
                                 springs.set_target(
                                     KEY_SETTINGS_SWITCH_REDUCE,
                                     if reduce_motion { 1.0 } else { 0.0 },
-                                    SNAPPY,
+                                    PRESS,
                                 );
                                 save_current_settings(
                                     active_wp,
@@ -3681,8 +3686,8 @@ fn main() {
                                 if idx < th::ACCENT_COUNT && idx != active_accent {
                                     let prev_acc = active_accent;
                                     active_accent = idx;
-                                    springs.set_target(key_settings_accent_scale(prev_acc), 1.0, BOUNCY);
-                                    springs.set_target(key_settings_accent_scale(idx), 1.12, BOUNCY);
+                                    springs.set_target(key_settings_accent_scale(prev_acc), 1.0, PRESS);
+                                    springs.set_target(key_settings_accent_scale(idx), 1.06, PRESS);
                                     active_theme = resolve_active_theme(active_accent, wp_seed, theme_scheme);
                                     publish_x11_resources(&conn, screen.root, ui_scale, active_theme.seed, theme_scheme);
                                     save_current_settings(
@@ -4469,8 +4474,7 @@ fn main() {
             } else {
                 for t in &mut live_toasts {
                     if !t.exiting && t.expires_at <= now_inst {
-                        let th_px = scale_u32(TOAST_H as u32, t.scale) as i32;
-                        let exit_y = bar_h as i32 - th_px;
+                        let exit_y = bar_h as i32 - scale_i32(18, t.scale);
                         t.exiting = true;
                         t.target_y = exit_y;
                         springs.set_target(toast_y_key(t.id), exit_y as f32, PRESS);
@@ -4509,7 +4513,7 @@ fn main() {
                         springs.set_target(
                             panel::ws_pill_key(i),
                             if i == cur_ws_id { 1.0 } else { 0.0 },
-                            SMOOTH,
+                            SNAPPY,
                         );
                     }
                 }
@@ -4535,7 +4539,7 @@ fn main() {
                     } else {
                         0.0
                     };
-                    springs.set_target(panel::dock_dot_key(i), target, BOUNCY);
+                    springs.set_target(panel::dock_dot_key(i), target, SNAPPY);
                 }
                 dock_layout = compute_dock_layout(&dock_slots, sw, ui_scale);
                 sync_dock_window(
@@ -4554,7 +4558,7 @@ fn main() {
                 );
                 if let Some(i) = dock_hover {
                     if i >= dock_slots.len() {
-                        springs.set_target(panel::dock_hover_key(i), 0.0, SNAPPY);
+                        springs.set_target(panel::dock_hover_key(i), 0.0, PRESS);
                         dock_hover = None;
                         hide_tooltip(&conn, tooltip_win, &mut tooltip_slot, &mut tooltip_canvas, &mut tooltip_dirty);
                     }
@@ -4606,7 +4610,7 @@ fn main() {
         // Trigger declarative transition springs from state deltas
         if launcher_open && !prev_launcher_open {
             springs.snap(KEY_LAUNCHER_OPEN, 0.0);
-            springs.set_target(KEY_LAUNCHER_OPEN, 1.0, SETTLE);
+            springs.set_target(KEY_LAUNCHER_OPEN, 1.0, SNAPPY);
             let target_y = LAUNCHER_LIST_Y + selected.saturating_sub(launch_scroll).min(LAUNCHER_MAX_ROWS - 1) as i32 * LAUNCHER_ROW_H;
             springs.snap(KEY_LAUNCHER_SEL_Y, target_y as f32);
             prev_selected = selected;
@@ -4673,19 +4677,19 @@ fn main() {
         if settings_tab != prev_settings_tab {
             springs.set_target(KEY_SETTINGS_SIDEBAR_Y, settings_tab.sidebar_y(), SNAPPY);
             springs.snap(KEY_SETTINGS_TAB_FADE, 0.0);
-            springs.set_target(KEY_SETTINGS_TAB_FADE, 1.0, SETTLE);
+            springs.set_target(KEY_SETTINGS_TAB_FADE, 1.0, SNAPPY);
             prev_settings_tab = settings_tab;
         }
         if settings_hover != prev_settings_hover {
             if let SettingsHit::Accent(prev_i) = prev_settings_hover {
                 springs.set_target(
                     key_settings_accent_scale(prev_i),
-                    if prev_i == active_accent { 1.12 } else { 1.0 },
-                    BOUNCY,
+                    if prev_i == active_accent { 1.06 } else { 1.0 },
+                    PRESS,
                 );
             }
             if let SettingsHit::Accent(next_i) = settings_hover {
-                springs.set_target(key_settings_accent_scale(next_i), 1.18, BOUNCY);
+                springs.set_target(key_settings_accent_scale(next_i), 1.10, PRESS);
             }
             prev_settings_hover = settings_hover;
         }
@@ -4695,10 +4699,17 @@ fn main() {
             prev_slider_drag = slider_hot;
         }
 
-        let wm_dt = last_wm_spring_tick.elapsed().as_secs_f32();
-        last_wm_spring_tick = Instant::now();
         if wm.has_active_animations() {
-            wm.step_animations(&conn, &mut fonts, wm_dt);
+            let now = Instant::now();
+            let wm_dt = if was_wm_animating {
+                now.duration_since(last_wm_spring_tick).as_secs_f32()
+            } else {
+                0.016
+            };
+            last_wm_spring_tick = now;
+            was_wm_animating = wm.step_animations(&conn, &mut fonts, wm_dt);
+        } else {
+            was_wm_animating = false;
         }
 
         let any_active_before = springs.any_active();
@@ -4761,7 +4772,7 @@ fn main() {
                 let mut cur_acc = [1.0f32; th::ACCENT_COUNT];
                 let mut acc_changed = false;
                 for (i, slot) in cur_acc.iter_mut().enumerate() {
-                    *slot = springs.get_or(key_settings_accent_scale(i), if i == active_accent { 1.12 } else { 1.0 });
+                    *slot = springs.get_or(key_settings_accent_scale(i), if i == active_accent { 1.06 } else { 1.0 });
                     if (*slot - last_settings_anim.5[i]).abs() > 0.001 {
                         acc_changed = true;
                     }
@@ -5002,7 +5013,7 @@ fn main() {
                 let wt = wp_thumbs.get_or_insert_with(|| WallpaperThumbs::new(settings_scale));
                 let mut accent_scales = [1.0f32; th::ACCENT_COUNT];
                 for (i, slot) in accent_scales.iter_mut().enumerate() {
-                    let def = if i == active_accent { 1.12 } else { 1.0 };
+                    let def = if i == active_accent { 1.06 } else { 1.0 };
                     *slot = springs.get_or(key_settings_accent_scale(i), def);
                 }
                 let set_anim = SettingsAnim {

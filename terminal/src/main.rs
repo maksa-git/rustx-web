@@ -7,7 +7,7 @@ use pty::Pty;
 use rustx_common::app::{next_poll_timeout_ms, read_ui_scale, KeymapCache};
 use rustx_common::gfx::{Canvas, ScaledCanvas};
 use rustx_common::icons::{draw_symbol, Symbol};
-use rustx_common::motion::{load_reduced_motion, SpringPool, SETTLE, SNAPPY};
+use rustx_common::motion::{load_reduced_motion, SpringPool, PRESS, SETTLE, SNAPPY};
 use rustx_common::theme::{
     adwaita, load_saved_accent, load_saved_theme_seed, read_x11_theme_seed, state_layer,
     AccentPalette, ColorScheme, DANGER_TEXT,
@@ -28,7 +28,7 @@ const FONT_BOLD: &[u8] = include_bytes!("../assets/mono-bold.ttf");
 
 const PAD_X: i32 = 12;
 const PAD_Y: i32 = 10;
-const SCROLLBAR_W: i32 = 4;
+const SCROLLBAR_W: i32 = 5;
 
 const S_MENU: u64 = 1;
 const S_DIALOG: u64 = 2;
@@ -219,7 +219,7 @@ impl TermMenu {
                 self.buf = canvas.data;
             }
             let fg = if disabled {
-                accent.text_secondary
+                accent.text_muted
             } else {
                 accent.text_primary
             };
@@ -260,7 +260,7 @@ impl TermMenu {
                 pen_x += m.advance_width;
             }
         }
-        let dy = ((1.0 - pop_t.clamp(0.0, 1.05)) * 8.0 * scale).round() as i32;
+        let dy = ((1.0 - pop_t.clamp(0.0, 1.0)) * 5.0 * scale).round() as i32;
         let _ = conn.put_image(
             ImageFormat::Z_PIXMAP,
             win,
@@ -485,7 +485,7 @@ impl CloseConfirmDialog {
         draw_btn(&mut self.buf, self.cancel_rect, cancel_bg, Some(accent.border_subtle), "Cancel", &atlas.reg, accent.text_primary);
         draw_btn(&mut self.buf, self.exit_rect, exit_bg, None, "Exit", &atlas.bold, exit_fg);
 
-        let dy = ((1.0 - pop_t.clamp(0.0, 1.05)) * 12.0 * scale).round() as i32;
+        let dy = ((1.0 - pop_t.clamp(0.0, 1.0)) * 7.0 * scale).round() as i32;
         let _ = conn.put_image(
             ImageFormat::Z_PIXMAP,
             win,
@@ -1046,7 +1046,7 @@ impl TermRenderer {
             }
 
             if let Some((ty0, ty1)) = sb_thumb {
-                let sb_pct = (sb_alpha.clamp(0.0, 1.0) * if sb_hover { 85.0 } else { 58.0 }).round() as u32;
+                let sb_pct = (sb_alpha.clamp(0.0, 1.0) * if sb_hover { 80.0 } else { 52.0 }).round() as u32;
                 if sb_pct > 1 {
                     let row_top = r * ch;
                     let row_bot = row_top + ch;
@@ -1056,15 +1056,20 @@ impl TermRenderer {
                         let sx0 = w - SCROLLBAR_W as usize - 3;
                         let thumb_base = if sb_hover { accent.text_secondary } else { accent.text_muted };
                         let thumb_col = state_layer(accent.bg_deep, thumb_base, sb_pct);
-                        Self::fill_strip(
-                            &mut self.row_buf,
-                            w,
-                            sx0,
-                            sx0 + SCROLLBAR_W as usize,
-                            ov0 - row_top,
-                            ov1 - row_top,
-                            thumb_col,
-                        );
+                        for py in ov0..ov1 {
+                            // Subtle rounded pill caps at top & bottom of thumb
+                            let inset = if py == ty0 || py + 1 == ty1 { 1 } else { 0 };
+                            let ly = py - row_top;
+                            Self::fill_strip(
+                                &mut self.row_buf,
+                                w,
+                                sx0 + inset,
+                                sx0 + SCROLLBAR_W as usize - inset,
+                                ly,
+                                ly + 1,
+                                thumb_col,
+                            );
+                        }
                     }
                 }
             }
@@ -1622,6 +1627,7 @@ fn main() {
                                 Some(0) => {
                                     close_dialog = None;
                                     dialog_dirty = false;
+                                    springs.snap(S_DIALOG, 0.0);
                                     grid.mark_all_dirty();
                                 }
                                 Some(1) => {
@@ -1662,7 +1668,7 @@ fn main() {
                                         grid.resize(nc, nr);
                                         pty.resize(nc as u16, nr as u16);
                                         springs.snap(S_FLASH, 1.0);
-                                        springs.set_target(S_FLASH, 0.0, SETTLE);
+                                        springs.set_target(S_FLASH, 0.0, PRESS);
                                     }
                                     TermMenuAction::ZoomOut => {
                                         atlas.set_size(atlas.px - 1.5);
@@ -1670,7 +1676,7 @@ fn main() {
                                         grid.resize(nc, nr);
                                         pty.resize(nc as u16, nr as u16);
                                         springs.snap(S_FLASH, 1.0);
-                                        springs.set_target(S_FLASH, 0.0, SETTLE);
+                                        springs.set_target(S_FLASH, 0.0, PRESS);
                                     }
                                     TermMenuAction::ResetZoom => {
                                         atlas.set_size(14.5 * ui_scale);
@@ -1678,7 +1684,7 @@ fn main() {
                                         grid.resize(nc, nr);
                                         pty.resize(nc as u16, nr as u16);
                                         springs.snap(S_FLASH, 1.0);
-                                        springs.set_target(S_FLASH, 0.0, SETTLE);
+                                        springs.set_target(S_FLASH, 0.0, PRESS);
                                     }
                                     TermMenuAction::Clear => {
                                         grid.clear_scrollback();
@@ -1692,6 +1698,7 @@ fn main() {
                         }
                         term_menu = None;
                         menu_dirty = false;
+                        springs.snap(S_MENU, 0.0);
                         grid.mark_all_dirty();
                         if e.detail == 1 {
                             continue;
@@ -1862,6 +1869,7 @@ fn main() {
                         if sym == 0xFF1B {
                             close_dialog = None;
                             dialog_dirty = false;
+                            springs.snap(S_DIALOG, 0.0);
                             grid.mark_all_dirty();
                         } else if sym == 0xFF0D || sym == 0xFF8D {
                             should_exit = true;
@@ -1871,6 +1879,7 @@ fn main() {
                     }
                     if term_menu.take().is_some() {
                         menu_dirty = false;
+                        springs.snap(S_MENU, 0.0);
                         grid.mark_all_dirty();
                     }
 
@@ -1929,7 +1938,7 @@ fn main() {
         if grid.bell_pending {
             grid.bell_pending = false;
             springs.snap(S_FLASH, 1.0);
-            springs.set_target(S_FLASH, 0.0, SETTLE);
+            springs.set_target(S_FLASH, 0.0, PRESS);
         }
 
         let sb_idle_ms = if let Some(deadline) = sb_hide_at {
@@ -1950,10 +1959,24 @@ fn main() {
         let dialog_t = springs.get(S_DIALOG);
         let sb_t = springs.get(S_SCROLLBAR);
         let flash_t = springs.get(S_FLASH);
-        if (sb_t - prev_sb_t).abs() > 0.005 {
+        if (sb_t - prev_sb_t).abs() > 0.005 || ((sb_t == 0.0 || sb_t == 1.0) && prev_sb_t != sb_t) {
             prev_sb_t = sb_t;
-            if grid.scroll_offset > 0 && !grid.using_alt {
-                grid.mark_all_dirty();
+            let sb_len = grid.total_scrollback_len();
+            if grid.scroll_offset > 0 && !grid.using_alt && sb_len > 0 {
+                // Only dirty rows covered by the scrollbar thumb for minimal repaint cost
+                let ch = atlas.cell_h.max(1) as usize;
+                let track_h = grid.rows * ch;
+                let total_lines = sb_len + grid.rows;
+                let thumb_h = ((grid.rows * track_h) / total_lines).max(16).min(track_h);
+                let max_off = sb_len.max(1);
+                let frac = (max_off - grid.scroll_offset.min(max_off)) as f32 / max_off as f32;
+                let ty0 = ((track_h - thumb_h) as f32 * frac) as usize;
+                let ty1 = ty0 + thumb_h;
+                let r0 = (ty0 / ch).min(grid.rows.saturating_sub(1));
+                let r1 = (ty1.saturating_sub(1) / ch).min(grid.rows.saturating_sub(1));
+                for r in r0..=r1 {
+                    grid.dirty_rows[r] = true;
+                }
             }
         }
         if term_menu.is_some() && (menu_t - 1.0).abs() > 0.004 {
@@ -1963,7 +1986,7 @@ fn main() {
                 let ch = atlas.cell_h.max(1);
                 let ov = (2.0 * ui_scale).ceil() as i32;
                 let top = (menu.y - ov - PAD_Y).max(0) / ch;
-                let bot = (menu.y + menu.h + (10.0 * ui_scale) as i32 - PAD_Y).max(0) / ch;
+                let bot = (menu.y + menu.h + (7.0 * ui_scale) as i32 - PAD_Y).max(0) / ch;
                 for r in (top as usize)..=(bot as usize).min(grid.rows.saturating_sub(1)) {
                     grid.dirty_rows[r] = true;
                 }
@@ -1975,7 +1998,7 @@ fn main() {
                 let ch = atlas.cell_h.max(1);
                 let ov = (2.0 * ui_scale).ceil() as i32;
                 let top = (dlg.y - ov - PAD_Y).max(0) / ch;
-                let bot = (dlg.y + dlg.h + (14.0 * ui_scale) as i32 - PAD_Y).max(0) / ch;
+                let bot = (dlg.y + dlg.h + (9.0 * ui_scale) as i32 - PAD_Y).max(0) / ch;
                 for r in (top as usize)..=(bot as usize).min(grid.rows.saturating_sub(1)) {
                     grid.dirty_rows[r] = true;
                 }
@@ -2008,7 +2031,7 @@ fn main() {
             let flash_active = flash_t > 0.01;
             if flash_active || prev_flash_active {
                 let edge_col = if flash_active {
-                    let pct = (flash_t.clamp(0.0, 1.0) * 65.0).round() as u32;
+                    let pct = (flash_t.clamp(0.0, 1.0) * 55.0).round() as u32;
                     state_layer(accent.bg_deep, accent.primary, pct)
                 } else {
                     accent.bg_deep

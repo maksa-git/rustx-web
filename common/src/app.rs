@@ -128,7 +128,7 @@ pub fn wait_x11_or_pipe(x11_fd: i32, pipe_fd: i32, timeout_ms: i32) -> (bool, bo
     (x_in, p_in, x_err)
 }
 
-/// Returns `16` ms while animations are active, otherwise `idle_ms` (0% idle CPU).
+/// Returns `ACTIVE_TICK_MS` while animations are active, otherwise `idle_ms` (0% idle CPU).
 #[inline]
 pub fn next_poll_timeout_ms(animating: bool, idle_ms: i32) -> i32 {
     if animating {

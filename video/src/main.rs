@@ -4,8 +4,8 @@ use rustx_common::app::{
 };
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_icon_badge, draw_icon_btn, draw_icon_label, draw_symbol_state, Symbol};
-use rustx_common::motion::{load_reduced_motion, SpringPool, BOUNCY, PRESS, SNAPPY};
-use rustx_common::theme::{adwaita, AccentPalette};
+use rustx_common::motion::{load_reduced_motion, SpringPool, BOUNCY, PRESS, SETTLE, SNAPPY};
+use rustx_common::theme::{adwaita, state_layer, AccentPalette};
 use rustx_common::worker::LatestWorker;
 use rustx_common::ui::{
     draw_btn, draw_card, draw_flat_btn, draw_linked_btn, draw_pill, draw_primary_btn,
@@ -32,23 +32,32 @@ const SP_SEEK_THUMB: u64 = 1;
 const SP_VOL_THUMB: u64 = 2;
 const SP_INFO_POP: u64 = 3;
 const SP_DOCK_PRESS: u64 = 4;
+const SP_PLAY_FEEDBACK: u64 = 5;
+const SP_STATUS_FADE: u64 = 6;
+
+const THUMB_REST: f32 = 7.0;
+const THUMB_HOVER: f32 = 8.5;
+const THUMB_DRAG: f32 = 9.5;
 
 fn osd_palette(base: AccentPalette) -> AccentPalette {
+    let win = adwaita::dark::WINDOW_BG_COLOR;
+    let card = adwaita::dark::CARD_BG_COLOR;
+    let popover = adwaita::dark::POPOVER_BG_COLOR;
     AccentPalette {
         bg_deep: 0x000000,
-        bg_base: 0x161618,
-        bg_header: 0x1D1D20,
-        bg_sidebar: 0x1D1D20,
-        surface: 0x1F1F23,
-        surface_elevated: 0x2C2C32,
-        surface_active: 0x3E3E46,
-        secondary_bg: 0x2C2C32,
-        secondary_fg: 0xFFFFFF,
-        border_hairline: 0x4A4A52,
-        border_subtle: 0x56565E,
-        text_primary: 0xFFFFFF,
-        text_secondary: 0xD2D2D8,
-        text_muted: 0xB4B4BC,
+        bg_base: adwaita::dark::VIEW_BG_COLOR,
+        bg_header: adwaita::dark::HEADERBAR_BG_COLOR,
+        bg_sidebar: adwaita::dark::SIDEBAR_BG_COLOR,
+        surface: popover,
+        surface_elevated: card,
+        surface_active: state_layer(card, 0xFFFFFF, 10),
+        secondary_bg: card,
+        secondary_fg: adwaita::dark::WINDOW_FG_COLOR,
+        border_hairline: state_layer(win, 0xFFFFFF, 18),
+        border_subtle: state_layer(win, 0xFFFFFF, 26),
+        text_primary: adwaita::dark::WINDOW_FG_COLOR,
+        text_secondary: adwaita::dark::DIM_LABEL_COLOR,
+        text_muted: state_layer(win, 0xFFFFFF, 55),
         ..base
     }
 }
@@ -130,21 +139,21 @@ fn draw_scale_slider(
     accent: AccentPalette,
 ) {
     let frac = frac.clamp(0.0, 1.0);
-    let track_h = 6;
+    let track_h = 4;
     let ty = cy - track_h / 2;
-    let r = thumb_r.clamp(8.0, 12.0);
+    let r = thumb_r.clamp(6.5, 10.5);
     let usable = (w - SLIDER_PAD * 2).max(0);
     let kx = x + SLIDER_PAD + (usable as f32 * frac).round() as i32;
     if w > 0 {
-        sc.fill_rounded_rect(x, ty, w, track_h, 3, track_col, 255);
+        sc.fill_rounded_rect(x, ty, w, track_h, 2, track_col, 255);
     }
     let fill_w = (kx - x).clamp(0, w);
     if fill_w > 2 {
-        sc.fill_rounded_rect(x, ty, fill_w, track_h, 3, accent.primary, 255);
+        sc.fill_rounded_rect(x, ty, fill_w, track_h, 2, accent.primary, 255);
     }
-    sc.fill_circle(kx, cy + 1, r + 0.5, 0x000000, 90);
+    sc.fill_circle(kx, cy + 1, r + 0.5, 0x000000, 86);
     sc.fill_circle(kx, cy, r, 0xFFFFFF, 255);
-    sc.stroke_ring_arc(kx, cy, (r - 0.8).max(0.5), r, false, false, 0x000000, 60);
+    sc.stroke_ring_arc(kx, cy, (r - 0.8).max(0.5), r, false, false, 0x000000, 56);
 }
 
 const SPEEDS: [u32; 5] = [50, 100, 125, 150, 200];
@@ -231,11 +240,17 @@ struct VideoApp {
 }
 
 impl VideoApp {
+    fn set_status(&mut self, msg: impl Into<String>) {
+        self.status_msg = Some(msg.into());
+        self.springs.snap(SP_STATUS_FADE, 0.0);
+        self.springs.set_target(SP_STATUS_FADE, 1.0, SETTLE);
+    }
+
     fn open_video(&mut self, path: PathBuf, win: &AppWindow) {
         self.player.stop();
         self.meta = None;
         self.dragging_seek = false;
-        self.status_msg = Some("Opening video…".into());
+        self.set_status("Opening video…");
         win.set_title("RustX Video");
         self.siblings = discover_sibling_videos(&path);
         self.sib_idx = self.siblings.iter().position(|p| p == &path).unwrap_or(0);
@@ -244,6 +259,10 @@ impl VideoApp {
     }
 
     fn play_pause(&mut self, size: (i32, i32), scale: f32, pipe: &SelfPipe) {
+        self.springs.snap(SP_PLAY_FEEDBACK, 1.0);
+        self.springs.set_target(SP_PLAY_FEEDBACK, 0.0, SNAPPY);
+        self.springs.snap(SP_STATUS_FADE, 0.0);
+        self.springs.set_target(SP_STATUS_FADE, 1.0, SETTLE);
         if self.player.state() != VideoState::Stopped {
             self.player.toggle_pause();
             return;
@@ -380,9 +399,12 @@ fn draw_app(
         }
     }
 
+    let press_dy = (app.springs.get(SP_DOCK_PRESS).clamp(0.0, 1.0) * 1.5).round() as i32;
+    let press_r = |r: Rect, z: HoverZone| if app.pressed == z { Rect::new(r.x, r.y + press_dy, r.width, r.height) } else { r };
     let sp_lbl = format!("{:.2}x", app.speed_x100 as f32 / 100.0).replace(".00x", ".0x");
     for button in VideoApp::toolbar_buttons(win_w, &sp_lbl) {
         let hov = app.hover == button.action;
+        let bounds = press_r(button.bounds, button.action);
         let selected = match button.action {
             HoverZone::SpeedBtn => app.speed_x100 != 100,
             HoverZone::LoopBtn => app.looping,
@@ -399,15 +421,17 @@ fn draw_app(
         };
         match button.action {
             HoverZone::PrevBtn => {
-                draw_linked_btn(&mut sc, fonts, button.bounds, (adwaita::RADIUS_SM, 0), "", hov, selected, accent);
-                draw_symbol_state(&mut sc, Symbol::PrevTrack, selected, button.bounds.x + button.bounds.width / 2, button.bounds.y + button.bounds.height / 2, 16, accent.text_secondary);
+                draw_linked_btn(&mut sc, fonts, bounds, (adwaita::RADIUS_SM, 0), "", hov, selected, accent);
+                let fg = if selected { accent.on_primary } else if hov { accent.text_primary } else { accent.text_secondary };
+                draw_symbol_state(&mut sc, Symbol::PrevTrack, selected, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, 16, fg);
             }
             HoverZone::NextBtn => {
-                draw_linked_btn(&mut sc, fonts, button.bounds, (0, adwaita::RADIUS_SM), "", hov, selected, accent);
-                draw_symbol_state(&mut sc, Symbol::NextTrack, selected, button.bounds.x + button.bounds.width / 2, button.bounds.y + button.bounds.height / 2, 16, accent.text_secondary);
+                draw_linked_btn(&mut sc, fonts, bounds, (0, adwaita::RADIUS_SM), "", hov, selected, accent);
+                let fg = if selected { accent.on_primary } else if hov { accent.text_primary } else { accent.text_secondary };
+                draw_symbol_state(&mut sc, Symbol::NextTrack, selected, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, 16, fg);
             }
             HoverZone::SpeedBtn => {
-                draw_flat_btn(&mut sc, fonts, button.bounds.x, button.bounds.y, button.bounds.width, button.bounds.height, button.label, hov, selected, accent);
+                draw_flat_btn(&mut sc, fonts, bounds.x, bounds.y, bounds.width, bounds.height, button.label, hov, selected, accent);
             }
             _ => {
                 if let Some(sym) = symbol {
@@ -416,9 +440,9 @@ fn draw_app(
                     } else {
                         button.label
                     };
-                    draw_icon_btn(&mut sc, fonts, button.bounds, lbl, sym, hov, selected, accent);
+                    draw_icon_btn(&mut sc, fonts, bounds, lbl, sym, hov, selected, accent);
                 } else {
-                    draw_flat_btn(&mut sc, fonts, button.bounds.x, button.bounds.y, button.bounds.width, button.bounds.height, button.label, hov, selected, accent);
+                    draw_flat_btn(&mut sc, fonts, bounds.x, bounds.y, bounds.width, bounds.height, button.label, hov, selected, accent);
                 }
             }
         }
@@ -472,9 +496,10 @@ fn draw_app(
         if let Some(ref m) = app.meta {
             let (iw, ih) = (256, 142);
             let ix = win_w - iw - 14;
-            let iy = view_y + 12 - ((1.0 - info_t) * 14.0).round() as i32;
-            sc.fill_rounded_rect(ix, iy, iw, ih, adwaita::RADIUS_MD, 0x000000, (215.0 * info_t).round() as u8);
-            sc.stroke_rounded_rect(ix, iy, iw, ih, adwaita::RADIUS_MD, 0xFFFFFF, (42.0 * info_t).round() as u8);
+            let iy = view_y + 12 - ((1.0 - info_t) * 8.0).round() as i32;
+            sc.fill_rounded_rect(ix + 1, iy + 3, iw, ih, adwaita::RADIUS_MD, 0x000000, (70.0 * info_t).round() as u8);
+            sc.fill_rounded_rect(ix, iy, iw, ih, adwaita::RADIUS_MD, adwaita::dark::POPOVER_BG_COLOR, (232.0 * info_t).round() as u8);
+            sc.stroke_rounded_rect(ix, iy, iw, ih, adwaita::RADIUS_MD, 0xFFFFFF, (34.0 * info_t).round() as u8);
             let raw_pill = format!("{} / {}", m.vcodec, if m.has_audio { &m.acodec } else { "muted" });
             let pill_txt = sc.truncate_text_bold(fonts, &raw_pill, 11.0, iw - 48);
             let pill_w = (sc.measure_text_bold(fonts, &pill_txt, 11.0) + 20).clamp(64, iw - 28);
@@ -496,9 +521,10 @@ fn draw_app(
     // Floating Showtime/Totem Dark Translucent OSD Control Dock
     let dl = dock_layout(win_w, win_h);
     let st = app.player.state();
-    sc.fill_rounded_rect(dl.dock.x, dl.dock.y + 3, dl.dock.width, dl.dock.height, adwaita::RADIUS_LG, 0x000000, 90);
-    sc.fill_rounded_rect(dl.dock.x, dl.dock.y, dl.dock.width, dl.dock.height, adwaita::RADIUS_LG, 0x000000, 190);
-    sc.stroke_rounded_rect(dl.dock.x, dl.dock.y, dl.dock.width, dl.dock.height, adwaita::RADIUS_LG, 0xFFFFFF, 38);
+    let trough_col = state_layer(adwaita::dark::WINDOW_BG_COLOR, 0xFFFFFF, 26);
+    sc.fill_rounded_rect(dl.dock.x, dl.dock.y + 3, dl.dock.width, dl.dock.height, adwaita::RADIUS_LG, 0x000000, 82);
+    sc.fill_rounded_rect(dl.dock.x, dl.dock.y, dl.dock.width, dl.dock.height, adwaita::RADIUS_LG, adwaita::dark::POPOVER_BG_COLOR, 212);
+    sc.stroke_rounded_rect(dl.dock.x, dl.dock.y, dl.dock.width, dl.dock.height, adwaita::RADIUS_LG, 0xFFFFFF, 34);
 
     let pos_s = app.player.position_secs();
     let dur_s = app.player.duration_secs();
@@ -510,20 +536,20 @@ fn draw_app(
         dl.seek.y + dl.seek.height / 2,
         dl.seek.width,
         seek_frac,
-        app.springs.get_or(SP_SEEK_THUMB, 9.0),
-        0x9A9996,
+        app.springs.get_or(SP_SEEK_THUMB, THUMB_REST),
+        trough_col,
         osd,
     );
     sc.draw_text(fonts, &fmt_duration(dur_s), dl.seek.x + dl.seek.width + 10, dl.dock.y + 18, 11.0, osd.text_muted);
 
-    let press_dy = (app.springs.get(SP_DOCK_PRESS).clamp(0.0, 1.0) * 1.5).round() as i32;
-    let press_r = |r: Rect, z: HoverZone| if app.pressed == z { Rect::new(r.x, r.y + press_dy, r.width, r.height) } else { r };
     let play_lbl = match st {
         VideoState::Playing => "Pause",
         VideoState::Paused | VideoState::Stopped => "Play",
     };
     let r_b10 = press_r(dl.back10, HoverZone::Back10Btn);
-    let r_play = press_r(dl.play, HoverZone::PlayBtn);
+    let play_pad = (app.springs.get(SP_PLAY_FEEDBACK).clamp(0.0, 1.0) * 2.0).round() as i32;
+    let base_play = press_r(dl.play, HoverZone::PlayBtn);
+    let r_play = Rect::new(base_play.x - play_pad, base_play.y, base_play.width + play_pad * 2, base_play.height);
     let r_step = press_r(dl.step, HoverZone::StepBtn);
     let r_f10 = press_r(dl.fwd10, HoverZone::Fwd10Btn);
     let r_stop = press_r(dl.stop, HoverZone::StopBtn);
@@ -531,6 +557,7 @@ fn draw_app(
     draw_btn(&mut sc, fonts, r_b10.x, r_b10.y, r_b10.width, r_b10.height, "-10s", app.hover == HoverZone::Back10Btn, false, osd);
     let play_bg = if app.hover == HoverZone::PlayBtn { osd.hover } else { osd.primary };
     sc.fill_rounded_rect(r_play.x, r_play.y, r_play.width, r_play.height, 14, play_bg, 255);
+    sc.draw_top_specular(r_play.x, r_play.y, r_play.width, 14, 0xFFFFFF, 28);
     draw_icon_label(&mut sc, fonts, r_play, play_lbl, if st == VideoState::Playing { Symbol::Pause } else { Symbol::Play }, st == VideoState::Playing, osd.on_primary);
     if r_step.width > 0 {
         draw_btn(&mut sc, fonts, r_step.x, r_step.y, r_step.width, r_step.height, "Step", app.hover == HoverZone::StepBtn, false, osd);
@@ -548,8 +575,8 @@ fn draw_app(
             dl.vol.y + dl.vol.height / 2,
             dl.vol.width,
             app.volume as f32 / 100.0,
-            app.springs.get_or(SP_VOL_THUMB, 9.0),
-            0x9A9996,
+            app.springs.get_or(SP_VOL_THUMB, THUMB_REST),
+            trough_col,
             osd,
         );
     }
@@ -565,7 +592,16 @@ fn draw_app(
             VideoState::Stopped => "Ready",
         });
     let right = format!("Vol {}%  ·  Speed {}", app.volume, sp_lbl);
-    draw_status_bar(&mut sc, fonts, win_w, win_h, STATUS_H, left, &right, accent);
+    let fade_t = app.springs.get_or(SP_STATUS_FADE, 1.0).clamp(0.0, 1.0);
+    let mut status_accent = accent;
+    if fade_t < 0.99 {
+        status_accent.text_secondary = state_layer(
+            accent.bg_sidebar,
+            accent.text_secondary,
+            (fade_t * 100.0).round() as u32,
+        );
+    }
+    draw_status_bar(&mut sc, fonts, win_w, win_h, STATUS_H, left, &right, status_accent);
 
     if let Some(ref menu) = app.ctx_menu {
         menu.draw(&mut sc, fonts, accent);
@@ -613,8 +649,9 @@ fn main() {
         dialog: None,
         springs: SpringPool::with_reduced_motion(load_reduced_motion()),
     };
-    app.springs.snap(SP_SEEK_THUMB, 9.0);
-    app.springs.snap(SP_VOL_THUMB, 9.0);
+    app.springs.snap(SP_SEEK_THUMB, THUMB_REST);
+    app.springs.snap(SP_VOL_THUMB, THUMB_REST);
+    app.springs.snap(SP_STATUS_FADE, 1.0);
 
     if let Some(p) = initial {
         app.open_video(p, &win);
@@ -660,8 +697,8 @@ fn main() {
                 Event::LeaveNotify(_) => {
                     if app.hover != HoverZone::None {
                         app.hover = HoverZone::None;
-                        app.springs.set_target(SP_SEEK_THUMB, if app.dragging_seek { 11.5 } else { 9.0 }, BOUNCY);
-                        app.springs.set_target(SP_VOL_THUMB, if app.dragging_vol { 11.5 } else { 9.0 }, BOUNCY);
+                        app.springs.set_target(SP_SEEK_THUMB, if app.dragging_seek { THUMB_DRAG } else { THUMB_REST }, BOUNCY);
+                        app.springs.set_target(SP_VOL_THUMB, if app.dragging_vol { THUMB_DRAG } else { THUMB_REST }, BOUNCY);
                         frame.invalidate();
                     }
                 }
@@ -700,12 +737,12 @@ fn main() {
                         app.hover = nh;
                         app.springs.set_target(
                             SP_SEEK_THUMB,
-                            if app.dragging_seek { 11.5 } else if nh == HoverZone::SeekSlider { 10.5 } else { 9.0 },
+                            if app.dragging_seek { THUMB_DRAG } else if nh == HoverZone::SeekSlider { THUMB_HOVER } else { THUMB_REST },
                             BOUNCY,
                         );
                         app.springs.set_target(
                             SP_VOL_THUMB,
-                            if app.dragging_vol { 11.5 } else if nh == HoverZone::VolSlider { 10.5 } else { 9.0 },
+                            if app.dragging_vol { THUMB_DRAG } else if nh == HoverZone::VolSlider { THUMB_HOVER } else { THUMB_REST },
                             BOUNCY,
                         );
                         win.set_cursor(match nh {
@@ -719,8 +756,8 @@ fn main() {
                     app.dragging_seek = false;
                     app.dragging_vol = false;
                     app.pressed = HoverZone::None;
-                    app.springs.set_target(SP_SEEK_THUMB, if app.hover == HoverZone::SeekSlider { 10.5 } else { 9.0 }, BOUNCY);
-                    app.springs.set_target(SP_VOL_THUMB, if app.hover == HoverZone::VolSlider { 10.5 } else { 9.0 }, BOUNCY);
+                    app.springs.set_target(SP_SEEK_THUMB, if app.hover == HoverZone::SeekSlider { THUMB_HOVER } else { THUMB_REST }, BOUNCY);
+                    app.springs.set_target(SP_VOL_THUMB, if app.hover == HoverZone::VolSlider { THUMB_HOVER } else { THUMB_REST }, BOUNCY);
                     frame.invalidate();
                 }
                 Event::ButtonPress(e) => {
@@ -800,6 +837,19 @@ fn main() {
 
                     if e.detail == 1 {
                         let hit = app.hit_test(lx, ly, lw, lh);
+                        if matches!(
+                            hit,
+                            HoverZone::OpenBtn
+                                | HoverZone::PrevBtn
+                                | HoverZone::NextBtn
+                                | HoverZone::SpeedBtn
+                                | HoverZone::LoopBtn
+                                | HoverZone::InfoBtn
+                        ) {
+                            app.pressed = hit;
+                            app.springs.snap(SP_DOCK_PRESS, 1.0);
+                            app.springs.set_target(SP_DOCK_PRESS, 0.0, PRESS);
+                        }
                         match hit {
                             HoverZone::OpenBtn => {
                                 let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/tmp"));
@@ -830,7 +880,7 @@ fn main() {
                             HoverZone::InfoBtn => app.toggle_info(),
                             HoverZone::InstallFfmpegBtn if !app.installing_ffmpeg => {
                                 app.installing_ffmpeg = true;
-                                app.status_msg = Some("Installing FFmpeg...".into());
+                                app.set_status("Installing FFmpeg...");
                                 let tx2 = ff_tx.clone();
                                 let p2 = pipe.clone();
                                 std::thread::spawn(move || {
@@ -876,6 +926,8 @@ fn main() {
                                 app.probe.cancel();
                                 app.player.stop();
                                 app.status_msg = None;
+                                app.springs.snap(SP_STATUS_FADE, 0.0);
+                                app.springs.set_target(SP_STATUS_FADE, 1.0, SETTLE);
                             }
                             HoverZone::MuteBtn => {
                                 app.muted = !app.muted;
@@ -884,7 +936,7 @@ fn main() {
                             HoverZone::SeekSlider => {
                                 let dl = dock_layout(lw, lh);
                                 app.dragging_seek = true;
-                                app.springs.set_target(SP_SEEK_THUMB, 11.5, BOUNCY);
+                                app.springs.set_target(SP_SEEK_THUMB, THUMB_DRAG, BOUNCY);
                                 let frac = slider_frac(lx, dl.seek) as f64;
                                 let ms = (frac * app.player.duration_secs() * 1000.0).round() as u64;
                                 app.player.seek_ms(ms);
@@ -892,7 +944,7 @@ fn main() {
                             HoverZone::VolSlider => {
                                 let dl = dock_layout(lw, lh);
                                 app.dragging_vol = true;
-                                app.springs.set_target(SP_VOL_THUMB, 11.5, BOUNCY);
+                                app.springs.set_target(SP_VOL_THUMB, THUMB_DRAG, BOUNCY);
                                 let frac = slider_frac(lx, dl.vol);
                                 app.volume = (frac * 100.0).round() as u8;
                                 app.player.set_volume(app.volume);
@@ -948,7 +1000,7 @@ fn main() {
                     app.meta = Some(meta);
                     app.play_pause(win.logical_size(&canvas), win.win_scale, &pipe);
                 }
-                Err(err) => app.status_msg = Some(err),
+                Err(err) => app.set_status(err),
             }
             frame.invalidate();
         }
@@ -957,8 +1009,8 @@ fn main() {
             app.installing_ffmpeg = false;
             app.ffmpeg_ok = has_ffmpeg();
             match res {
-                Ok(()) => app.status_msg = Some("FFmpeg installed — open any video file".into()),
-                Err(err) => app.status_msg = Some(err),
+                Ok(()) => app.set_status("FFmpeg installed — open any video file"),
+                Err(err) => app.set_status(err),
             }
             frame.invalidate();
         }
@@ -967,7 +1019,9 @@ fn main() {
             frame.invalidate();
         }
 
-        if app.springs.tick() {
+        let was_anim = app.springs.any_active();
+        let still_anim = app.springs.tick();
+        if was_anim || still_anim {
             frame.invalidate();
         }
         frame.present(&win, &mut canvas, |canvas| {

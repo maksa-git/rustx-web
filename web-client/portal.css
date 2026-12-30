@@ -74,7 +74,7 @@ h3 { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
     pointer-events: none;
     box-shadow: var(--shadow-headerbar);
     opacity: 0;
-    transition: opacity var(--spring-smooth);
+    transition: opacity var(--ease-standard);
 }
 .adw-headerbar.scrolled::after { opacity: 1; }
 .headerbar-inner {
@@ -143,6 +143,12 @@ h3 { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
     max-width: 440px;
     margin-top: 8px;
     text-align: left;
+}
+.adw-status-page .button.primary,
+.adw-status-page button.primary {
+    border-radius: var(--radius-pill);
+    min-height: 40px;
+    padding-inline: 22px;
 }
 .eyebrow {
     display: inline-block;
@@ -236,7 +242,6 @@ h3 { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
     opacity: 0;
     transform-origin: center;
     transition: transform var(--spring-snappy), opacity var(--ease-fade);
-    will-change: transform;
 }
 .view-switch button {
     position: relative;
@@ -254,10 +259,9 @@ h3 { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
 .view-switch button:hover:not(:disabled) {
     color: var(--window-fg-color);
     background: color-mix(in srgb, currentColor 6%, transparent);
-    transform: translateY(0);
 }
 .view-switch button:active:not(:disabled),
-.view-switch button.is-pressed { transform: scale(0.95); }
+.view-switch button.is-pressed { transform: scale(0.96); }
 .view-switch button[aria-pressed="true"] {
     color: var(--accent-color);
     font-weight: 700;
@@ -277,7 +281,7 @@ h3 { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
 }
 .section-head p { margin-top: 2px; font-size: 13px; }
 
-/* Cards Grid (Flat bordered 12px Adwaita cards w/ GPU shadow opacity fade) */
+/* Cards Grid (Flat bordered 12px Adwaita cards, minimal paint cost) */
 .cards {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 272px), 1fr));
@@ -292,26 +296,18 @@ h3 { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
     border-radius: var(--radius-md);
     background: var(--card-surface);
     border: 1px solid var(--border-color);
-    transition: transform var(--spring-snappy), border-color var(--ease-fade);
-}
-.card::after {
-    content: "";
-    position: absolute;
-    inset: -1px;
-    border-radius: inherit;
-    box-shadow: var(--shadow-card-hover);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity var(--spring-smooth);
+    transition: transform var(--spring-press), border-color var(--ease-fade), background-color var(--ease-fade);
 }
 .card:hover {
-    transform: translateY(-2px);
     border-color: var(--card-border-hover);
+    background: color-mix(in srgb, var(--window-fg-color) 3%, var(--card-surface));
 }
-.card:hover::after { opacity: 1; }
 .card.desktop {
     background: var(--desktop-card-bg);
     border-color: var(--desktop-card-border);
+}
+.card.desktop:hover {
+    background: color-mix(in srgb, var(--accent-bg-color) 6%, var(--desktop-card-bg));
 }
 .card .actions { margin-top: auto; }
 .spring-enter {
@@ -340,10 +336,9 @@ button, .button {
 }
 button:hover:not(:disabled), .button:hover {
     background: var(--btn-hover-bg);
-    transform: translateY(-1px);
 }
 button:active:not(:disabled), button.is-pressed, .button:active, .button.is-pressed {
-    transform: scale(0.95);
+    transform: scale(0.96);
 }
 button:disabled { opacity: 0.48; cursor: default; }
 .icon-label-btn svg { flex-shrink: 0; }
@@ -512,14 +507,13 @@ input:is([type="checkbox"], [type="radio"]) {
     color: var(--dim-label-color);
     font-size: 12px;
     font-weight: 600;
-    transition: transform var(--spring-snappy), background-color var(--ease-fade), color var(--ease-fade), border-color var(--ease-fade);
+    transition: transform var(--spring-press), background-color var(--ease-fade), color var(--ease-fade), border-color var(--ease-fade);
 }
 .chips button:hover:not(:disabled) {
     background: var(--chip-hover-bg);
     color: var(--window-fg-color);
-    transform: translateY(-1px);
 }
-.chips button:active:not(:disabled), .chips button.is-pressed { transform: scale(0.94); }
+.chips button:active:not(:disabled), .chips button.is-pressed { transform: scale(0.95); }
 .chips button[aria-pressed="true"] {
     background: var(--accent-bg-color);
     border-color: transparent;
@@ -597,12 +591,12 @@ input:is([type="checkbox"], [type="radio"]) {
     animation: log-reveal var(--spring-smooth) both;
 }
 
-/* AdwDialog Modals */
+/* AdwDialog Modals (12px dark Libadwaita card) */
 dialog {
     width: min(460px, calc(100% - 24px));
     max-height: calc(100% - 24px);
     padding: 22px;
-    border-radius: var(--radius-lg);
+    border-radius: var(--radius-md);
     border: 1px solid var(--border-color);
     background: var(--dialog-bg-color);
     color: var(--dialog-fg-color);
@@ -644,27 +638,27 @@ dialog.is-exiting::backdrop {
     animation: view-enter var(--spring-smooth) both;
 }
 
-/* GPU-Only Keyframes (transform & opacity ONLY) */
+/* GPU-Only Keyframes (short offsets, transform & opacity ONLY) */
 @keyframes card-enter {
-    from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.985); }
+    from { opacity: 0; transform: translate3d(0, 6px, 0) scale(0.99); }
 }
 @keyframes icon-pop {
-    from { opacity: 0; transform: scale(0.8); }
+    from { opacity: 0; transform: scale(0.92); }
 }
 @keyframes banner-drop {
-    from { opacity: 0; transform: translate3d(0, -8px, 0); }
+    from { opacity: 0; transform: translate3d(0, -5px, 0); }
 }
 @keyframes view-enter {
-    from { opacity: 0; transform: translate3d(0, 8px, 0); }
+    from { opacity: 0; transform: translate3d(0, 5px, 0); }
 }
 @keyframes log-reveal {
-    from { opacity: 0; transform: translate3d(0, -6px, 0) scaleY(0.95); }
+    from { opacity: 0; transform: translate3d(0, -4px, 0) scaleY(0.97); }
 }
 @keyframes dialog-enter {
-    from { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.94); }
+    from { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.97); }
 }
 @keyframes dialog-exit {
-    to { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.95); }
+    to { opacity: 0; transform: translate3d(0, 5px, 0) scale(0.97); }
 }
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes fade-out { to { opacity: 0; } }
@@ -673,6 +667,13 @@ dialog.is-exiting::backdrop {
     .overview-card { padding: 16px; }
     .view-switch { width: 100%; }
     .view-switch button { min-width: 0; width: 100%; }
+}
+
+[data-motion="reduced"] :is(.adw-status-page, .status-icon, .adw-banner, .overview-card, .spring-enter, .view-enter, .log-panel[open] > pre, dialog[open], dialog.is-exiting, dialog::backdrop, dialog.is-exiting::backdrop) {
+    animation: none !important;
+}
+[data-motion="reduced"] :is(button:active:not(:disabled), button.is-pressed, .button:active, .button.is-pressed, .chips button:active:not(:disabled), .chips button.is-pressed, .brand:active, .form .choice:active) {
+    transform: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -690,10 +691,10 @@ dialog.is-exiting::backdrop {
     .adw-status-page, .status-icon, .adw-banner, .overview-card, .spring-enter, .view-enter, .log-panel[open] > pre, dialog[open], dialog.is-exiting, dialog::backdrop, dialog.is-exiting::backdrop {
         animation: none !important;
     }
-    .card:hover, button:hover:not(:disabled), button:active:not(:disabled), button.is-pressed, .button:hover, .button:active, .button.is-pressed, .chips button:hover:not(:disabled), .chips button:active:not(:disabled), .brand:active, .form .choice:active {
+    button:active:not(:disabled), button.is-pressed, .button:active, .button.is-pressed, .chips button:active:not(:disabled), .chips button.is-pressed, .brand:active, .form .choice:active {
         transform: none;
     }
-    .adw-headerbar::after, .card::after, .view-switch-indicator, .log-panel summary .chevron, .store-icon img {
+    .adw-headerbar::after, .view-switch-indicator, .log-panel summary .chevron, .store-icon img {
         transition-duration: 1ms !important;
     }
 }

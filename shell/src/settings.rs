@@ -1030,7 +1030,7 @@ pub fn draw_settings(
 
     let content_x = SIDEBAR_W + 24;
     let content_w = w - SIDEBAR_W - 48;
-    let tab_dy = ((1.0 - anim.tab_fade.clamp(0.0, 1.0)) * 6.0).round() as i32;
+    let tab_dy = ((1.0 - anim.tab_fade.clamp(0.0, 1.0)) * 4.0).round() as i32;
 
     match tab {
         SettingsTab::Appearance => {
@@ -1079,7 +1079,7 @@ pub fn draw_settings(
                 } else {
                     th::AccentPalette::adwaita(scheme, i)
                 };
-                let sc_f = anim.accent_scales.get(i).copied().unwrap_or(1.0).clamp(0.88, 1.12);
+                let sc_f = anim.accent_scales.get(i).copied().unwrap_or(1.0).clamp(0.94, 1.10);
                 let r = ACCENT_DOT_R * sc_f;
                 let is_sel = i == active_accent;
                 let is_hov = hover == SettingsHit::Accent(i);
@@ -1272,12 +1272,12 @@ pub fn draw_settings(
             );
         }
         SettingsTab::Display => {
-            sc.draw_text_bold(fonts, "Display & Scaling", content_x, 42 + tab_dy, 24.0, accent.text_primary);
+            sc.draw_text_bold(fonts, "Display & Scaling", content_x, 38 + tab_dy, 20.0, accent.text_primary);
             sc.draw_text(
                 fonts,
                 "Adjust UI scale — resolution & stream quality are handled automatically",
                 content_x,
-                61 + tab_dy,
+                56 + tab_dy,
                 11.5,
                 accent.text_secondary,
             );
@@ -1335,12 +1335,12 @@ pub fn draw_settings(
             );
         }
         SettingsTab::Keyboard => {
-            sc.draw_text_bold(fonts, "Keyboard & Languages", content_x, 42 + tab_dy, 22.0, accent.text_primary);
+            sc.draw_text_bold(fonts, "Keyboard & Languages", content_x, 38 + tab_dy, 20.0, accent.text_primary);
             sc.draw_text(
                 fonts,
                 "Row 1 is Primary · Click a language to switch, or use the top-bar menu",
                 content_x,
-                61 + tab_dy,
+                56 + tab_dy,
                 11.5,
                 accent.text_secondary,
             );
@@ -1426,7 +1426,7 @@ pub fn draw_settings(
             if kbd_add_open {
                 let (px, py, pw, ph) = kbd_add_popover_rect(content_x, content_w);
                 let py = py + tab_dy;
-                sc.fill_rounded_rect(px, py, pw, ph, adwaita::RADIUS_MD, accent.surface_elevated, 252);
+                sc.fill_rounded_rect(px, py, pw, ph, adwaita::RADIUS_MD, accent.bg_header, 255);
                 sc.stroke_rounded_rect(px, py, pw, ph, adwaita::RADIUS_MD, accent.border_hairline, 255);
                 if avail.is_empty() {
                     let empty = "All layouts added";

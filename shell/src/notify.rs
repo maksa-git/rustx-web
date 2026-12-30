@@ -880,10 +880,10 @@ pub fn draw_toast(
         toast.target_y,
         scale_i32(TOAST_RADIUS, scale),
         accent.bg_header,
-        accent.bg_sidebar,
-        240,
+        accent.bg_header,
+        248,
         accent.border_hairline,
-        210,
+        195,
         0,
     );
 

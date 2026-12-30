@@ -8,6 +8,7 @@ use rustx_common::app::{AppCursor, AppFrame, AppWindow, WindowEvent};
 use rustx_common::gfx::{FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_icon_label, draw_symbol_state, Symbol};
 use rustx_common::motion::{load_reduced_motion, SpringPool, PRESS, SNAPPY};
+use rustx_common::theme::adwaita;
 use rustx_common::ui::{draw_flat_btn, draw_status_bar, draw_toolbar_background, Rect};
 use std::time::{Duration, Instant};
 use sysstat::SysMonitorState;
@@ -252,7 +253,9 @@ fn main() {
             last_tick = Instant::now();
             frame.invalidate();
         }
-        if shell.springs.tick() {
+        let was_anim = shell.springs.any_active();
+        let still_anim = shell.springs.tick();
+        if was_anim || still_anim {
             frame.invalidate();
         }
         let next_cursor = shell.cursor_at(&stats, win.logical_size(&canvas));
@@ -272,15 +275,15 @@ fn main() {
             let (tabs, compact_tabs) = switcher_rects(w);
             let sw_x = tabs[0].x - 2;
             let sw_w = tabs[3].x + tabs[3].width - tabs[0].x + 4;
-            sc.fill_rounded_rect(sw_x, 6, sw_w, 34, 9, a.surface_elevated, 200);
-            sc.stroke_rounded_rect(sw_x, 6, sw_w, 34, 9, a.border_hairline, 180);
+            sc.fill_rounded_rect(sw_x, 6, sw_w, 34, adwaita::RADIUS_SM, a.surface_elevated, 200);
+            sc.stroke_rounded_rect(sw_x, 6, sw_w, 34, adwaita::RADIUS_SM, a.border_hairline, 180);
             let ind_x = shell
                 .springs
                 .get_or(SP_TAB_IND, tabs[shell.section].x as f32)
                 .round() as i32;
             let clamped_ind = ind_x.clamp(tabs[0].x, tabs[3].x);
-            sc.fill_rounded_rect(clamped_ind, 8, tabs[0].width, 30, 7, a.surface_active, 255);
-            sc.stroke_rounded_rect(clamped_ind, 8, tabs[0].width, 30, 7, a.border_subtle, 140);
+            sc.fill_rounded_rect(clamped_ind, 8, tabs[0].width, 30, adwaita::RADIUS_SM - 2, a.surface_active, 255);
+            sc.stroke_rounded_rect(clamped_ind, 8, tabs[0].width, 30, adwaita::RADIUS_SM - 2, a.border_subtle, 140);
             for (i, (&r, (&label, icon))) in tabs
                 .iter()
                 .zip(SECTIONS.iter().zip(SECTION_ICONS))
@@ -289,7 +292,7 @@ fn main() {
                 let selected = shell.section == i;
                 let hovered = r.contains(shell.pointer.0, shell.pointer.1);
                 if !selected && hovered {
-                    sc.fill_rounded_rect(r.x, r.y, r.width, r.height, 7, a.surface_active, 110);
+                    sc.fill_rounded_rect(r.x, r.y, r.width, r.height, adwaita::RADIUS_SM - 2, a.surface_active, 110);
                 }
                 let fg = if selected { a.text_primary } else { a.text_secondary };
                 if compact_tabs {
@@ -335,7 +338,7 @@ fn main() {
                 false,
                 a,
             );
-            sc.stroke_rounded_rect(r_int.x, r_int.y, r_int.width, r_int.height, 9, a.border_hairline, 170);
+            sc.stroke_rounded_rect(r_int.x, r_int.y, r_int.width, r_int.height, adwaita::RADIUS_SM, a.border_hairline, 170);
 
             // Pause / Resume & Refresh
             for (i, (r, (label, active, icon))) in [controls[1], controls[2]]

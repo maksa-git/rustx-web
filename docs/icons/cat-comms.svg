@@ -1,14 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" version="1">
- <path style="opacity:0.2" d="M 20,57 16,53 H 8 C 5.784,53 4,51.216 4,49 V 13 C 4,10.784 5.784,9 8,9 H 56 C 58.216,9 60,10.784 60,13 V 49 C 60,51.216 58.216,53 56,53 H 48 L 44,57 Z"/>
- <path style="fill:#afafb1" d="M 20,56 16,52 H 8 C 5.784,52 4,50.216 4,48 V 12 C 4,9.784 5.784,8 8,8 H 56 C 58.216,8 60,9.784 60,12 V 48 C 60,50.216 58.216,52 56,52 H 48 L 44,56 Z"/>
- <path style="opacity:0.6" d="M 24,48 20,44 H 12 V 16 H 52 V 44 H 44 L 40,48 Z"/>
- <g style="fill:#f8c44e" transform="scale(1,-1)">
-  <rect width="4" height="4" x="18" y="-20"/>
-  <rect width="4" height="4" x="24" y="-20"/>
-  <rect width="4" height="4" x="30" y="-20"/>
-  <rect width="4" height="4" x="36" y="-20"/>
-  <rect width="4" height="4" x="42" y="-20"/>
- </g>
- <path style="fill:#ffffff;opacity:0.2" d="M 8 8 C 5.784 8 4 9.784 4 12 L 4 13 C 4 10.784 5.784 9 8 9 L 56 9 C 58.216 9 60 10.784 60 13 L 60 12 C 60 9.784 58.216 8 56 8 L 8 8 z"/>
- <path style="opacity:0.2;fill:#ffffff" d="M 12,44 V 45 H 20 L 24,49 H 40 L 44,45 H 52 V 44 H 44 L 40,48 H 24 L 20,44 Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="cbg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#26a269"/>
+      <stop offset="100%" stop-color="#1f7f53"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="6" width="56" height="54" rx="14" fill="#1d1d20" opacity="0.38"/>
+  <rect x="4" y="4" width="56" height="54" rx="14" fill="#165a3a"/>
+  <rect x="4" y="4" width="56" height="51" rx="14" fill="url(#cbg)"/>
+    <path d="M18 16h28a6 6 0 0 1 6 6v13a6 6 0 0 1-6 6H30l-9 7v-7h-3a6 6 0 0 1-6-6V22a6 6 0 0 1 6-6z" fill="#f6f5f4"/>
+  <circle cx="24" cy="28.5" r="2.6" fill="#1f7f53"/>
+  <circle cx="32" cy="28.5" r="2.6" fill="#1f7f53"/>
+  <circle cx="40" cy="28.5" r="2.6" fill="#1f7f53"/>
+
+  <rect x="4.75" y="4.75" width="54.5" height="49.5" rx="13.25" fill="none" stroke="#f6f5f4" stroke-opacity="0.15" stroke-width="1.5"/>
 </svg>

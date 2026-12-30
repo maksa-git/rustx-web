@@ -916,7 +916,7 @@ impl Canvas {
             for px in x0..x1 {
                 if checkerboard {
                     let light = ((px / 10) + (py / 10)) & 1 == 0;
-                    let (cr, cg, cb) = if light { (36, 42, 54) } else { (24, 28, 36) };
+                    let (cr, cg, cb) = if light { (40, 40, 44) } else { (29, 29, 32) };
                     self.blend_pixel(px, py, cr, cg, cb, 255);
                 }
                 let fx = ((px - dst_x) as f32 + 0.5) * x_ratio - 0.5;

@@ -6,7 +6,7 @@ use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_icon_badge, draw_icon_btn, draw_symbol_state, Symbol};
 use rustx_common::motion::{load_reduced_motion, SpringPool, PRESS, SETTLE, SMOOTH, SNAPPY};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
-use rustx_common::theme::{adwaita, AccentPalette};
+use rustx_common::theme::{adwaita, state_layer, AccentPalette};
 use rustx_common::trash::trash_move;
 use rustx_common::ui::{
     draw_btn, draw_card, draw_danger_btn, draw_flat_btn, draw_linked_btn, draw_modal_surface,
@@ -42,6 +42,8 @@ const SP_STATUS_FADE: u64 = 3;
 const SP_BTN_PRESS: u64 = 4;
 const SP_OSD_PREV: u64 = 5;
 const SP_OSD_NEXT: u64 = 6;
+const SP_IMG_REVEAL: u64 = 7;
+const SP_ZOOM_HINT: u64 = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DialogPurpose {
@@ -77,7 +79,7 @@ const TOOL_LABELS: [&str; 13] = [
 ];
 
 fn tool_buttons(win_w: i32) -> Vec<ToolbarButton<usize, &'static str>> {
-    let mut layout = ToolbarLayout::new(Rect::new(10, 10, win_w - 18, 26), 5);
+    let mut layout = ToolbarLayout::new(Rect::new(10, 10, win_w - 18, 26), 1);
     let mut buttons = Vec::new();
     for (id, &label) in TOOL_LABELS.iter().enumerate() {
         let width = match label {
@@ -88,6 +90,11 @@ fn tool_buttons(win_w: i32) -> Vec<ToolbarButton<usize, &'static str>> {
         };
         let Some(bounds) = layout.place(width) else { break };
         buttons.push(ToolbarButton::new(id, bounds, label));
+        // Keep seamless 1px gaps inside linked groups and 6px between groups.
+        let group_break = matches!(label, "Open" | "Next" | "100%" | "Flip H" | "Save" | "Wallpaper" | "Slide" | "Info");
+        if group_break {
+            layout.advance(5);
+        }
     }
     buttons
 }
@@ -95,8 +102,8 @@ fn tool_buttons(win_w: i32) -> Vec<ToolbarButton<usize, &'static str>> {
 fn osd_arrow_rects(win_w: i32, win_h: i32) -> (Rect, Rect) {
     let view_y = TOOLBAR_H;
     let view_h = (win_h - TOOLBAR_H - STATUS_H).max(40);
-    let ay = view_y + (view_h - 40) / 2;
-    (Rect::new(14, ay, 36, 40), Rect::new((win_w - 50).max(14), ay, 36, 40))
+    let ay = view_y + (view_h - 36) / 2;
+    (Rect::new(14, ay, 36, 36), Rect::new((win_w - 50).max(14), ay, 36, 36))
 }
 
 pub fn discover_gallery_images(path: &Path) -> Vec<PathBuf> {
@@ -178,11 +185,23 @@ struct PhotoApp {
     dialog: Option<(FileDialog, DialogPurpose)>,
     confirm_delete: Option<PathBuf>,
     pressed_tool: Option<usize>,
+    pressed_osd: Option<HoverZone>,
     springs: SpringPool,
     spinner_start: Instant,
 }
 
 impl PhotoApp {
+    fn set_status(&mut self, msg: impl Into<String>) {
+        self.status_msg = Some(msg.into());
+        self.springs.snap(SP_STATUS_FADE, 0.0);
+        self.springs.set_target(SP_STATUS_FADE, 1.0, SETTLE);
+    }
+
+    fn pulse_zoom_hint(&mut self) {
+        self.springs.snap(SP_ZOOM_HINT, 1.0);
+        self.springs.set_target(SP_ZOOM_HINT, 0.0, SETTLE);
+    }
+
     fn fit_now(&mut self, win_w: i32, win_h: i32) {
         if let Some(ref img) = self.image {
             self.zoom = compute_fit_zoom(img.width, img.height, win_w, win_h - TOOLBAR_H - STATUS_H);
@@ -241,6 +260,9 @@ fn draw_app(
     let view_y = TOOLBAR_H;
     let view_h = (win_h - TOOLBAR_H - STATUS_H).max(40);
 
+    let press_dy = (app.springs.get(SP_BTN_PRESS).clamp(0.0, 1.0) * 1.5).round() as i32;
+    let reveal_t = app.springs.get_or(SP_IMG_REVEAL, 1.0).clamp(0.0, 1.0);
+
     if app.loading {
         let phase = if app.springs.reduced_motion {
             0.0
@@ -254,22 +276,45 @@ fn draw_app(
     } else if let Some(ref img) = app.image {
         let dw = ((img.width as f32) * app.zoom).round().max(1.0) as i32;
         let dh = ((img.height as f32) * app.zoom).round().max(1.0) as i32;
+        let settle_dy = ((1.0 - reveal_t) * 4.0).round() as i32;
         let dx = (win_w - dw) / 2 + app.pan_x.round() as i32;
-        let dy = view_y + (view_h - dh) / 2 + app.pan_y.round() as i32;
+        let dy = view_y + (view_h - dh) / 2 + app.pan_y.round() as i32 + settle_dy;
         sc.blit_rgba_scaled_fit(dx, dy, dw, dh, img.width, img.height, &img.rgba, true);
 
         if app.gallery.len() > 1 {
             let (prev_r, next_r) = osd_arrow_rects(win_w, win_h);
-            for (r, sym, key) in [
-                (prev_r, Symbol::ChevronLeft, SP_OSD_PREV),
-                (next_r, Symbol::ChevronRight, SP_OSD_NEXT),
+            for (r, sym, key, zone, dir) in [
+                (prev_r, Symbol::ChevronLeft, SP_OSD_PREV, HoverZone::OsdPrev, -1),
+                (next_r, Symbol::ChevronRight, SP_OSD_NEXT, HoverZone::OsdNext, 1),
             ] {
                 let ht = app.springs.get(key).clamp(0.0, 1.0);
-                let bg_alpha = (140.0 + ht * 65.0).round() as u8;
-                sc.fill_rounded_rect(r.x, r.y, r.width, r.height, adwaita::RADIUS_MD, 0x000000, bg_alpha);
-                sc.stroke_rounded_rect(r.x, r.y, r.width, r.height, adwaita::RADIUS_MD, 0xFFFFFF, (38.0 + ht * 32.0).round() as u8);
-                draw_symbol_state(&mut sc, sym, false, r.x + r.width / 2, r.y + r.height / 2, 18, 0xFFFFFF);
+                let ox = (ht * 1.5).round() as i32 * dir;
+                let oy = if app.pressed_osd == Some(zone) { press_dy } else { 0 };
+                let bx = r.x + ox;
+                let by = r.y + oy;
+                let rad = r.height / 2;
+                let bg_alpha = (182.0 + ht * 52.0).round() as u8;
+                sc.fill_rounded_rect(bx, by + 2, r.width, r.height, rad, 0x000000, (55.0 + ht * 25.0).round() as u8);
+                sc.fill_rounded_rect(bx, by, r.width, r.height, rad, adwaita::dark::POPOVER_BG_COLOR, bg_alpha);
+                sc.stroke_rounded_rect(bx, by, r.width, r.height, rad, 0xFFFFFF, (32.0 + ht * 30.0).round() as u8);
+                let fg = if ht > 0.25 { accent.text_primary } else { accent.text_secondary };
+                draw_symbol_state(&mut sc, sym, false, bx + r.width / 2, by + r.height / 2, 18, fg);
             }
+        }
+
+        let zoom_t = app.springs.get(SP_ZOOM_HINT).clamp(0.0, 1.0);
+        if zoom_t > 0.04 {
+            let ztxt = format!("{:.0}%", app.zoom * 100.0);
+            let pw = (sc.measure_text_bold(fonts, &ztxt, 11.5) + 24).max(54);
+            let ph = 26;
+            let px = win_w / 2 - pw / 2;
+            let py = win_h - STATUS_H - ph - 14 + ((1.0 - zoom_t) * 4.0).round() as i32;
+            let alpha = (zoom_t * 230.0).round() as u8;
+            sc.fill_rounded_rect(px, py, pw, ph, ph / 2, adwaita::dark::POPOVER_BG_COLOR, alpha);
+            sc.stroke_rounded_rect(px, py, pw, ph, ph / 2, accent.border_subtle, (zoom_t * 200.0).round() as u8);
+            let tw = sc.measure_text_bold(fonts, &ztxt, 11.5);
+            let fg = state_layer(adwaita::dark::POPOVER_BG_COLOR, accent.text_primary, (zoom_t * 100.0).round() as u32);
+            sc.draw_text_bold(fonts, &ztxt, px + (pw - tw) / 2, py + 17, 11.5, fg);
         }
     } else {
         let cw = 380.min((win_w - 24).max(220));
@@ -290,7 +335,6 @@ fn draw_app(
 
     // Paint the toolbar after the viewport so a panned image can't cover it.
     draw_toolbar_background(&mut sc, win_w, TOOLBAR_H, accent);
-    let press_dy = (app.springs.get(SP_BTN_PRESS).clamp(0.0, 1.0) * 1.5).round() as i32;
     for button in tool_buttons(win_w) {
         let hov = app.hover == HoverZone::ToolBtn(button.action);
         let mut bounds = button.bounds;
@@ -320,20 +364,23 @@ fn draw_app(
             "Prev" | "Fit" | "Rot L" => {
                 draw_linked_btn(&mut sc, fonts, bounds, (adwaita::RADIUS_SM, 0), "", hov, selected, accent);
                 if let Some(sym) = symbol {
-                    draw_symbol_state(&mut sc, sym, selected, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, 16, if selected { accent.on_primary } else { accent.text_secondary });
+                    let fg = if selected { accent.on_primary } else if hov { accent.text_primary } else { accent.text_secondary };
+                    draw_symbol_state(&mut sc, sym, selected, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, 16, fg);
                 }
             }
             "Rot R" => {
                 draw_linked_btn(&mut sc, fonts, bounds, (0, 0), "", hov, selected, accent);
                 if let Some(sym) = symbol {
-                    draw_symbol_state(&mut sc, sym, selected, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, 16, if selected { accent.on_primary } else { accent.text_secondary });
+                    let fg = if selected { accent.on_primary } else if hov { accent.text_primary } else { accent.text_secondary };
+                    draw_symbol_state(&mut sc, sym, selected, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, 16, fg);
                 }
             }
             "Next" | "100%" | "Flip H" => {
                 let lbl = if symbol.is_some() { "" } else { button.label };
                 draw_linked_btn(&mut sc, fonts, bounds, (0, adwaita::RADIUS_SM), lbl, hov, selected, accent);
                 if let Some(sym) = symbol {
-                    draw_symbol_state(&mut sc, sym, selected, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, 16, if selected { accent.on_primary } else { accent.text_secondary });
+                    let fg = if selected { accent.on_primary } else if hov { accent.text_primary } else { accent.text_secondary };
+                    draw_symbol_state(&mut sc, sym, selected, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, 16, fg);
                 }
             }
             "Delete" => {
@@ -353,12 +400,19 @@ fn draw_app(
     if info_t > 0.01 {
         if let Some(ref img) = app.image {
             let iw = 248;
-            let ih = 152;
-            let ix = win_w - ((iw + 14) as f32 * info_t).round() as i32;
+            let ih = 158;
+            let ix = win_w - iw - 12 + ((1.0 - info_t) * 16.0).round() as i32;
             let iy = TOOLBAR_H + 12;
-            sc.fill_rounded_rect(ix, iy, iw, ih, adwaita::RADIUS_MD, accent.bg_sidebar, 245);
-            sc.stroke_rounded_rect(ix, iy, iw, ih, adwaita::RADIUS_MD, accent.border_subtle, 230);
-            sc.draw_text_bold(fonts, "Image Details", ix + 16, iy + 24, 12.5, accent.text_primary);
+            let bg_alpha = (info_t * 246.0).round() as u8;
+            let brd_alpha = (info_t * 215.0).round() as u8;
+            sc.fill_rounded_rect(ix + 1, iy + 3, iw, ih, adwaita::RADIUS_MD, 0x000000, (info_t * 68.0).round() as u8);
+            sc.fill_rounded_rect(ix, iy, iw, ih, adwaita::RADIUS_MD, accent.surface, bg_alpha);
+            sc.stroke_rounded_rect(ix, iy, iw, ih, adwaita::RADIUS_MD, accent.border_hairline, brd_alpha);
+            let fg_pct = (info_t * 100.0).round() as u32;
+            let fg_pri = state_layer(accent.surface, accent.text_primary, fg_pct);
+            let fg_sec = state_layer(accent.surface, accent.text_secondary, fg_pct);
+            sc.draw_text_bold(fonts, "Image Details", ix + 16, iy + 25, 12.5, fg_pri);
+            sc.fill_rect(ix + 1, iy + 36, iw - 2, 1, accent.border_hairline, (info_t * 190.0).round() as u8);
             let mp = (img.width as f64 * img.height as f64) / 1_000_000.0;
             let rows = [
                 ("Format", img.format.clone()),
@@ -367,10 +421,10 @@ fn draw_app(
                 ("Zoom", format!("{:.0}%", app.zoom * 100.0)),
             ];
             for (r, (k, v)) in rows.iter().enumerate() {
-                let ry = iy + 50 + (r as i32) * 24;
-                sc.draw_text(fonts, k, ix + 16, ry, 11.0, accent.text_secondary);
+                let ry = iy + 58 + (r as i32) * 24;
+                sc.draw_text(fonts, k, ix + 16, ry, 11.0, fg_sec);
                 let vw = sc.measure_text_bold(fonts, v, 11.0);
-                sc.draw_text_bold(fonts, v, ix + iw - 16 - vw, ry, 11.0, accent.text_primary);
+                sc.draw_text_bold(fonts, v, ix + iw - 16 - vw, ry, 11.0, fg_pri);
             }
         }
     }
@@ -404,7 +458,7 @@ fn draw_app(
     let mut status_accent = accent;
     if fade_t < 0.99 {
         let pct = (fade_t * 100.0).round() as u32;
-        status_accent.text_secondary = rustx_common::theme::state_layer(
+        status_accent.text_secondary = state_layer(
             accent.bg_sidebar,
             accent.text_secondary,
             pct,
@@ -421,7 +475,7 @@ fn draw_app(
     if let Some(ref p) = app.confirm_delete {
         let modal_t = app.springs.get(SP_MODAL_POP).clamp(0.0, 1.0);
         let mut bounds = trash_modal_rect(win_w, win_h);
-        bounds.y += ((1.0 - modal_t) * 14.0).round() as i32;
+        bounds.y += ((1.0 - modal_t) * 8.0).round() as i32;
         draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
         let Rect { x: bx, y: by, width: bw, height: bh } = bounds;
         sc.draw_text_bold(fonts, "Move to Trash?", bx + 18, by + 32, 15.0, accent.text_primary);
@@ -478,10 +532,12 @@ fn main() {
         dialog: None,
         confirm_delete: None,
         pressed_tool: None,
+        pressed_osd: None,
         springs: SpringPool::with_reduced_motion(load_reduced_motion()),
         spinner_start: Instant::now(),
     };
     app.springs.snap(SP_STATUS_FADE, 1.0);
+    app.springs.snap(SP_IMG_REVEAL, 1.0);
 
     if let Some(p) = initial_path {
         win.set_title(&format!(
@@ -594,10 +650,13 @@ fn main() {
                     }
                 }
                 Event::ButtonRelease(e) if e.detail == 1 => {
-                    app.pressed_tool = None;
+                    let had_press = app.pressed_tool.take().is_some() || app.pressed_osd.take().is_some();
                     if app.dragging_pan {
                         app.dragging_pan = false;
                         win.set_cursor(AppCursor::Grab);
+                    }
+                    if had_press {
+                        frame.invalidate();
                     }
                 }
                 Event::ButtonPress(e) => {
@@ -625,8 +684,8 @@ fn main() {
                                     DialogPurpose::SaveCopy => {
                                         if let Some(ref img) = app.image {
                                             match save_rgba_png(&path, img) {
-                                                Ok(()) => app.status_msg = Some(format!("Saved {}", path.display())),
-                                                Err(err) => app.status_msg = Some(err),
+                                                Ok(()) => app.set_status(format!("Saved {}", path.display())),
+                                                Err(err) => app.set_status(err),
                                             }
                                         }
                                     }
@@ -641,7 +700,7 @@ fn main() {
 
                     if app.confirm_delete.is_some() && e.detail != 1 { continue; }
                     if e.detail == 4 || e.detail == 5 {
-                        if let Some(ref img) = app.image {
+                        if app.image.is_some() {
                             let old_zoom = app.zoom;
                             let factor = if e.detail == 4 { 1.15 } else { 1.0 / 1.15 };
                             app.zoom = (app.zoom * factor).clamp(0.1, 8.0);
@@ -653,7 +712,7 @@ fn main() {
                             let ratio = app.zoom / old_zoom;
                             app.pan_x += (lx as f32 - cx) * (1.0 - ratio);
                             app.pan_y += (ly as f32 - cy) * (1.0 - ratio);
-                            let _ = img;
+                            app.pulse_zoom_hint();
                             frame.invalidate();
                         }
                         continue;
@@ -662,12 +721,16 @@ fn main() {
                     if let Some(menu) = app.ctx_menu.take() {
                         if let Some(act) = menu.hit(lx, ly) {
                             match act {
-                                1 => app.fit_now(lw, lh),
+                                1 => {
+                                    app.fit_now(lw, lh);
+                                    app.pulse_zoom_hint();
+                                }
                                 2 => {
                                     app.zoom = 1.0;
                                     app.pan_x = 0.0;
                                     app.pan_y = 0.0;
                                     app.fit_mode = false;
+                                    app.pulse_zoom_hint();
                                 }
                                 3 => {
                                     if let Some(img) = app.image.take() {
@@ -689,9 +752,9 @@ fn main() {
                                         match apply_photo_as_wallpaper(p, app.image.as_ref(), app.modified_pixels) {
                                             Ok(()) => {
                                                 send_toast("RustX Photo", "rustx-photo", "Wallpaper Set", "Applied to desktop", 2600);
-                                                app.status_msg = Some("Wallpaper applied to desktop".into());
+                                                app.set_status("Wallpaper applied to desktop");
                                             }
-                                            Err(err) => app.status_msg = Some(err),
+                                            Err(err) => app.set_status(err),
                                         }
                                     }
                                 }
@@ -739,7 +802,7 @@ fn main() {
                             HoverZone::ModalOk => {
                                 if let Some(p) = app.confirm_delete.take() {
                                     if let Err(err) = trash_move(&p) {
-                                        app.status_msg = Some(err);
+                                        app.set_status(err);
                                     } else {
                                         app.gallery.retain(|x| x != &p);
                                         if app.gallery.is_empty() {
@@ -753,7 +816,7 @@ fn main() {
                                             let next = app.gallery_idx.min(app.gallery.len() - 1);
                                             open_gallery_idx(&mut app, next, &win);
                                         }
-                                        app.status_msg = Some("Moved to Trash".into());
+                                        app.set_status("Moved to Trash");
                                     }
                                 }
                             }
@@ -783,12 +846,16 @@ fn main() {
                                     let next = (app.gallery_idx + 1) % app.gallery.len();
                                     open_gallery_idx(&mut app, next, &win);
                                 }
-                                Some("Fit") => app.fit_now(lw, lh),
+                                Some("Fit") => {
+                                    app.fit_now(lw, lh);
+                                    app.pulse_zoom_hint();
+                                }
                                 Some("100%") => {
                                     app.zoom = 1.0;
                                     app.pan_x = 0.0;
                                     app.pan_y = 0.0;
                                     app.fit_mode = false;
+                                    app.pulse_zoom_hint();
                                 }
                                 Some("Rot L") => {
                                     if let Some(img) = app.image.take() {
@@ -830,10 +897,10 @@ fn main() {
                                     if let Some(ref p) = app.current_path {
                                         match apply_photo_as_wallpaper(p, app.image.as_ref(), app.modified_pixels) {
                                             Ok(()) => {
-                                                app.status_msg = Some("Wallpaper applied to desktop".into());
+                                                app.set_status("Wallpaper applied to desktop");
                                                 send_toast("RustX Photo", "rustx-photo", "Wallpaper Set", "Applied to desktop", 2600);
                                             }
-                                            Err(err) => app.status_msg = Some(err),
+                                            Err(err) => app.set_status(err),
                                         }
                                     }
                                 }
@@ -860,10 +927,16 @@ fn main() {
                             }
                             }
                             HoverZone::OsdPrev if !app.gallery.is_empty() => {
+                                app.pressed_osd = Some(HoverZone::OsdPrev);
+                                app.springs.snap(SP_BTN_PRESS, 1.0);
+                                app.springs.set_target(SP_BTN_PRESS, 0.0, PRESS);
                                 let prev = if app.gallery_idx == 0 { app.gallery.len() - 1 } else { app.gallery_idx - 1 };
                                 open_gallery_idx(&mut app, prev, &win);
                             }
                             HoverZone::OsdNext if !app.gallery.is_empty() => {
+                                app.pressed_osd = Some(HoverZone::OsdNext);
+                                app.springs.snap(SP_BTN_PRESS, 1.0);
+                                app.springs.set_target(SP_BTN_PRESS, 0.0, PRESS);
                                 let next = (app.gallery_idx + 1) % app.gallery.len();
                                 open_gallery_idx(&mut app, next, &win);
                             }
@@ -892,10 +965,11 @@ fn main() {
                                     open_gallery_idx(&mut app, idx, &win);
                                 } else if purpose == DialogPurpose::SaveCopy {
                                     if let Some(ref img) = app.image {
-                                        app.status_msg = Some(match save_rgba_png(&path, img) {
+                                        let msg = match save_rgba_png(&path, img) {
                                             Ok(()) => format!("Saved {}", path.display()),
                                             Err(err) => err,
-                                        });
+                                        };
+                                        app.set_status(msg);
                                     }
                                 }
                             }
@@ -942,6 +1016,8 @@ fn main() {
                     let (lw, lh) = win.logical_size(&canvas);
                     app.fit_now(lw, lh);
                     app.status_msg = None;
+                    app.springs.snap(SP_IMG_REVEAL, 0.0);
+                    app.springs.set_target(SP_IMG_REVEAL, 1.0, SMOOTH);
                     app.springs.snap(SP_STATUS_FADE, 0.0);
                     app.springs.set_target(SP_STATUS_FADE, 1.0, SETTLE);
                 }
@@ -967,7 +1043,9 @@ fn main() {
             break;
         }
         let spinning = app.loading && !app.springs.reduced_motion;
-        if app.springs.tick() || spinning {
+        let was_anim = app.springs.any_active();
+        let still_anim = app.springs.tick();
+        if was_anim || still_anim || spinning {
             frame.invalidate();
         }
         frame.present(&win, &mut canvas, |canvas| {

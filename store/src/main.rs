@@ -14,7 +14,7 @@ use rustx_common::app::{
     KEY_ESCAPE, KEY_KP_ENTER, KEY_RETURN,
 };
 use rustx_common::gfx::FontCache;
-use rustx_common::motion::{load_reduced_motion, PRESS, SMOOTH, SNAPPY};
+use rustx_common::motion::{load_reduced_motion, PRESS, SNAPPY};
 use std::io::Read;
 use std::sync::mpsc;
 use ui::{
@@ -263,6 +263,8 @@ fn main() {
                             HitZone::CardToggle(_)
                                 | HitZone::CardLaunch(_)
                                 | HitZone::CardRemove(_)
+                                | HitZone::AptToggle(_)
+                                | HitZone::UpdateToggle(_)
                                 | HitZone::FooterInstall
                         ) {
                             state.pressed = zone.clone();
@@ -450,7 +452,7 @@ fn main() {
                                 state.springs.set_target(
                                     SP_LOG_DRAWER_T,
                                     if state.show_logs { 1.0 } else { 0.0 },
-                                    SMOOTH,
+                                    SNAPPY,
                                 );
                                 state.clamp_scroll();
                                 frame.invalidate();
@@ -591,7 +593,9 @@ fn main() {
 
         let spinning = (state.busy || state.apt_searching || state.updates_checking || refreshing)
             && !state.springs.reduced_motion;
-        if state.springs.tick() || spinning {
+        let was_anim = state.springs.any_active();
+        let still_anim = state.springs.tick();
+        if was_anim || still_anim || spinning {
             frame.invalidate();
         }
         frame.present(&win, &mut canvas, |canvas| {

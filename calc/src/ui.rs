@@ -1,7 +1,7 @@
 use crate::engine::{close_open_parens, eval_expr, eval_forgiving, format_number, AngleMode, CalcEnv};
 use rustx_common::gfx::{FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_icon_badge, draw_icon_btn, draw_symbol, Symbol};
-use rustx_common::motion::{SpringPool, BOUNCY, PRESS, SETTLE, SNAPPY};
+use rustx_common::motion::{SpringPool, PRESS, SETTLE, SNAPPY};
 use rustx_common::theme::{adwaita, state_layer, AccentPalette};
 use rustx_common::ui::{draw_btn, draw_toolbar_background, Rect};
 use serde::{Deserialize, Serialize};
@@ -617,7 +617,7 @@ impl CalcApp {
                 self.last_error = None;
                 self.just_evaluated = true;
                 self.springs.snap(S_RESULT_POP, 1.0);
-                self.springs.set_target(S_RESULT_POP, 0.0, BOUNCY);
+                self.springs.set_target(S_RESULT_POP, 0.0, SNAPPY);
             }
             Err(e) => {
                 self.last_error = Some(e);
@@ -1145,9 +1145,9 @@ pub fn draw_calc(
             break;
         }
     }
-    let pop = app.springs.get(S_RESULT_POP).clamp(-0.3, 1.25);
+    let pop = app.springs.get(S_RESULT_POP).clamp(0.0, 1.0);
     let main_fitted = fit_right_text(sc, fonts, &main_txt, main_px, true, inner_max_w);
-    let mut anim_px = (main_px * (1.0 + pop * 0.10)).clamp(14.0, 44.0);
+    let mut anim_px = (main_px * (1.0 + pop * 0.05)).clamp(14.0, 42.0);
     if anim_px > main_px && sc.measure_text_bold(fonts, &main_fitted, anim_px) > inner_max_w {
         let base_w = sc.measure_text_bold(fonts, &main_fitted, main_px).max(1) as f32;
         let max_px = (main_px * (inner_max_w as f32 / base_w)).max(main_px);
@@ -1162,7 +1162,7 @@ pub fn draw_calc(
     } else {
         dy + dh - 22
     };
-    let main_y = base_y - (pop * 4.0).round() as i32;
+    let main_y = base_y - (pop * 2.0).round() as i32;
     sc.draw_text_bold(fonts, &main_fitted, dx + dw - 14 - main_w, main_y, anim_px, accent.text_primary);
 
     if let Some(ref preview) = app.live_preview {
@@ -1204,9 +1204,9 @@ pub fn draw_calc(
         for (i, &mr) in mem_rs.iter().enumerate() {
             let dimmed = (i == 0 || i == 1) && app.env.memory == 0.0;
             let hov = app.hover == HoverZone::MemBtn(i);
-            let pt = app.springs.get(S_MEM_BASE + i as u64).clamp(0.0, 1.2);
-            let inset = (pt.max(0.0) * 2.0).round() as i32;
-            let rad = (adwaita::RADIUS_SM - if pt > 0.2 { 2 } else { 0 }).max(5);
+            let pt = app.springs.get(S_MEM_BASE + i as u64).clamp(0.0, 1.0);
+            let inset = (pt * 1.5).round() as i32;
+            let rad = (adwaita::RADIUS_SM - if pt > 0.3 { 1 } else { 0 }).max(6);
             let (bg, brd, fg) = if app.pressed == Some(HoverZone::MemBtn(i)) {
                 (accent.surface_active, accent.border_subtle, accent.text_primary)
             } else if hov && !dimmed {
@@ -1248,9 +1248,9 @@ pub fn draw_calc(
                 let z = HoverZone::SciKey(idx);
                 let hov = app.hover == z;
                 let press = app.pressed == Some(z);
-                let pt = app.springs.get(S_SCI_BASE + idx as u64).clamp(0.0, 1.2);
-                let inset = (pt.max(0.0) * 2.5).round() as i32;
-                let rad = (adwaita::RADIUS_SM - (pt.max(0.0) * 2.0).round() as i32).max(6);
+                let pt = app.springs.get(S_SCI_BASE + idx as u64).clamp(0.0, 1.0);
+                let inset = (pt * 1.5).round() as i32;
+                let rad = (adwaita::RADIUS_SM - if pt > 0.3 { 1 } else { 0 }).max(6);
                 let (bg, brd, fg) = if press {
                     (accent.surface_active, accent.border_subtle, accent.text_primary)
                 } else if hov {
@@ -1281,9 +1281,9 @@ pub fn draw_calc(
             let z = HoverZone::BasicKey(idx);
             let hov = app.hover == z;
             let press = app.pressed == Some(z);
-            let pt = app.springs.get(S_BASIC_BASE + idx as u64).clamp(0.0, 1.2);
-            let inset = (pt.max(0.0) * 2.5).round() as i32;
-            let rad = (adwaita::RADIUS_SM - (pt.max(0.0) * 2.0).round() as i32).max(6);
+            let pt = app.springs.get(S_BASIC_BASE + idx as u64).clamp(0.0, 1.0);
+            let inset = (pt * 1.5).round() as i32;
+            let rad = (adwaita::RADIUS_SM - if pt > 0.3 { 1 } else { 0 }).max(6);
             let (kx, ky, kw, kh) = (cx + inset, ry + inset, cw - inset * 2, rh - inset * 2);
 
             match spec.kind {
@@ -1367,7 +1367,7 @@ pub fn draw_calc(
     let hist_t = app.springs.get(S_HIST).clamp(0.0, 1.0);
     if app.show_history || hist_t > 0.005 {
         let base_ov = history_overlay_rect(disp_r, lw, lh);
-        let dy = ((1.0 - hist_t) * 24.0).round() as i32;
+        let dy = ((1.0 - hist_t) * 10.0).round() as i32;
         let ov = (base_ov.0, base_ov.1 + dy, base_ov.2, base_ov.3);
         let bg_a = (hist_t * 252.0).round().clamp(0.0, 255.0) as u8;
         let brd_a = (hist_t * 220.0).round().clamp(0.0, 255.0) as u8;

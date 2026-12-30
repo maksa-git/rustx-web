@@ -1,12 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" version="1.1">
- <rect opacity="0.2" width="54" height="50" x="5" y="8" rx="8" ry="8"/>
- <rect fill="#1e293b" width="54" height="50" x="5" y="7" rx="8" ry="8"/>
- <rect fill="#0f172a" width="44" height="40" x="10" y="12" rx="5" ry="5"/>
- <path fill="#06b6d4" d="M12 12h9v3h-6v6h-3v-9zm40 0v9h-3v-6h-6v-3h9zM12 52v-9h3v6h6v3h-9zm40 0h-9v-3h6v-6h3v9z"/>
- <circle fill="#38bdf8" opacity="0.22" cx="32" cy="32" r="14"/>
- <circle fill="#0ea5e9" cx="32" cy="32" r="10.5"/>
- <circle fill="#0c4a6e" cx="32" cy="32" r="6.5"/>
- <circle fill="#e0f2fe" cx="29" cy="29" r="2.2"/>
- <circle fill="#ef4444" cx="46.5" cy="18.5" r="2.5"/>
- <path fill="#ffffff" opacity="0.16" d="M13 7C8.568 7 5 10.568 5 15v1C5 11.568 8.568 8 13 8h38c4.432 0 8 3.568 8 8v-1c0-4.432-3.568-8-8-8H13z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="sbody" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3d3846"/>
+      <stop offset="100%" stop-color="#2e2e32"/>
+    </linearGradient>
+  </defs>
+  <rect x="5" y="9" width="54" height="48" rx="10" fill="#1d1d20" opacity="0.45"/>
+  <rect x="5" y="7" width="54" height="48" rx="10" fill="#241f31"/>
+  <rect x="5" y="7" width="54" height="45" rx="10" fill="url(#sbody)"/>
+  <rect x="10" y="12" width="44" height="35" rx="5.5" fill="#1d1d20"/>
+  <path d="M13 15h8v2.8h-5.2V23H13v-8zm38 0v8h-2.8v-5.2H43V15h8zM13 44v-8h2.8v5.2H21V44h-8zm38 0h-8v-2.8h5.2V36H51v8z" fill="#62a0ea"/>
+  <circle cx="32" cy="29.5" r="10.5" fill="#3584e4"/>
+  <circle cx="32" cy="29.5" r="6.5" fill="#1a5fb4"/>
+  <circle cx="29.2" cy="26.7" r="2.1" fill="#f6f5f4" opacity="0.9"/>
+  <circle cx="45.5" cy="18.5" r="2.4" fill="#e01b24"/>
+  <rect x="5.75" y="7.75" width="52.5" height="43.5" rx="9.25" fill="none" stroke="#f6f5f4" stroke-opacity="0.10" stroke-width="1.5"/>
 </svg>

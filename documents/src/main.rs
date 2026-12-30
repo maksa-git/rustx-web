@@ -11,7 +11,7 @@ use model::{
 };
 use render::{
     draw_app, hit_test_ui, DialogPurpose, DocState, HoverZone, PageCacheKey, SidebarTab, ZoomMode,
-    SP_DIALOG, SP_FINDBAR, SP_SIDEBAR_TAB,
+    SP_BTN_PRESS, SP_DIALOG, SP_FINDBAR, SP_SIDEBAR_SLIDE, SP_SIDEBAR_TAB,
 };
 use rustx_common::app::{
     next_poll_timeout_ms, AppCursor, AppFrame, AppWindow, SelfPipe, WindowEvent, KEY_BACKSPACE,
@@ -19,7 +19,7 @@ use rustx_common::app::{
     KEY_RIGHT, KEY_UP,
 };
 use rustx_common::gfx::{FontCache, ScaledCanvas};
-use rustx_common::motion::{load_reduced_motion, SETTLE, SNAPPY};
+use rustx_common::motion::{load_reduced_motion, PRESS, SNAPPY};
 use rustx_common::notify::send_toast;
 use rustx_common::ui::{FileDialog, FileDialogMode, FileDialogOutcome};
 use rustx_media::classify::spawn_pkg_install;
@@ -113,11 +113,11 @@ fn copy_current_content(win: &mut AppWindow, state: &mut DocState) {
         _ => String::new(),
     };
     if text.trim().is_empty() {
-        state.status_msg = Some("Nothing copyable on current view".into());
+        state.set_status("Nothing copyable on current view");
     } else {
         let len = text.len();
         win.copy_to_clipboard(text);
-        state.status_msg = Some(format!("Copied {} bytes to clipboard", len));
+        state.set_status(format!("Copied {} bytes to clipboard", len));
     }
 }
 
@@ -241,7 +241,9 @@ fn main() {
         });
         let spinning = (state.installing_tool || waiting_page_render) && !state.springs.reduced_motion;
 
-        if state.springs.tick() || spinning {
+        let was_anim = state.springs.any_active();
+        let still_anim = state.springs.tick();
+        if was_anim || still_anim || spinning {
             frame.invalidate();
         }
 
@@ -276,14 +278,14 @@ fn main() {
                                 .as_ref()
                                 .map(|_| "Incorrect password. Try again.".to_string());
                             state.password_prompt = Some((path, String::new(), err));
-                            state.springs.snap(SP_DIALOG, 18.0);
-                            state.springs.set_target(SP_DIALOG, 0.0, SETTLE);
+                            state.springs.snap(SP_DIALOG, 8.0);
+                            state.springs.set_target(SP_DIALOG, 0.0, SNAPPY);
                             frame.invalidate();
                         }
                         DocOpenResult::Error(e) => {
                             state.loading = false;
                             state.password_prompt = None;
-                            state.status_msg = Some(e.clone());
+                            state.set_status(e.clone());
                             state.error_msg = Some(e);
                             frame.invalidate();
                         }
@@ -309,7 +311,7 @@ fn main() {
                                     opener.submit((p, String::new()));
                                 }
                             }
-                            Err(e) => state.status_msg = Some(e),
+                            Err(e) => state.set_status(e),
                         }
                         frame.invalidate();
                     }
@@ -397,10 +399,10 @@ fn main() {
                                         DialogPurpose::ExportFile => {
                                             match export_doc_to_path(&state, &p, vw, vh) {
                                                 Ok(msg) => {
-                                                    state.status_msg = Some(msg.clone());
+                                                    state.set_status(msg.clone());
                                                     send_toast("RustX Documents", "rustx-documents", "Exported", &msg, 2600);
                                                 }
-                                                Err(err) => state.status_msg = Some(err),
+                                                Err(err) => state.set_status(err),
                                             }
                                         }
                                     }
@@ -432,6 +434,7 @@ fn main() {
                             state.zoom_val = next_z;
                             state.zoom_mode = ZoomMode::Custom(next_z);
                             state.reflow_version = state.reflow_version.wrapping_add(1);
+                            state.pulse_page_hint();
                             frame.invalidate();
                             continue;
                         }
@@ -507,6 +510,17 @@ fn main() {
                     if e.detail == 1 {
                         state.status_msg = None;
                         let hit = hit_test_ui(&state, lx, ly, lw, lh);
+                        if matches!(
+                            hit,
+                            HoverZone::Tool(_)
+                                | HoverZone::FindPrev
+                                | HoverZone::FindNext
+                                | HoverZone::FindClose
+                        ) {
+                            state.pressed = hit;
+                            state.springs.snap(SP_BTN_PRESS, 1.0);
+                            state.springs.set_target(SP_BTN_PRESS, 0.0, PRESS);
+                        }
                         state.find_focused = hit == HoverZone::FindInput;
                         let now = std::time::Instant::now();
                         state.last_click = Some((now, lx, ly));
@@ -571,11 +585,13 @@ fn main() {
                                             if matches!(doc.content, DocContent::Spreadsheet { .. }) {
                                                 if idx < doc.meta.page_count {
                                                     state.jump_to_target(JumpTarget::Sheet(idx));
+                                                    state.pulse_page_hint();
                                                 }
                                             } else if idx < doc.meta.page_count {
                                                 state.cur_page = idx;
                                                 state.scroll_x = 0;
                                                 state.scroll_y = 0;
+                                                state.pulse_page_hint();
                                             }
                                         }
                                         SidebarTab::Bookmarks => {
@@ -585,6 +601,7 @@ fn main() {
                                                     _ => JumpTarget::Page(pg),
                                                 };
                                                 state.jump_to_target(target);
+                                                state.pulse_page_hint();
                                             }
                                         }
                                     }
@@ -599,6 +616,7 @@ fn main() {
                             }
                             HoverZone::SheetTab(idx) => {
                                 state.jump_to_target(JumpTarget::Sheet(idx));
+                                state.pulse_page_hint();
                             }
                             HoverZone::SheetCell(r, c) => {
                                 state.sel_cell = (r, c);
@@ -639,16 +657,28 @@ fn main() {
                                         DialogPurpose::OpenDoc,
                                     ));
                                 }
-                                1 => state.sidebar_open = !state.sidebar_open,
+                                1 => {
+                                    state.sidebar_open = !state.sidebar_open;
+                                    state.springs.set_target(
+                                        SP_SIDEBAR_SLIDE,
+                                        if state.sidebar_open { 1.0 } else { 0.0 },
+                                        SNAPPY,
+                                    );
+                                }
                                 2 => {
                                     if matches!(state.doc.as_ref().map(|d| &d.content), Some(DocContent::Spreadsheet { .. })) {
                                         if state.cur_sheet > 0 {
                                             state.jump_to_target(JumpTarget::Sheet(state.cur_sheet - 1));
+                                            state.pulse_page_hint();
                                         }
                                     } else {
+                                        let prev = state.cur_page;
                                         state.cur_page = state.cur_page.saturating_sub(1);
                                         state.scroll_x = 0;
                                         state.scroll_y = 0;
+                                        if state.cur_page != prev {
+                                            state.pulse_page_hint();
+                                        }
                                     }
                                 }
                                 3 => {
@@ -656,11 +686,13 @@ fn main() {
                                         if let DocContent::Spreadsheet { sheets } = &d.content {
                                             if state.cur_sheet + 1 < sheets.len() {
                                                 state.jump_to_target(JumpTarget::Sheet(state.cur_sheet + 1));
+                                                state.pulse_page_hint();
                                             }
                                         } else if state.cur_page + 1 < d.meta.page_count {
                                             state.cur_page += 1;
                                             state.scroll_x = 0;
                                             state.scroll_y = 0;
+                                            state.pulse_page_hint();
                                         }
                                     }
                                 }
@@ -669,27 +701,32 @@ fn main() {
                                     state.zoom_val = nz;
                                     state.zoom_mode = ZoomMode::Custom(nz);
                                     state.reflow_version = state.reflow_version.wrapping_add(1);
+                                    state.pulse_page_hint();
                                 }
                                 5 => {
                                     state.zoom_mode = ZoomMode::FitWidth;
                                     state.scroll_x = 0;
                                     state.scroll_y = 0;
+                                    state.pulse_page_hint();
                                 }
                                 6 => {
                                     state.zoom_mode = ZoomMode::FitPage;
                                     state.scroll_x = 0;
                                     state.scroll_y = 0;
+                                    state.pulse_page_hint();
                                 }
                                 7 => {
                                     state.zoom_val = 1.0;
                                     state.zoom_mode = ZoomMode::Custom(1.0);
                                     state.reflow_version = state.reflow_version.wrapping_add(1);
+                                    state.pulse_page_hint();
                                 }
                                 8 => {
                                     let nz = (state.effective_visual_zoom(vw, vh) + 0.2).clamp(0.25, 4.0);
                                     state.zoom_val = nz;
                                     state.zoom_mode = ZoomMode::Custom(nz);
                                     state.reflow_version = state.reflow_version.wrapping_add(1);
+                                    state.pulse_page_hint();
                                 }
                                 9 => state.rot_quarters = (state.rot_quarters + 1) % 4,
                                 10 => {
@@ -740,14 +777,14 @@ fn main() {
                                         } else {
                                             format!("Removed bookmark for {label} {}", index + 1)
                                         };
-                                        state.status_msg = Some(msg);
+                                        state.set_status(msg);
                                     }
                                 }
                                 15 => {
                                     state.show_info = !state.show_info;
                                     if state.show_info {
-                                        state.springs.snap(SP_DIALOG, 18.0);
-                                        state.springs.set_target(SP_DIALOG, 0.0, SETTLE);
+                                        state.springs.snap(SP_DIALOG, 8.0);
+                                        state.springs.set_target(SP_DIALOG, 0.0, SNAPPY);
                                     }
                                 }
                                 _ => {}
@@ -768,10 +805,17 @@ fn main() {
                     }
                 }
                 Event::ButtonRelease(e) => {
-                    if e.detail == 1 && state.dragging_pan {
-                        state.dragging_pan = false;
-                        win.set_cursor(AppCursor::Default);
-                        frame.invalidate();
+                    if e.detail == 1 {
+                        let had_press = state.pressed != HoverZone::None;
+                        state.pressed = HoverZone::None;
+                        let was_dragging = state.dragging_pan;
+                        if was_dragging {
+                            state.dragging_pan = false;
+                            win.set_cursor(AppCursor::Default);
+                        }
+                        if had_press || was_dragging {
+                            frame.invalidate();
+                        }
                     }
                 }
                 Event::KeyPress(e) => {
@@ -790,8 +834,8 @@ fn main() {
                                     }
                                     DialogPurpose::ExportFile => {
                                         match export_doc_to_path(&state, &p, vw, vh) {
-                                            Ok(msg) => state.status_msg = Some(msg),
-                                            Err(err) => state.status_msg = Some(err),
+                                            Ok(msg) => state.set_status(msg),
+                                            Err(err) => state.set_status(err),
                                         }
                                     }
                                 }
@@ -863,25 +907,37 @@ fn main() {
                         }
                         match sym {
                             KEY_LEFT | KEY_PAGE_UP => {
-                                if state.cur_page > 0 {
+                                let changed = if state.cur_page > 0 {
                                     state.cur_page -= 1;
                                     state.scroll_x = 0;
                                     state.scroll_y = 0;
-                                }
+                                    true
+                                } else {
+                                    false
+                                };
                                 if matches!(doc.content, DocContent::Reflow { .. }) {
                                     state.reflow_scroll = (state.reflow_scroll - 240).max(0);
+                                }
+                                if changed {
+                                    state.pulse_page_hint();
                                 }
                                 frame.invalidate();
                             }
                             KEY_RIGHT | KEY_PAGE_DOWN => {
-                                if state.cur_page + 1 < doc.meta.page_count {
+                                let changed = if state.cur_page + 1 < doc.meta.page_count {
                                     state.cur_page += 1;
                                     state.scroll_x = 0;
                                     state.scroll_y = 0;
-                                }
+                                    true
+                                } else {
+                                    false
+                                };
                                 if matches!(doc.content, DocContent::Reflow { .. }) {
                                     let max_s = (state.reflow_layout.total_h - vh).max(0);
                                     state.reflow_scroll = (state.reflow_scroll + 240).min(max_s);
+                                }
+                                if changed {
+                                    state.pulse_page_hint();
                                 }
                                 frame.invalidate();
                             }

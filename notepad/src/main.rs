@@ -8,7 +8,7 @@ use rustx_common::app::{
 };
 use rustx_common::gfx::{scale_i32, Canvas, FontCache, MonoFontCache, ScaledCanvas};
 use rustx_common::icons::{draw_icon_input, draw_symbol, draw_symbol_state, Symbol};
-use rustx_common::motion::{load_reduced_motion, SpringPool, BOUNCY, PRESS, SETTLE, SNAPPY};
+use rustx_common::motion::{load_reduced_motion, SpringPool, PRESS, SETTLE, SNAPPY};
 use rustx_common::notify::send_toast;
 use rustx_common::theme::{adwaita, state_layer, AccentPalette};
 use rustx_common::ui::{
@@ -167,7 +167,7 @@ impl NotepadApp {
         self.springs.set_target(S_TAB_W, tw as f32, SNAPPY);
         self.springs.set_target(S_FINDBAR, if self.find_open { 1.0 } else { 0.0 }, SETTLE);
         if self.close_confirm.is_some() {
-            self.springs.set_target(S_MODAL, 1.0, BOUNCY);
+            self.springs.set_target(S_MODAL, 1.0, SNAPPY);
         } else {
             self.springs.set_target(S_MODAL, 0.0, SNAPPY);
         }
@@ -452,7 +452,7 @@ fn draw_app(
         let right = if is_end { adwaita::RADIUS_SM } else { 0 };
         let text = draw_tonal_segment(&mut sc, draw_bounds, (left, right), hov, active, accent);
         if !is_start {
-            sc.fill_rect(bx, by + 4, 1, bh - 8, accent.border_hairline, 255);
+            sc.fill_rect(bx, draw_bounds.y + 4, 1, (draw_bounds.height - 8).max(4), accent.border_hairline, 255);
         }
         let tw = sc.measure_text_bold(fonts, lbl, 11.5);
         let tx = if let Some(symbol) = TOOL_SYMBOLS[i] {
@@ -533,7 +533,7 @@ fn draw_app(
         let fy = TOOLBAR_H + TABBAR_H;
         sc.fill_rect(0, fy, win_w, cur_fb_h, accent.bg_header, 255);
         sc.fill_rect(0, fy + cur_fb_h - 1, win_w, 1, accent.border_hairline, 255);
-        if cur_fb_h >= 28 && find_t > 0.25 {
+        if cur_fb_h >= 22 && find_t > 0.2 {
             let row_y = fy + (cur_fb_h - 26) / 2;
             let fw = ((win_w - 320) / 2).clamp(110, 220);
             draw_icon_input(&mut sc, fonts, Rect::new(10, row_y, fw, 26), &app.find_query, "Find text...", Symbol::Search, app.find_focus == 1, accent);
@@ -716,21 +716,21 @@ fn draw_app(
     let right_stat = format!("{}  ·  UTF-8  ·  {}px", buf.lang.label(), app.font_px as i32);
     draw_status_bar(&mut sc, fonts, win_w, win_h, STATUS_H, &left_stat, &right_stat, accent);
 
-    // Overlays with spring pop-in
-    let ctx_t = app.springs.get(S_CTX).clamp(0.0, 1.15);
+    // Overlays with crisp micro pop-in
+    let ctx_t = app.springs.get(S_CTX).clamp(0.0, 1.0);
     if let Some(ref mut menu) = app.ctx_menu {
         let orig_y = menu.y;
-        menu.y = orig_y + ((1.0 - ctx_t) * 6.0).round() as i32;
+        menu.y = orig_y + ((1.0 - ctx_t) * 5.0).round() as i32;
         menu.draw(&mut sc, fonts, accent);
         menu.y = orig_y;
     }
     if let Some(ref dlg) = app.dialog {
         dlg.draw(&mut sc, fonts, win_w, win_h, accent);
     }
-    let modal_t = app.springs.get(S_MODAL).clamp(0.0, 1.15);
+    let modal_t = app.springs.get(S_MODAL).clamp(0.0, 1.0);
     if app.close_confirm.is_some() || modal_t > 0.01 {
         let base_bounds = Rect::centered((win_w, win_h), CLOSE_MODAL_SIZE);
-        let dy = ((1.0 - modal_t) * 14.0).round() as i32;
+        let dy = ((1.0 - modal_t) * 7.0).round() as i32;
         let bounds = Rect::new(base_bounds.x, base_bounds.y + dy, base_bounds.width, base_bounds.height);
         draw_modal_surface(&mut sc, (win_w, win_h), bounds, accent);
         let Rect { x: bx, y: by, width: bw, height: bh } = bounds;
