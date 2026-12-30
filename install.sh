@@ -469,6 +469,7 @@ if [ -n "${LC_ALL:-}" ] && { [ "${LC_ALL}" = "C" ] || [ "${LC_ALL}" = "POSIX" ];
     unset LC_ALL
 fi
 export LC_CTYPE="${LANG}"
+export RUSTX_CONFIG="${RUSTX_CONFIG:-/var/lib/rustx-web/config.conf}"
 
 # The supervisor reads MODE (absent means desktop). Only streamed sessions
 # start a display server, desktop shell/kiosk, D-Bus and audio.
@@ -502,6 +503,7 @@ Environment=HOME=${USER_HOME}
 Environment=USER=${DESK_USER}
 Environment=LOGNAME=${DESK_USER}
 Environment=LANG=C.UTF-8
+Environment=RUSTX_CONFIG=/var/lib/rustx-web/config.conf
 Nice=-5
 ExecStartPre=!/usr/bin/install -d -m 1777 /tmp/.X11-unix
 ExecStart=/usr/local/bin/rustx-web-session
@@ -536,6 +538,7 @@ export HOME="${USER_HOME}"
 export USER="${DESK_USER}"
 export LOGNAME="${DESK_USER}"
 export LANG="C.UTF-8"
+export RUSTX_CONFIG="/var/lib/rustx-web/config.conf"
 
 depend() {
     need net

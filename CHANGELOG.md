@@ -2,6 +2,14 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## v2.4.1 — Fix First-Run Setup Config Persistence
+
+- Fixed `Save service configuration` failing with `Operation failed. See the service log.` when finishing setup or saving mode/password on fresh installations where `/etc/rustx-web/config.conf` is a symlink to `/var/lib/rustx-web/config.conf`.
+- `rustx-web-daemon` now resolves its default config path to `/var/lib/rustx-web/config.conf` when it is a regular file while keeping `atomic_write()` symlink refusal intact, so both existing installs upgraded via `rustx-update` and fresh installs work seamlessly.
+- `install.sh` now explicitly sets `RUSTX_CONFIG=/var/lib/rustx-web/config.conf` in `rustx-web-session`, the systemd unit, and the OpenRC init script.
+- Logged full error cause chains (`{error:#}`) in `ApiError::internal` so service journal entries show the exact underlying failure.
+- Rebuilt static `x86_64-unknown-linux-musl` `bin/rustx-web-daemon` and updated `SHA256SUMS`.
+
 ## v2.4.0 — Dark Libadwaita Unification & Analytical Micro-Motion
 
 - **Analytical Few-Frame Micro-Motion Engine (`common/src/motion.rs`):** Replaced multi-step Euler integration with exact closed-form damped harmonic oscillator stepping (underdamped, critically damped, and overdamped regimes) that stays unconditionally stable and frame-rate independent under dropped frames or low FPS. Tightened presets (`MICRO`, `PRESS`, `SNAPPY`, `SETTLE`, `SMOOTH`, `BOUNCY`) to crisp ~75–155 ms micro-animations, lowered active tick rate to `ACTIVE_TICK_MS = 24` (~41 Hz while animating, strictly asleep when idle), and raised `MAX_DT_SECS = 0.120` so frame drops converge in 1–2 ticks.

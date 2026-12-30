@@ -693,7 +693,7 @@ impl ApiError {
     }
 
     fn internal(error: impl std::fmt::Display) -> Self {
-        tracing::warn!("{error}");
+        tracing::warn!("{error:#}");
         Self(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Operation failed. See the service log.".into(),

@@ -79,12 +79,28 @@ impl Default for AppConfig {
     }
 }
 
+const SERVICE_CONFIG_PATH: &str = "/var/lib/rustx-web/config.conf";
+const LEGACY_CONFIG_PATH: &str = "/etc/rustx-web/config.conf";
+
+fn resolve_default_config_path(service: &std::path::Path, legacy: &std::path::Path) -> PathBuf {
+    if fs::symlink_metadata(service).is_ok_and(|m| m.file_type().is_file()) {
+        service.to_path_buf()
+    } else {
+        legacy.to_path_buf()
+    }
+}
+
 fn config_path() -> PathBuf {
     std::env::var("RUSTX_CONFIG")
         .ok()
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/etc/rustx-web/config.conf"))
+        .unwrap_or_else(|| {
+            resolve_default_config_path(
+                std::path::Path::new(SERVICE_CONFIG_PATH),
+                std::path::Path::new(LEGACY_CONFIG_PATH),
+            )
+        })
 }
 
 fn strip_outer_quotes(s: &str) -> &str {
@@ -1990,6 +2006,51 @@ mod tests {
         }
 
         handle.abort();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_config_path_prefers_real_service_file() {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = PathBuf::from(format!(
+            "/tmp/rustx-cfg-resolve-{}-{}",
+            std::process::id(),
+            nanos
+        ));
+        let service_dir = dir.join("var-lib");
+        let legacy_dir = dir.join("etc");
+        fs::create_dir_all(&service_dir).unwrap();
+        fs::create_dir_all(&legacy_dir).unwrap();
+        let service_path = service_dir.join("config.conf");
+        let legacy_path = legacy_dir.join("config.conf");
+
+        // Neither exists yet -> falls back to legacy path.
+        assert_eq!(
+            resolve_default_config_path(&service_path, &legacy_path),
+            legacy_path
+        );
+
+        // Regular service file + legacy symlink -> resolves to real service file.
+        fs::write(&service_path, "MODE=setup\n").unwrap();
+        std::os::unix::fs::symlink(&service_path, &legacy_path).unwrap();
+        assert_eq!(
+            resolve_default_config_path(&service_path, &legacy_path),
+            service_path
+        );
+
+        // Symlink at service path -> does not bypass atomic_write symlink guard.
+        let other = dir.join("other.conf");
+        fs::write(&other, "MODE=setup\n").unwrap();
+        fs::remove_file(&service_path).unwrap();
+        std::os::unix::fs::symlink(&other, &service_path).unwrap();
+        assert_eq!(
+            resolve_default_config_path(&service_path, &legacy_path),
+            legacy_path
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 
