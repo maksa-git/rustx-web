@@ -484,10 +484,10 @@ fn draw_app_card(
         || state.hover == HitZone::CardRemove(app_idx);
 
     let shade = if accent.is_light() { 0x000000 } else { 0xFFFFFF };
-    let card_bg = th::state_layer(accent.bg_base, shade, if accent.is_light() { 4 } else { 7 });
+    let card_bg = accent.surface_elevated;
     if is_queued {
         sc.fill_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.soft_bg, 255);
-        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.primary, 190);
+        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.primary, 175);
     } else if card_hover {
         sc.fill_rounded_rect(
             x,
@@ -495,11 +495,13 @@ fn draw_app_card(
             w,
             CARD_H,
             adwaita::RADIUS_MD,
-            th::state_layer(card_bg, shade, 5),
+            th::state_layer(card_bg, shade, 4),
             255,
         );
+        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, shade, 26);
     } else {
         sc.fill_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, card_bg, 255);
+        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, shade, 18);
     }
 
     // Real SVG/PNG app icon
@@ -583,7 +585,7 @@ fn draw_app_card(
     let desc = sc.truncate_text(fonts, &app.desc, 12.0, (w - CARD_PAD * 2).max(40));
     sc.draw_text(fonts, &desc, x + CARD_PAD, y + 70, 12.0, accent.text_secondary);
 
-    // Bottom Adwaita 9px action buttons
+    // Bottom flat action buttons
     let press_dy = (state.springs.get(SP_BTN_PRESS).clamp(0.0, 1.0) * 1.5).round() as i32;
     let by = y + CARD_ACTION_Y;
     let bx = x + CARD_PAD;
@@ -621,10 +623,10 @@ fn draw_apt_card(
     let is_queued = state.apt_queued.contains(&hit.pkg);
     let is_hover = state.hover == HitZone::AptToggle(idx);
     let shade = if accent.is_light() { 0x000000 } else { 0xFFFFFF };
-    let card_bg = th::state_layer(accent.bg_base, shade, if accent.is_light() { 4 } else { 7 });
+    let card_bg = accent.surface_elevated;
     if is_queued {
         sc.fill_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.soft_bg, 255);
-        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.primary, 190);
+        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.primary, 175);
     } else if is_hover {
         sc.fill_rounded_rect(
             x,
@@ -632,11 +634,13 @@ fn draw_apt_card(
             w,
             CARD_H,
             adwaita::RADIUS_MD,
-            th::state_layer(card_bg, shade, 5),
+            th::state_layer(card_bg, shade, 4),
             255,
         );
+        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, shade, 26);
     } else {
         sc.fill_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, card_bg, 255);
+        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, shade, 18);
     }
 
     if let Some(ico) = icons.get(&hit.pkg, ico_px) {
@@ -688,10 +692,10 @@ fn draw_update_card(
     let is_queued = state.updates_queued.contains(&upd.pkg);
     let is_hover = state.hover == HitZone::UpdateToggle(idx);
     let shade = if accent.is_light() { 0x000000 } else { 0xFFFFFF };
-    let card_bg = th::state_layer(accent.bg_base, shade, if accent.is_light() { 4 } else { 7 });
+    let card_bg = accent.surface_elevated;
     if is_queued {
         sc.fill_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.soft_bg, 255);
-        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.primary, 190);
+        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, accent.primary, 175);
     } else if is_hover {
         sc.fill_rounded_rect(
             x,
@@ -699,11 +703,13 @@ fn draw_update_card(
             w,
             CARD_H,
             adwaita::RADIUS_MD,
-            th::state_layer(card_bg, shade, 5),
+            th::state_layer(card_bg, shade, 4),
             255,
         );
+        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, shade, 26);
     } else {
         sc.fill_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, card_bg, 255);
+        sc.stroke_rounded_rect(x, y, w, CARD_H, adwaita::RADIUS_MD, shade, 18);
     }
 
     if let Some(ico) = icons.get(&upd.pkg, ico_px) {
@@ -839,7 +845,7 @@ pub fn draw_ui(
         sc.fill_rounded_rect(w - 10, thumb_y, 4, thumb_h, 2, thumb_col, 235);
     }
 
-    // 3. Seamless AdwHeaderBar + Sub-bar (same #222226 bg_base, no divider lines!)
+    // 3. Seamless flat headerbar + sub-bar
     sc.fill_rect(SIDEBAR_W, 0, w - SIDEBAR_W, cy0, accent.bg_base, 255);
 
     // Centered GtkSearchEntry
@@ -900,10 +906,10 @@ pub fn draw_ui(
         draw_btn(&mut sc, fonts, ax, ay, aw, ah, &label, sub_hov, false, accent);
     }
 
-    // 4. Full-height GNOME 47/48 Adwaita Navigation Sidebar (#2e2e32)
+    // 4. Full-height minimal navigation sidebar
     let shade = if accent.is_light() { 0x000000 } else { 0xFFFFFF };
     sc.fill_rect(0, 0, SIDEBAR_W, h, accent.bg_sidebar, 255);
-    sc.fill_rect(SIDEBAR_W - 1, 0, 1, h, 0x000000, if accent.is_light() { 40 } else { 115 });
+    sc.fill_rect(SIDEBAR_W - 1, 0, 1, h, shade, 18);
     // Integrated sidebar headerbar: store icon left, bold centered title
     if let Some(ico) = icons.get("rustx-store", scale_u32(28, scale)) {
         sc.blit_rgba_scaled(16, 18, ico.width, ico.height, &ico.data);
@@ -919,17 +925,17 @@ pub fn draw_ui(
     sc.draw_text_bold(fonts, "Categories", 18, 78, 12.0, accent.text_secondary);
     let ind_y = state.springs.get_or(SP_CAT_IND_Y, cat_row_rect(0).1 as f32).round() as i32;
     let clamped_ind_y = ind_y.clamp(86, cat_row_rect(Category::SIDEBAR_LIST.len().saturating_sub(1)).1);
-    let sel_row_bg = th::state_layer(accent.bg_sidebar, shade, 11);
+    let sel_row_bg = th::state_layer(accent.bg_sidebar, shade, 8);
     sc.fill_rounded_rect(12, clamped_ind_y, SIDEBAR_W - 24, 23, adwaita::RADIUS_SM, sel_row_bg, 255);
     let div_y = cat_row_rect(10).1 - 5;
-    sc.fill_rect(14, div_y, SIDEBAR_W - 28, 1, shade, 20);
+    sc.fill_rect(14, div_y, SIDEBAR_W - 28, 1, shade, 18);
 
     for (idx, &cat) in Category::SIDEBAR_LIST.iter().enumerate() {
         let (bx, by, bw, bh) = cat_row_rect(idx);
         let active = state.category == cat;
         let hov = state.hover == HitZone::Category(idx);
         if !active && hov {
-            let hov_bg = th::state_layer(accent.bg_sidebar, accent.text_primary, 6);
+            let hov_bg = th::state_layer(accent.bg_sidebar, shade, 5);
             sc.fill_rounded_rect(bx, by, bw, bh, adwaita::RADIUS_SM, hov_bg, 255);
         }
         let symbol = match cat {
@@ -966,9 +972,9 @@ pub fn draw_ui(
         }
     }
 
-    sc.fill_rect(14, BUNDLES_Y - 26, SIDEBAR_W - 28, 1, shade, 20);
+    sc.fill_rect(14, BUNDLES_Y - 26, SIDEBAR_W - 28, 1, shade, 18);
     sc.draw_text_bold(fonts, "1-click bundles", 18, BUNDLES_Y - 8, 12.0, accent.text_secondary);
-    let bundle_bg = th::state_layer(accent.bg_sidebar, shade, 6);
+    let bundle_bg = accent.surface_elevated;
     for (b_idx, bundle) in state.catalog.bundles.iter().enumerate() {
         let Some((bx, by, bw, bh)) = bundle_row_rect(b_idx, h) else {
             break;
@@ -977,11 +983,13 @@ pub fn draw_ui(
         let hov = state.hover == HitZone::Bundle(b_idx);
         if active {
             sc.fill_rounded_rect(bx, by, bw, bh, adwaita::RADIUS_MD, accent.soft_bg, 255);
-            sc.stroke_rounded_rect(bx, by, bw, bh, adwaita::RADIUS_MD, accent.primary, 190);
+            sc.stroke_rounded_rect(bx, by, bw, bh, adwaita::RADIUS_MD, accent.primary, 175);
         } else if hov {
-            sc.fill_rounded_rect(bx, by, bw, bh, adwaita::RADIUS_MD, th::state_layer(bundle_bg, shade, 5), 255);
+            sc.fill_rounded_rect(bx, by, bw, bh, adwaita::RADIUS_MD, th::state_layer(bundle_bg, shade, 4), 255);
+            sc.stroke_rounded_rect(bx, by, bw, bh, adwaita::RADIUS_MD, shade, 24);
         } else {
             sc.fill_rounded_rect(bx, by, bw, bh, adwaita::RADIUS_MD, bundle_bg, 255);
+            sc.stroke_rounded_rect(bx, by, bw, bh, adwaita::RADIUS_MD, shade, 16);
         }
         let bcol = parse_hex_color(&bundle.color);
         sc.fill_circle(bx + 12, by + 14, 3.5, bcol, 255);

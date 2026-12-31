@@ -3,8 +3,8 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use vte::{Params, Perform};
 
-pub const DEFAULT_BG: u32 = 0x1D1D20;
-pub const DEFAULT_FG: u32 = 0xF6F5F4;
+pub const DEFAULT_BG: u32 = 0x141416;
+pub const DEFAULT_FG: u32 = 0xF4F4F5;
 
 pub const FLAG_BOLD: u8 = 1;
 pub const FLAG_DIM: u8 = 2;
@@ -71,22 +71,22 @@ fn unpack_scroll_row(blob: &CramBlob, target_row: usize) -> Option<Vec<Cell>> {
 }
 
 const ANSI_16: [u32; 16] = [
-    0x241F31, // 0 Black (Adwaita Dark)
-    0xED333B, // 1 Red
-    0x33D17A, // 2 Green
-    0xE5A50A, // 3 Yellow
-    0x62A0EA, // 4 Blue
-    0xC061CB, // 5 Magenta
-    0x33C7DE, // 6 Cyan
-    0xDEDDDA, // 7 White
-    0x77767B, // 8 Bright Black
-    0xFF7B63, // 9 Bright Red
-    0x8FF0A4, // 10 Bright Green
-    0xF8E45C, // 11 Bright Yellow
-    0x99C1F1, // 12 Bright Blue
-    0xDC8ADD, // 13 Bright Magenta
-    0x7BDFF2, // 14 Bright Cyan
-    0xFFFFFF, // 15 Bright White
+    0x27272A, // 0 Black
+    0xE06C75, // 1 Red
+    0x5BB98C, // 2 Green
+    0xE5B567, // 3 Yellow
+    0x4F80E8, // 4 Blue
+    0xB48EAD, // 5 Magenta
+    0x5FB3B3, // 6 Cyan
+    0xD4D4D8, // 7 White
+    0x71717A, // 8 Bright Black
+    0xF87171, // 9 Bright Red
+    0x6EE79D, // 10 Bright Green
+    0xFBBF24, // 11 Bright Yellow
+    0x7AA2F7, // 12 Bright Blue
+    0xC4A7E7, // 13 Bright Magenta
+    0x7DD3CE, // 14 Bright Cyan
+    0xF4F4F5, // 15 Bright White
 ];
 
 #[inline]

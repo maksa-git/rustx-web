@@ -1,95 +1,96 @@
-/* Authentic GNOME / Libadwaita (1.6-1.7) Design Tokens
+/* Unified Minimal Dark Design Tokens
  * Single source of truth for web-client/ and common/build.rs.
- * Default (:root) is Dark; [data-theme="light"] provides full Light parity.
+ * Token names preserved for backwards compatibility.
+ * Default (:root) is Dark (neutral charcoal); [data-theme="light"] provides neutral zinc Light parity.
  */
 
 :root {
     color-scheme: dark;
 
-    /* Core Window, View, HeaderBar & Sidebar Surfaces */
-    --window-bg-color: #222226;
-    --window-fg-color: #ffffff;
-    --view-bg-color: #1d1d20;
-    --view-fg-color: #ffffff;
-    --headerbar-bg-color: #222226;
-    --headerbar-fg-color: #ffffff;
-    --headerbar-backdrop-color: #222226;
-    --headerbar-border-color: #ffffff;
-    --headerbar-shade-color: rgb(0 0 0 / 45%);
-    --headerbar-darker-shade-color: rgb(0 0 0 / 90%);
-    --sidebar-bg-color: #2e2e32;
-    --sidebar-fg-color: #ffffff;
-    --sidebar-backdrop-color: #28282c;
-    --sidebar-border-color: rgb(0 0 0 / 45%);
-    --secondary-sidebar-bg-color: #28282c;
-    --secondary-sidebar-fg-color: #ffffff;
+    /* Core Canvas, Window, HeaderBar & Sidebar Surfaces */
+    --window-bg-color: #18181b;
+    --window-fg-color: #f4f4f5;
+    --view-bg-color: #141416;
+    --view-fg-color: #f4f4f5;
+    --headerbar-bg-color: #18181b;
+    --headerbar-fg-color: #f4f4f5;
+    --headerbar-backdrop-color: #141416;
+    --headerbar-border-color: rgb(255 255 255 / 8%);
+    --headerbar-shade-color: rgb(255 255 255 / 7%);
+    --headerbar-darker-shade-color: rgb(0 0 0 / 60%);
+    --sidebar-bg-color: #1e1e21;
+    --sidebar-fg-color: #f4f4f5;
+    --sidebar-backdrop-color: #18181b;
+    --sidebar-border-color: rgb(255 255 255 / 7%);
+    --secondary-sidebar-bg-color: #1a1a1d;
+    --secondary-sidebar-fg-color: #f4f4f5;
 
     /* Cards, Popovers, Dialogs & Overlays */
-    --card-bg-color: #303034;
-    --card-fg-color: #ffffff;
-    --card-shade-color: rgb(0 0 0 / 36%);
-    --popover-bg-color: #2a2a2e;
-    --popover-fg-color: #ffffff;
+    --card-bg-color: #232327;
+    --card-fg-color: #f4f4f5;
+    --card-shade-color: rgb(0 0 0 / 28%);
+    --popover-bg-color: #232327;
+    --popover-fg-color: #f4f4f5;
     --popover-shade-color: rgb(0 0 0 / 28%);
-    --dialog-bg-color: #2a2a2e;
-    --dialog-fg-color: #ffffff;
-    --thumbnail-bg-color: #39393d;
+    --dialog-bg-color: #232327;
+    --dialog-fg-color: #f4f4f5;
+    --thumbnail-bg-color: #2a2a2f;
 
     /* Borders, Shades, Dim Labels, Focus & Scrim */
-    --border-color: rgb(255 255 255 / 12%);
-    --shade-color: rgb(0 0 6 / 36%);
-    --scrollbar-outline-color: rgb(0 0 6 / 50%);
-    --dim-label-color: #b8b8bd;
-    --dim-label-opacity: 0.55;
-    --focus-ring-color: rgb(53 132 228 / 50%);
-    --osd-bg-color: rgb(0 0 0 / 70%);
-    --osd-fg-color: #ffffff;
-    --scrim-color: rgb(0 0 6 / 45%);
+    --border-color: rgb(255 255 255 / 8%);
+    --shade-color: rgb(0 0 0 / 32%);
+    --scrollbar-outline-color: rgb(255 255 255 / 6%);
+    --dim-label-color: #a1a1aa;
+    --dim-label-opacity: 0.65;
+    --focus-ring-color: rgb(79 128 232 / 55%);
+    --osd-bg-color: rgb(20 20 22 / 92%);
+    --osd-fg-color: #f4f4f5;
+    --scrim-color: rgb(0 0 0 / 50%);
 
-    /* Default Accent (Adwaita Blue) & Semantic Roles */
-    --accent-bg-color: #3584e4;
+    /* Single Restrained Accent & Quiet Semantic Roles */
+    --accent-bg-color: #4f80e8;
     --accent-fg-color: #ffffff;
-    --accent-color: #78aeed;
-    --accent-subtle-bg: #26364c;
+    --accent-color: #7aa2f0;
+    --accent-subtle-bg: #1f2b40;
 
-    --destructive-bg-color: #c01c28;
+    --destructive-bg-color: #c0392b;
     --destructive-fg-color: #ffffff;
-    --destructive-color: #ff7b63;
-    --destructive-subtle-bg: #452126;
+    --destructive-color: #f87171;
+    --destructive-subtle-bg: #311a1a;
 
-    --success-bg-color: #26a269;
+    --success-bg-color: #2f9e5b;
     --success-fg-color: #ffffff;
-    --success-color: #8ff0a4;
-    --success-subtle-bg: #233c33;
+    --success-color: #6ee79d;
+    --success-subtle-bg: #182c20;
 
-    --warning-bg-color: #cd9309;
-    --warning-fg-color: #1d1d20;
-    --warning-color: #f8e45c;
-    --warning-subtle-bg: #443920;
+    --warning-bg-color: #b45309;
+    --warning-fg-color: #ffffff;
+    --warning-color: #fbbf24;
+    --warning-subtle-bg: #2e2213;
 
-    --error-bg-color: #c01c28;
+    --error-bg-color: #c0392b;
     --error-fg-color: #ffffff;
-    --error-color: #ff7b63;
-    --error-subtle-bg: #452126;
+    --error-color: #f87171;
+    --error-subtle-bg: #311a1a;
 
-    /* Named GNOME 47+ Accent Palette */
-    --accent-blue: #3584e4;
+    /* Named Accent Palette (kept for API/config compatibility) */
+    --accent-blue: #4f80e8;
     --accent-teal: #2190a4;
-    --accent-green: #3a944a;
-    --accent-yellow: #c88800;
-    --accent-orange: #ed5b00;
-    --accent-red: #e62d42;
-    --accent-pink: #d56199;
-    --accent-purple: #9141ac;
-    --accent-slate: #6f8396;
+    --accent-green: #2f9e5b;
+    --accent-yellow: #b45309;
+    --accent-orange: #c9581a;
+    --accent-red: #c0392b;
+    --accent-pink: #be4d85;
+    --accent-purple: #8449a8;
+    --accent-slate: #64748b;
 
-    /* Radii (exact Libadwaita geometry) */
+    /* Minimal Flat Radii */
     --radius-none: 0px;
     --radius-xs: 6px;
-    --radius-sm: 9px;
-    --radius-md: 12px;
-    --radius-lg: 15px;
-    --radius-dock: 18px;
+    --radius-sm: 8px;
+    --radius-md: 10px;
+    --radius-lg: 10px;
+    --radius-dock: 12px;
     --radius-pill: 9999px;
 
     /* 6px Spacing Grid */
@@ -100,25 +101,25 @@
     --space-lg: 24px;
     --space-xl: 36px;
 
-    /* Layered Adwaita Shadows (Dark, compact paint bounds) */
-    --shadow-card: 0 0 0 1px rgb(255 255 255 / 5%), 0 1px 2px rgb(0 0 0 / 26%);
-    --shadow-card-hover: 0 0 0 1px rgb(255 255 255 / 12%), 0 2px 6px rgb(0 0 0 / 30%);
-    --shadow-popover: 0 0 0 1px rgb(255 255 255 / 8%), 0 2px 8px rgb(0 0 0 / 32%), 0 4px 16px rgb(0 0 0 / 18%);
-    --shadow-dialog: 0 0 0 1px rgb(255 255 255 / 9%), 0 8px 24px rgb(0 0 0 / 42%), 0 2px 8px rgb(0 0 0 / 24%);
-    --shadow-toast: 0 2px 8px rgb(0 0 0 / 28%), 0 0 0 1px rgb(255 255 255 / 8%);
-    --shadow-headerbar: 0 1px 2px rgb(0 0 0 / 30%), 0 1px 0 rgb(0 0 6 / 36%);
+    /* Flat Elevation (minimal shadow on floating overlays only) */
+    --shadow-card: none;
+    --shadow-card-hover: none;
+    --shadow-popover: 0 8px 24px rgb(0 0 0 / 35%);
+    --shadow-dialog: 0 8px 24px rgb(0 0 0 / 35%);
+    --shadow-toast: 0 4px 16px rgb(0 0 0 / 30%);
+    --shadow-headerbar: 0 1px 0 rgb(255 255 255 / 7%);
 
     /* Font Stacks */
     --font-ui: "Adwaita Sans", "Inter", "Cantarell", system-ui, -apple-system, sans-serif;
     --font-mono: "Adwaita Mono", "DejaVu Sans Mono", ui-monospace, monospace;
 
-    /* Ultra-Lightweight Micro-Motion Timings (~60-120ms / 2-6 frames) */
-    --spring-snappy: 95ms cubic-bezier(0.22, 1.0, 0.36, 1);
-    --spring-bouncy: 120ms cubic-bezier(0.2, 1.12, 0.36, 1);
-    --spring-smooth: 110ms cubic-bezier(0.22, 1.0, 0.36, 1);
-    --spring-settle: 100ms cubic-bezier(0.2, 0.95, 0.3, 1);
+    /* Calm Few-Frame Micro-Motion Timings (65-110ms, zero bounce) */
+    --spring-snappy: 95ms cubic-bezier(0.2, 0.0, 0.0, 1);
+    --spring-bouncy: 110ms cubic-bezier(0.2, 0.0, 0.0, 1);
+    --spring-smooth: 110ms cubic-bezier(0.2, 0.0, 0.0, 1);
+    --spring-settle: 100ms cubic-bezier(0.2, 0.0, 0.0, 1);
     --spring-press: 65ms cubic-bezier(0.2, 0.0, 0.0, 1);
-    --spring-exit: 85ms cubic-bezier(0.4, 0.0, 1.0, 1);
+    --spring-exit: 80ms cubic-bezier(0.4, 0.0, 1.0, 1);
     --ease-fade: 80ms cubic-bezier(0.2, 0.0, 0.0, 1);
     --ease-standard: 95ms cubic-bezier(0.2, 0.0, 0.0, 1);
 }
@@ -126,186 +127,186 @@
 [data-theme="light"] {
     color-scheme: light;
 
-    /* Core Window, View, HeaderBar & Sidebar Surfaces */
-    --window-bg-color: #fafafb;
-    --window-fg-color: rgb(0 0 6 / 80%);
+    /* Core Canvas, Window, HeaderBar & Sidebar Surfaces (Neutral Zinc) */
+    --window-bg-color: #fafafa;
+    --window-fg-color: #18181b;
     --view-bg-color: #ffffff;
-    --view-fg-color: rgb(0 0 6 / 80%);
-    --headerbar-bg-color: #ffffff;
-    --headerbar-fg-color: rgb(0 0 6 / 80%);
-    --headerbar-backdrop-color: #fafafb;
-    --headerbar-border-color: rgb(0 0 6 / 80%);
-    --headerbar-shade-color: rgb(0 0 6 / 12%);
-    --headerbar-darker-shade-color: rgb(0 0 6 / 12%);
-    --sidebar-bg-color: #ebebed;
-    --sidebar-fg-color: rgb(0 0 6 / 80%);
-    --sidebar-backdrop-color: #f2f2f4;
-    --sidebar-border-color: rgb(0 0 6 / 7%);
-    --secondary-sidebar-bg-color: #f3f3f5;
-    --secondary-sidebar-fg-color: rgb(0 0 6 / 80%);
+    --view-fg-color: #18181b;
+    --headerbar-bg-color: #fafafa;
+    --headerbar-fg-color: #18181b;
+    --headerbar-backdrop-color: #f4f4f5;
+    --headerbar-border-color: #e4e4e7;
+    --headerbar-shade-color: #e4e4e7;
+    --headerbar-darker-shade-color: rgb(0 0 0 / 12%);
+    --sidebar-bg-color: #f4f4f5;
+    --sidebar-fg-color: #18181b;
+    --sidebar-backdrop-color: #f4f4f5;
+    --sidebar-border-color: #e4e4e7;
+    --secondary-sidebar-bg-color: #f4f4f5;
+    --secondary-sidebar-fg-color: #18181b;
 
     /* Cards, Popovers, Dialogs & Overlays */
     --card-bg-color: #ffffff;
-    --card-fg-color: rgb(0 0 6 / 80%);
-    --card-shade-color: rgb(0 0 6 / 7%);
+    --card-fg-color: #18181b;
+    --card-shade-color: rgb(0 0 0 / 6%);
     --popover-bg-color: #ffffff;
-    --popover-fg-color: rgb(0 0 6 / 80%);
-    --popover-shade-color: rgb(0 0 6 / 7%);
-    --dialog-bg-color: #fafafb;
-    --dialog-fg-color: rgb(0 0 6 / 80%);
-    --thumbnail-bg-color: #ffffff;
+    --popover-fg-color: #18181b;
+    --popover-shade-color: rgb(0 0 0 / 6%);
+    --dialog-bg-color: #ffffff;
+    --dialog-fg-color: #18181b;
+    --thumbnail-bg-color: #f4f4f5;
 
     /* Borders, Shades, Dim Labels, Focus & Scrim */
-    --border-color: rgb(0 0 6 / 15%);
-    --shade-color: rgb(0 0 6 / 7%);
+    --border-color: #e4e4e7;
+    --shade-color: rgb(0 0 0 / 6%);
     --scrollbar-outline-color: #ffffff;
-    --dim-label-color: #5e5e64;
-    --dim-label-opacity: 0.6;
-    --focus-ring-color: rgb(53 132 228 / 50%);
-    --osd-bg-color: rgb(0 0 0 / 70%);
-    --osd-fg-color: #ffffff;
-    --scrim-color: rgb(0 0 6 / 32%);
+    --dim-label-color: #52525b;
+    --dim-label-opacity: 0.7;
+    --focus-ring-color: rgb(79 128 232 / 50%);
+    --osd-bg-color: rgb(24 24 27 / 92%);
+    --osd-fg-color: #fafafa;
+    --scrim-color: rgb(0 0 0 / 28%);
 
-    /* Default Accent (Adwaita Blue) & Semantic Roles */
-    --accent-bg-color: #3584e4;
+    /* Single Restrained Accent & Quiet Semantic Roles */
+    --accent-bg-color: #4f80e8;
     --accent-fg-color: #ffffff;
-    --accent-color: #1c71d8;
-    --accent-subtle-bg: #dce8f8;
+    --accent-color: #2d60cc;
+    --accent-subtle-bg: #e8effc;
 
-    --destructive-bg-color: #c01c28;
+    --destructive-bg-color: #c0392b;
     --destructive-fg-color: #ffffff;
-    --destructive-color: #c01c28;
-    --destructive-subtle-bg: #f3dfe2;
+    --destructive-color: #a62b1f;
+    --destructive-subtle-bg: #f9e8e6;
 
-    --success-bg-color: #26a269;
+    --success-bg-color: #2f9e5b;
     --success-fg-color: #ffffff;
-    --success-color: #1b8553;
-    --success-subtle-bg: #dceee7;
+    --success-color: #1f7a44;
+    --success-subtle-bg: #e6f4ec;
 
-    --warning-bg-color: #e5a50a;
-    --warning-fg-color: #1d1d20;
-    --warning-color: #7d5400;
-    --warning-subtle-bg: #f7edd7;
+    --warning-bg-color: #b45309;
+    --warning-fg-color: #ffffff;
+    --warning-color: #92400e;
+    --warning-subtle-bg: #faf0e2;
 
-    --error-bg-color: #c01c28;
+    --error-bg-color: #c0392b;
     --error-fg-color: #ffffff;
-    --error-color: #c01c28;
-    --error-subtle-bg: #f3dfe2;
+    --error-color: #a62b1f;
+    --error-subtle-bg: #f9e8e6;
 
-    /* Layered Adwaita Shadows (Light, compact paint bounds) */
-    --shadow-card: 0 0 0 1px rgb(0 0 6 / 6%), 0 1px 2px rgb(0 0 6 / 6%);
-    --shadow-card-hover: 0 0 0 1px rgb(0 0 6 / 12%), 0 2px 6px rgb(0 0 6 / 8%);
-    --shadow-popover: 0 0 0 1px rgb(0 0 6 / 8%), 0 2px 8px rgb(0 0 6 / 10%), 0 4px 16px rgb(0 0 6 / 6%);
-    --shadow-dialog: 0 0 0 1px rgb(0 0 6 / 9%), 0 8px 24px rgb(0 0 6 / 16%), 0 2px 8px rgb(0 0 6 / 10%);
-    --shadow-toast: 0 2px 8px rgb(0 0 6 / 18%), 0 0 0 1px rgb(0 0 6 / 6%);
-    --shadow-headerbar: 0 1px 2px rgb(0 0 6 / 9%), 0 1px 0 rgb(0 0 6 / 10%);
+    /* Flat Elevation (Light) */
+    --shadow-card: none;
+    --shadow-card-hover: none;
+    --shadow-popover: 0 8px 24px rgb(0 0 0 / 12%);
+    --shadow-dialog: 0 8px 24px rgb(0 0 0 / 14%);
+    --shadow-toast: 0 4px 16px rgb(0 0 0 / 12%);
+    --shadow-headerbar: 0 1px 0 #e4e4e7;
 }
 
-/* GNOME 47+ Named Accent Overrides (Dark & Light) */
+/* Named Accent Overrides (Dark & Light) */
 [data-accent="blue"] {
-    --accent-bg-color: #3584e4;
-    --accent-color: #78aeed;
-    --accent-subtle-bg: #26364c;
-    --focus-ring-color: rgb(53 132 228 / 50%);
+    --accent-bg-color: #4f80e8;
+    --accent-color: #7aa2f0;
+    --accent-subtle-bg: #1f2b40;
+    --focus-ring-color: rgb(79 128 232 / 55%);
 }
 [data-theme="light"][data-accent="blue"] {
-    --accent-color: #1c71d8;
-    --accent-subtle-bg: #dce8f8;
+    --accent-color: #2d60cc;
+    --accent-subtle-bg: #e8effc;
 }
 
 [data-accent="teal"] {
     --accent-bg-color: #2190a4;
-    --accent-color: #7bdff2;
-    --accent-subtle-bg: #1e383d;
+    --accent-color: #6fd3e4;
+    --accent-subtle-bg: #182c31;
     --focus-ring-color: rgb(33 144 164 / 50%);
 }
 [data-theme="light"][data-accent="teal"] {
-    --accent-color: #1b7384;
-    --accent-subtle-bg: #daeef1;
+    --accent-color: #186b7a;
+    --accent-subtle-bg: #e2f2f5;
 }
 
 [data-accent="green"] {
-    --accent-bg-color: #3a944a;
-    --accent-color: #8ff0a4;
-    --accent-subtle-bg: #21382a;
-    --focus-ring-color: rgb(58 148 74 / 50%);
+    --accent-bg-color: #2f9e5b;
+    --accent-color: #6ee79d;
+    --accent-subtle-bg: #182c20;
+    --focus-ring-color: rgb(47 158 91 / 50%);
 }
 [data-theme="light"][data-accent="green"] {
-    --accent-color: #267934;
-    --accent-subtle-bg: #ddeee1;
+    --accent-color: #1f7a44;
+    --accent-subtle-bg: #e6f4ec;
 }
 
 [data-accent="yellow"] {
-    --accent-bg-color: #c88800;
-    --accent-color: #f8e45c;
-    --accent-subtle-bg: #3e341c;
-    --focus-ring-color: rgb(200 136 0 / 50%);
+    --accent-bg-color: #b45309;
+    --accent-color: #fbbf24;
+    --accent-subtle-bg: #2e2213;
+    --focus-ring-color: rgb(180 83 9 / 50%);
 }
 [data-theme="light"][data-accent="yellow"] {
-    --accent-color: #8a5d00;
-    --accent-subtle-bg: #f6ebd1;
+    --accent-color: #92400e;
+    --accent-subtle-bg: #faf0e2;
 }
 
 [data-accent="orange"] {
-    --accent-bg-color: #ed5b00;
-    --accent-color: #ffbe6f;
-    --accent-subtle-bg: #442b1c;
-    --focus-ring-color: rgb(237 91 0 / 50%);
+    --accent-bg-color: #c9581a;
+    --accent-color: #fb923c;
+    --accent-subtle-bg: #2e2017;
+    --focus-ring-color: rgb(201 88 26 / 50%);
 }
 [data-theme="light"][data-accent="orange"] {
-    --accent-color: #b84600;
-    --accent-subtle-bg: #fbe5d6;
+    --accent-color: #9a4010;
+    --accent-subtle-bg: #faeae2;
 }
 
 [data-accent="red"] {
-    --accent-bg-color: #e62d42;
-    --accent-color: #ff7b63;
-    --accent-subtle-bg: #442228;
-    --focus-ring-color: rgb(230 45 66 / 50%);
+    --accent-bg-color: #c0392b;
+    --accent-color: #f87171;
+    --accent-subtle-bg: #311a1a;
+    --focus-ring-color: rgb(192 57 43 / 50%);
 }
 [data-theme="light"][data-accent="red"] {
-    --accent-color: #c01c28;
-    --accent-subtle-bg: #f9dce0;
+    --accent-color: #a62b1f;
+    --accent-subtle-bg: #f9e8e6;
 }
 
 [data-accent="pink"] {
-    --accent-bg-color: #d56199;
-    --accent-color: #f9a8d4;
-    --accent-subtle-bg: #412a36;
-    --focus-ring-color: rgb(213 97 153 / 50%);
+    --accent-bg-color: #be4d85;
+    --accent-color: #f472b6;
+    --accent-subtle-bg: #2f1d27;
+    --focus-ring-color: rgb(190 77 133 / 50%);
 }
 [data-theme="light"][data-accent="pink"] {
-    --accent-color: #a83870;
-    --accent-subtle-bg: #f7e4ee;
+    --accent-color: #963566;
+    --accent-subtle-bg: #f9e8f1;
 }
 
 [data-accent="purple"] {
-    --accent-bg-color: #9141ac;
-    --accent-color: #dcbaef;
-    --accent-subtle-bg: #35253d;
-    --focus-ring-color: rgb(145 65 172 / 50%);
+    --accent-bg-color: #8449a8;
+    --accent-color: #c084fc;
+    --accent-subtle-bg: #261b2f;
+    --focus-ring-color: rgb(132 73 168 / 50%);
 }
 [data-theme="light"][data-accent="purple"] {
-    --accent-color: #7a2f95;
-    --accent-subtle-bg: #ecddf2;
+    --accent-color: #6b348c;
+    --accent-subtle-bg: #f1e9f7;
 }
 
 [data-accent="slate"] {
-    --accent-bg-color: #6f8396;
-    --accent-color: #b5c5d6;
-    --accent-subtle-bg: #2e343c;
-    --focus-ring-color: rgb(111 131 150 / 50%);
+    --accent-bg-color: #64748b;
+    --accent-color: #94a3b8;
+    --accent-subtle-bg: #20242b;
+    --focus-ring-color: rgb(100 116 139 / 50%);
 }
 [data-theme="light"][data-accent="slate"] {
-    --accent-color: #4f6272;
-    --accent-subtle-bg: #e4eaef;
+    --accent-color: #475569;
+    --accent-subtle-bg: #eceff3;
 }
 
-/* Libadwaita Typography Utility Scale */
+/* Typography Utility Scale */
 .large-title {
     font-family: var(--font-ui);
     font-size: 24px;
-    font-weight: 300;
+    font-weight: 400;
     line-height: 1.2;
     letter-spacing: -0.02em;
 }
@@ -313,7 +314,7 @@
 .title-1 {
     font-family: var(--font-ui);
     font-size: 20px;
-    font-weight: 800;
+    font-weight: 700;
     line-height: 1.25;
     letter-spacing: -0.015em;
 }
@@ -321,7 +322,7 @@
 .title-2 {
     font-family: var(--font-ui);
     font-size: 17px;
-    font-weight: 700;
+    font-weight: 650;
     line-height: 1.3;
     letter-spacing: -0.01em;
 }
@@ -329,21 +330,21 @@
 .title-3 {
     font-family: var(--font-ui);
     font-size: 15px;
-    font-weight: 700;
+    font-weight: 650;
     line-height: 1.35;
 }
 
 .title-4 {
     font-family: var(--font-ui);
     font-size: 13px;
-    font-weight: 700;
+    font-weight: 650;
     line-height: 1.4;
 }
 
 .heading {
     font-family: var(--font-ui);
     font-size: 13px;
-    font-weight: 700;
+    font-weight: 650;
     line-height: 1.4;
 }
 
@@ -364,7 +365,7 @@
 .caption-heading {
     font-family: var(--font-ui);
     font-size: 11px;
-    font-weight: 700;
+    font-weight: 650;
     line-height: 1.35;
     letter-spacing: 0.02em;
 }
@@ -377,13 +378,13 @@
     font-variant-numeric: tabular-nums;
 }
 
-/* Crisp Few-Frame CSS linear() Micro-Spring Curves (~95-120ms) */
+/* Crisp Non-Bouncy Micro-Motion Curves (65-110ms) */
 @supports (transition-timing-function: linear(0, 1)) {
     :root {
-        --spring-snappy: 100ms linear(0, 0.36 16%, 0.78 36%, 1.015 62%, 1.005 82%, 1);
-        --spring-bouncy: 120ms linear(0, 0.32 14%, 0.76 32%, 1.03 54%, 1.012 74%, 0.998 88%, 1);
-        --spring-smooth: 110ms linear(0, 0.30 16%, 0.68 38%, 0.93 64%, 0.99 84%, 1);
-        --spring-settle: 100ms linear(0, 0.34 16%, 0.74 40%, 0.96 66%, 1);
+        --spring-snappy: 95ms linear(0, 0.36 18%, 0.72 42%, 0.92 68%, 1);
+        --spring-bouncy: 110ms linear(0, 0.34 18%, 0.70 42%, 0.91 68%, 1);
+        --spring-smooth: 110ms linear(0, 0.32 18%, 0.68 42%, 0.90 68%, 1);
+        --spring-settle: 100ms linear(0, 0.36 18%, 0.72 42%, 0.92 68%, 1);
     }
 }
 
@@ -399,7 +400,7 @@
     --ease-standard: 50ms linear;
 }
 
-/* Explicit Reduced Motion Override (matches prefers-reduced-motion) */
+/* Explicit Reduced Motion Override */
 [data-motion="reduced"] {
     --spring-snappy: 1ms linear;
     --spring-bouncy: 1ms linear;

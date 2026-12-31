@@ -7,7 +7,7 @@ use rustx_common::gfx::{FontCache, ScaledCanvas};
 use rustx_common::icons::{
     draw_icon_badge, draw_icon_btn, draw_icon_input, draw_symbol_state, Symbol,
 };
-use rustx_common::motion::{load_reduced_motion, SpringPool, SETTLE};
+use rustx_common::motion::{load_reduced_motion, SpringPool, SNAPPY};
 use rustx_common::theme::{adwaita, state_layer, AccentPalette, ColorScheme};
 use rustx_common::ui::{
     draw_btn, draw_flat_btn, draw_input, draw_modal_surface,
@@ -275,12 +275,12 @@ impl DocState {
     pub fn set_status(&mut self, msg: impl Into<String>) {
         self.status_msg = Some(msg.into());
         self.springs.snap(SP_STATUS_FADE, 0.0);
-        self.springs.set_target(SP_STATUS_FADE, 1.0, SETTLE);
+        self.springs.set_target(SP_STATUS_FADE, 1.0, SNAPPY);
     }
 
     pub fn pulse_page_hint(&mut self) {
         self.springs.snap(SP_PAGE_HINT, 1.0);
-        self.springs.set_target(SP_PAGE_HINT, 0.0, SETTLE);
+        self.springs.set_target(SP_PAGE_HINT, 0.0, SNAPPY);
     }
 
     pub fn set_loaded_doc(&mut self, doc: LoadedDoc, bookmarks: Vec<usize>, recent: Vec<String>) {
@@ -1088,7 +1088,7 @@ pub fn draw_app(
     win_h: i32,
     accent: AccentPalette,
 ) {
-    sc.fill_rect(0, 0, win_w, win_h, accent.bg_base, 255);
+    sc.fill_rect(0, 0, win_w, win_h, 0x18181B, 255);
     let (vx, vy, vw, vh) = state.view_rect(win_w, win_h);
     let find_t = state.springs.get(SP_FINDBAR).clamp(0.0, 1.0);
     if state.doc.is_none() {
@@ -1131,8 +1131,8 @@ fn draw_toolbar(
     win_w: i32,
     accent: AccentPalette,
 ) {
-    // Seamless flat content headerbar (#222226, no bottom border line)
-    sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_base, 255);
+    // Seamless flat content headerbar (#18181B, no bottom border line)
+    sc.fill_rect(0, 0, win_w, TOOLBAR_H, 0x18181B, 255);
     let btns = toolbar_buttons(win_w, state);
     let total_pages = state
         .doc
@@ -1195,14 +1195,14 @@ fn draw_toolbar(
         if id == 2 {
             let Rect { x, y: by, width, height: bh } = button.bounds;
             let px = x + width + 5;
-            sc.fill_rounded_rect(px, by, 72, bh, adwaita::RADIUS_SM, 0x36363A, 255);
+            sc.fill_rounded_rect(px, by, 72, bh, 6, 0x2A2A2F, 255);
             if page_hint > 0.02 {
-                let pill_brd = state_layer(0x36363A, accent.primary, (page_hint * 85.0).round() as u32);
-                sc.stroke_rounded_rect(px, by, 72, bh, adwaita::RADIUS_SM, pill_brd, 215);
+                let pill_brd = state_layer(0x2A2A2F, accent.primary, (page_hint * 85.0).round() as u32);
+                sc.stroke_rounded_rect(px, by, 72, bh, 6, pill_brd, 215);
             }
             let txt = format!("{} / {}", cur, total_pages);
             let tw = sc.measure_text(fonts, &txt, 11.0);
-            sc.draw_text(fonts, &txt, px + (72 - tw) / 2, by + 17, 11.0, 0xFFFFFF);
+            sc.draw_text(fonts, &txt, px + (72 - tw) / 2, by + 17, 11.0, 0xF4F4F5);
         }
     }
 }
@@ -1237,8 +1237,8 @@ fn draw_findbar(
     accent: AccentPalette,
 ) {
     let slide_y = TOOLBAR_H - ((1.0 - find_t) * FINDBAR_H as f32).round() as i32;
-    sc.fill_rect(x0, slide_y, width, FINDBAR_H, accent.bg_base, 255);
-    sc.fill_rect(x0, slide_y + FINDBAR_H - 1, width, 1, 0xFFFFFF, 20);
+    sc.fill_rect(x0, slide_y, width, FINDBAR_H, 0x18181B, 255);
+    sc.fill_rect(x0, slide_y + FINDBAR_H - 1, width, 1, 0xFFFFFF, 18);
     let fy = slide_y + 4;
     let press_dy = (state.springs.get(SP_BTN_PRESS).clamp(0.0, 1.0) * 1.5).round() as i32;
     let (mut in_r, mut prev_r, mut next_r, mut close_r, sum_x) = findbar_layout(width, fy);
@@ -1278,8 +1278,9 @@ fn draw_welcome(
 ) {
     let card = welcome_rect(win_w, win_h);
     let (cx, cy, cw, ch) = (card.x, card.y, card.width, card.height);
-    // Borderless tonal card (#303034, 12px radius)
-    sc.fill_rounded_rect(cx, cy, cw, ch, adwaita::RADIUS_MD, 0x303034, 255);
+    // Flat minimal card (#232327, 10px radius, single hairline)
+    sc.fill_rounded_rect(cx, cy, cw, ch, 10, 0x232327, 255);
+    sc.stroke_rounded_rect(cx, cy, cw, ch, 10, 0xFFFFFF, 20);
 
     draw_icon_badge(sc, Rect::new(cx + 28, cy + 16, 40, 40), Symbol::FileText, true, accent.soft_bg, accent.soft_fg, 22);
     let title = sc.truncate_text_bold(fonts, "RustX Documents", 19.0, (cw - 104).max(80));
@@ -1330,17 +1331,17 @@ fn draw_welcome(
         } else if vis_rec > 0 {
             let list_w = cw - 48;
             let list_h = (vis_rec as i32) * 34;
-            sc.fill_rounded_rect(cx + 24, rec_y, list_w, list_h, adwaita::RADIUS_MD, 0x26262A, 255);
+            sc.fill_rounded_rect(cx + 24, rec_y, list_w, list_h, 8, 0x1E1E21, 255);
             for (i, p) in state.recent.iter().take(vis_rec).enumerate() {
                 let ry = rec_y + (i as i32) * 34;
                 let hov = state.hover == HoverZone::RecentItem(i);
                 if hov {
-                    let tr = if i == 0 { adwaita::RADIUS_MD } else { 0 };
-                    let br = if i + 1 == vis_rec { adwaita::RADIUS_MD } else { 0 };
-                    sc.fill_rounded_rect_corners(cx + 24, ry, list_w, 34, tr, tr, br, br, 0xFFFFFF, 18);
+                    let tr = if i == 0 { 8 } else { 0 };
+                    let br = if i + 1 == vis_rec { 8 } else { 0 };
+                    sc.fill_rounded_rect_corners(cx + 24, ry, list_w, 34, tr, tr, br, br, 0xFFFFFF, 14);
                 }
                 if i + 1 < vis_rec {
-                    sc.fill_rect(cx + 36, ry + 33, list_w - 24, 1, 0xFFFFFF, 20);
+                    sc.fill_rect(cx + 36, ry + 33, list_w - 24, 1, 0xFFFFFF, 18);
                 }
                 draw_symbol_state(sc, Symbol::FileText, false, cx + 40, ry + 17, 15, accent.soft_fg);
                 let name = std::path::Path::new(p)
@@ -1369,41 +1370,41 @@ fn draw_sidebar_at(
     if slide_t > 0.01 && slide_t < 0.99 {
         sc.fill_rect(x0 + SIDEBAR_W, y0, 6, h, 0x000000, (slide_t * 48.0).round() as u8);
     }
-    // Full-height GNOME 47/48 Nautilus-style sidebar (#2E2E32) + crisp 1px dark vertical divider (#18181B)
-    sc.fill_rect(x0, y0, SIDEBAR_W, h, 0x2E2E32, 255);
-    sc.fill_rect(x0 + SIDEBAR_W - 1, y0, 1, h, 0x18181B, 255);
+    // Full-height flat minimal sidebar (#1E1E21) + single 1px hairline divider
+    sc.fill_rect(x0, y0, SIDEBAR_W, h, 0x1E1E21, 255);
+    sc.fill_rect(x0 + SIDEBAR_W - 1, y0, 1, h, 0xFFFFFF, 18);
 
-    // Integrated sidebar headerbar (no divider line beneath; flat monochrome Ref 3 icons)
+    // Integrated sidebar headerbar (seamless, flat monochrome controls)
     let press_dy = (state.springs.get(SP_BTN_PRESS).clamp(0.0, 1.0) * 1.5).round() as i32;
     let (mut find_r, mut close_r) = sidebar_header_rects(x0);
     if state.pressed == HoverZone::Tool(11) { find_r.y += press_dy; }
     if state.pressed == HoverZone::Tool(1) { close_r.y += press_dy; }
     if state.find_open {
-        sc.fill_rounded_rect(find_r.x, find_r.y, find_r.width, find_r.height, adwaita::RADIUS_SM, 0xFFFFFF, 28);
+        sc.fill_rounded_rect(find_r.x, find_r.y, find_r.width, find_r.height, 8, 0x34343A, 255);
     } else if state.hover == HoverZone::Tool(11) {
-        sc.fill_rounded_rect(find_r.x, find_r.y, find_r.width, find_r.height, adwaita::RADIUS_SM, 0xFFFFFF, 16);
+        sc.fill_rounded_rect(find_r.x, find_r.y, find_r.width, find_r.height, 8, 0x2A2A2F, 255);
     }
-    draw_symbol_state(sc, Symbol::Search, state.find_open, find_r.x + find_r.width / 2, find_r.y + find_r.height / 2, 16, 0xFFFFFF);
+    draw_symbol_state(sc, Symbol::Search, state.find_open, find_r.x + find_r.width / 2, find_r.y + find_r.height / 2, 16, 0xF4F4F5);
     let sb_title = "Documents";
     let tw_title = sc.measure_text_bold(fonts, sb_title, 13.0);
-    sc.draw_text_bold(fonts, sb_title, x0 + (SIDEBAR_W - 1 - tw_title) / 2, y0 + 27, 13.0, 0xFFFFFF);
+    sc.draw_text_bold(fonts, sb_title, x0 + (SIDEBAR_W - 1 - tw_title) / 2, y0 + 27, 13.0, 0xF4F4F5);
     if state.hover == HoverZone::Tool(1) {
-        sc.fill_rounded_rect(close_r.x, close_r.y, close_r.width, close_r.height, adwaita::RADIUS_SM, 0xFFFFFF, 16);
+        sc.fill_rounded_rect(close_r.x, close_r.y, close_r.width, close_r.height, 8, 0x2A2A2F, 255);
     }
-    draw_symbol_state(sc, Symbol::PanelClose, false, close_r.x + close_r.width / 2, close_r.y + close_r.height / 2, 16, 0xFFFFFF);
+    draw_symbol_state(sc, Symbol::PanelClose, false, close_r.x + close_r.width / 2, close_r.y + close_r.height / 2, 16, 0xF4F4F5);
 
-    // Neutral segmented toggle (track #3A3A3E, active segment #555559, no blue fill)
+    // Flat neutral segmented toggle (track #2A2A2F, active segment #34343A)
     let seg_x = x0 + 10;
     let seg_y = y0 + TOOLBAR_H + 6;
     let seg_w = SIDEBAR_W - 21;
     let seg_h = 26;
     let tw = seg_w / 3;
-    sc.fill_rounded_rect(seg_x, seg_y, seg_w, seg_h, adwaita::RADIUS_SM, 0x3A3A3E, 255);
+    sc.fill_rounded_rect(seg_x, seg_y, seg_w, seg_h, 8, 0x2A2A2F, 255);
 
     let tab_pos = state.springs.get(SP_SIDEBAR_TAB).clamp(0.0, 2.0);
     let ind_x = seg_x + 2 + (tab_pos * tw as f32).round() as i32;
     let ind_w = tw - 4;
-    sc.fill_rounded_rect(ind_x, seg_y + 2, ind_w, seg_h - 4, 7, 0x555559, 255);
+    sc.fill_rounded_rect(ind_x, seg_y + 2, ind_w, seg_h - 4, 6, 0x34343A, 255);
 
     let tabs = [
         (SidebarTab::Contents, "TOC"),
@@ -1415,7 +1416,7 @@ fn draw_sidebar_at(
         let selected = state.sidebar_tab == tab;
         let hovered = state.hover == HoverZone::SidebarTab(tab);
         if !selected && hovered {
-            sc.fill_rounded_rect(tx + 2, seg_y + 2, tw - 4, seg_h - 4, 7, 0xFFFFFF, 18);
+            sc.fill_rounded_rect(tx + 2, seg_y + 2, tw - 4, seg_h - 4, 6, 0xFFFFFF, 14);
         }
         let lw = sc.measure_text_w(fonts, lbl, 11.0, selected);
         sc.draw_text_w(
@@ -1424,13 +1425,13 @@ fn draw_sidebar_at(
             tx + (tw - lw) / 2,
             seg_y + 17,
             11.0,
-            if selected { 0xFFFFFF } else { accent.text_secondary },
+            if selected { 0xF4F4F5 } else { 0xA1A1AA },
             selected,
         );
     }
 
-    // Horizontal section divider hairline (rgba(255,255,255,0.08))
-    sc.fill_rect(x0 + 10, y0 + TOOLBAR_H + 40, SIDEBAR_W - 21, 1, 0xFFFFFF, 20);
+    // Horizontal section divider hairline (rgba(255,255,255,0.07))
+    sc.fill_rect(x0 + 10, y0 + TOOLBAR_H + 40, SIDEBAR_W - 21, 1, 0xFFFFFF, 18);
 
     let Some(ref doc) = state.doc else { return };
     let list_y = y0 + TOOLBAR_H + 48;
@@ -1480,10 +1481,9 @@ fn draw_sidebar_at(
             SidebarTab::Contents => false,
         };
         if active {
-            // Soft neutral translucent grey pill (rgba(255,255,255,0.11), 9px radius, no blue fill)
-            sc.fill_rounded_rect(x0 + 8, ry + 1, SIDEBAR_W - 22, 24, adwaita::RADIUS_SM, 0xFFFFFF, 28);
+            sc.fill_rounded_rect(x0 + 8, ry + 1, SIDEBAR_W - 22, 24, 8, 0x2A2A2F, 255);
         } else if hov {
-            sc.fill_rounded_rect(x0 + 8, ry + 1, SIDEBAR_W - 22, 24, adwaita::RADIUS_SM, 0xFFFFFF, 16);
+            sc.fill_rounded_rect(x0 + 8, ry + 1, SIDEBAR_W - 22, 24, 8, 0xFFFFFF, 12);
         }
         let disp = sc.truncate_text(fonts, lbl, 11.2, SIDEBAR_W - 36);
         sc.draw_text_w(
@@ -1492,7 +1492,7 @@ fn draw_sidebar_at(
             x0 + 16,
             ry + 17,
             11.2,
-            if active { 0xFFFFFF } else { accent.text_primary },
+            if active { 0xF4F4F5 } else { 0xA1A1AA },
             active,
         );
     }
@@ -1561,7 +1561,7 @@ fn draw_visual_page(
     vh: i32,
     accent: AccentPalette,
 ) {
-    sc.fill_rect(vx, vy, vw, vh, accent.bg_deep, 255);
+    sc.fill_rect(vx, vy, vw, vh, 0x141416, 255);
     let key = state.desired_page_key(vw, vh);
     let img = state
         .page_cache
@@ -1572,7 +1572,8 @@ fn draw_visual_page(
         let ch = if state.render_error.is_none() { 68 } else { 48 };
         let cx = vx + (vw - cw) / 2;
         let cy = vy + (vh - ch) / 2;
-        sc.fill_rounded_rect(cx, cy, cw, ch, adwaita::RADIUS_MD, 0x303034, 255);
+        sc.fill_rounded_rect(cx, cy, cw, ch, 10, 0x232327, 255);
+        sc.stroke_rounded_rect(cx, cy, cw, ch, 10, 0xFFFFFF, 20);
         let msg = match state.render_error.as_deref() {
             Some(err) => sc.truncate_text(fonts, err, 12.0, cw - 28),
             None => format!("Rendering page {}...", state.cur_page + 1),
@@ -1665,7 +1666,7 @@ fn draw_slide_view(
     vh: i32,
     accent: AccentPalette,
 ) {
-    sc.fill_rect(vx, vy, vw, vh, accent.bg_deep, 255);
+    sc.fill_rect(vx, vy, vw, vh, 0x141416, 255);
     let has_notes = !slide.notes.trim().is_empty();
     let notes_h = if has_notes { 64 } else { 0 };
     let avail_w = (vw - 44).max(320);
@@ -1760,8 +1761,8 @@ fn draw_slide_view(
 
     if has_notes {
         let ny = vy + vh - notes_h + 4;
-        sc.fill_rounded_rect(vx + 16, ny, vw - 32, notes_h - 10, adwaita::RADIUS_MD, accent.surface, 255);
-        sc.stroke_rounded_rect(vx + 16, ny, vw - 32, notes_h - 10, adwaita::RADIUS_MD, accent.border_hairline, 210);
+        sc.fill_rounded_rect(vx + 16, ny, vw - 32, notes_h - 10, 10, 0x232327, 255);
+        sc.stroke_rounded_rect(vx + 16, ny, vw - 32, notes_h - 10, 10, 0xFFFFFF, 20);
         sc.draw_text_bold(fonts, "Speaker Notes:", vx + 28, ny + 20, 11.0, accent.soft_fg);
         let nd = sc.truncate_text(fonts, &slide.notes.replace('\n', "  "), 11.0, vw - 60);
         sc.draw_text(fonts, &nd, vx + 28, ny + 40, 11.0, accent.text_secondary);
@@ -2130,7 +2131,8 @@ fn draw_missing_tool_card(
     let ch = 170;
     let cx = vx + (vw - cw) / 2;
     let cy = vy + (vh - ch) / 2;
-    sc.fill_rounded_rect(cx, cy, cw, ch, adwaita::RADIUS_MD, 0x303034, 255);
+    sc.fill_rounded_rect(cx, cy, cw, ch, 10, 0x232327, 255);
+    sc.stroke_rounded_rect(cx, cy, cw, ch, 10, 0xFFFFFF, 20);
     sc.draw_text_bold(fonts, format, cx + 22, cy + 34, 15.0, accent.text_primary);
     let disp = sc.truncate_text(fonts, message, 11.5, (cw - 44).max(80));
     sc.draw_text(fonts, &disp, cx + 22, cy + 62, 11.5, accent.text_secondary);

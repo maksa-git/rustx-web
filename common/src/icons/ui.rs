@@ -216,7 +216,7 @@ pub fn draw_icon_btn(sc: &mut ScaledCanvas, fonts: &mut FontCache, rect: Rect, t
 #[allow(clippy::too_many_arguments)]
 pub fn draw_icon_input(sc: &mut ScaledCanvas, fonts: &mut FontCache, rect: Rect, value: &str, placeholder: &str, symbol: Symbol, focused: bool, accent: AccentPalette) {
     let Rect { x, y, width, height } = rect;
-    let rad = (height / 2).min(crate::theme::adwaita::RADIUS_SM);
+    let rad = (height / 2).min(crate::theme::adwaita::RADIUS_XS);
     let bg = if accent.is_light() {
         accent.input_bg
     } else {
@@ -224,10 +224,9 @@ pub fn draw_icon_input(sc: &mut ScaledCanvas, fonts: &mut FontCache, rect: Rect,
     };
     sc.fill_rounded_rect(x, y, width, height, rad, bg, 255);
     if focused {
-        sc.stroke_rounded_rect(x - 1, y - 1, width + 2, height + 2, rad + 1, accent.primary, 85);
-        sc.stroke_rounded_rect(x, y, width, height, rad, accent.primary, 235);
+        sc.stroke_rounded_rect(x, y, width, height, rad, accent.primary, 210);
     } else if accent.is_light() {
-        sc.stroke_rounded_rect(x, y, width, height, rad, accent.border_subtle, 180);
+        sc.stroke_rounded_rect(x, y, width, height, rad, accent.border_hairline, 180);
     }
     if width < 32 {
         return;

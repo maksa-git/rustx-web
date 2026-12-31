@@ -117,11 +117,11 @@ impl Default for BeautifyOpts {
 }
 
 pub const BEAUTIFY_PRESETS: &[(&str, u32, u32)] = &[
-    ("Adwaita Blue", 0x1C71D8, 0x102038),
-    ("GNOME Teal", 0x1B7384, 0x0E2429),
-    ("Deep Emerald", 0x26A269, 0x10261D),
-    ("Royal Purple", 0x613583, 0x1E1429),
-    ("Graphite Dark", adwaita::dark::CARD_BG_COLOR, adwaita::dark::VIEW_BG_COLOR),
+    ("Slate", 0x2A2A2F, 0x141416),
+    ("Ocean", 0x28436E, 0x141922),
+    ("Forest", 0x1F4B36, 0x111A15),
+    ("Plum", 0x432F5C, 0x18141E),
+    ("Charcoal", 0x232327, 0x141416),
 ];
 
 pub fn sample_pixel_hex(img: &DecodedImage, x: u32, y: u32) -> (u8, u8, u8, String) {
@@ -428,7 +428,7 @@ pub fn render_annotation(canvas: &mut Canvas, ann: &Annotation, fonts: &mut Font
                 let px = (*size).clamp(10.0, 64.0);
                 let tw = fonts_measure(fonts, text, px);
                 if *backdrop {
-                    canvas.fill_rounded_rect(*x as i32 - 6, (*y - px * 0.9) as i32 - 4, tw + 12, (px * 1.35) as i32 + 6, adwaita::RADIUS_XS, adwaita::dark::VIEW_BG_COLOR, 215);
+                    canvas.fill_rounded_rect(*x as i32 - 6, (*y - px * 0.9) as i32 - 4, tw + 12, (px * 1.35) as i32 + 6, adwaita::RADIUS_XS, 0x141416, 220);
                 }
                 canvas.draw_text_bold(fonts, text, *x as i32, *y as i32, px, *color);
             }

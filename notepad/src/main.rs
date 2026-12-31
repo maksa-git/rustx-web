@@ -433,12 +433,12 @@ fn draw_app(
     canvas.clear(accent.input_bg);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
-    // Seamless flat AdwHeaderBar (#222226 dark, no bottom divider line)
+    // Seamless flat headerbar (#18181b dark, single unified palette)
     sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_base, 255);
     let buttons = tool_buttons(win_w);
     let is_light = accent.is_light();
-    let seg_track = if is_light { accent.surface_elevated } else { 0x3A3A3E };
-    let seg_active = if is_light { state_layer(accent.bg_base, 0x000000, 14) } else { 0x555559 };
+    let seg_track = if is_light { accent.surface_elevated } else { 0x2A2A2F };
+    let seg_active = if is_light { state_layer(accent.bg_base, 0x000000, 12) } else { 0x34343A };
     for button in &buttons {
         let i = button.action;
         let lbl = button.label;
@@ -466,10 +466,7 @@ fn draw_app(
             left, right, right, left, fill, 255,
         );
         if !is_start {
-            sc.fill_rect(bx, draw_bounds.y + 4, 1, (draw_bounds.height - 8).max(4), 0xFFFFFF, if is_light { 0 } else { 20 });
-            if is_light {
-                sc.fill_rect(bx, draw_bounds.y + 4, 1, (draw_bounds.height - 8).max(4), 0x000000, 22);
-            }
+            sc.fill_rect(bx, draw_bounds.y + 4, 1, (draw_bounds.height - 8).max(4), if is_light { 0x000000 } else { 0xFFFFFF }, 18);
         }
         let tw = sc.measure_text_bold(fonts, lbl, 11.5);
         let tx = if let Some(symbol) = TOOL_SYMBOLS[i] {
@@ -482,9 +479,9 @@ fn draw_app(
         sc.draw_text_bold(fonts, lbl, tx, draw_bounds.y + (draw_bounds.height + 9) / 2, 11.5, text);
     }
 
-    // AdwTabBar (seamless #222226 bar, borderless neutral translucent active pill)
+    // Tab bar (seamless #18181b bar, quiet neutral active item)
     sc.fill_rect(0, TOOLBAR_H, win_w, TABBAR_H, accent.bg_base, 255);
-    sc.fill_rect(0, TOOLBAR_H + TABBAR_H - 1, win_w, 1, if is_light { 0x000000 } else { 0xFFFFFF }, 20);
+    sc.fill_rect(0, TOOLBAR_H + TABBAR_H - 1, win_w, 1, if is_light { 0x000000 } else { 0xFFFFFF }, 18);
     let tab_ind_x = app.springs.get_or(S_TAB_X, NotepadApp::tab_rect(app.active_tab).0 as f32).round() as i32;
     let tab_ind_w = app.springs.get_or(S_TAB_W, 152.0).round() as i32;
     let max_tab_right = win_w - 40;
@@ -494,7 +491,7 @@ fn draw_app(
         sc.fill_rounded_rect(
             clamped_x, TOOLBAR_H + 3, clamped_w, TABBAR_H - 6, adwaita::RADIUS_SM,
             if is_light { 0x000000 } else { 0xFFFFFF },
-            if is_light { 18 } else { 28 },
+            if is_light { 16 } else { 20 },
         );
     }
     for (i, tab) in app.tabs.iter().enumerate() {
@@ -508,7 +505,7 @@ fn draw_app(
             sc.fill_rounded_rect(
                 tx, ty, tw, th_h, adwaita::RADIUS_SM,
                 if is_light { 0x000000 } else { 0xFFFFFF },
-                15,
+                12,
             );
         }
         if tab.dirty {
@@ -556,7 +553,7 @@ fn draw_app(
     if cur_fb_h > 0 {
         let fy = TOOLBAR_H + TABBAR_H;
         sc.fill_rect(0, fy, win_w, cur_fb_h, accent.bg_base, 255);
-        sc.fill_rect(0, fy + cur_fb_h - 1, win_w, 1, if is_light { 0x000000 } else { 0xFFFFFF }, 20);
+        sc.fill_rect(0, fy + cur_fb_h - 1, win_w, 1, if is_light { 0x000000 } else { 0xFFFFFF }, 18);
         if cur_fb_h >= 22 && find_t > 0.2 {
             let row_y = fy + (cur_fb_h - 26) / 2;
             let fw = ((win_w - 320) / 2).clamp(110, 220);

@@ -5,7 +5,7 @@ use x11rb::rust_connection::RustConnection;
 
 #[allow(dead_code)]
 pub const GLASS_RIM: u32 = 0xFFFFFF;
-pub const GLASS_RIM_ALPHA: u8 = 22;
+pub const GLASS_RIM_ALPHA: u8 = 20;
 
 /// Generates `YX_BANDED`-sorted bounding rectangles for a rounded rectangle window mask.
 pub fn rounded_shape_rects(w: u32, h: u32, radius: i32) -> Vec<Rectangle> {
@@ -81,6 +81,7 @@ pub fn desktop_tint_alpha(transparency: bool) -> u8 {
     if transparency { 177 } else { 255 }
 }
 
+#[allow(dead_code)]
 pub fn desktop_tint_alpha_for(transparency: bool, is_light: bool) -> u8 {
     if !transparency {
         255
@@ -91,12 +92,12 @@ pub fn desktop_tint_alpha_for(transparency: bool, is_light: bool) -> u8 {
     }
 }
 
-/// Returns `(outer_col, outer_alpha, inner_col, inner_alpha)` neutral Adwaita rim colors.
+/// Returns `(outer_col, outer_alpha, inner_col, inner_alpha)` neutral hairline rim colors.
 pub fn rim_colors(is_light: bool) -> (u32, u8, u32, u8) {
     if is_light {
-        (0x000000, 32, 0xFFFFFF, 64)
+        (0x000000, 24, 0xFFFFFF, 40)
     } else {
-        (0x000000, 72, 0xFFFFFF, GLASS_RIM_ALPHA)
+        (0x000000, 56, 0xFFFFFF, GLASS_RIM_ALPHA)
     }
 }
 

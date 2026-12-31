@@ -4,7 +4,7 @@ use rustx_common::app::{
 };
 use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_icon_badge, draw_icon_btn, draw_symbol_state, Symbol};
-use rustx_common::motion::{load_reduced_motion, SpringPool, PRESS, SETTLE, SMOOTH, SNAPPY};
+use rustx_common::motion::{load_reduced_motion, SpringPool, PRESS, SNAPPY};
 use rustx_common::notify::{send_toast, write_custom_wallpaper_setting};
 use rustx_common::theme::{adwaita, state_layer, AccentPalette};
 use rustx_common::trash::trash_move;
@@ -194,12 +194,12 @@ impl PhotoApp {
     fn set_status(&mut self, msg: impl Into<String>) {
         self.status_msg = Some(msg.into());
         self.springs.snap(SP_STATUS_FADE, 0.0);
-        self.springs.set_target(SP_STATUS_FADE, 1.0, SETTLE);
+        self.springs.set_target(SP_STATUS_FADE, 1.0, SNAPPY);
     }
 
     fn pulse_zoom_hint(&mut self) {
         self.springs.snap(SP_ZOOM_HINT, 1.0);
-        self.springs.set_target(SP_ZOOM_HINT, 0.0, SETTLE);
+        self.springs.set_target(SP_ZOOM_HINT, 0.0, SNAPPY);
     }
 
     fn fit_now(&mut self, win_w: i32, win_h: i32) {
@@ -254,7 +254,7 @@ fn draw_app(
     scale: f32,
     accent: AccentPalette,
 ) {
-    canvas.clear(accent.bg_deep);
+    canvas.clear(0x141416);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
     let view_y = TOOLBAR_H;
@@ -292,17 +292,12 @@ fn draw_app(
                 let oy = if app.pressed_osd == Some(zone) { press_dy } else { 0 };
                 let bx = r.x + ox;
                 let by = r.y + oy;
-                let rad = r.height / 2;
-                let bg_alpha = (218.0 + ht * 26.0).round() as u8;
-                let pill_bg = if ht > 0.25 {
-                    state_layer(0x2A2A2E, 0xFFFFFF, (ht * 10.0).round() as u32)
-                } else {
-                    0x2A2A2E
-                };
-                sc.fill_rounded_rect(bx, by + 2, r.width, r.height, rad, 0x000000, (52.0 + ht * 20.0).round() as u8);
+                let rad = 8;
+                let bg_alpha = (224.0 + ht * 24.0).round() as u8;
+                let pill_bg = if ht > 0.25 { 0x34343A } else { 0x232327 };
                 sc.fill_rounded_rect(bx, by, r.width, r.height, rad, pill_bg, bg_alpha);
-                sc.stroke_rounded_rect(bx, by, r.width, r.height, rad, 0xFFFFFF, (18.0 + ht * 14.0).round() as u8);
-                let fg = if ht > 0.25 { 0xFFFFFF } else { accent.text_secondary };
+                sc.stroke_rounded_rect(bx, by, r.width, r.height, rad, 0xFFFFFF, (20.0 + ht * 10.0).round() as u8);
+                let fg = if ht > 0.25 { 0xF4F4F5 } else { 0xA1A1AA };
                 draw_symbol_state(&mut sc, sym, false, bx + r.width / 2, by + r.height / 2, 18, fg);
             }
         }
@@ -310,36 +305,37 @@ fn draw_app(
         let zoom_t = app.springs.get(SP_ZOOM_HINT).clamp(0.0, 1.0);
         if zoom_t > 0.04 {
             let ztxt = format!("{:.0}%", app.zoom * 100.0);
-            let pw = (sc.measure_text_bold(fonts, &ztxt, 11.5) + 24).max(54);
-            let ph = 26;
+            let pw = (sc.measure_text_bold(fonts, &ztxt, 11.5) + 20).max(50);
+            let ph = 24;
             let px = win_w / 2 - pw / 2;
             let py = win_h - STATUS_H - ph - 14 + ((1.0 - zoom_t) * 4.0).round() as i32;
-            let alpha = (zoom_t * 234.0).round() as u8;
-            sc.fill_rounded_rect(px, py, pw, ph, ph / 2, 0x2A2A2E, alpha);
-            sc.stroke_rounded_rect(px, py, pw, ph, ph / 2, 0xFFFFFF, (zoom_t * 20.0).round() as u8);
+            let alpha = (zoom_t * 238.0).round() as u8;
+            sc.fill_rounded_rect(px, py, pw, ph, 6, 0x232327, alpha);
+            sc.stroke_rounded_rect(px, py, pw, ph, 6, 0xFFFFFF, (zoom_t * 20.0).round() as u8);
             let tw = sc.measure_text_bold(fonts, &ztxt, 11.5);
-            let fg = state_layer(0x2A2A2E, 0xFFFFFF, (zoom_t * 100.0).round() as u32);
-            sc.draw_text_bold(fonts, &ztxt, px + (pw - tw) / 2, py + 17, 11.5, fg);
+            let fg = state_layer(0x232327, 0xF4F4F5, (zoom_t * 100.0).round() as u32);
+            sc.draw_text_bold(fonts, &ztxt, px + (pw - tw) / 2, py + 16, 11.5, fg);
         }
     } else {
         let cw = 380.min((win_w - 24).max(220));
         let cx = win_w / 2 - cw / 2;
         let cy = view_y + view_h / 2 - 58;
-        sc.fill_rounded_rect(cx, cy, cw, 116, adwaita::RADIUS_MD, 0x303034, 255);
+        sc.fill_rounded_rect(cx, cy, cw, 116, 10, 0x232327, 255);
+        sc.stroke_rounded_rect(cx, cy, cw, 116, 10, 0xFFFFFF, 20);
         draw_icon_badge(&mut sc, Rect::new(cx + 28, cy + 16, 44, 44), Symbol::Photo, true, accent.soft_bg, accent.soft_fg, 24);
         let title = sc.truncate_text_bold(fonts, "RustX Photo Viewer", 15.5, (cw - 96).max(80));
-        sc.draw_text_bold(fonts, &title, cx + 84, cy + 44, 15.5, accent.text_primary);
+        sc.draw_text_bold(fonts, &title, cx + 84, cy + 44, 15.5, 0xF4F4F5);
         let sub = sc.truncate_text(
             fonts,
             "Click Open to view PNG, JPEG, WebP, GIF, SVG, TIFF, BMP & more",
             11.0,
             (cw - 48).max(80),
         );
-        sc.draw_text(fonts, &sub, cx + 24, cy + 82, 11.0, accent.text_secondary);
+        sc.draw_text(fonts, &sub, cx + 24, cy + 82, 11.0, 0xA1A1AA);
     }
 
     // Paint the seamless headerbar after the viewport so a panned image can't cover it.
-    sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_deep, 255);
+    sc.fill_rect(0, 0, win_w, TOOLBAR_H, 0x18181B, 255);
     for button in tool_buttons(win_w) {
         let hov = app.hover == HoverZone::ToolBtn(button.action);
         let mut bounds = button.bounds;
@@ -408,16 +404,16 @@ fn draw_app(
             let ih = 158;
             let ix = win_w - iw - 12 + ((1.0 - info_t) * 16.0).round() as i32;
             let iy = TOOLBAR_H + 12;
-            let bg_alpha = (info_t * 244.0).round() as u8;
-            let brd_alpha = (info_t * 22.0).round() as u8;
-            sc.fill_rounded_rect(ix + 1, iy + 3, iw, ih, adwaita::RADIUS_MD, 0x000000, (info_t * 64.0).round() as u8);
-            sc.fill_rounded_rect(ix, iy, iw, ih, adwaita::RADIUS_MD, 0x2A2A2E, bg_alpha);
-            sc.stroke_rounded_rect(ix, iy, iw, ih, adwaita::RADIUS_MD, 0xFFFFFF, brd_alpha);
+            let bg_alpha = (info_t * 246.0).round() as u8;
+            let brd_alpha = (info_t * 20.0).round() as u8;
+            sc.fill_rounded_rect(ix, iy + 3, iw, ih, 10, 0x000000, (info_t * 56.0).round() as u8);
+            sc.fill_rounded_rect(ix, iy, iw, ih, 10, 0x232327, bg_alpha);
+            sc.stroke_rounded_rect(ix, iy, iw, ih, 10, 0xFFFFFF, brd_alpha);
             let fg_pct = (info_t * 100.0).round() as u32;
-            let fg_pri = state_layer(0x2A2A2E, 0xFFFFFF, fg_pct);
-            let fg_sec = state_layer(0x2A2A2E, accent.text_secondary, fg_pct);
+            let fg_pri = state_layer(0x232327, 0xF4F4F5, fg_pct);
+            let fg_sec = state_layer(0x232327, 0xA1A1AA, fg_pct);
             sc.draw_text_bold(fonts, "Image Details", ix + 16, iy + 25, 12.5, fg_pri);
-            sc.fill_rect(ix + 1, iy + 36, iw - 2, 1, 0xFFFFFF, (info_t * 20.0).round() as u8);
+            sc.fill_rect(ix + 1, iy + 36, iw - 2, 1, 0xFFFFFF, (info_t * 18.0).round() as u8);
             let mp = (img.width as f64 * img.height as f64) / 1_000_000.0;
             let rows = [
                 ("Format", img.format.clone()),
@@ -918,7 +914,7 @@ fn main() {
                                     app.springs.set_target(
                                         SP_INFO_SLIDE,
                                         if app.show_info { 1.0 } else { 0.0 },
-                                        SMOOTH,
+                                        SNAPPY,
                                     );
                                 }
                                 Some("Delete") if !app.loading => {
@@ -1022,15 +1018,15 @@ fn main() {
                     app.fit_now(lw, lh);
                     app.status_msg = None;
                     app.springs.snap(SP_IMG_REVEAL, 0.0);
-                    app.springs.set_target(SP_IMG_REVEAL, 1.0, SMOOTH);
+                    app.springs.set_target(SP_IMG_REVEAL, 1.0, SNAPPY);
                     app.springs.snap(SP_STATUS_FADE, 0.0);
-                    app.springs.set_target(SP_STATUS_FADE, 1.0, SETTLE);
+                    app.springs.set_target(SP_STATUS_FADE, 1.0, SNAPPY);
                 }
                 Err(err) => {
                     app.image = None;
                     app.status_msg = Some(err);
                     app.springs.snap(SP_STATUS_FADE, 0.0);
-                    app.springs.set_target(SP_STATUS_FADE, 1.0, SETTLE);
+                    app.springs.set_target(SP_STATUS_FADE, 1.0, SNAPPY);
                 }
             }
             frame.invalidate();

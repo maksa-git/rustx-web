@@ -27,11 +27,11 @@ fn series_colors(key: &Resource, a: AccentPalette) -> [u32; 2] {
         }
     } else {
         match key {
-            Resource::Cpu => [0x62A0EA, 0x62A0EA],
-            Resource::Memory => [0x33D17A, 0x33D17A],
-            Resource::Device(Kind::Disk, _) => [0xDC8ADD, 0xFFA348],
-            Resource::Device(Kind::Network, _) => [0x62A0EA, 0x33D17A],
-            Resource::Device(Kind::Gpu, _) => [0xFF7B63, 0xFF7B63],
+            Resource::Cpu => [0x4F80E8, 0x4F80E8],
+            Resource::Memory => [0x3FB973, 0x3FB973],
+            Resource::Device(Kind::Disk, _) => [0x9F86D8, 0xD98C45],
+            Resource::Device(Kind::Network, _) => [0x4F80E8, 0x3FB973],
+            Resource::Device(Kind::Gpu, _) => [0xD96B63, 0xD96B63],
         }
     }
 }
@@ -540,10 +540,10 @@ impl Performance {
         };
         let (rail, detail) = panes(body);
         let shade = if a.is_light() { 0x000000 } else { 0xFFFFFF };
-        let sb_sel_bg = rustx_common::theme::state_layer(a.bg_sidebar, shade, 11);
-        let sb_hov_bg = rustx_common::theme::state_layer(a.bg_sidebar, shade, 6);
+        let sb_sel_bg = rustx_common::theme::state_layer(a.bg_sidebar, shade, 8);
+        let sb_hov_bg = rustx_common::theme::state_layer(a.bg_sidebar, shade, 5);
         sc.fill_rect(rail.x, rail.y, rail.width, rail.height, a.bg_sidebar, 255);
-        sc.fill_rect(rail.x + rail.width - 1, rail.y, 1, rail.height, 0x000000, if a.is_light() { 40 } else { 115 });
+        sc.fill_rect(rail.x + rail.width - 1, rail.y, 1, rail.height, shade, 18);
         let visible = rail_rows(rail);
         let first = self.rail_scroll.min(cards.len().saturating_sub(visible));
         for (i, card) in cards.iter().skip(first).take(visible).enumerate() {
@@ -654,7 +654,7 @@ impl Performance {
             let [t0, t1] = toggles(detail);
             let group_w = (t1.x + t1.width - t0.x).max(0);
             let seg_track = rustx_common::theme::state_layer(a.bg_base, shade, 8);
-            let seg_active = rustx_common::theme::state_layer(a.bg_base, shade, 16);
+            let seg_active = rustx_common::theme::state_layer(a.bg_base, shade, 13);
             sc.fill_rounded_rect(t0.x, t0.y, group_w, t0.height, adwaita::RADIUS_SM, seg_track, 255);
             let t = springs.get_or(SP_PERF_TOGGLE, if self.logical { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
             let pill_x = t0.x as f32 + (t1.x - t0.x) as f32 * t;

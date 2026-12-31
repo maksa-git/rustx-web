@@ -1,19 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <defs>
-    <linearGradient id="psky" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#3584e4"/>
-      <stop offset="100%" stop-color="#62a0ea"/>
-    </linearGradient>
-    <linearGradient id="pfr" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#f6f5f4"/>
-      <stop offset="100%" stop-color="#deddda"/>
-    </linearGradient>
-  </defs>
-  <rect x="5" y="9" width="54" height="48" rx="9" fill="#18181b" opacity="0.32"/>
-  <rect x="5" y="7" width="54" height="48" rx="9" fill="#9a9996"/>
-  <rect x="5" y="7" width="54" height="45.5" rx="9" fill="url(#pfr)"/>
-  <rect x="9.5" y="11.5" width="45" height="36.5" rx="4" fill="url(#psky)"/>
-  <circle cx="43.5" cy="21" r="4.6" fill="#f5c211"/>
-  <path d="M27 48l12.5-15.5L54.5 48H27z" fill="#99c1f1"/>
-  <path d="M9.5 48L22.5 29 36.5 48h-27z" fill="#f6f5f4" opacity="0.94"/>
+  <rect x="5.5" y="5.5" width="53" height="53" rx="11.5" fill="#232327" stroke="#34343a" stroke-width="1"/>
+    <rect x="16" y="18" width="32" height="28" rx="4" fill="none" stroke="#e4e4e7" stroke-width="2.6"/>
+  <circle cx="39" cy="26" r="2.8" fill="#4f80e8"/>
+  <path d="M17.5 41l9.5-10.5 7 7.5 5-5.5 7.5 8.5" fill="none" stroke="#e4e4e7" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+
 </svg>

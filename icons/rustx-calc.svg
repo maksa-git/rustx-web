@@ -1,22 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <defs>
-    <linearGradient id="cb" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#3a3a3e"/>
-      <stop offset="100%" stop-color="#2e2e32"/>
-    </linearGradient>
-  </defs>
-  <rect x="10" y="7" width="44" height="52" rx="9" fill="#18181b" opacity="0.4"/>
-  <rect x="10" y="5" width="44" height="52" rx="9" fill="#1d1d20"/>
-  <rect x="10" y="5" width="44" height="49.5" rx="9" fill="url(#cb)"/>
-  <rect x="15" y="10.5" width="34" height="11" rx="3.5" fill="#1d1d20"/>
-  <rect x="29" y="14.5" width="16" height="3" rx="1.5" fill="#deddda"/>
-  <rect x="15" y="27" width="8.5" height="6.8" rx="2.2" fill="#525256"/>
-  <rect x="27.75" y="27" width="8.5" height="6.8" rx="2.2" fill="#525256"/>
-  <rect x="40.5" y="27" width="8.5" height="6.8" rx="2.2" fill="#3584e4"/>
-  <rect x="15" y="36.5" width="8.5" height="6.8" rx="2.2" fill="#525256"/>
-  <rect x="27.75" y="36.5" width="8.5" height="6.8" rx="2.2" fill="#525256"/>
-  <rect x="40.5" y="36.5" width="8.5" height="6.8" rx="2.2" fill="#3584e4"/>
-  <rect x="15" y="46" width="8.5" height="5.8" rx="2.2" fill="#525256"/>
-  <rect x="27.75" y="46" width="8.5" height="5.8" rx="2.2" fill="#525256"/>
-  <rect x="40.5" y="46" width="8.5" height="5.8" rx="2.2" fill="#e66100"/>
+  <rect x="5.5" y="5.5" width="53" height="53" rx="11.5" fill="#232327" stroke="#34343a" stroke-width="1"/>
+    <line x1="22" y1="18" x2="22" y2="28" stroke="#e4e4e7" stroke-width="2.8" stroke-linecap="round"/>
+  <line x1="17" y1="23" x2="27" y2="23" stroke="#e4e4e7" stroke-width="2.8" stroke-linecap="round"/>
+  <line x1="37" y1="23" x2="47" y2="23" stroke="#e4e4e7" stroke-width="2.8" stroke-linecap="round"/>
+  <line x1="18.5" y1="37.5" x2="25.5" y2="44.5" stroke="#e4e4e7" stroke-width="2.8" stroke-linecap="round"/>
+  <line x1="25.5" y1="37.5" x2="18.5" y2="44.5" stroke="#e4e4e7" stroke-width="2.8" stroke-linecap="round"/>
+  <line x1="37" y1="38.5" x2="47" y2="38.5" stroke="#4f80e8" stroke-width="2.8" stroke-linecap="round"/>
+  <line x1="37" y1="43.5" x2="47" y2="43.5" stroke="#4f80e8" stroke-width="2.8" stroke-linecap="round"/>
+
 </svg>

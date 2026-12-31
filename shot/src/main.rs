@@ -115,14 +115,14 @@ fn tool_rect(index: usize, win_h: i32) -> (i32, i32) {
 }
 
 const PALETTE_SWATCHES: [u32; 8] = [
-    0xE01B24, // Adwaita Red
-    0xFF7800, // Adwaita Orange
-    0xF6D32D, // Adwaita Yellow
-    0x2EC27E, // Adwaita Green
-    0x3584E4, // Adwaita Blue
-    0x9141AC, // Adwaita Purple
-    0xFFFFFF, // White
-    0x1D1D20, // Adwaita Dark
+    0xC0392B, // Red
+    0xB45309, // Amber
+    0xFBBF24, // Yellow
+    0x2F9E5B, // Green
+    0x4F80E8, // Accent Blue
+    0x8B5CF6, // Violet
+    0xF4F4F5, // Light
+    0x18181B, // Charcoal
 ];
 
 const STROKE_SIZES: [f32; 4] = [2.0, 4.0, 7.0, 12.0];
@@ -248,7 +248,7 @@ impl ShotApp {
             dragging_pan: false,
             pan_last: (0, 0),
             text_edit: None,
-            last_hex: "#3584E4".into(),
+            last_hex: "#4F80E8".into(),
             status_msg: None,
             hover: HoverZone::None,
             dialog: None,
@@ -563,7 +563,7 @@ impl ShotApp {
                 y: y0.min(y1),
                 w: (x1 - x0).abs(),
                 h: (y1 - y0).abs(),
-                color: 0x1D1D20,
+                color: 0x141416,
             }),
             _ => None,
         }
@@ -840,13 +840,13 @@ fn draw_studio(
     sc.fill_rect(0, 0, win_w, win_h, accent.bg_base, 255);
     let mut tooltip = None;
 
-    // Seamless flat AdwHeaderBar (#222226 dark, no bottom divider line)
+    // Seamless flat headerbar (#18181b dark, unified neutral palette)
     let is_light = accent.is_light();
-    let seg_track = if is_light { accent.surface_elevated } else { 0x3A3A3E };
-    let seg_active = if is_light { state_layer(accent.bg_base, 0x000000, 14) } else { 0x555559 };
-    let card_bg = if is_light { accent.surface_elevated } else { 0x303034 };
-    let split_line = 0x000000;
-    let split_alpha = if is_light { 36 } else { 115 };
+    let seg_track = if is_light { accent.surface_elevated } else { 0x2A2A2F };
+    let seg_active = if is_light { state_layer(accent.bg_base, 0x000000, 12) } else { 0x34343A };
+    let card_bg = if is_light { accent.surface_elevated } else { 0x232327 };
+    let split_line = if is_light { 0x000000 } else { 0xFFFFFF };
+    let split_alpha = if is_light { 22 } else { 18 };
     let inner_div = if is_light { 0x000000 } else { 0xFFFFFF };
 
     sc.fill_rect(0, 0, win_w, TOP_H, accent.bg_base, 255);
@@ -862,7 +862,7 @@ fn draw_studio(
             let rr = if id == 2 { adwaita::RADIUS_SM } else { 0 };
             let draw_y = if hov { by + press_dy } else { by };
             let is_seg_active = id == 1 && app.captures.is_empty();
-            // Neutral segmented group (no blue fill on segmented toggles per GNOME 47/48)
+            // Neutral segmented group
             let bg = if is_seg_active {
                 if hov { state_layer(seg_active, accent.text_primary, 8) } else { seg_active }
             } else if hov {
@@ -916,13 +916,13 @@ fn draw_studio(
     sc.fill_rounded_rect(stroke_x, TOP_H + 7, stroke_group_w, 24, adwaita::RADIUS_SM, seg_track, 255);
     let st_ind_x = stroke_x + (app.springs.get(SP_STROKE_IND) * 33.0).round() as i32;
     let clamped_st_x = st_ind_x.clamp(stroke_x + 1, stroke_x + stroke_group_w - 31);
-    sc.fill_rounded_rect(clamped_st_x, TOP_H + 8, 30, 22, 7, seg_active, 255);
+    sc.fill_rounded_rect(clamped_st_x, TOP_H + 8, 30, 22, adwaita::RADIUS_XS, seg_active, 255);
     for (i, &sz) in STROKE_SIZES.iter().enumerate() {
         let bx = stroke_x + (i as i32) * 33;
         let active = app.stroke_idx == i;
         let hot = app.hover == HoverZone::StrokeBtn(i);
         if !active && hot {
-            sc.fill_rounded_rect(bx + 1, TOP_H + 8, 30, 22, 7, inner_div, 18);
+            sc.fill_rounded_rect(bx + 1, TOP_H + 8, 30, 22, adwaita::RADIUS_XS, inner_div, 14);
         }
         if i > 0 {
             sc.fill_rect(bx - 2, TOP_H + 11, 1, 16, inner_div, 20);
@@ -961,7 +961,7 @@ fn draw_studio(
     if hl_y + TOOL_SIZE <= win_h - STATUS_H {
         sc.fill_rounded_rect(
             hl_x, hl_y, TOOL_SIZE, TOOL_SIZE, adwaita::RADIUS_SM,
-            inner_div, if is_light { 24 } else { 30 },
+            inner_div, if is_light { 20 } else { 22 },
         );
     }
     for (i, &(tool, label, symbol)) in TOOLS.iter().enumerate() {
@@ -1058,6 +1058,7 @@ fn draw_studio(
         let cx = vx + (vw - cw) / 2;
         let cy = vy + (vh - ch) / 2;
         sc.fill_rounded_rect(cx, cy, cw, ch, adwaita::RADIUS_MD, card_bg, 255);
+        sc.stroke_rounded_rect(cx, cy, cw, ch, adwaita::RADIUS_MD, inner_div, 18);
         let title = sc.truncate_text_bold(fonts, "RustX Shot Studio", 17.0, (cw - 40).max(60));
         sc.draw_text_bold(fonts, &title, cx + 20, cy + 32, 17.0, accent.text_primary);
         if ch >= 72 {
@@ -1125,8 +1126,7 @@ fn draw_studio(
         if active_vis {
             let rx = app.springs.get(SP_STRIP_X).round() as i32;
             let clamped_rx = rx.clamp(RAIL_W + 10, (win_w - 132).max(RAIL_W + 10));
-            sc.stroke_rounded_rect(clamped_rx, strip_y + 10, 124, 34, adwaita::RADIUS_MD, accent.primary, 255);
-            sc.stroke_rounded_rect(clamped_rx + 1, strip_y + 11, 122, 32, adwaita::RADIUS_MD - 1, accent.primary, 255);
+            sc.stroke_rounded_rect(clamped_rx, strip_y + 10, 124, 34, adwaita::RADIUS_MD, accent.primary, 220);
         }
     }
 

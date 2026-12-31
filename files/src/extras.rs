@@ -436,6 +436,7 @@ pub fn draw_preview(
     let y = TOOLBAR_H + PATHBAR_H + 4;
     let ph = (height - STATUS_H - y).max(0);
     sc.fill_rounded_rect(x + 4, y, drawer - 10, ph, adwaita::RADIUS_MD, accent.surface_elevated, 255);
+    sc.stroke_rounded_rect(x + 4, y, drawer - 10, ph, adwaita::RADIUS_MD, if accent.is_light() { 0x000000 } else { 0xFFFFFF }, 18);
     let Some(item) = app.selected_items().first().copied() else {
         sc.draw_text(
             fonts,
@@ -610,7 +611,7 @@ pub fn draw_tabs(
     if ind_x < max_tab_r {
         let cx = ind_x.max(SIDEBAR_W + 6);
         let cw = (ind_w - (cx - ind_x)).min(max_tab_r - cx).max(16);
-        let pill_bg = state_layer(accent.bg_deep, shade, 9);
+        let pill_bg = state_layer(accent.bg_deep, shade, 8);
         sc.fill_rounded_rect(cx, 5, cw, 24, adwaita::RADIUS_SM, pill_bg, 255);
     }
     for (i, rect) in tabs(app, width) {

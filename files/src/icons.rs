@@ -86,7 +86,7 @@ const MARKS: [&str; 10] = [
     "M23 35h18 M23 43h12",
 ];
 
-// Emblem stroke/fill paths for engraved GNOME 47/48 Nautilus blue folder icons (64x64 viewBox).
+// Emblem stroke/fill paths for minimal flat folder icons (64x64 viewBox).
 const FOLDER_EMBLEMS: [&str; 10] = [
     // 0: blank folder (matches "Games" in Ref 3)
     "",
@@ -135,10 +135,12 @@ pub fn draw_file_icon_sized(
 ) {
     let pixels = sc.s(size).max(1) as u32;
     if item.is_dir && !item.is_symlink {
-        // Authentic GNOME 47/48 Nautilus blue folder: #3584e4 back tab, #99c1f1 sky-blue front flap.
-        let back: u32 = 0x3584E4;
-        let front: u32 = if accent.is_light() { 0x62A0EA } else { 0x99C1F1 };
-        let emblem: u32 = if accent.is_light() { 0xFFFFFF } else { 0x2B72C7 };
+        // Calm flat muted-slate folder icon (zero DE branding).
+        let (back, front, emblem): (u32, u32, u32) = if accent.is_light() {
+            (0xA1A1AA, 0xD4D4D8, 0x27272A)
+        } else {
+            (0x454B56, 0x5B6472, 0xE4E4E7)
+        };
         let emb_idx = folder_emblem_idx(&item.name);
         let key = (100 + emb_idx, pixels, back, front);
         CACHE.with_borrow_mut(|cache| {
@@ -147,8 +149,8 @@ pub fn draw_file_icon_sized(
                 let emb = FOLDER_EMBLEMS[emb_idx].replace("EMB", &format!("#{emblem:06x}"));
                 let svg = format!(
                     r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-                    <path d="M6 17a7 7 0 0 1 7-7h10.5c2.2 0 4.2 1 5.6 2.8l2 2.4c.8.9 1.9 1.5 3.1 1.5H51a7 7 0 0 1 7 7v24a7 7 0 0 1-7 7H13a7 7 0 0 1-7-7z" fill="#{back:06x}"/>
-                    <rect x="6" y="21.5" width="52" height="32.5" rx="6.5" fill="#{front:06x}"/>
+                    <path d="M6 17a6 6 0 0 1 6-6h11c2.1 0 4 1 5.3 2.6l2 2.2c.8.9 1.9 1.4 3.1 1.4H52a6 6 0 0 1 6 6v25a6 6 0 0 1-6 6H12a6 6 0 0 1-6-6z" fill="#{back:06x}"/>
+                    <rect x="6" y="21.5" width="52" height="32.5" rx="6" fill="#{front:06x}"/>
                     {emb}
                     </svg>"##
                 );

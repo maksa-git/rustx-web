@@ -1,15 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <defs>
-    <linearGradient id="cbg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#3584e4"/>
-      <stop offset="100%" stop-color="#1c71d8"/>
-    </linearGradient>
-  </defs>
-  <rect x="5" y="7" width="54" height="52" rx="14" fill="#18181b" opacity="0.32"/>
-  <rect x="5" y="5" width="54" height="52" rx="14" fill="#1a5fb4"/>
-  <rect x="5" y="5" width="54" height="49.5" rx="14" fill="url(#cbg)"/>
-    <circle cx="32" cy="29.5" r="15" fill="none" stroke="#f6f5f4" stroke-width="3.5"/>
-  <ellipse cx="32" cy="29.5" rx="7" ry="15" fill="none" stroke="#f6f5f4" stroke-width="2.8"/>
-  <line x1="17.5" y1="29.5" x2="46.5" y2="29.5" stroke="#f6f5f4" stroke-width="2.8"/>
+  <rect x="5.5" y="5.5" width="53" height="53" rx="11.5" fill="#232327" stroke="#34343a" stroke-width="1"/>
+    <circle cx="32" cy="32" r="14.5" fill="none" stroke="#e4e4e7" stroke-width="2.6"/>
+  <ellipse cx="32" cy="32" rx="6.5" ry="14.5" fill="none" stroke="#a1a1aa" stroke-width="2.2"/>
+  <line x1="18" y1="32" x2="46" y2="32" stroke="#a1a1aa" stroke-width="2.2"/>
 
 </svg>

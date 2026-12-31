@@ -1,16 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <defs>
-    <linearGradient id="cbg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#e66100"/>
-      <stop offset="100%" stop-color="#c64600"/>
-    </linearGradient>
-  </defs>
-  <rect x="5" y="7" width="54" height="52" rx="14" fill="#18181b" opacity="0.32"/>
-  <rect x="5" y="5" width="54" height="52" rx="14" fill="#8f3300"/>
-  <rect x="5" y="5" width="54" height="49.5" rx="14" fill="url(#cbg)"/>
-    <path d="M21.5 14H35l9.5 9.5V41a4 4 0 0 1-4 4h-19a4 4 0 0 1-4-4V18a4 4 0 0 1 4-4z" fill="#f6f5f4"/>
-  <path d="M35 14v6.5a3 3 0 0 0 3 3h6.5L35 14z" fill="#ffbe6f"/>
-  <rect x="22.5" y="28" width="17" height="3" rx="1.5" fill="#c64600" opacity="0.78"/>
-  <rect x="22.5" y="34" width="12" height="3" rx="1.5" fill="#c64600" opacity="0.52"/>
+  <rect x="5.5" y="5.5" width="53" height="53" rx="11.5" fill="#232327" stroke="#34343a" stroke-width="1"/>
+    <path d="M22 17h13l9 9v19a2.5 2.5 0 0 1-2.5 2.5H22a2.5 2.5 0 0 1-2.5-2.5V19.5A2.5 2.5 0 0 1 22 17z" fill="none" stroke="#e4e4e7" stroke-width="2.6" stroke-linejoin="round"/>
+  <line x1="25" y1="30" x2="39" y2="30" stroke="#a1a1aa" stroke-width="2.4" stroke-linecap="round"/>
+  <line x1="25" y1="36.5" x2="35" y2="36.5" stroke="#71717a" stroke-width="2.4" stroke-linecap="round"/>
 
 </svg>

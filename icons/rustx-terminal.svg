@@ -1,14 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <defs>
-    <linearGradient id="tscr" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#303034"/>
-      <stop offset="100%" stop-color="#222226"/>
-    </linearGradient>
-  </defs>
-  <rect x="5" y="10" width="54" height="46" rx="9" fill="#18181b" opacity="0.4"/>
-  <rect x="5" y="8" width="54" height="46" rx="9" fill="#18181b"/>
-  <rect x="5" y="8" width="54" height="43.5" rx="9" fill="url(#tscr)"/>
-  <rect x="5.75" y="8.75" width="52.5" height="42" rx="8.25" fill="none" stroke="#f6f5f4" stroke-opacity="0.11" stroke-width="1.5"/>
-  <path d="M15 19.5l6.5 5-6.5 5" fill="none" stroke="#f6f5f4" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <line x1="25" y1="29.5" x2="32.5" y2="29.5" stroke="#deddda" stroke-width="3.2" stroke-linecap="round"/>
+  <rect x="5.5" y="5.5" width="53" height="53" rx="11.5" fill="#232327" stroke="#34343a" stroke-width="1"/>
+    <path d="M19 23l9 9-9 9" fill="none" stroke="#f4f4f5" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="33" y1="41" x2="45" y2="41" stroke="#e4e4e7" stroke-width="3.2" stroke-linecap="round"/>
+
 </svg>

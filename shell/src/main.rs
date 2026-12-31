@@ -1341,7 +1341,7 @@ fn main() {
     let mut last_dock_anim: Vec<(f32, f32, f32)> = Vec::new();
     let mut last_launch_anim = (1.0f32, LAUNCHER_LIST_Y as f32);
     let mut last_popup_anim = (1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
-    let mut last_settings_anim = (0.0f32, 1.0f32, 0.0f32, 0.0f32, 9.0f32, [1.0f32; th::ACCENT_COUNT]);
+    let mut last_settings_anim = (0.0f32, 1.0f32, 0.0f32, 0.0f32, 6.0f32, [1.0f32; th::ACCENT_COUNT]);
     springs.snap(panel::ws_pill_key(wm.current_workspace), 1.0);
     springs.snap(KEY_LAUNCHER_OPEN, 1.0);
     springs.snap(KEY_LAUNCHER_SEL_Y, LAUNCHER_LIST_Y as f32);
@@ -1350,7 +1350,7 @@ fn main() {
     springs.snap(KEY_SETTINGS_TAB_FADE, 1.0);
     springs.snap(KEY_SETTINGS_SWITCH_TRANSP, if transparency { 1.0 } else { 0.0 });
     springs.snap(KEY_SETTINGS_SWITCH_REDUCE, if reduce_motion { 1.0 } else { 0.0 });
-    springs.snap(KEY_SETTINGS_SLIDER_KNOB, 9.0);
+    springs.snap(KEY_SETTINGS_SLIDER_KNOB, 6.0);
     for i in 0..th::ACCENT_COUNT {
         springs.snap(key_settings_accent_scale(i), if i == active_accent { 1.06 } else { 1.0 });
     }
@@ -4795,7 +4795,7 @@ fn main() {
         }
         let slider_hot = slider_drag || settings_hover == SettingsHit::ScaleSlider;
         if slider_hot != prev_slider_drag {
-            springs.set_target(KEY_SETTINGS_SLIDER_KNOB, if slider_hot { 10.5 } else { 9.0 }, PRESS);
+            springs.set_target(KEY_SETTINGS_SLIDER_KNOB, if slider_hot { 7.2 } else { 6.0 }, PRESS);
             prev_slider_drag = slider_hot;
         }
 
@@ -4882,7 +4882,7 @@ fn main() {
                     springs.get_or(KEY_SETTINGS_TAB_FADE, 1.0),
                     springs.get_or(KEY_SETTINGS_SWITCH_TRANSP, if transparency { 1.0 } else { 0.0 }),
                     springs.get_or(KEY_SETTINGS_SWITCH_REDUCE, if reduce_motion { 1.0 } else { 0.0 }),
-                    springs.get_or(KEY_SETTINGS_SLIDER_KNOB, 9.0),
+                    springs.get_or(KEY_SETTINGS_SLIDER_KNOB, 6.0),
                 );
                 if acc_changed
                     || (cur_s.0 - last_settings_anim.0).abs() > 0.05
@@ -5121,7 +5121,7 @@ fn main() {
                     tab_fade: springs.get_or(KEY_SETTINGS_TAB_FADE, 1.0),
                     switch_transparency: springs.get_or(KEY_SETTINGS_SWITCH_TRANSP, if transparency { 1.0 } else { 0.0 }),
                     switch_reduce_motion: springs.get_or(KEY_SETTINGS_SWITCH_REDUCE, if reduce_motion { 1.0 } else { 0.0 }),
-                    slider_knob_r: springs.get_or(KEY_SETTINGS_SLIDER_KNOB, 9.0),
+                    slider_knob_r: springs.get_or(KEY_SETTINGS_SLIDER_KNOB, 6.0),
                     accent_scales,
                 };
                 draw_settings(

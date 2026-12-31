@@ -1,15 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <defs>
-    <linearGradient id="disp" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#1a5fb4"/>
-      <stop offset="55%" stop-color="#1d2432"/>
-      <stop offset="100%" stop-color="#3584e4"/>
-    </linearGradient>
-  </defs>
-  <rect x="25" y="45" width="14" height="8.5" rx="1.5" fill="#525256"/>
-  <rect x="17" y="52.5" width="30" height="4.5" rx="2.25" fill="#77767b"/>
-  <rect x="5" y="10" width="54" height="39" rx="6.5" fill="#18181b" opacity="0.4"/>
-  <rect x="5" y="8" width="54" height="39" rx="6.5" fill="#3a3a3e"/>
-  <rect x="8.5" y="11.5" width="47" height="30" rx="3" fill="url(#disp)"/>
-  <path d="M8.5 34c13-8 29-3 47-10v17.5h-47V34z" fill="#62a0ea" opacity="0.22"/>
+  <rect x="5.5" y="5.5" width="53" height="53" rx="11.5" fill="#232327" stroke="#34343a" stroke-width="1"/>
+    <rect x="16" y="18" width="32" height="22" rx="3" fill="none" stroke="#e4e4e7" stroke-width="2.6"/>
+  <line x1="25" y1="46" x2="39" y2="46" stroke="#a1a1aa" stroke-width="2.6" stroke-linecap="round"/>
+  <line x1="32" y1="40" x2="32" y2="46" stroke="#71717a" stroke-width="2.4"/>
+  <line x1="22" y1="33" x2="42" y2="33" stroke="#4f80e8" stroke-width="2.4" stroke-linecap="round"/>
+
 </svg>

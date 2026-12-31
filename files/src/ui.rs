@@ -71,9 +71,9 @@ pub(crate) fn draw_app(
     canvas.clear(accent.bg_deep);
     let mut sc = ScaledCanvas::new(canvas, scale);
     let shade = if accent.is_light() { 0x000000 } else { 0xFFFFFF };
-    let pill_surface = state_layer(accent.bg_deep, shade, if accent.is_light() { 6 } else { 9 });
+    let pill_surface = state_layer(accent.bg_deep, shade, if accent.is_light() { 5 } else { 9 });
 
-    // Seamless content headerbar (same #1d1d20 surface as file view — no divider line or gradient!)
+    // Seamless flat content headerbar
     extras::draw_tabs(&mut sc, fonts, app, win_w, accent);
     for (i, &(icon, _)) in NAV.iter().enumerate() {
         let x = nav_x(i);
@@ -180,9 +180,9 @@ pub(crate) fn draw_app(
         }
     }
 
-    // Full-height GNOME 47/48 Nautilus sidebar (#2e2e32) with integrated headerbar
+    // Full-height minimal sidebar with integrated headerbar and subtle 1px hairline
     sc.fill_rect(0, 0, SIDEBAR_W, win_h, accent.bg_sidebar, 255);
-    sc.fill_rect(SIDEBAR_W, 0, 1, win_h, 0x000000, if accent.is_light() { 40 } else { 115 });
+    sc.fill_rect(SIDEBAR_W, 0, 1, win_h, shade, 18);
     // Integrated sidebar headerbar: search left, bold "Files" center, hamburger menu right
     let sb_search_hov = app.hover == HoverZone::FilterInput && app.last_ptr.1 < TAB_H && app.last_ptr.0 < 42;
     let sb_menu_hov = app.hover == HoverZone::ToolBtn(1) && app.last_ptr.1 < TAB_H && app.last_ptr.0 < SIDEBAR_W;
@@ -203,7 +203,7 @@ pub(crate) fn draw_app(
     let vis_places = places.len();
     let place_hov_cur = app.springs.get(S_PLACE_HOV_CUR).clamp(0.0, 1.0);
     let place_hov_prev = app.springs.get(S_PLACE_HOV_PREV).clamp(0.0, 1.0);
-    let sb_sel_bg = state_layer(accent.bg_sidebar, shade, 11);
+    let sb_sel_bg = state_layer(accent.bg_sidebar, shade, 8);
     for (slot, i) in places.enumerate() {
         let (lbl, path) = &app.places[i];
         let py = body_y + PATHBAR_H + 10 + (slot as i32) * 30;
@@ -219,7 +219,7 @@ pub(crate) fn draw_app(
         if act {
             sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, adwaita::RADIUS_SM, sb_sel_bg, 255);
         } else if hov_t > 0.02 {
-            let bg = state_layer(accent.bg_sidebar, shade, (hov_t * 6.0).round() as u32);
+            let bg = state_layer(accent.bg_sidebar, shade, (hov_t * 5.0).round() as u32);
             sc.fill_rounded_rect(10, py, SIDEBAR_W - 20, 26, adwaita::RADIUS_SM, bg, 255);
         }
         let fg = accent.text_primary;
@@ -234,9 +234,9 @@ pub(crate) fn draw_app(
         sc.draw_text_w(fonts, &disp, 44, py + 17, 11.5, fg, act);
     }
 
-    // Horizontal section divider before Trash & after Trash (authentic Nautilus rule)
+    // Subtle horizontal section divider before Trash
     let trash_y = body_y + PATHBAR_H + 10 + (vis_places as i32) * 30;
-    sc.fill_rect(12, trash_y - 2, SIDEBAR_W - 24, 1, shade, 20);
+    sc.fill_rect(12, trash_y - 2, SIDEBAR_W - 24, 1, shade, 18);
     {
         let ty = trash_y;
         let act = app.in_trash;
@@ -266,7 +266,8 @@ pub(crate) fn draw_app(
     if let Some((avail, total)) = app.disk_free {
         let dy = win_h - STATUS_H - 44;
         if dy >= trash_y + 32 {
-            sc.fill_rounded_rect(10, dy, SIDEBAR_W - 20, 36, adwaita::RADIUS_MD, state_layer(accent.bg_sidebar, shade, 6), 255);
+            sc.fill_rounded_rect(10, dy, SIDEBAR_W - 20, 36, adwaita::RADIUS_MD, accent.surface_elevated, 255);
+            sc.stroke_rounded_rect(10, dy, SIDEBAR_W - 20, 36, adwaita::RADIUS_MD, shade, 18);
             let used = total.saturating_sub(avail);
             let frac = if total > 0 {
                 (used as f32 / total as f32).clamp(0.0, 1.0)
@@ -385,17 +386,17 @@ pub(crate) fn draw_app(
         );
     }
 
-    // Neutral AdwViewSwitcher (Details / Medium / Large — grey active pill, NO blue fill!)
+    // Flat neutral view switcher (Details / Medium / Large)
     let vs_x = win_w - 112;
     let vs_track = state_layer(accent.bg_deep, shade, 8);
-    let vs_active = state_layer(accent.bg_deep, shade, 16);
+    let vs_active = state_layer(accent.bg_deep, shade, 13);
     sc.fill_rounded_rect(vs_x, TOOLBAR_H + 5, 102, 24, adwaita::RADIUS_SM, vs_track, 255);
     let view_ind_x = app
         .springs
         .get_or(S_VIEW_IND_X, vs_x as f32)
         .round()
         .clamp(vs_x as f32, (vs_x + 68) as f32) as i32;
-    sc.fill_rounded_rect(view_ind_x + 1, TOOLBAR_H + 6, 32, 22, adwaita::RADIUS_SM - 2, vs_active, 255);
+    sc.fill_rounded_rect(view_ind_x + 1, TOOLBAR_H + 6, 32, 22, adwaita::RADIUS_XS, vs_active, 255);
     for (i, (icon, mode)) in [
         (icons::Control::Details, ViewMode::Details),
         (icons::Control::Medium, ViewMode::Medium),
@@ -544,7 +545,7 @@ pub(crate) fn draw_app(
                 255,
             );
         }
-        // Subtle 1px Nautilus row hairline divider
+        // Subtle 1px row hairline divider
         sc.fill_rect(pane_left + 12, ry + ROW_H - 1, (pb_w - 32).max(0), 1, accent.border_hairline, 110);
 
         let name_w = (col_kind_x - col_name_x - 10).max(0);

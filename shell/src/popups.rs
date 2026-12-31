@@ -1,5 +1,5 @@
 use crate::apps::IconCache;
-use crate::glass::{desktop_tint_alpha_for, BackdropBlur};
+use crate::glass::BackdropBlur;
 use rustx_common::icons::{draw_symbol, Symbol};
 use crate::wm::{SnapZone, SwitcherEntry};
 use chrono::{Datelike, Local, NaiveDate};
@@ -7,8 +7,8 @@ use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 use rustx_common::theme::{self as th, adwaita, AccentPalette};
 use x11rb::protocol::xproto::Window;
 
-pub const POPUP_RADIUS: i32 = 16;
-pub const QS_RADIUS: i32 = 24;
+pub const POPUP_RADIUS: i32 = 10;
+pub const QS_RADIUS: i32 = 10;
 
 // Disjoint spring key namespace 0x04__ reserved for popups.rs
 pub const KEY_POPUP_OPEN: u64 = 0x0400_0000_0000_0000;
@@ -70,8 +70,8 @@ fn switcher_hit_test_only_selects_visible_entries() {
     assert_eq!(switcher_row(start + 8 * SW_ROW_H, 0, 12), None);
     assert_eq!(switcher_row(start, 0, 0), None);
 }
-pub const POW_W: i32 = 312;
-pub const POW_H: i32 = 214;
+pub const POW_W: i32 = 296;
+pub const POW_H: i32 = 192;
 pub const KBD_POPUP_W: i32 = 232;
 pub const KBD_HEAD_H: i32 = 32;
 pub const KBD_ROW_H: i32 = 34;
@@ -94,36 +94,36 @@ pub enum QsHit {
 }
 
 pub fn quick_settings_hit(x: i32, y: i32) -> Option<QsHit> {
-    if (14..48).contains(&y) {
-        if (16..50).contains(&x) {
+    if (12..44).contains(&y) {
+        if (12..44).contains(&x) {
             return Some(QsHit::Screenshot);
         }
-        if (58..92).contains(&x) {
+        if (50..82).contains(&x) {
             return Some(QsHit::Settings);
         }
-        if (220..254).contains(&x) {
+        if (214..246).contains(&x) {
             return Some(QsHit::Restart);
         }
-        if (262..296).contains(&x) {
+        if (252..284).contains(&x) {
             return Some(QsHit::Reboot);
         }
     }
-    if (58..90).contains(&y) && (16..298).contains(&x) {
+    if (54..84).contains(&y) && (12..284).contains(&x) {
         return Some(QsHit::ScaleSettings);
     }
-    if (104..146).contains(&y) {
-        if (16..151).contains(&x) {
+    if (94..132).contains(&y) {
+        if (12..144).contains(&x) {
             return Some(QsHit::ToggleTransparency);
         }
-        if (161..296).contains(&x) {
+        if (152..284).contains(&x) {
             return Some(QsHit::ToggleMotion);
         }
     }
-    if (156..198).contains(&y) {
-        if (16..151).contains(&x) {
+    if (140..178).contains(&y) {
+        if (12..144).contains(&x) {
             return Some(QsHit::ToggleDark);
         }
-        if (161..296).contains(&x) {
+        if (152..284).contains(&x) {
             return Some(QsHit::Store);
         }
     }
@@ -199,7 +199,6 @@ pub fn popup_radius(popup: &TopPopup) -> i32 {
     match popup {
         TopPopup::Clipboard => crate::clipboard::RADIUS,
         TopPopup::Power { .. } => QS_RADIUS,
-        TopPopup::Calendar { .. } => 20,
         _ => POPUP_RADIUS,
     }
 }
@@ -273,7 +272,7 @@ pub fn draw_popup(
     fonts: &mut FontCache,
     icons: &mut IconCache,
     backdrop: &BackdropBlur,
-    transparency: bool,
+    _transparency: bool,
     win_x: i32,
     win_y: i32,
     popup: &TopPopup,
@@ -282,9 +281,9 @@ pub fn draw_popup(
     anim: PopupAnim,
 ) {
     let is_light = accent.is_light();
-    let pop_bg = if is_light { accent.bg_header } else { 0x2A2A2E };
+    let pop_bg = if is_light { accent.bg_header } else { 0x232327 };
     let rim_col = if is_light { 0x000000 } else { 0xFFFFFF };
-    let hov_fill = if is_light { accent.surface_active } else { 0x3A3A3E };
+    let hov_fill = if is_light { accent.surface_active } else { 0x34343A };
     let div_col = rim_col;
     backdrop.fill_frosted_panel(
         canvas,
@@ -293,13 +292,9 @@ pub fn draw_popup(
         scale_i32(popup_radius(popup), scale),
         pop_bg,
         pop_bg,
-        if matches!(popup, TopPopup::Calendar { .. } | TopPopup::Clipboard) {
-            desktop_tint_alpha_for(transparency, is_light)
-        } else {
-            250
-        },
+        255,
         rim_col,
-        if is_light { 28 } else { 26 },
+        if is_light { 24 } else { 20 },
         0,
     );
 
@@ -446,7 +441,7 @@ pub fn draw_popup(
                     // Close X flat monochrome circular button
                     let c_hov = *hover_close == Some(i);
                     if c_hov {
-                        sc.fill_circle(lw - 29, ry + 21, 11.0, if is_light { accent.surface_active } else { 0x4A4A4F }, 255);
+                        sc.fill_circle(lw - 29, ry + 21, 11.0, if is_light { accent.surface_active } else { 0x34343A }, 255);
                     }
                     draw_symbol(&mut sc, Symbol::Close, lw - 29, ry + 21, 12, if c_hov { accent.text_primary } else { accent.text_secondary });
                 }
@@ -502,7 +497,7 @@ pub fn draw_popup(
                 );
 
                 if i == 0 {
-                    sc.fill_rounded_rect(lw - 64, ry + 8, 46, 17, 9, if is_light { accent.surface_active } else { 0x454549 }, 255);
+                    sc.fill_rounded_rect(lw - 64, ry + 8, 46, 17, 6, if is_light { accent.surface_active } else { 0x34343A }, 255);
                     let pw_t = sc.measure_text_bold(fonts, "Primary", 9.5);
                     sc.draw_text_bold(fonts, "Primary", lw - 64 + (46 - pw_t) / 2, ry + 20, 9.5, accent.text_primary);
                 } else if is_active {
@@ -514,7 +509,7 @@ pub fn draw_popup(
             sc.fill_rect(12, fy - 4, lw - 24, 1, div_col, 20);
             let fbg = if *hover_settings { hov_fill } else { div_col };
             let fa = if *hover_settings { 255 } else { 18 };
-            sc.fill_rounded_rect(8, fy + 2, lw - 16, 28, 14, fbg, fa);
+            sc.fill_rounded_rect(8, fy + 2, lw - 16, 28, 8, fbg, fa);
             let flbl = "Language Settings...";
             let fw = sc.measure_text_bold(fonts, flbl, 12.0);
             sc.draw_text_bold(fonts, flbl, (lw - fw) / 2, fy + 20, 12.0, accent.text_primary);
@@ -526,52 +521,50 @@ pub fn draw_popup(
             is_dark,
             scale_frac,
         } => {
-            // GNOME 47/48 Quick Settings card (Ref 4): 24px radius #2a2a2e card, circular 34px buttons,
-            // thin WHITE-filled slider with white knob + chevron, 2×2 full-pill quick toggles.
-            let btn_bg = if is_light { th::state_layer(pop_bg, 0x000000, 9) } else { 0x3A3A3E };
-            let btn_hov = if is_light { th::state_layer(pop_bg, 0x000000, 16) } else { 0x48484C };
+            // Simple flat #232327 10px-radius Quick Settings popover (clean 1px hairline, 8px buttons/toggles)
+            let btn_bg = if is_light { th::state_layer(pop_bg, 0x000000, 7) } else { 0x2A2A2F };
+            let btn_hov = if is_light { th::state_layer(pop_bg, 0x000000, 14) } else { 0x34343A };
             let act_hov = th::state_layer(accent.primary, 0xFFFFFF, 10);
 
-            // Top row: circular 34px icon buttons (screenshot + settings left, restart + power right)
-            for (cx, target, sym) in [
-                (33, QsHit::Screenshot, Symbol::Camera),
-                (75, QsHit::Settings, Symbol::Cog),
-                (237, QsHit::Restart, Symbol::Refresh),
-                (279, QsHit::Reboot, Symbol::Power),
+            // Top row: compact 32×32 flat 8px icon buttons
+            for (bx, target, sym) in [
+                (12, QsHit::Screenshot, Symbol::Camera),
+                (50, QsHit::Settings, Symbol::Cog),
+                (214, QsHit::Restart, Symbol::Refresh),
+                (252, QsHit::Reboot, Symbol::Power),
             ] {
                 let bg = if *hover == Some(target) { btn_hov } else { btn_bg };
-                sc.fill_circle(cx, 31 + dy, 17.0, bg, 255);
-                draw_symbol(&mut sc, sym, cx, 31 + dy, 15, accent.text_primary);
+                sc.fill_rounded_rect(bx, 12 + dy, 32, 32, 8, bg, 255);
+                draw_symbol(&mut sc, sym, bx + 16, 28 + dy, 15, accent.text_primary);
             }
 
-            // Slider row: display icon + thin WHITE-filled slider + white knob + › chevron
+            // Slider row: display icon + thin 3px flat slider + 12px knob + chevron
             let s_hov = *hover == Some(QsHit::ScaleSettings);
             if s_hov {
-                sc.fill_rounded_rect(14, 58 + dy, lw - 28, 32, 16, div_col, 14);
+                sc.fill_rounded_rect(12, 54 + dy, lw - 24, 30, 8, div_col, 14);
             }
-            let sc_cy = 74 + dy;
-            draw_symbol(&mut sc, Symbol::Display, 30, sc_cy, 15, accent.text_primary);
-            let sl_x = 52;
-            let sl_w = 212;
+            let sc_cy = 69 + dy;
+            draw_symbol(&mut sc, Symbol::Display, 26, sc_cy, 15, accent.text_secondary);
+            let sl_x = 46;
+            let sl_w = 208;
             let frac = scale_frac.clamp(0.0, 1.0);
-            let fill_w = ((sl_w - 14) as f32 * frac).round() as i32;
-            sc.fill_rounded_rect(sl_x, sc_cy - 2, sl_w, 4, 2, div_col, 55);
-            let active_sl_col = if is_light { accent.text_primary } else { 0xFFFFFF };
-            sc.fill_rounded_rect(sl_x, sc_cy - 2, (7 + fill_w).min(sl_w), 4, 2, active_sl_col, 255);
-            sc.fill_circle(sl_x + 7 + fill_w, sc_cy, 7.0, active_sl_col, 255);
-            draw_symbol(&mut sc, Symbol::ChevronRight, 282, sc_cy, 14, accent.text_secondary);
+            let fill_w = ((sl_w - 12) as f32 * frac).round() as i32;
+            sc.fill_rounded_rect(sl_x, sc_cy - 1, sl_w, 3, 2, div_col, 48);
+            sc.fill_rounded_rect(sl_x, sc_cy - 1, (6 + fill_w).min(sl_w), 3, 2, accent.primary, 255);
+            sc.fill_circle(sl_x + 6 + fill_w, sc_cy, 6.0, 0xF4F4F5, 255);
+            draw_symbol(&mut sc, Symbol::ChevronRight, 270, sc_cy, 14, accent.text_muted);
 
-            // 2×2 full-pill quick toggles (#3584e4 active with split divider before ›, #3a3a3e inactive)
+            // Simple flat 2×2 toggles (8px radius, #4f80e8 active, #2a2a2f inactive)
             let tiles = [
-                (16, 104, QsHit::ToggleTransparency, Symbol::Palette, "Glass", *transparency, true),
-                (161, 104, QsHit::ToggleMotion, Symbol::Activity, "Motion", *smooth_motion, true),
-                (16, 156, QsHit::ToggleDark, Symbol::Display, "Dark Style", *is_dark, true),
-                (161, 156, QsHit::Store, Symbol::Bag, "App Store", false, false),
+                (12, 94, QsHit::ToggleTransparency, Symbol::Palette, "Glass", *transparency),
+                (152, 94, QsHit::ToggleMotion, Symbol::Activity, "Motion", *smooth_motion),
+                (12, 140, QsHit::ToggleDark, Symbol::Display, "Dark", *is_dark),
+                (152, 140, QsHit::Store, Symbol::Bag, "Store", false),
             ];
-            for (tx, ty, target, sym, label, active, split) in tiles {
+            for (tx, ty, target, sym, label, active) in tiles {
                 let ty = ty + dy;
-                let tw = 135;
-                let th_p = 42;
+                let tw = 132;
+                let th_p = 38;
                 let hov = *hover == Some(target);
                 let bg = if active {
                     if hov { act_hov } else { accent.primary }
@@ -581,14 +574,9 @@ pub fn draw_popup(
                     btn_bg
                 };
                 let fg = if active { 0xFFFFFF } else { accent.text_primary };
-                sc.fill_rounded_rect(tx, ty, tw, th_p, th_p / 2, bg, 255);
-                draw_symbol(&mut sc, sym, tx + 22, ty + 21, 15, fg);
-                sc.draw_text_w(fonts, label, tx + 38, ty + 25, 11.5, fg, active);
-                if split {
-                    let sep_x = tx + tw - 28;
-                    sc.fill_rect(sep_x, ty + 11, 1, 20, fg, if active { 75 } else { 32 });
-                    draw_symbol(&mut sc, Symbol::ChevronRight, tx + tw - 14, ty + 21, 11, fg);
-                }
+                sc.fill_rounded_rect(tx, ty, tw, th_p, 8, bg, 255);
+                draw_symbol(&mut sc, sym, tx + 20, ty + 19, 15, fg);
+                sc.draw_text_w(fonts, label, tx + 36, ty + 23, 12.0, fg, active);
             }
         }
         TopPopup::WinMenu { title, hover, .. } => {

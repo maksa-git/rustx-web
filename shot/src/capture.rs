@@ -1,7 +1,7 @@
 use crate::annotate::sample_pixel_hex;
 use rustx_common::app::{KeymapCache, KEY_ESCAPE, KEY_KP_ENTER, KEY_RETURN};
 use rustx_common::gfx::{Canvas, FontCache};
-use rustx_common::theme::{adwaita, state_layer, AccentPalette};
+use rustx_common::theme::{adwaita, AccentPalette};
 use rustx_media::image_decode::DecodedImage;
 use x11rb::connection::Connection;
 use x11rb::protocol::xfixes::ConnectionExt as XFixesExt;
@@ -9,8 +9,9 @@ use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 
-const HUD_BG: u32 = 0x2A2A2E;
-const HUD_BTN: u32 = 0x3A3A3E;
+const HUD_BG: u32 = 0x232327;
+const HUD_BTN: u32 = 0x2A2A2F;
+const HUD_BTN_HOV: u32 = 0x34343A;
 
 #[derive(Clone, Debug)]
 pub struct CapturedWindowInfo {
@@ -466,7 +467,7 @@ fn draw_loupe(
     }
     .max(8);
 
-    canvas.fill_rounded_rect(lx - 2, ly - 2, lw + 4, lh + 4, adwaita::RADIUS_MD, HUD_BG, 242);
+    canvas.fill_rounded_rect(lx - 2, ly - 2, lw + 4, lh + 4, adwaita::RADIUS_MD, HUD_BG, 244);
     canvas.stroke_rounded_rect(lx - 2, ly - 2, lw + 4, lh + 4, adwaita::RADIUS_MD, accent.primary, 255);
 
     // 4x zoom of 26x26 pixels around cursor
@@ -555,15 +556,15 @@ pub fn run_region_selector_overlay(
                 let py = (sy - 28).max(8);
                 let bw = fonts.measure_text_bold(&badge, 11.5) + 20;
                 let bx = sx.clamp(8, (canvas.width as i32 - bw - 8).max(8));
-                canvas.fill_rounded_rect(bx, py, bw, 22, adwaita::RADIUS_SM, HUD_BG, 240);
-                canvas.stroke_rounded_rect(bx, py, bw, 22, adwaita::RADIUS_SM, 0xFFFFFF, 22);
-                canvas.draw_text_bold(&mut fonts, &badge, bx + 10, py + 15, 11.5, 0xFFFFFF);
+                canvas.fill_rounded_rect(bx, py, bw, 22, adwaita::RADIUS_SM, HUD_BG, 242);
+                canvas.stroke_rounded_rect(bx, py, bw, 22, adwaita::RADIUS_SM, 0xFFFFFF, 20);
+                canvas.draw_text_bold(&mut fonts, &badge, bx + 10, py + 15, 11.5, 0xF4F4F5);
 
                 if drag == DragAction::None && sw >= 16 && sh >= 16 {
                     let (ax, ay, aw, ah) = action_bar_rect(sx, sy, sw, sh, canvas.width as i32, canvas.height as i32);
-                    // Floating Quick-Settings-style #2a2a2e pill HUD toolbar
-                    canvas.fill_rounded_rect(ax, ay, aw, ah, ah / 2, HUD_BG, 244);
-                    canvas.stroke_rounded_rect(ax, ay, aw, ah, ah / 2, 0xFFFFFF, 24);
+                    // Flat minimal 10px floating HUD bar
+                    canvas.fill_rounded_rect(ax, ay, aw, ah, adwaita::RADIUS_MD, HUD_BG, 244);
+                    canvas.stroke_rounded_rect(ax, ay, aw, ah, adwaita::RADIUS_MD, 0xFFFFFF, 20);
                     let labels = ["Edit", "Copy", "Save", "Cancel"];
                     for (i, lbl) in labels.iter().enumerate() {
                         let bx = ax + 6 + (i as i32) * 61;
@@ -571,11 +572,11 @@ pub fn run_region_selector_overlay(
                         let (bg, fg) = if i == 0 {
                             (if hov { accent.hover } else { accent.primary }, accent.on_primary)
                         } else if hov {
-                            (state_layer(HUD_BTN, 0xFFFFFF, 10), 0xFFFFFF)
+                            (HUD_BTN_HOV, 0xF4F4F5)
                         } else {
-                            (HUD_BTN, 0xFFFFFF)
+                            (HUD_BTN, 0xF4F4F5)
                         };
-                        canvas.fill_rounded_rect(bx, ay + 5, 57, 26, 13, bg, 255);
+                        canvas.fill_rounded_rect(bx, ay + 5, 57, 26, adwaita::RADIUS_XS, bg, 255);
                         let tw = fonts.measure_text_bold(lbl, 11.0);
                         canvas.draw_text_bold(&mut fonts, lbl, bx + (57 - tw) / 2, ay + 22, 11.0, fg);
                     }
@@ -584,8 +585,8 @@ pub fn run_region_selector_overlay(
                 let banner = "Drag to select region · Click right button or Esc to cancel";
                 let bw = 380.min((canvas.width as i32 - 16).max(120));
                 let bx = (canvas.width as i32 - bw) / 2;
-                canvas.fill_rounded_rect(bx, 20, bw, 30, 15, HUD_BG, 240);
-                canvas.stroke_rounded_rect(bx, 20, bw, 30, 15, 0xFFFFFF, 24);
+                canvas.fill_rounded_rect(bx, 20, bw, 30, adwaita::RADIUS_SM, HUD_BG, 242);
+                canvas.stroke_rounded_rect(bx, 20, bw, 30, adwaita::RADIUS_SM, 0xFFFFFF, 20);
                 let mut bt = banner.to_string();
                 let max_tw = (bw - 20).max(60);
                 if fonts.measure_text_bold(&bt, 11.5) > max_tw {
@@ -767,8 +768,8 @@ pub fn run_window_picker_overlay(
                 let bw = 420.min((canvas.width as i32 - 24).max(120));
                 let bx = (w.x + (w.w as i32 - bw) / 2).clamp(12, (canvas.width as i32 - bw - 12).max(12));
                 let by = (w.y + 14).clamp(12, (canvas.height as i32 - 44).max(12));
-                canvas.fill_rounded_rect(bx, by, bw, 32, 16, HUD_BG, 240);
-                canvas.stroke_rounded_rect(bx, by, bw, 32, 16, accent.primary, 255);
+                canvas.fill_rounded_rect(bx, by, bw, 32, adwaita::RADIUS_SM, HUD_BG, 242);
+                canvas.stroke_rounded_rect(bx, by, bw, 32, adwaita::RADIUS_SM, accent.primary, 255);
                 let max_lw = (bw - 28).max(40);
                 let shown = if fonts.measure_text_bold(&label, 12.0) <= max_lw {
                     label
@@ -779,10 +780,10 @@ pub fn run_window_picker_overlay(
                     }
                     format!("{s}…")
                 };
-                canvas.draw_text_bold(&mut fonts, &shown, bx + 14, by + 21, 12.0, 0xFFFFFF);
+                canvas.draw_text_bold(&mut fonts, &shown, bx + 14, by + 21, 12.0, 0xF4F4F5);
             } else {
-                canvas.fill_rounded_rect(24, 24, 340, 32, 16, HUD_BG, 240);
-                canvas.stroke_rounded_rect(24, 24, 340, 32, 16, 0xFFFFFF, 24);
+                canvas.fill_rounded_rect(24, 24, 340, 32, adwaita::RADIUS_SM, HUD_BG, 242);
+                canvas.stroke_rounded_rect(24, 24, 340, 32, adwaita::RADIUS_SM, 0xFFFFFF, 20);
                 canvas.draw_text_bold(&mut fonts, "Hover any window and click · Esc to cancel", 38, 45, 11.5, 0xFFFFFF);
             }
             canvas.put_to_x11(&conn, ov_win, gc, screen.root_depth);

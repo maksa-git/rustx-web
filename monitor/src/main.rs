@@ -270,22 +270,23 @@ fn main() {
             canvas.clear(a.bg_base);
             let mut sc = ScaledCanvas::new(canvas, win.win_scale);
             let shade = if a.is_light() { 0x000000 } else { 0xFFFFFF };
-            // Seamless content headerbar (same #222226 bg_base — no divider line or gradient!)
+            // Flat seamless headerbar with single subtle 1px hairline
             sc.fill_rect(0, 0, w, HEADER, a.bg_base, 255);
+            sc.fill_rect(0, HEADER - 1, w, 1, shade, 16);
 
-            // Centered 4-tab neutral AdwViewSwitcher (NO blue fill, NO heavy borders!)
+            // Flat neutral 4-tab view switcher
             let (tabs, compact_tabs) = switcher_rects(w);
             let sw_x = tabs[0].x - 2;
             let sw_w = tabs[3].x + tabs[3].width - tabs[0].x + 4;
             let sw_track = rustx_common::theme::state_layer(a.bg_base, shade, 8);
-            let sw_active = rustx_common::theme::state_layer(a.bg_base, shade, 16);
+            let sw_active = rustx_common::theme::state_layer(a.bg_base, shade, 13);
             sc.fill_rounded_rect(sw_x, 6, sw_w, 34, adwaita::RADIUS_SM, sw_track, 255);
             let ind_x = shell
                 .springs
                 .get_or(SP_TAB_IND, tabs[shell.section].x as f32)
                 .round() as i32;
             let clamped_ind = ind_x.clamp(tabs[0].x, tabs[3].x);
-            sc.fill_rounded_rect(clamped_ind, 8, tabs[0].width, 30, adwaita::RADIUS_SM - 2, sw_active, 255);
+            sc.fill_rounded_rect(clamped_ind, 8, tabs[0].width, 30, adwaita::RADIUS_XS, sw_active, 255);
             for (i, (&r, (&label, icon))) in tabs
                 .iter()
                 .zip(SECTIONS.iter().zip(SECTION_ICONS))

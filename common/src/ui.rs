@@ -1,4 +1,4 @@
-//! Shared GTK4 / Libadwaita controls and layout for RustX native applications.
+//! Shared flat minimal controls and layout for RustX native applications.
 
 mod file_dialog;
 
@@ -7,16 +7,16 @@ pub use file_dialog::*;
 use crate::gfx::{FontCache, ScaledCanvas};
 use crate::theme::{self as th, AccentPalette};
 
-const BTN_RADIUS: i32 = th::adwaita::RADIUS_SM; // 9px
-const INPUT_RADIUS: i32 = th::adwaita::RADIUS_SM; // 9px
-const CARD_RADIUS: i32 = th::adwaita::RADIUS_MD; // 12px
-const POPOVER_RADIUS: i32 = th::adwaita::RADIUS_MD; // 12px
-const DIALOG_RADIUS: i32 = th::adwaita::RADIUS_LG; // 15px
+const BTN_RADIUS: i32 = th::adwaita::RADIUS_SM; // 8px
+const INPUT_RADIUS: i32 = th::adwaita::RADIUS_XS; // 6px
+const CARD_RADIUS: i32 = th::adwaita::RADIUS_MD; // 10px
+const POPOVER_RADIUS: i32 = th::adwaita::RADIUS_MD; // 10px
+const DIALOG_RADIUS: i32 = th::adwaita::RADIUS_MD; // 10px
 const TOOLTIP_RADIUS: i32 = th::adwaita::RADIUS_XS; // 6px
 
-/// Exact `GtkSwitch` logical dimensions.
-pub const SWITCH_W: i32 = 46;
-pub const SWITCH_H: i32 = 26;
+/// Compact flat pill switch logical dimensions.
+pub const SWITCH_W: i32 = 42;
+pub const SWITCH_H: i32 = 24;
 
 /// A rectangle in logical (unscaled) app coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,12 +149,12 @@ pub fn draw_modal_surface(
     let Rect { x, y, width, height } = bounds;
     let scrim_alpha = if accent.is_light() { 82 } else { 115 };
     sc.fill_rect(0, 0, view_width, view_height, 0x000006, scrim_alpha);
-    sc.fill_rounded_rect(x, y + 4, width, height, DIALOG_RADIUS, 0x000000, 72);
+    sc.fill_rounded_rect(x, y + 6, width, height, DIALOG_RADIUS, 0x000000, 88);
     sc.fill_rounded_rect(x, y, width, height, DIALOG_RADIUS, dialog_bg(accent), 255);
     if accent.is_light() {
-        sc.stroke_rounded_rect(x, y, width, height, DIALOG_RADIUS, accent.border_subtle, 140);
+        sc.stroke_rounded_rect(x, y, width, height, DIALOG_RADIUS, accent.border_hairline, 180);
     } else {
-        sc.stroke_rounded_rect(x, y, width, height, DIALOG_RADIUS, 0xFFFFFF, 22);
+        sc.stroke_rounded_rect(x, y, width, height, DIALOG_RADIUS, 0xFFFFFF, 20);
     }
 }
 
@@ -255,7 +255,6 @@ pub fn draw_primary_btn(
     let bg = if hover { accent.hover } else { accent.primary };
     let rad = (h / 2).min(BTN_RADIUS);
     sc.fill_rounded_rect(x, y, w, h, rad, bg, 255);
-    sc.draw_top_specular(x, y, w, rad, 0xFFFFFF, 28);
     draw_button_label(sc, fonts, Rect::new(x, y, w, h), label, accent.on_primary);
 }
 
@@ -321,7 +320,6 @@ pub fn draw_danger_btn(
     };
     let rad = (h / 2).min(BTN_RADIUS);
     sc.fill_rounded_rect(x, y, w, h, rad, bg, 255);
-    sc.draw_top_specular(x, y, w, rad, 0xFFFFFF, 22);
     draw_button_label(sc, fonts, Rect::new(x, y, w, h), label, th::DANGER_TEXT);
 }
 
@@ -412,7 +410,7 @@ pub fn draw_pill(
     }
 }
 
-/// Adwaita `GtkEntry` text input (9px radius; clean tonal `#36363a` pill at rest, crisp focus ring).
+/// Minimal flat text input (`6px` radius, `#2a2a2f` fill, single hairline border on focus only).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_input(
     sc: &mut ScaledCanvas,
@@ -434,12 +432,11 @@ pub fn draw_input(
     };
     sc.fill_rounded_rect(x, y, w, h, rad, bg, 255);
     if focused {
-        sc.stroke_rounded_rect(x - 1, y - 1, w + 2, h + 2, rad + 1, accent.primary, 85);
-        sc.stroke_rounded_rect(x, y, w, h, rad, accent.primary, 235);
+        sc.stroke_rounded_rect(x, y, w, h, rad, accent.primary, 210);
     } else if accent.is_light() {
-        sc.stroke_rounded_rect(x, y, w, h, rad, accent.border_subtle, 180);
+        sc.stroke_rounded_rect(x, y, w, h, rad, accent.border_hairline, 180);
     }
-    let max_tw = (w - 26).max(20);
+    let max_tw = (w - 22).max(20);
     let shown = if text.is_empty() {
         sc.truncate_text(fonts, placeholder, 11.5, max_tw)
     } else {
@@ -450,10 +447,10 @@ pub fn draw_input(
         s
     };
     let fg = if text.is_empty() { accent.text_muted } else { accent.text_primary };
-    sc.draw_text(fonts, &shown, x + 13, y + (h + 9) / 2, 11.5, fg);
+    sc.draw_text(fonts, &shown, x + 11, y + (h + 9) / 2, 11.5, fg);
 }
 
-/// Adwaita `GtkScale` slider: thin 4px capsule track and crisp circular thumb.
+/// Minimal flat slider: thin `3px` track and crisp `12px` circular knob.
 pub fn draw_slider(
     sc: &mut ScaledCanvas,
     x: i32,
@@ -464,30 +461,29 @@ pub fn draw_slider(
     accent: AccentPalette,
 ) {
     let frac = frac.clamp(0.0, 1.0);
-    let track_h = 4;
+    let track_h = 3;
     let ty = cy - track_h / 2;
-    let r = if hot { 8.5 } else { 7.5 };
-    let pad = 8;
+    let r = if hot { 7.0 } else { 6.0 };
+    let pad = 6;
     let usable = (w - pad * 2).max(0);
     let kx = x + pad + (usable as f32 * frac).round() as i32;
     let trough = if accent.is_light() {
         accent.surface_active
     } else {
-        th::SWITCH_OFF_DARK
+        th::PATHBAR_DARK
     };
 
     if w > 0 {
-        sc.fill_rounded_rect(x, ty, w, track_h, 2, trough, 255);
+        sc.fill_rounded_rect(x, ty, w, track_h, 1, trough, 255);
     }
     let fill_w = (kx - x).clamp(0, w);
     if fill_w > 2 {
-        sc.fill_rounded_rect(x, ty, fill_w, track_h, 2, accent.primary, 255);
+        sc.fill_rounded_rect(x, ty, fill_w, track_h, 1, accent.primary, 255);
     }
-    sc.fill_circle(kx, cy + 1, r + 0.5, 0x000000, 48);
-    sc.fill_circle(kx, cy, r, if accent.is_light() { 0xFFFFFF } else { 0xEBEBEF }, 255);
+    sc.fill_circle(kx, cy, r, if accent.is_light() { 0xFFFFFF } else { 0xF4F4F5 }, 255);
 }
 
-/// Adwaita `GtkProgressBar`: crisp 5px pill track and accent fill.
+/// Minimal flat progress bar: thin `3px` track and solid accent fill.
 pub fn draw_progress_bar(
     sc: &mut ScaledCanvas,
     x: i32,
@@ -499,17 +495,17 @@ pub fn draw_progress_bar(
     if width <= 0 {
         return;
     }
-    let h = 5;
+    let h = 3;
     let y = cy - h / 2;
     let trough = if accent.is_light() {
         accent.surface_active
     } else {
-        th::SWITCH_OFF_DARK
+        th::PATHBAR_DARK
     };
-    sc.fill_rounded_rect(x, y, width, h, 2, trough, 255);
+    sc.fill_rounded_rect(x, y, width, h, 1, trough, 255);
     let fill_w = (width as f32 * fraction.clamp(0.0, 1.0)).round() as i32;
     if fill_w > 0 {
-        sc.fill_rounded_rect(x, y, fill_w.min(width), h, 2, accent.primary, 255);
+        sc.fill_rounded_rect(x, y, fill_w.min(width), h, 1, accent.primary, 255);
     }
 }
 
@@ -560,7 +556,7 @@ pub fn draw_spinner(
     sc.stroke_arc_segment(cx, cy, r_in, r_out, phase, 2.2, accent.primary, 255);
 }
 
-/// Adwaita `GtkSwitch` (46×26 capsule). OFF `#525256`, ON accent `#3584e4`, crisp white knob.
+/// Minimal flat pill switch (`42×24`): OFF `#34343a`, ON accent `#4f80e8`, flat white knob.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_switch(
     sc: &mut ScaledCanvas,
@@ -579,9 +575,7 @@ pub fn draw_switch(
     };
     let base_track = th::state_layer(off_track, accent.primary, pct);
     let track = if hot {
-        let overlay = if accent.is_light() && t < 0.5 {
-            0x000000
-        } else if t >= 0.5 {
+        let overlay = if t >= 0.5 || accent.is_light() {
             0x000000
         } else {
             0xFFFFFF
@@ -591,13 +585,14 @@ pub fn draw_switch(
         base_track
     };
     sc.fill_rounded_rect(x, y, SWITCH_W, SWITCH_H, SWITCH_H / 2, track, 255);
-    let cx = x + 13 + (t * 20.0).round() as i32;
-    let cy = y + SWITCH_H / 2;
-    sc.fill_circle(cx, cy + 1, 10.2, 0x000000, 40);
-    sc.fill_circle(cx, cy, 10.0, 0xFFFFFF, 255);
+    let pad = SWITCH_H / 2;
+    let travel = (SWITCH_W - SWITCH_H) as f32;
+    let cx = x + pad + (t * travel).round() as i32;
+    let cy = y + pad;
+    sc.fill_circle(cx, cy, (pad - 3) as f32, 0xFFFFFF, 255);
 }
 
-/// Adwaita borderless tonal card surface (`#303034` on dark, 12px radius, zero heavy outer border).
+/// Flat minimal card surface (`#232327` on dark, `10px` radius, single subtle `1px` hairline).
 pub fn draw_card(sc: &mut ScaledCanvas, bounds: Rect, accent: AccentPalette) {
     let Rect { x, y, width, height } = bounds;
     let fill = if accent.is_light() {
@@ -606,13 +601,12 @@ pub fn draw_card(sc: &mut ScaledCanvas, bounds: Rect, accent: AccentPalette) {
         th::CARD_DARK
     };
     sc.fill_rounded_rect(x, y, width, height, CARD_RADIUS, fill, 255);
-    if accent.is_light() {
-        sc.stroke_rounded_rect(x, y, width, height, CARD_RADIUS, accent.border_hairline, 110);
-    }
+    let stroke = if accent.is_light() { accent.border_hairline } else { 0xFFFFFF };
+    let alpha = if accent.is_light() { 160 } else { 20 };
+    sc.stroke_rounded_rect(x, y, width, height, CARD_RADIUS, stroke, alpha);
 }
 
-/// Adwaita `AdwPreferencesGroup` / `boxed-list` row: borderless tonal fill (`#303034`), 12px outer
-/// top/bottom radii, and subtle `rgba(255,255,255,0.08)` internal divider.
+/// Flat minimal grouped row: `#232327` fill, `10px` outer top/bottom radii, subtle `1px` divider.
 pub fn draw_boxed_row(
     sc: &mut ScaledCanvas,
     bounds: Rect,
@@ -630,18 +624,18 @@ pub fn draw_boxed_row(
         th::CARD_DARK
     };
     let bg = if hover {
-        th::state_layer(base, accent.text_primary, 5)
+        th::state_layer(base, accent.text_primary, 4)
     } else {
         base
     };
     sc.fill_rounded_rect_corners(x, y, width, height, top_r, top_r, bot_r, bot_r, bg, 255);
     if !is_last {
         let div_col = if accent.is_light() { 0x000006 } else { 0xFFFFFF };
-        sc.fill_rect(x, y + height - 1, width, 1, div_col, 20);
+        sc.fill_rect(x, y + height - 1, width, 1, div_col, 18);
     }
 }
 
-/// Adwaita sidebar navigation row pill: soft neutral translucent grey (`rgba(255,255,255,0.11)`).
+/// Minimal sidebar navigation row highlight (`#2a2a2f` / `rgba(255,255,255,0.08)`, `8px` radius).
 pub fn draw_sidebar_row(
     sc: &mut ScaledCanvas,
     bounds: Rect,
@@ -652,27 +646,27 @@ pub fn draw_sidebar_row(
     let Rect { x, y, width, height } = bounds;
     let tint = if accent.is_light() { 0x000000 } else { 0xFFFFFF };
     let alpha = if selected {
-        if accent.is_light() { 23 } else { 28 }
+        if accent.is_light() { 18 } else { 20 }
     } else if hover {
-        if accent.is_light() { 13 } else { 15 }
+        if accent.is_light() { 10 } else { 12 }
     } else {
         return;
     };
     sc.fill_rounded_rect(x, y, width, height, BTN_RADIUS, tint, alpha);
 }
 
-/// Adwaita segmented control track container (`#3a3a3e` dark neutral track).
+/// Flat minimal segmented control track container (`#2a2a2f`, `8px` radius).
 pub fn draw_segmented_track(sc: &mut ScaledCanvas, bounds: Rect, accent: AccentPalette) {
     let Rect { x, y, width, height } = bounds;
     let fill = if accent.is_light() {
-        th::state_layer(accent.bg_base, 0x000000, 7)
+        th::state_layer(accent.bg_base, 0x000000, 6)
     } else {
         th::SEG_TRACK_DARK
     };
     sc.fill_rounded_rect(x, y, width, height, (height / 2).min(BTN_RADIUS), fill, 255);
 }
 
-/// Adwaita radio button indicator: solid `#3584e4` circle + white dot when selected.
+/// Minimal radio indicator: solid accent circle + white center dot when selected.
 pub fn draw_radio_dot(
     sc: &mut ScaledCanvas,
     cx: i32,
@@ -680,17 +674,17 @@ pub fn draw_radio_dot(
     selected: bool,
     accent: AccentPalette,
 ) {
-    let r = 9.0;
+    let r = 8.0;
     if selected {
         sc.fill_circle(cx, cy, r, accent.primary, 255);
-        sc.fill_circle(cx, cy, 3.6, 0xFFFFFF, 255);
+        sc.fill_circle(cx, cy, 3.0, 0xFFFFFF, 255);
     } else {
         let col = if accent.is_light() { 0x000000 } else { 0xFFFFFF };
-        sc.stroke_ring_arc(cx, cy, r - 1.3, r, false, false, col, 72);
+        sc.stroke_ring_arc(cx, cy, r - 1.2, r, false, false, col, 64);
     }
 }
 
-/// Adwaita monochrome circular window control button (`24px`, `#343438` fill, no colored close).
+/// Minimal monochrome window control button: **transparent at rest**, subtle `6px` hover/press fill.
 pub fn draw_window_btn(
     sc: &mut ScaledCanvas,
     cx: i32,
@@ -699,25 +693,24 @@ pub fn draw_window_btn(
     pressed: bool,
     accent: AccentPalette,
 ) {
+    if !hover && !pressed {
+        return;
+    }
     let bg = if accent.is_light() {
         if pressed {
-            th::state_layer(accent.bg_base, 0x000000, 18)
-        } else if hover {
-            th::state_layer(accent.bg_base, 0x000000, 13)
+            th::state_layer(accent.bg_base, 0x000000, 14)
         } else {
             th::state_layer(accent.bg_base, 0x000000, 8)
         }
     } else if pressed {
-        th::state_layer(th::WIN_BTN_DARK, 0x000000, 22)
-    } else if hover {
-        th::state_layer(th::WIN_BTN_DARK, 0xFFFFFF, 10)
-    } else {
         th::WIN_BTN_DARK
+    } else {
+        th::SEG_ACTIVE_DARK
     };
-    sc.fill_circle(cx, cy, 12.0, bg, 255);
+    sc.fill_rounded_rect(cx - 12, cy - 12, 24, 24, INPUT_RADIUS, bg, 255);
 }
 
-/// Adwaita borderless info banner card (`#303034`, `12px` radius, white circled `i` icon left).
+/// Flat minimal info banner card (`#232327`, `10px` radius, hairline border, circled `i` icon).
 pub fn draw_info_banner(
     sc: &mut ScaledCanvas,
     fonts: &mut FontCache,
@@ -795,11 +788,11 @@ pub fn draw_toolbar_tooltip(
     label: &str,
     _accent: AccentPalette,
 ) {
-    let w = sc.measure_text(fonts, label, 11.0) + 18;
+    let w = sc.measure_text(fonts, label, 11.0) + 16;
     let x = x.clamp(4, (window_w - w - 4).max(4));
-    sc.fill_rounded_rect(x, y, w, 24, TOOLTIP_RADIUS, th::adwaita::dark::VIEW_BG_COLOR, 235);
-    sc.stroke_rounded_rect(x, y, w, 24, TOOLTIP_RADIUS, 0xFFFFFF, 30);
-    sc.draw_text(fonts, label, x + 9, y + 16, 11.0, 0xFFFFFF);
+    sc.fill_rounded_rect(x, y, w, 24, TOOLTIP_RADIUS, th::POPOVER_DARK, 245);
+    sc.stroke_rounded_rect(x, y, w, 24, TOOLTIP_RADIUS, 0xFFFFFF, 20);
+    sc.draw_text(fonts, label, x + 8, y + 16, 11.0, 0xF4F4F5);
 }
 
 pub fn draw_status_bar(
@@ -901,26 +894,30 @@ impl ContextMenu {
 
     pub fn draw(&self, sc: &mut ScaledCanvas, fonts: &mut FontCache, accent: AccentPalette) {
         let bg = if accent.is_light() { accent.surface } else { th::POPOVER_DARK };
-        sc.fill_rounded_rect(self.x, self.y + 3, self.w, self.h, POPOVER_RADIUS, 0x000000, 90);
+        sc.fill_rounded_rect(self.x, self.y + 4, self.w, self.h, POPOVER_RADIUS, 0x000000, 85);
         sc.fill_rounded_rect(self.x, self.y, self.w, self.h, POPOVER_RADIUS, bg, 255);
         if accent.is_light() {
-            sc.stroke_rounded_rect(self.x, self.y, self.w, self.h, POPOVER_RADIUS, accent.border_subtle, 140);
+            sc.stroke_rounded_rect(self.x, self.y, self.w, self.h, POPOVER_RADIUS, accent.border_hairline, 180);
         } else {
-            sc.stroke_rounded_rect(self.x, self.y, self.w, self.h, POPOVER_RADIUS, 0xFFFFFF, 22);
+            sc.stroke_rounded_rect(self.x, self.y, self.w, self.h, POPOVER_RADIUS, 0xFFFFFF, 20);
         }
         for (i, (label, _, enabled)) in self.items.iter().enumerate() {
             let ry = self.y + self.pad + (i as i32) * self.row_h;
             let hov = self.hover == Some(i);
             if hov && *enabled {
-                let hcol = if accent.is_light() { 0x000000 } else { 0xFFFFFF };
+                let hbg = if accent.is_light() {
+                    th::state_layer(accent.surface, 0x000000, 7)
+                } else {
+                    th::SEG_ACTIVE_DARK
+                };
                 sc.fill_rounded_rect(
-                    self.x + 6,
+                    self.x + 5,
                     ry + 1,
-                    self.w - 12,
+                    self.w - 10,
                     self.row_h - 2,
-                    BTN_RADIUS,
-                    hcol,
-                    24,
+                    INPUT_RADIUS,
+                    hbg,
+                    255,
                 );
             }
             let fg = if !*enabled {
@@ -928,7 +925,7 @@ impl ContextMenu {
             } else {
                 accent.text_primary
             };
-            sc.draw_text(fonts, label, self.x + 14, ry + 19, 11.5, fg);
+            sc.draw_text(fonts, label, self.x + 13, ry + 19, 11.5, fg);
         }
     }
 }

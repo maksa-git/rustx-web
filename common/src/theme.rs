@@ -26,7 +26,7 @@ pub const BORDER_SUBTLE: u32 = adwaita::BORDER_COLOR;
 pub const BORDER_STRONG: u32 = state_layer_const(adwaita::WINDOW_BG_COLOR, 0xFFFFFF, 28);
 pub const TEXT_PRIMARY: u32 = adwaita::WINDOW_FG_COLOR;
 pub const TEXT_SECONDARY: u32 = adwaita::DIM_LABEL_COLOR;
-pub const TEXT_MUTED: u32 = state_layer_const(adwaita::WINDOW_BG_COLOR, 0xFFFFFF, 55);
+pub const TEXT_MUTED: u32 = 0x71717A;
 pub const SUCCESS: u32 = adwaita::SUCCESS_COLOR;
 pub const SUCCESS_SOFT: u32 = adwaita::SUCCESS_COLOR;
 pub const SUCCESS_BG: u32 = adwaita::SUCCESS_SUBTLE_BG;
@@ -38,20 +38,22 @@ pub const DANGER_BORDER: u32 = adwaita::DESTRUCTIVE_BG_COLOR;
 pub const UPSTREAM_FG: u32 = adwaita::WARNING_COLOR;
 pub const UPSTREAM_BG: u32 = adwaita::WARNING_SUBTLE_BG;
 pub const BADGE_PASTELS: [u32; 4] = [0x78AEED, 0x7BDFF2, 0x8FF0A4, 0xDCBAEF];
-pub const BADGE_INK: u32 = 0x1D1D20;
+pub const BADGE_INK: u32 = 0x141416;
 
-// Reference GNOME 47/48 dark Libadwaita surface & control constants.
-pub const CARD_DARK: u32 = 0x303034;
-pub const POPOVER_DARK: u32 = 0x2A2A2E;
-pub const PATHBAR_DARK: u32 = 0x36363A;
-pub const PANE_DIVIDER_DARK: u32 = 0x18181B;
-pub const SWITCH_OFF_DARK: u32 = 0x525256;
-pub const WIN_BTN_DARK: u32 = 0x343438;
-pub const SEG_TRACK_DARK: u32 = 0x3A3A3E;
-pub const SEG_ACTIVE_DARK: u32 = 0x555559;
-pub const FOLDER_BLUE_BACK: u32 = 0x3584E4;
-pub const FOLDER_BLUE_FRONT: u32 = 0x99C1F1;
-pub const FOLDER_BLUE_GLYPH: u32 = 0x2F6EC2;
+// Unified flat minimal dark palette constants (neutral charcoal, zero blue cast).
+pub const CARD_DARK: u32 = 0x232327;
+pub const POPOVER_DARK: u32 = 0x232327;
+pub const PATHBAR_DARK: u32 = 0x2A2A2F;
+pub const PANE_DIVIDER_DARK: u32 = 0x2A2A2F;
+pub const SWITCH_OFF_DARK: u32 = 0x34343A;
+pub const WIN_BTN_DARK: u32 = 0x2A2A2F;
+pub const SEG_TRACK_DARK: u32 = 0x2A2A2F;
+pub const SEG_ACTIVE_DARK: u32 = 0x34343A;
+pub const FOLDER_SLATE_BACK: u32 = 0x5B6472;
+pub const FOLDER_SLATE_FRONT: u32 = 0x6E7888;
+pub const FOLDER_BLUE_BACK: u32 = FOLDER_SLATE_BACK;
+pub const FOLDER_BLUE_FRONT: u32 = FOLDER_SLATE_FRONT;
+pub const FOLDER_BLUE_GLYPH: u32 = 0x454B56;
 
 const fn state_layer_const(fill: u32, foreground: u32, percent: u32) -> u32 {
     let p = if percent > 100 { 100 } else { percent };
@@ -329,11 +331,11 @@ impl AccentPalette {
                     surface_active: state_layer(surface_elevated, 0xFFFFFF, 10),
                     input_bg: adwaita::dark::VIEW_BG_COLOR,
                     border_hairline: adwaita::dark::BORDER_COLOR,
-                    border_subtle: state_layer(bg_base, 0xFFFFFF, 18),
-                    border_strong: state_layer(bg_base, 0xFFFFFF, 28),
+                    border_subtle: state_layer(bg_base, 0xFFFFFF, 10),
+                    border_strong: state_layer(bg_base, 0xFFFFFF, 18),
                     text_primary: adwaita::dark::WINDOW_FG_COLOR,
                     text_secondary: adwaita::dark::DIM_LABEL_COLOR,
-                    text_muted: state_layer(bg_base, 0xFFFFFF, 55),
+                    text_muted: 0x71717A,
                     primary: spec.bg,
                     on_primary: adwaita::dark::ACCENT_FG_COLOR,
                     hover: state_layer(spec.bg, 0x000000, 10),

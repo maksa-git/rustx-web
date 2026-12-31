@@ -14,45 +14,41 @@
 }
 
 :root {
-    --btn-bg: #3a3a3e;
-    --btn-hover-bg: #46464b;
+    --btn-bg: #2a2a2f;
+    --btn-hover-bg: #34343a;
     --btn-border: transparent;
     --card-surface: var(--card-bg-color);
-    --card-hover-bg: #38383d;
-    --row-divider: rgb(255 255 255 / 8%);
-    --desktop-card-bg: #273242;
-    --entry-bg: #36363a;
-    --seg-track-bg: #3a3a3e;
-    --seg-active-bg: #555559;
-    --chip-bg: #3a3a3e;
-    --chip-hover-bg: #46464b;
-    --chip-active-bg: #555559;
-    --badge-bg: rgb(255 255 255 / 9%);
-    --close-btn-bg: #343438;
-    --close-btn-hover-bg: #424247;
-    --popover-rim: rgb(255 255 255 / 7%);
-    --radio-outline: #78787d;
+    --card-hover-bg: #28282d;
+    --row-divider: rgb(255 255 255 / 7%);
+    --desktop-card-bg: #1e2430;
+    --entry-bg: #2a2a2f;
+    --seg-track-bg: #2a2a2f;
+    --seg-active-bg: #34343a;
+    --chip-bg: #2a2a2f;
+    --chip-hover-bg: #34343a;
+    --chip-active-bg: #34343a;
+    --badge-bg: #2a2a2f;
+    --close-hover-bg: #34343a;
+    --radio-outline: #71717a;
 }
 
 [data-theme="light"] {
-    --btn-bg: rgb(0 0 6 / 7%);
-    --btn-hover-bg: rgb(0 0 6 / 12%);
+    --btn-bg: #f4f4f5;
+    --btn-hover-bg: #e4e4e7;
     --btn-border: transparent;
     --card-surface: var(--card-bg-color);
-    --card-hover-bg: #f6f6f8;
-    --row-divider: rgb(0 0 6 / 8%);
-    --desktop-card-bg: #eaf1fb;
-    --entry-bg: #ebebee;
-    --seg-track-bg: rgb(0 0 6 / 7%);
+    --card-hover-bg: #fafafa;
+    --row-divider: #e4e4e7;
+    --desktop-card-bg: #eef3fc;
+    --entry-bg: #f4f4f5;
+    --seg-track-bg: #f4f4f5;
     --seg-active-bg: #ffffff;
-    --chip-bg: rgb(0 0 6 / 6%);
-    --chip-hover-bg: rgb(0 0 6 / 10%);
-    --chip-active-bg: rgb(0 0 6 / 14%);
-    --badge-bg: rgb(0 0 6 / 7%);
-    --close-btn-bg: rgb(0 0 6 / 7%);
-    --close-btn-hover-bg: rgb(0 0 6 / 12%);
-    --popover-rim: rgb(0 0 6 / 8%);
-    --radio-outline: rgb(0 0 6 / 35%);
+    --chip-bg: #f4f4f5;
+    --chip-hover-bg: #e4e4e7;
+    --chip-active-bg: #e4e4e7;
+    --badge-bg: #f4f4f5;
+    --close-hover-bg: #e4e4e7;
+    --radio-outline: #a1a1aa;
 }
 
 * { box-sizing: border-box; }
@@ -69,16 +65,16 @@ body {
     -webkit-font-smoothing: antialiased;
 }
 h1, h2, h3, p { margin: 0; }
-h1 { font-size: clamp(22px, 3.6vw, 28px); font-weight: 800; line-height: 1.2; letter-spacing: -0.02em; }
-h2 { font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }
-h3 { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
+h1 { font-size: clamp(21px, 3.2vw, 26px); font-weight: 700; line-height: 1.2; letter-spacing: -0.02em; }
+h2 { font-size: 16px; font-weight: 650; letter-spacing: -0.01em; }
+h3 { font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
 
-/* AdwHeaderBar (seamless flat 46px sticky; scroll shade only when scrolled) */
+/* Seamless Flat HeaderBar (hairline appears only on scroll) */
 .adw-headerbar {
     position: sticky;
     top: 0;
     z-index: 30;
-    min-height: 46px;
+    min-height: 44px;
     background: var(--headerbar-bg-color);
     color: var(--headerbar-fg-color);
 }
@@ -94,7 +90,7 @@ h3 { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
 .adw-headerbar.scrolled::after { opacity: 1; }
 .headerbar-inner {
     width: min(960px, calc(100% - 24px));
-    min-height: 46px;
+    min-height: 44px;
     margin-inline: auto;
     display: flex;
     align-items: center;
@@ -106,10 +102,10 @@ h3 { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
 .brand {
     display: inline-flex;
     align-items: center;
-    gap: 9px;
+    gap: 8px;
     color: inherit;
     font-size: 14px;
-    font-weight: 700;
+    font-weight: 650;
     text-decoration: none;
     border-radius: var(--radius-sm);
     padding: 4px 6px;
@@ -117,20 +113,20 @@ h3 { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
 }
 .brand img { display: block; flex-shrink: 0; }
 .brand:hover { background-color: var(--btn-bg); }
-.brand:active { transform: scale(0.96); }
+.brand:active { transform: scale(0.97); }
 
-/* AdwClamp */
+/* Clamp Layout */
 .adw-clamp {
     width: min(960px, calc(100% - 24px));
     margin-inline: auto;
     padding: 18px 0 48px;
 }
 .adw-clamp-narrow {
-    max-width: 600px;
+    max-width: 560px;
     margin: 24px auto 0;
 }
 
-/* AdwStatusPage (borderless #303034 tonal card) */
+/* Status Page (flat #232327 10px card, single hairline) */
 .adw-status-page {
     display: grid;
     justify-items: center;
@@ -138,52 +134,51 @@ h3 { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
     padding: 36px 24px;
     text-align: center;
     background: var(--card-surface);
-    border: 0;
+    border: 1px solid var(--border-color);
     border-radius: var(--radius-md);
     animation: card-enter var(--spring-settle) both;
 }
 .status-icon {
-    width: 72px;
-    height: 72px;
-    border-radius: var(--radius-pill);
+    width: 60px;
+    height: 60px;
+    border-radius: var(--radius-md);
     display: grid;
     place-items: center;
-    background: var(--accent-subtle-bg);
-    color: var(--accent-color);
+    background: var(--btn-bg);
+    color: var(--window-fg-color);
     margin-bottom: 4px;
-    animation: icon-pop var(--spring-bouncy) both;
 }
 .status-form {
     width: 100%;
-    max-width: 440px;
+    max-width: 420px;
     margin-top: 8px;
     text-align: left;
 }
 .adw-status-page .button.primary,
 .adw-status-page button.primary {
-    border-radius: var(--radius-pill);
-    min-height: 40px;
-    padding-inline: 22px;
+    border-radius: var(--radius-sm);
+    min-height: 38px;
+    padding-inline: 20px;
 }
 .eyebrow {
     display: inline-block;
     width: fit-content;
     font-size: 11px;
-    font-weight: 700;
+    font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;
-    color: var(--accent-color);
+    color: var(--dim-label-color);
 }
 .muted, small { color: var(--dim-label-color); }
 .caption { font-size: 12px; }
 .numeric { font-variant-numeric: tabular-nums; }
 
-/* AdwBanner (borderless tonal 12px card matching GNOME Settings info banner) */
+/* Banners (flat 10px surface, single hairline) */
 .adw-banner {
     margin-top: 12px;
-    padding: 12px 16px;
+    padding: 10px 14px;
     border-radius: var(--radius-md);
-    border: 0;
+    border: 1px solid var(--border-color);
     font-size: 13px;
     font-weight: 500;
     overflow-wrap: anywhere;
@@ -192,24 +187,22 @@ h3 { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
 #notice { margin-top: 0; margin-bottom: 14px; }
 .adw-banner-error {
     background: var(--destructive-subtle-bg);
+    border-color: transparent;
     color: var(--error-color);
 }
 .adw-banner-info {
     background: var(--card-surface);
     color: var(--window-fg-color);
 }
-[data-theme="light"] .adw-banner-info {
-    color: var(--window-fg-color);
-}
 
-/* Dashboard Overview Card (borderless #303034 12px tonal card w/ internal divider) */
+/* Dashboard Overview Card (flat #232327 10px card, single hairline) */
 .overview-card {
     display: grid;
     gap: 16px;
-    padding: 20px 22px;
+    padding: 20px;
     border-radius: var(--radius-md);
     background: var(--card-surface);
-    border: 0;
+    border: 1px solid var(--border-color);
     animation: card-enter var(--spring-settle) both;
 }
 .overview-top {
@@ -231,7 +224,7 @@ h3 { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
 }
 #update-status { font-size: 12.5px; overflow-wrap: anywhere; }
 
-/* AdwViewSwitcher Neutral Segmented Toggle (Ref 2 Left|Right style, NO blue fill) */
+/* Flat Neutral Segmented Switcher */
 .nav-row { display: flex; justify-content: flex-start; margin-top: 18px; }
 .view-switch {
     position: relative;
@@ -258,25 +251,24 @@ h3 { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
 .view-switch button {
     position: relative;
     z-index: 1;
-    min-width: 104px;
-    min-height: 32px;
-    padding: 0 16px;
+    min-width: 100px;
+    min-height: 30px;
+    padding: 0 14px;
     border: 0;
     border-radius: var(--radius-xs);
     background: transparent;
     color: var(--dim-label-color);
-    font-weight: 600;
+    font-weight: 500;
     transition: transform var(--spring-press), color var(--ease-fade), background-color var(--ease-fade);
 }
 .view-switch button:hover:not(:disabled) {
     color: var(--window-fg-color);
-    background: color-mix(in srgb, currentColor 5%, transparent);
 }
 .view-switch button:active:not(:disabled),
-.view-switch button.is-pressed { transform: scale(0.96); }
+.view-switch button.is-pressed { transform: scale(0.97); }
 .view-switch button[aria-pressed="true"] {
     color: var(--window-fg-color);
-    font-weight: 700;
+    font-weight: 600;
 }
 .view-switch:not(.has-indicator) button[aria-pressed="true"] {
     background: var(--seg-active-bg);
@@ -289,25 +281,25 @@ h3 { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
-    padding: 20px 0 14px;
+    padding: 20px 0 12px;
 }
 .section-head p { margin-top: 2px; font-size: 13px; }
 
-/* Cards Grid (Borderless #303034 12px Adwaita tonal cards) */
+/* Flat Cards Grid (#232327, 10px radius, single 1px hairline) */
 .cards {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 272px), 1fr));
-    gap: 12px;
+    gap: 10px;
 }
 .card {
     position: relative;
     display: flex;
     flex-direction: column;
     gap: 12px;
-    padding: 18px;
+    padding: 16px;
     border-radius: var(--radius-md);
     background: var(--card-surface);
-    border: 0;
+    border: 1px solid var(--border-color);
     transition: transform var(--spring-press), background-color var(--ease-fade);
 }
 .card:hover {
@@ -316,92 +308,87 @@ h3 { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
 .card.desktop {
     background: var(--desktop-card-bg);
 }
-.card.desktop:hover {
-    background: color-mix(in srgb, var(--accent-bg-color) 6%, var(--desktop-card-bg));
-}
 .card .actions { margin-top: auto; }
 .spring-enter {
     animation: card-enter var(--spring-settle) both;
     animation-delay: var(--stagger-delay, 0ms);
 }
 
-/* Actions, Buttons & Badges */
-.actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+/* Flat Actions, Buttons & Compact Badges */
+.actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 button, .button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
-    min-height: 36px;
+    min-height: 34px;
     width: fit-content;
-    padding: 0 14px;
-    border: 1px solid var(--btn-border);
+    padding: 0 12px;
+    border: 0;
     border-radius: var(--radius-sm);
     background: var(--btn-bg);
     color: var(--window-fg-color);
-    font: 600 13px/1 var(--font-ui);
+    font: 500 13px/1 var(--font-ui);
     text-decoration: none;
     cursor: pointer;
-    transition: transform var(--spring-press), opacity var(--ease-fade), background-color var(--ease-fade), border-color var(--ease-fade);
+    transition: transform var(--spring-press), opacity var(--ease-fade), background-color var(--ease-fade);
 }
 button:hover:not(:disabled), .button:hover {
     background: var(--btn-hover-bg);
 }
 button:active:not(:disabled), button.is-pressed, .button:active, .button.is-pressed {
-    transform: scale(0.96);
+    transform: scale(0.97);
 }
-button:disabled { opacity: 0.48; cursor: default; }
+button:disabled { opacity: 0.45; cursor: default; }
 .icon-label-btn svg { flex-shrink: 0; }
 .icon-btn {
     width: 28px;
     height: 28px;
     min-height: 28px;
     padding: 0;
-    border-radius: var(--radius-pill);
-    background: var(--close-btn-bg);
-    color: var(--window-fg-color);
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--dim-label-color);
 }
 .icon-btn:hover:not(:disabled) {
-    background: var(--close-btn-hover-bg);
+    background: var(--close-hover-bg);
+    color: var(--window-fg-color);
 }
 .flat-btn {
     background: transparent;
-    border-color: transparent;
 }
 .flat-btn:hover:not(:disabled) {
     background: var(--btn-bg);
 }
 .primary {
     background: var(--accent-bg-color);
-    border-color: transparent;
     color: var(--accent-fg-color);
+    font-weight: 600;
 }
 .primary:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--accent-bg-color) 90%, #000000);
+    background: color-mix(in srgb, var(--accent-bg-color) 88%, #000000);
 }
 .destructive-btn {
     background: transparent;
-    border-color: var(--border-color);
     color: var(--error-color);
 }
 .destructive-btn:hover:not(:disabled) {
     background: var(--destructive-subtle-bg);
-    border-color: color-mix(in srgb, var(--destructive-bg-color) 40%, transparent);
 }
 :focus-visible {
     outline: 2px solid var(--focus-ring-color);
     outline-offset: 2px;
 }
 
-/* Status Pills */
+/* Status Badges */
 .pill {
     display: inline-flex;
     align-items: center;
     width: fit-content;
     border-radius: var(--radius-pill);
-    padding: 4px 10px;
+    padding: 3px 8px;
     font-size: 11px;
-    font-weight: 600;
+    font-weight: 500;
     line-height: 1.1;
     background: var(--badge-bg);
     color: var(--window-fg-color);
@@ -409,9 +396,6 @@ button:disabled { opacity: 0.48; cursor: default; }
 .pill-running, .pill-installed {
     background: var(--success-subtle-bg);
     color: var(--success-color);
-}
-[data-theme="light"] :is(.pill-running, .pill-installed) {
-    color: #146b42;
 }
 .pill-starting {
     background: var(--warning-subtle-bg);
@@ -426,36 +410,33 @@ button:disabled { opacity: 0.48; cursor: default; }
     color: var(--dim-label-color);
 }
 
-/* Forms & GtkEntry */
+/* Forms & Flat Inputs (#2a2a2f, 6px radius, focus hairline only) */
 .form { display: grid; gap: 12px; }
-.form label { display: grid; gap: 5px; font-size: 13px; font-weight: 600; }
+.form label { display: grid; gap: 5px; font-size: 12.5px; font-weight: 500; }
 .form input:not([type="checkbox"], [type="radio"]), .form select {
     min-width: 0;
     width: 100%;
-    min-height: 36px;
-    padding: 7px 12px;
-    border-radius: var(--radius-sm);
-    border: 0;
+    min-height: 34px;
+    padding: 6px 10px;
+    border-radius: var(--radius-xs);
+    border: 1px solid transparent;
     background: var(--entry-bg);
     color: var(--view-fg-color);
-    font: 400 13.5px/1.4 var(--font-ui);
-    transition: background-color var(--ease-fade), transform var(--spring-press);
-}
-.form input:not([type="checkbox"], [type="radio"]):hover, .form select:hover {
-    background: color-mix(in srgb, var(--window-fg-color) 4%, var(--entry-bg));
+    font: 400 13px/1.4 var(--font-ui);
+    transition: border-color var(--ease-fade), background-color var(--ease-fade);
 }
 .form input:not([type="checkbox"], [type="radio"]):focus-visible, .form select:focus-visible {
-    outline: 2px solid var(--focus-ring-color);
-    outline-offset: -1px;
+    outline: none;
+    border-color: var(--accent-bg-color);
 }
 .field-row {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
-    gap: 12px;
+    gap: 10px;
 }
 
-/* SearchEntry */
-.store-search { max-width: 440px; }
+/* Search Entry */
+.store-search { max-width: 420px; }
 .search-entry {
     position: relative;
     display: flex;
@@ -463,57 +444,56 @@ button:disabled { opacity: 0.48; cursor: default; }
 }
 .search-icon {
     position: absolute;
-    left: 12px;
+    left: 10px;
     color: var(--dim-label-color);
     pointer-events: none;
 }
-.form .search-entry input { padding-left: 36px; }
+.form .search-entry input { padding-left: 32px; }
 
-/* Boxed-List Mode Choices (borderless #303034 12px group w/ subtle internal dividers) */
+/* Grouped Mode Choices (flat #232327 10px, single outer hairline + internal dividers) */
 fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
-legend { padding-bottom: 8px; font-size: 13px; font-weight: 700; color: var(--window-fg-color); }
+legend { padding-bottom: 6px; font-size: 12.5px; font-weight: 600; color: var(--window-fg-color); }
 .choices.boxed-list {
     display: flex;
     flex-direction: column;
     gap: 0;
     border-radius: var(--radius-md);
-    border: 0;
+    border: 1px solid var(--border-color);
     background: var(--card-surface);
     overflow: hidden;
 }
 .form .choice {
     display: flex;
     align-items: flex-start;
-    gap: 12px;
-    padding: 13px 16px;
+    gap: 10px;
+    padding: 12px 14px;
     border-bottom: 1px solid var(--row-divider);
     cursor: pointer;
     font-weight: 400;
-    transition: transform var(--spring-press), background-color var(--ease-fade);
+    transition: background-color var(--ease-fade);
 }
 .form .choice:last-child { border-bottom: 0; }
-.form .choice:hover { background: color-mix(in srgb, var(--window-fg-color) 4%, transparent); }
-.form .choice:active { transform: scale(0.992); }
-.form .choice:has(input:checked) { background: color-mix(in srgb, var(--window-fg-color) 6%, transparent); }
-.choice strong { display: block; font-weight: 700; font-size: 13.5px; }
+.form .choice:hover { background: var(--btn-bg); }
+.form .choice:has(input:checked) { background: var(--btn-hover-bg); }
+.choice strong { display: block; font-weight: 600; font-size: 13px; }
 .choice small { display: block; margin-top: 2px; font-size: 12px; line-height: 1.4; }
 .check-group { display: grid; gap: 8px; }
 .form .check {
     display: flex;
     align-items: center;
     gap: 8px;
-    font-weight: 500;
+    font-weight: 450;
     cursor: pointer;
 }
 input[type="radio"] {
     appearance: none;
     position: relative;
-    width: 18px;
-    height: 18px;
+    width: 16px;
+    height: 16px;
     flex-shrink: 0;
     margin: 2px 0 0;
     border-radius: var(--radius-pill);
-    border: 2px solid var(--radio-outline);
+    border: 1.5px solid var(--radio-outline);
     background: transparent;
     cursor: pointer;
     transition: background-color var(--ease-fade), border-color var(--ease-fade);
@@ -525,74 +505,72 @@ input[type="radio"]:checked {
 input[type="radio"]:checked::after {
     content: "";
     position: absolute;
-    inset: 3px;
+    inset: 3.5px;
     border-radius: var(--radius-pill);
     background: #ffffff;
 }
 input[type="checkbox"] {
     accent-color: var(--accent-bg-color);
-    width: 16px;
-    height: 16px;
+    width: 15px;
+    height: 15px;
     flex-shrink: 0;
     margin: 2px 0 0;
 }
 
-/* Filter Chips (borderless neutral Adwaita pills) */
-.chips { margin-block: 14px; }
+/* Filter Chips (flat 6px radius) */
+.chips { margin-block: 12px; }
 .chips button {
-    min-height: 30px;
-    padding: 0 12px;
-    border-radius: var(--radius-pill);
+    min-height: 28px;
+    padding: 0 10px;
+    border-radius: var(--radius-xs);
     background: var(--chip-bg);
-    border-color: transparent;
     color: var(--dim-label-color);
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
     transition: transform var(--spring-press), background-color var(--ease-fade), color var(--ease-fade);
 }
 .chips button:hover:not(:disabled) {
     background: var(--chip-hover-bg);
     color: var(--window-fg-color);
 }
-.chips button:active:not(:disabled), .chips button.is-pressed { transform: scale(0.95); }
+.chips button:active:not(:disabled), .chips button.is-pressed { transform: scale(0.96); }
 .chips button[aria-pressed="true"] {
     background: var(--chip-active-bg);
-    border-color: transparent;
     color: var(--window-fg-color);
+    font-weight: 600;
 }
 
-/* Store Sections & App Icons (bold small white group headings above borderless cards) */
-.store-section { margin-block: 20px; }
-.store-section > h3 { margin-bottom: 10px; color: var(--window-fg-color); font-size: 13px; font-weight: 700; }
-.store-heading { display: flex; align-items: center; gap: 11px; }
+/* Store Sections & App Icons */
+.store-section { margin-block: 18px; }
+.store-section > h3 { margin-bottom: 10px; color: var(--window-fg-color); font-size: 13px; font-weight: 600; }
+.store-heading { display: flex; align-items: center; gap: 10px; }
 .store-icon {
     display: grid;
     place-items: center;
-    flex: 0 0 40px;
-    width: 40px;
-    height: 40px;
+    flex: 0 0 36px;
+    width: 36px;
+    height: 36px;
     border-radius: var(--radius-sm);
-    background: var(--accent-subtle-bg);
-    color: var(--accent-color);
-    font-size: 15px;
-    font-weight: 700;
+    background: var(--btn-bg);
+    color: var(--window-fg-color);
+    font-size: 14px;
+    font-weight: 600;
 }
 .store-icon > * { grid-area: 1 / 1; }
 .store-icon img {
-    width: 28px;
-    height: 28px;
+    width: 24px;
+    height: 24px;
     object-fit: contain;
     opacity: 0;
-    transform: scale(0.88);
-    transition: opacity var(--spring-smooth), transform var(--spring-snappy);
+    transition: opacity var(--ease-fade);
 }
-.store-icon img.loaded { opacity: 1; transform: scale(1); }
+.store-icon img.loaded { opacity: 1; }
 
-/* Collapsible Job Log Drawer (borderless #303034 card w/ subtle internal divider) */
+/* Collapsible Job Log Drawer (flat #232327 10px) */
 .log-panel {
-    margin-top: 14px;
+    margin-top: 12px;
     border-radius: var(--radius-md);
-    border: 0;
+    border: 1px solid var(--border-color);
     background: var(--card-surface);
     overflow: hidden;
 }
@@ -600,15 +578,15 @@ input[type="checkbox"] {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 12px 16px;
+    padding: 10px 14px;
     cursor: pointer;
     font-size: 13px;
-    font-weight: 650;
+    font-weight: 600;
     list-style: none;
     transition: background-color var(--ease-fade);
 }
 .log-panel summary::-webkit-details-marker { display: none; }
-.log-panel summary:hover { background: var(--chip-bg); }
+.log-panel summary:hover { background: var(--btn-bg); }
 .log-panel summary .chevron {
     flex-shrink: 0;
     color: var(--dim-label-color);
@@ -617,7 +595,7 @@ input[type="checkbox"] {
 .log-panel[open] > summary .chevron { transform: rotate(90deg); }
 .log-panel pre {
     margin: 0;
-    padding: 12px 16px;
+    padding: 10px 14px;
     border-top: 1px solid var(--row-divider);
     font-family: var(--font-mono);
     font-size: 12px;
@@ -632,13 +610,13 @@ input[type="checkbox"] {
     animation: log-reveal var(--spring-smooth) both;
 }
 
-/* AdwDialog Modals (#2a2a2e dark popover aesthetic, subtle hairline rim) */
+/* Dialog Modals (flat #232327 10px, single hairline, minimal shadow) */
 dialog {
-    width: min(460px, calc(100% - 24px));
+    width: min(440px, calc(100% - 24px));
     max-height: calc(100% - 24px);
-    padding: 22px;
-    border-radius: 20px;
-    border: 1px solid var(--popover-rim);
+    padding: 20px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-color);
     background: var(--dialog-bg-color);
     color: var(--dialog-fg-color);
     box-shadow: var(--shadow-dialog);
@@ -648,7 +626,7 @@ dialog::backdrop {
     animation: fade-in var(--ease-fade) both;
 }
 dialog[open] {
-    animation: dialog-enter var(--spring-bouncy) both;
+    animation: dialog-enter var(--spring-smooth) both;
 }
 dialog.is-exiting {
     animation: dialog-exit var(--spring-exit) forwards;
@@ -679,27 +657,24 @@ dialog.is-exiting::backdrop {
     animation: view-enter var(--spring-smooth) both;
 }
 
-/* GPU-Only Keyframes (short offsets, transform & opacity ONLY) */
+/* Calm Non-Bouncy Keyframes (transform & opacity ONLY) */
 @keyframes card-enter {
-    from { opacity: 0; transform: translate3d(0, 6px, 0) scale(0.99); }
-}
-@keyframes icon-pop {
-    from { opacity: 0; transform: scale(0.92); }
+    from { opacity: 0; transform: translate3d(0, 4px, 0); }
 }
 @keyframes banner-drop {
-    from { opacity: 0; transform: translate3d(0, -5px, 0); }
+    from { opacity: 0; transform: translate3d(0, -4px, 0); }
 }
 @keyframes view-enter {
-    from { opacity: 0; transform: translate3d(0, 5px, 0); }
+    from { opacity: 0; transform: translate3d(0, 4px, 0); }
 }
 @keyframes log-reveal {
-    from { opacity: 0; transform: translate3d(0, -4px, 0) scaleY(0.97); }
+    from { opacity: 0; transform: translate3d(0, -3px, 0); }
 }
 @keyframes dialog-enter {
-    from { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.97); }
+    from { opacity: 0; transform: translate3d(0, 6px, 0); }
 }
 @keyframes dialog-exit {
-    to { opacity: 0; transform: translate3d(0, 5px, 0) scale(0.97); }
+    to { opacity: 0; transform: translate3d(0, 4px, 0); }
 }
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes fade-out { to { opacity: 0; } }
@@ -710,10 +685,10 @@ dialog.is-exiting::backdrop {
     .view-switch button { min-width: 0; width: 100%; }
 }
 
-[data-motion="reduced"] :is(.adw-status-page, .status-icon, .adw-banner, .overview-card, .spring-enter, .view-enter, .log-panel[open] > pre, dialog[open], dialog.is-exiting, dialog::backdrop, dialog.is-exiting::backdrop) {
+[data-motion="reduced"] :is(.adw-status-page, .adw-banner, .overview-card, .spring-enter, .view-enter, .log-panel[open] > pre, dialog[open], dialog.is-exiting, dialog::backdrop, dialog.is-exiting::backdrop) {
     animation: none !important;
 }
-[data-motion="reduced"] :is(button:active:not(:disabled), button.is-pressed, .button:active, .button.is-pressed, .chips button:active:not(:disabled), .chips button.is-pressed, .brand:active, .form .choice:active) {
+[data-motion="reduced"] :is(button:active:not(:disabled), button.is-pressed, .button:active, .button.is-pressed, .chips button:active:not(:disabled), .chips button.is-pressed, .brand:active) {
     transform: none;
 }
 
@@ -729,10 +704,10 @@ dialog.is-exiting::backdrop {
         transition-duration: 1ms !important;
         transition-delay: 0ms !important;
     }
-    .adw-status-page, .status-icon, .adw-banner, .overview-card, .spring-enter, .view-enter, .log-panel[open] > pre, dialog[open], dialog.is-exiting, dialog::backdrop, dialog.is-exiting::backdrop {
+    .adw-status-page, .adw-banner, .overview-card, .spring-enter, .view-enter, .log-panel[open] > pre, dialog[open], dialog.is-exiting, dialog::backdrop, dialog.is-exiting::backdrop {
         animation: none !important;
     }
-    button:active:not(:disabled), button.is-pressed, .button:active, .button.is-pressed, .chips button:active:not(:disabled), .chips button.is-pressed, .brand:active, .form .choice:active {
+    button:active:not(:disabled), button.is-pressed, .button:active, .button.is-pressed, .chips button:active:not(:disabled), .chips button.is-pressed, .brand:active {
         transform: none;
     }
     .adw-headerbar::after, .view-switch-indicator, .log-panel summary .chevron, .store-icon img {

@@ -952,14 +952,15 @@ pub fn draw_settings(
     let sb_w = scale_i32(SIDEBAR_W, scale);
     let is_light = accent.is_light();
     let scheme = if is_light { th::ColorScheme::Light } else { th::ColorScheme::Dark };
-    let content_bg = if is_light { accent.bg_base } else { 0x222226 };
-    let sidebar_bg = if is_light { accent.bg_sidebar } else { 0x2E2E32 };
-    let card_bg = if is_light { accent.surface_elevated } else { 0x303034 };
-    let seam_col = if is_light { accent.border_hairline } else { 0x18181B };
+    let content_bg = if is_light { accent.bg_base } else { 0x18181B };
+    let sidebar_bg = if is_light { accent.bg_sidebar } else { 0x1E1E21 };
+    let card_bg = if is_light { accent.surface_elevated } else { 0x232327 };
+    let seam_col = if is_light { accent.border_hairline } else { th::state_layer(sidebar_bg, 0xFFFFFF, 7) };
     let div_col = if is_light { 0x000000 } else { 0xFFFFFF };
-    let div_alpha: u8 = if is_light { 22 } else { 20 };
+    let div_alpha: u8 = if is_light { 20 } else { 18 };
+    let card_rim_alpha: u8 = if is_light { 22 } else { 18 };
 
-    // Full-height two-pane split view (Refs 1 & 2): #2E2E32 sidebar | 1px #18181B seam | #222226 content
+    // Simple flat split view: #1e1e21 sidebar | 1px hairline | #18181b content
     canvas.clear(content_bg);
     canvas.fill_rect(0, 0, sb_w, phys_h, sidebar_bg, 255);
     canvas.fill_rect((sb_w - 1).max(0), 0, 1, phys_h, seam_col, 255);
@@ -967,13 +968,14 @@ pub fn draw_settings(
     let a_ico_px = scale_u32(46, scale);
     let mut sc = ScaledCanvas::new(canvas, scale);
 
-    // Subtle horizontal section dividers inside sidebar (Refs 1 & 2)
+    // Subtle horizontal section dividers inside sidebar
     sc.fill_rect(14, 151, SIDEBAR_W - 28, 1, div_col, div_alpha);
     sc.fill_rect(14, 195, SIDEBAR_W - 28, 1, div_col, div_alpha);
 
-    // Single sliding neutral translucent active pill (rgba(255,255,255,0.11), 9px radius — NO blue fill/bar)
+    // Quiet #2a2a2f 8px active sidebar item
     let ind_y = anim.sidebar_y.round().clamp(60.0, 210.0) as i32;
-    sc.fill_rounded_rect(10, ind_y, SIDEBAR_W - 20, 38, adwaita::RADIUS_SM, div_col, if is_light { 22 } else { 28 });
+    let active_row_bg = if is_light { accent.surface_active } else { 0x2A2A2F };
+    sc.fill_rounded_rect(10, ind_y, SIDEBAR_W - 20, 38, 8, active_row_bg, 255);
 
     draw_sidebar_tab(
         &mut sc,
@@ -1033,15 +1035,16 @@ pub fn draw_settings(
             let ptw = sc.measure_text_bold(fonts, ptitle, 15.0);
             sc.draw_text_bold(fonts, ptitle, content_x + (content_w - ptw) / 2, 22 + tab_dy, 15.0, accent.text_primary);
 
-            // Group 1 label ABOVE borderless #303034 card
+            // Group 1 label ABOVE flat #232327 10px card
             sc.draw_text_bold(fonts, "Style & Accent", content_x + 4, 50 + tab_dy, 12.0, accent.text_primary);
-            sc.fill_rounded_rect(content_x, 60 + tab_dy, content_w, 84, adwaita::RADIUS_MD, card_bg, 255);
-            sc.fill_rect(content_x, 102 + tab_dy, content_w, 1, div_col, div_alpha);
+            sc.fill_rounded_rect(content_x, 60 + tab_dy, content_w, 84, 10, card_bg, 255);
+            sc.stroke_rounded_rect(content_x, 60 + tab_dy, content_w, 84, 10, div_col, card_rim_alpha);
+            sc.fill_rect(content_x + 1, 102 + tab_dy, content_w - 2, 1, div_col, div_alpha);
 
-            // Row 0: Style — neutral segmented toggle (#3a3a3e track, #555559 active — NO blue fill per Ref 2!)
+            // Row 0: Style — flat neutral segmented control (#2a2a2f track, #34343a active)
             sc.draw_text(fonts, "Style", content_x + 16, 85 + tab_dy, 12.5, accent.text_primary);
-            let seg_track = if is_light { th::state_layer(card_bg, 0x000000, 8) } else { 0x3A3A3E };
-            let seg_active = if is_light { accent.bg_base } else { 0x555559 };
+            let seg_track = if is_light { th::state_layer(card_bg, 0x000000, 8) } else { 0x2A2A2F };
+            let seg_active = if is_light { accent.bg_base } else { 0x34343A };
             sc.fill_rounded_rect(500, 68 + tab_dy, 192, 26, 8, seg_track, 255);
             let style_opts = [
                 (SchemePref::Dark, "Dark", 500),
@@ -1114,13 +1117,15 @@ pub fn draw_settings(
                 let is_hover = hover == SettingsHit::Wallpaper(i);
 
                 let tile_bg = if is_active || is_hover {
-                    if is_light { accent.surface_active } else { 0x3A3A3E }
+                    if is_light { accent.surface_active } else { 0x2A2A2F }
                 } else {
                     card_bg
                 };
-                sc.fill_rounded_rect(cx, cy, card_w, card_h, adwaita::RADIUS_MD, tile_bg, 255);
+                sc.fill_rounded_rect(cx, cy, card_w, card_h, 10, tile_bg, 255);
                 if is_active {
-                    sc.stroke_rounded_rect(cx, cy, card_w, card_h, adwaita::RADIUS_MD, accent.primary, 225);
+                    sc.stroke_rounded_rect(cx, cy, card_w, card_h, 10, accent.primary, 220);
+                } else {
+                    sc.stroke_rounded_rect(cx, cy, card_w, card_h, 10, div_col, card_rim_alpha);
                 }
                 sc.blit_canvas_rounded_scaled(cx + 4, cy + 4, 8, &thumbs.thumbs[i]);
 
@@ -1139,10 +1144,11 @@ pub fn draw_settings(
                 );
             }
 
-            // Group 3: Custom Image Wallpapers (borderless #303034 card)
-            sc.fill_rounded_rect(content_x, 328 + tab_dy, content_w, 100, adwaita::RADIUS_MD, card_bg, 255);
+            // Group 3: Custom Image Wallpapers (flat #232327 10px card)
+            sc.fill_rounded_rect(content_x, 328 + tab_dy, content_w, 100, 10, card_bg, 255);
+            sc.stroke_rounded_rect(content_x, 328 + tab_dy, content_w, 100, 10, div_col, card_rim_alpha);
             sc.draw_text_bold(fonts, "Custom Wallpapers", content_x + 16, 351 + tab_dy, 12.5, accent.text_primary);
-            sc.fill_rect(content_x, 364 + tab_dy, content_w, 1, div_col, div_alpha);
+            sc.fill_rect(content_x + 1, 364 + tab_dy, content_w - 2, 1, div_col, div_alpha);
 
             let reset_x = 604;
             let choose_x = 488;
@@ -1205,13 +1211,13 @@ pub fn draw_settings(
                     let is_rm_hov = hover == SettingsHit::RemoveCustomWallpaper(i);
                     let is_hov = hover == SettingsHit::CustomWallpaper(i) || is_rm_hov;
                     let bg = if is_act || is_hov {
-                        if is_light { accent.surface_active } else { 0x3E3E42 }
+                        if is_light { accent.surface_active } else { 0x34343A }
                     } else if is_light {
                         accent.bg_sidebar
                     } else {
-                        0x26262A
+                        0x2A2A2F
                     };
-                    sc.fill_rounded_rect(cx, cy, chip_w, chip_h, adwaita::RADIUS_SM, bg, 255);
+                    sc.fill_rounded_rect(cx, cy, chip_w, chip_h, 6, bg, 255);
                     if is_act {
                         draw_radio(&mut sc, cx + 11, cy + 13, true, accent);
                     }
@@ -1230,20 +1236,21 @@ pub fn draw_settings(
                         let rx = cx + chip_w - 22;
                         let ry = cy + 3;
                         if is_rm_hov {
-                            sc.fill_circle(rx + 10, ry + 10, 9.0, 0x525256, 255);
+                            sc.fill_circle(rx + 10, ry + 10, 9.0, 0x34343A, 255);
                         }
                         draw_symbol(&mut sc, Symbol::Close, rx + 10, ry + 10, 11, if is_rm_hov { accent.text_primary } else { accent.text_muted });
                     }
                 }
             }
 
-            // Group 4: Desktop transparency & Reduce motion (borderless #303034 card + Ref 1 switches)
-            sc.fill_rounded_rect(content_x, 438 + tab_dy, content_w, 88, adwaita::RADIUS_MD, card_bg, 255);
+            // Group 4: Desktop transparency & Reduce motion (flat #232327 10px card)
+            sc.fill_rounded_rect(content_x, 438 + tab_dy, content_w, 88, 10, card_bg, 255);
+            sc.stroke_rounded_rect(content_x, 438 + tab_dy, content_w, 88, 10, div_col, card_rim_alpha);
             let transp_hov = hover == SettingsHit::Transparency;
             if transp_hov {
-                sc.fill_rounded_rect(content_x, 438 + tab_dy, content_w, 44, adwaita::RADIUS_MD, div_col, 14);
+                sc.fill_rounded_rect(content_x + 1, 439 + tab_dy, content_w - 2, 43, 9, div_col, 12);
             }
-            sc.fill_rect(content_x, 482 + tab_dy, content_w, 1, div_col, div_alpha);
+            sc.fill_rect(content_x + 1, 482 + tab_dy, content_w - 2, 1, div_col, div_alpha);
             sc.draw_text(fonts, "Desktop transparency", content_x + 16, 464 + tab_dy, 12.5, accent.text_primary);
             draw_adw_switch(
                 &mut sc,
@@ -1255,7 +1262,7 @@ pub fn draw_settings(
 
             let reduce_hov = hover == SettingsHit::ReduceMotion;
             if reduce_hov {
-                sc.fill_rounded_rect(content_x, 482 + tab_dy, content_w, 44, adwaita::RADIUS_MD, div_col, 14);
+                sc.fill_rounded_rect(content_x + 1, 483 + tab_dy, content_w - 2, 42, 9, div_col, 12);
             }
             sc.draw_text(fonts, "Reduce motion", content_x + 16, 508 + tab_dy, 12.5, accent.text_primary);
             let _ = reduce_motion;
@@ -1285,7 +1292,8 @@ pub fn draw_settings(
             let sl_x = SLIDER_X;
             let sl_w = SLIDER_W;
 
-            sc.fill_rounded_rect(content_x, 78 + tab_dy, content_w, 120, adwaita::RADIUS_MD, card_bg, 255);
+            sc.fill_rounded_rect(content_x, 78 + tab_dy, content_w, 120, 10, card_bg, 255);
+            sc.stroke_rounded_rect(content_x, 78 + tab_dy, content_w, 120, 10, div_col, card_rim_alpha);
             sc.draw_text(fonts, "Display Scale", content_x + 16, 108 + tab_dy, 13.5, accent.text_primary);
             let prev_pct = (scale_preview * 100.0).round() as u32;
             let prev_dpi = (96.0 * scale_preview).round() as u32;
@@ -1308,7 +1316,8 @@ pub fn draw_settings(
 
             // Ref 1 Info banner card (borderless #303034 + white circled `i` icon left)
             sc.draw_text_bold(fonts, "Resolution", content_x + 4, 212 + tab_dy, 12.5, accent.text_primary);
-            sc.fill_rounded_rect(content_x, 224 + tab_dy, content_w, 64, adwaita::RADIUS_MD, card_bg, 255);
+            sc.fill_rounded_rect(content_x, 224 + tab_dy, content_w, 64, 10, card_bg, 255);
+            sc.stroke_rounded_rect(content_x, 224 + tab_dy, content_w, 64, 10, div_col, card_rim_alpha);
             draw_symbol(&mut sc, Symbol::Info, content_x + 28, 256 + tab_dy, 20, accent.text_primary);
             sc.draw_text(
                 fonts,
@@ -1343,7 +1352,8 @@ pub fn draw_settings(
 
             let row_h = keyboard_row_height(kbd_layouts.len());
             let total_list_h = kbd_layouts.len() as i32 * row_h;
-            sc.fill_rounded_rect(content_x, KEYBOARD_ROW_Y + tab_dy, content_w, total_list_h, adwaita::RADIUS_MD, card_bg, 255);
+            sc.fill_rounded_rect(content_x, KEYBOARD_ROW_Y + tab_dy, content_w, total_list_h, 10, card_bg, 255);
+            sc.stroke_rounded_rect(content_x, KEYBOARD_ROW_Y + tab_dy, content_w, total_list_h, 10, div_col, card_rim_alpha);
             for (i, code) in kbd_layouts.iter().enumerate() {
                 let ry = KEYBOARD_ROW_Y + (i as i32) * (row_h + SEGMENT_GAP) + tab_dy;
                 let cy = ry + row_h / 2;
@@ -1365,7 +1375,7 @@ pub fn draw_settings(
                 // Code badge
                 let bx = content_x + 36;
                 let by = cy - 12;
-                sc.fill_rounded_rect(bx, by, 38, 24, adwaita::RADIUS_XS, if is_light { accent.bg_sidebar } else { 0x3C3C40 }, 255);
+                sc.fill_rounded_rect(bx, by, 38, 24, adwaita::RADIUS_XS, if is_light { accent.bg_sidebar } else { 0x2A2A2F }, 255);
                 let short = keyboard_short_code(code);
                 let sw_t = sc.measure_text_bold(fonts, &short, 11.0);
                 sc.draw_text_bold(fonts, &short, bx + (38 - sw_t) / 2, by + 16, 11.0, accent.text_primary);
@@ -1384,7 +1394,7 @@ pub fn draw_settings(
                 let can_remove = kbd_layouts.len() > 1;
                 if i == 0 {
                     let px = content_x + content_w - if can_remove { 112 } else { 84 };
-                    sc.fill_rounded_rect(px, cy - 11, 70, 22, 11, if is_light { accent.surface_active } else { 0x454549 }, 255);
+                    sc.fill_rounded_rect(px, cy - 11, 70, 22, 6, if is_light { accent.surface_active } else { 0x34343A }, 255);
                     let pw_t = sc.measure_text_bold(fonts, "Primary", 10.5);
                     sc.draw_text_bold(fonts, "Primary", px + (70 - pw_t) / 2, cy + 4, 10.5, accent.text_primary);
                 } else {
@@ -1396,7 +1406,7 @@ pub fn draw_settings(
                     let rx = content_x + content_w - 34;
                     let ry_b = cy - 12;
                     if is_rm_hov {
-                        sc.fill_circle(rx + 12, ry_b + 12, 11.0, 0x525256, 255);
+                        sc.fill_circle(rx + 12, ry_b + 12, 11.0, 0x34343A, 255);
                     }
                     draw_symbol(&mut sc, Symbol::Close, rx + 12, ry_b + 12, 13, if is_rm_hov { accent.text_primary } else { accent.text_secondary });
                 }
@@ -1405,8 +1415,8 @@ pub fn draw_settings(
             if kbd_add_open {
                 let (px, py, pw, ph) = kbd_add_popover_rect(content_x, content_w);
                 let py = py + tab_dy;
-                sc.fill_rounded_rect(px, py, pw, ph, 16, if is_light { accent.bg_header } else { 0x2A2A2E }, 255);
-                sc.stroke_rounded_rect(px, py, pw, ph, 16, div_col, 26);
+                sc.fill_rounded_rect(px, py, pw, ph, 10, if is_light { accent.bg_header } else { 0x232327 }, 255);
+                sc.stroke_rounded_rect(px, py, pw, ph, 10, div_col, 20);
                 if avail.is_empty() {
                     let empty = "All layouts added";
                     let ew = sc.measure_text(fonts, empty, 12.0);
@@ -1443,11 +1453,12 @@ pub fn draw_settings(
         SettingsTab::About => {
             let card = if update_ready { accent.tertiary_bg } else { card_bg };
             let heading = if update_ready { accent.tertiary_fg } else { accent.text_primary };
-            sc.fill_rounded_rect(content_x, 24 + tab_dy, content_w, 78, adwaita::RADIUS_MD, card, 255);
+            sc.fill_rounded_rect(content_x, 24 + tab_dy, content_w, 78, 10, card, 255);
+            sc.stroke_rounded_rect(content_x, 24 + tab_dy, content_w, 78, 10, div_col, card_rim_alpha);
             if let Some(ico) = icons.get("rustx-logo", a_ico_px) {
                 sc.blit_rgba_scaled(content_x + 17, 40 + tab_dy, ico.width, ico.height, &ico.data);
             } else {
-                sc.fill_rounded_rect(content_x + 16, 39 + tab_dy, 48, 48, adwaita::RADIUS_MD, accent.primary, 255);
+                sc.fill_rounded_rect(content_x + 16, 39 + tab_dy, 48, 48, 10, accent.primary, 255);
                 sc.draw_text_bold(fonts, "RX", content_x + 27, 69 + tab_dy, 18.5, accent.on_primary);
             }
             let bx = content_x + content_w - 128;
@@ -1455,7 +1466,7 @@ pub fn draw_settings(
             let hostname = sc.truncate_text_bold(fonts, &sys.hostname, 20.0, available);
             sc.draw_text_bold(fonts, &hostname, content_x + 78, 57 + tab_dy, 20.0, heading);
             let sub = if update_status.is_empty() {
-                "rustx-web · GNOME / Libadwaita Desktop"
+                "rustx-web"
             } else {
                 update_status
             };
@@ -1507,7 +1518,8 @@ pub fn draw_settings(
             let list_y = 24 + 78 + GROUP_GAP + tab_dy;
             let row_h = 54;
             let list_h = rows.len() as i32 * row_h;
-            sc.fill_rounded_rect(content_x, list_y, content_w, list_h, adwaita::RADIUS_MD, card_bg, 255);
+            sc.fill_rounded_rect(content_x, list_y, content_w, list_h, 10, card_bg, 255);
+            sc.stroke_rounded_rect(content_x, list_y, content_w, list_h, 10, div_col, card_rim_alpha);
 
             for (idx, (k, v)) in rows.iter().enumerate() {
                 let ry = list_y + (idx as i32) * (row_h + SEGMENT_GAP);
@@ -1554,13 +1566,17 @@ fn draw_sidebar_tab(
 
 fn draw_adw_switch(sc: &mut ScaledCanvas, x: i32, y: i32, t: f32, accent: AccentPalette) {
     let t = t.clamp(0.0, 1.0);
-    let off_col = if accent.is_light() { 0xCFCFD4 } else { 0x525256 };
+    let sw_w = 42;
+    let sw_h = 24;
+    let off_col = if accent.is_light() { 0xD4D4D8 } else { 0x34343A };
     let on_col = accent.primary;
     let track = th::state_layer(off_col, on_col, (t * 100.0).round() as u32);
-    sc.fill_rounded_rect(x, y, SWITCH_W, SWITCH_H, SWITCH_H / 2, track, 255);
-    let knob_x = x + 13 + (t * (SWITCH_W - 26) as f32).round() as i32;
-    let knob_y = y + SWITCH_H / 2;
-    sc.fill_circle(knob_x, knob_y, 10.0, 0xFFFFFF, 255);
+    let sx = x + (SWITCH_W - sw_w);
+    let sy = y + (SWITCH_H - sw_h) / 2;
+    sc.fill_rounded_rect(sx, sy, sw_w, sw_h, sw_h / 2, track, 255);
+    let knob_x = sx + 12 + (t * (sw_w - 24) as f32).round() as i32;
+    let knob_y = sy + sw_h / 2;
+    sc.fill_circle(knob_x, knob_y, 9.0, 0xFFFFFF, 255);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1575,17 +1591,17 @@ fn draw_adw_slider(
     accent: AccentPalette,
 ) {
     let frac = frac.clamp(0.0, 1.0);
-    let pad = 9;
+    let pad = 6;
     let usable = (w - pad * 2).max(0);
     let fill_w = (usable as f32 * frac).round() as i32;
-    let track_bg = if accent.is_light() { 0xCFCFD4 } else { 0x525256 };
-    sc.fill_rounded_rect(x, cy - 2, w, 4, 2, track_bg, 255);
+    let track_bg = if accent.is_light() { 0xD4D4D8 } else { 0x34343A };
+    sc.fill_rounded_rect(x, cy - 1, w, 3, 2, track_bg, 255);
     if fill_w > 0 {
-        sc.fill_rounded_rect(x, cy - 2, pad + fill_w, 4, 2, accent.primary, 255);
+        sc.fill_rounded_rect(x, cy - 1, pad + fill_w, 3, 2, accent.primary, 255);
     }
     let kx = x + pad + fill_w;
-    let r = knob_r.clamp(8.5, 10.5);
-    let knob_col = if accent.is_light() { 0xFFFFFF } else { 0xDEDDDA };
+    let r = knob_r.clamp(6.0, 7.5);
+    let knob_col = if accent.is_light() { 0xFFFFFF } else { 0xF4F4F5 };
     sc.fill_circle(kx, cy, r, knob_col, 255);
 }
 
@@ -1594,7 +1610,7 @@ fn draw_radio(sc: &mut ScaledCanvas, cx: i32, cy: i32, selected: bool, accent: A
         sc.fill_circle(cx, cy, 7.0, accent.primary, 255);
         sc.fill_circle(cx, cy, 2.8, 0xFFFFFF, 255);
     } else {
-        let ring = if accent.is_light() { 0x8A8A8E } else { 0x6E6E72 };
+        let ring = if accent.is_light() { 0x8A8A8E } else { 0x71717A };
         sc.stroke_ring_arc(cx, cy, 5.8, 7.0, false, false, ring, 255);
     }
 }

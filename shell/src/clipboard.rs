@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use rustx_common::app::KeymapCache;
 use rustx_common::gfx::{Canvas, FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_symbol, Symbol};
-use rustx_common::theme::{self as th, adwaita, AccentPalette};
+use rustx_common::theme::{self as th, AccentPalette};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
 use x11rb::protocol::xproto::*;
@@ -17,7 +17,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 pub const WIDTH: i32 = 340;
 pub const HEIGHT: i32 = 360;
-pub const RADIUS: i32 = 20;
+pub const RADIUS: i32 = 10;
 
 // Disjoint spring key namespace 0x05__ reserved for clipboard.rs
 pub const KEY_CLIP_HOVER_Y: u64 = 0x0501_0000_0000_0000;
@@ -670,19 +670,16 @@ impl Clipboard {
         hover_alpha: f32,
     ) {
         let is_light = accent.is_light();
-        let pill_bg = if is_light { accent.input_bg } else { 0x3A3A3E };
-        let row_bg = if is_light { accent.surface_elevated } else { 0x343438 };
-        let row_hover = if is_light { accent.surface_active } else { 0x454549 };
+        let pill_bg = if is_light { accent.input_bg } else { 0x2A2A2F };
+        let row_bg = if is_light { accent.surface_elevated } else { 0x2A2A2F };
+        let row_hover = if is_light { accent.surface_active } else { 0x34343A };
         let mut sc = ScaledCanvas::new(canvas, scale);
-        sc.fill_rounded_rect(12, 12, 244, 34, 17, pill_bg, 255);
+        sc.fill_rounded_rect(12, 12, 244, 34, 6, pill_bg, 255);
         if !self.filter.is_empty() {
-            sc.stroke_rounded_rect(12, 12, 244, 34, 17, accent.primary, 195);
-        } else {
-            let rim = if is_light { 0x000000 } else { 0xFFFFFF };
-            sc.stroke_rounded_rect(12, 12, 244, 34, 17, rim, 20);
+            sc.stroke_rounded_rect(12, 12, 244, 34, 6, accent.primary, 190);
         }
         let filter = if self.filter.is_empty() {
-            "Filter clipboard…"
+            "Filter..."
         } else {
             &self.filter
         };
@@ -690,35 +687,35 @@ impl Clipboard {
         sc.draw_text(
             fonts,
             &filter,
-            24,
+            22,
             34,
             12.0,
             if self.filter.is_empty() { accent.text_muted } else { accent.text_primary },
         );
         let clear_bg = if self.hover_clear { row_hover } else { pill_bg };
         let clear_fg = accent.text_primary;
-        sc.fill_rounded_rect(264, 12, 64, 34, 17, clear_bg, 255);
+        sc.fill_rounded_rect(264, 12, 64, 34, 8, clear_bg, 255);
         sc.draw_text_bold(fonts, "Clear", 281, 34, 12.0, clear_fg);
         let visible_rows: Vec<_> = self.filtered().skip(self.scroll).take(VISIBLE).collect();
         if visible_rows.is_empty() {
             sc.draw_text(fonts, "No clipboard items", 22, 84, 12.0, accent.text_muted);
             return;
         }
-        // Pass 1: borderless tonal row cards
+        // Pass 1: flat row surfaces
         for row in 0..visible_rows.len() {
             let y = ROW_TOP + row as i32 * ROW_STEP;
-            sc.fill_rounded_rect(12, y, 316, ROW_STEP - 3, adwaita::RADIUS_SM, row_bg, 255);
+            sc.fill_rounded_rect(12, y, 316, ROW_STEP - 3, 6, row_bg, 255);
         }
-        // Sliding spring hover highlight (neutral translucent lift)
+        // Sliding spring hover highlight
         let ha = (hover_alpha.clamp(0.0, 1.0) * 245.0).round() as u8;
         if ha > 5 {
             let hy = hover_y
                 .round()
                 .clamp(ROW_TOP as f32, (ROW_TOP + (visible_rows.len().saturating_sub(1) as i32) * ROW_STEP) as f32)
                 as i32;
-            sc.fill_rounded_rect(12, hy, 316, ROW_STEP - 3, adwaita::RADIUS_SM, row_hover, ha);
+            sc.fill_rounded_rect(12, hy, 316, ROW_STEP - 3, 6, row_hover, ha);
         }
-        // Pass 2: icons, text, and monochrome circular delete buttons
+        // Pass 2: icons, text, and minimal transparent-at-rest delete buttons
         for (row, (_, item)) in visible_rows.iter().enumerate() {
             let y = ROW_TOP + row as i32 * ROW_STEP;
             let del_hov = self.hover_row == Some(row) && self.hover_del;
@@ -732,8 +729,8 @@ impl Clipboard {
             let preview = sc.truncate_text(fonts, &item.preview, 12.0, 284 - x);
             sc.draw_text(fonts, &preview, x, y + 21, 12.0, accent.text_primary);
             if del_hov {
-                let d_bg = if is_light { th::state_layer(row_hover, 0x000000, 12) } else { 0x525256 };
-                sc.fill_circle(310, y + 16, 10.0, d_bg, 255);
+                let d_bg = if is_light { th::state_layer(row_hover, 0x000000, 12) } else { 0x3F3F46 };
+                sc.fill_rounded_rect(300, y + 6, 20, 20, 6, d_bg, 255);
             }
             draw_symbol(
                 &mut sc,

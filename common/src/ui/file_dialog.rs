@@ -13,9 +13,9 @@ const PATH_H: i32 = 38;
 const FOOT_H: i32 = 52;
 const ROW_H: i32 = 28;
 const PLACE_H: i32 = 30;
-const DIALOG_R: i32 = th::adwaita::RADIUS_LG; // 15px
-const VIEW_R: i32 = th::adwaita::RADIUS_MD; // 12px
-const ITEM_R: i32 = th::adwaita::RADIUS_SM; // 9px
+const DIALOG_R: i32 = th::adwaita::RADIUS_MD; // 10px
+const VIEW_R: i32 = th::adwaita::RADIUS_SM; // 8px
+const ITEM_R: i32 = th::adwaita::RADIUS_XS; // 6px
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FileDialogMode {
@@ -400,8 +400,8 @@ impl FileDialog {
             accent.bg_sidebar,
             255,
         );
-        let split_col = if accent.is_light() { 0x000006 } else { 0x000000 };
-        let split_alpha = if accent.is_light() { 26 } else { 115 };
+        let split_col = if accent.is_light() { 0x000006 } else { 0xFFFFFF };
+        let split_alpha = if accent.is_light() { 22 } else { 18 };
         sc.fill_rect(bx + SB_W - 1, by, 1, bh, split_col, split_alpha);
         sc.draw_text_bold(fonts, "Places", bx + 16, by + 28, 12.5, accent.text_primary);
 
@@ -419,7 +419,7 @@ impl FileDialog {
                     PLACE_H - 2,
                     ITEM_R,
                     tint,
-                    if accent.is_light() { 23 } else { 28 },
+                    if accent.is_light() { 18 } else { 20 },
                 );
             } else if hov {
                 sc.fill_rounded_rect(
@@ -429,7 +429,7 @@ impl FileDialog {
                     PLACE_H - 2,
                     ITEM_R,
                     tint,
-                    if accent.is_light() { 13 } else { 15 },
+                    if accent.is_light() { 10 } else { 12 },
                 );
             }
             let fg = if act && !accent.is_light() {
@@ -541,7 +541,7 @@ impl FileDialog {
                     ROW_H - 4,
                     ITEM_R,
                     row_tint,
-                    if accent.is_light() { 23 } else { 28 },
+                    if accent.is_light() { 18 } else { 20 },
                 );
             } else if hov {
                 sc.fill_rounded_rect(
@@ -551,14 +551,14 @@ impl FileDialog {
                     ROW_H - 4,
                     ITEM_R,
                     row_tint,
-                    if accent.is_light() { 13 } else { 15 },
+                    if accent.is_light() { 10 } else { 12 },
                 );
             }
             if e.is_dir {
-                // GNOME Nautilus two-tone blue folder (back tab #3584e4 + sky-blue front flap #99c1f1).
-                sc.fill_rounded_rect(list_x + 12, ry + 7, 7, 5, 1, th::FOLDER_BLUE_BACK, 255);
-                sc.fill_rounded_rect(list_x + 12, ry + 9, 14, 11, 2, th::FOLDER_BLUE_BACK, 255);
-                sc.fill_rounded_rect(list_x + 12, ry + 11, 14, 9, 2, th::FOLDER_BLUE_FRONT, 255);
+                // Simple flat muted-slate folder icon (zero OS/DE brand mimicry).
+                sc.fill_rounded_rect(list_x + 12, ry + 7, 7, 5, 1, th::FOLDER_SLATE_BACK, 255);
+                sc.fill_rounded_rect(list_x + 12, ry + 9, 14, 11, 2, th::FOLDER_SLATE_BACK, 255);
+                sc.fill_rounded_rect(list_x + 12, ry + 11, 14, 9, 2, th::FOLDER_SLATE_FRONT, 255);
             } else {
                 #[cfg(feature = "icons")]
                 crate::icons::draw_symbol(
@@ -671,12 +671,10 @@ impl FileDialog {
             );
         }
 
-        // Subtle outer rim (no heavy border).
-        if accent.is_light() {
-            sc.stroke_rounded_rect(bx, by, bw, bh, DIALOG_R, accent.border_subtle, 140);
-        } else {
-            sc.stroke_rounded_rect(bx, by, bw, bh, DIALOG_R, 0xFFFFFF, 22);
-        }
+        // Subtle single 1px hairline border.
+        let rim_col = if accent.is_light() { accent.border_hairline } else { 0xFFFFFF };
+        let rim_alpha = if accent.is_light() { 180 } else { 20 };
+        sc.stroke_rounded_rect(bx, by, bw, bh, DIALOG_R, rim_col, rim_alpha);
     }
 }
 

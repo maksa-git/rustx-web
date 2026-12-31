@@ -23,7 +23,7 @@ const MAX_SAVED_SIZES: usize = 512;
 pub const TITLE_H: i32 = 40;
 pub const BORDER: i32 = 1;
 pub const CSD_BORDER: i32 = 1;
-pub const WIN_RADIUS: i32 = 12;
+pub const WIN_RADIUS: i32 = 10;
 pub const CORNER_GRAB: i32 = 14;
 pub const MIN_WIN_W: i32 = 220;
 pub const MIN_WIN_H: i32 = 120;
@@ -1666,18 +1666,18 @@ impl WindowManager {
         };
         let is_light = self.accent.is_light();
         let border_col = if is_light {
-            th::state_layer(self.accent.bg_base, 0x000000, 14)
+            th::state_layer(self.accent.bg_base, 0x000000, 12)
         } else {
-            th::state_layer(self.accent.bg_base, 0xFFFFFF, 9)
+            th::state_layer(self.accent.bg_base, 0xFFFFFF, 8)
         };
         let title_bg = match (is_active, is_light) {
-            (true, false) => if is_internal_settings { 0x222226 } else { 0x242428 },
-            (false, false) => 0x1E1E22,
+            (true, false) => 0x18181B,
+            (false, false) => 0x141416,
             (true, true) => th::adwaita::light::HEADERBAR_BG_COLOR,
             (false, true) => th::adwaita::light::HEADERBAR_BACKDROP_COLOR,
         };
         let bg_col = if is_active {
-            if is_light { self.accent.bg_base } else { 0x222226 }
+            if is_light { self.accent.bg_base } else { 0x18181B }
         } else {
             title_bg
         };
@@ -1761,14 +1761,14 @@ impl WindowManager {
         let sidebar_hdr_bg = if is_light {
             self.accent.bg_sidebar
         } else if is_active {
-            0x2E2E32
+            0x1E1E21
         } else {
-            0x26262A
+            0x1A1A1D
         };
         let seam_col = if is_light {
             th::state_layer(sidebar_hdr_bg, 0x000000, 12)
         } else {
-            0x18181B
+            th::state_layer(sidebar_hdr_bg, 0xFFFFFF, 7)
         };
         let tb = &mut self.tb_canvas;
         tb.resize(cw as u32, th as u32);
@@ -1818,17 +1818,12 @@ impl WindowManager {
 
         let cy = th / 2;
         if is_internal_settings && sidebar_hdr_w > s(120) {
-            // Ref 1 & 2 integrated sidebar headerbar: Search icon left, bold "Settings" center, Menu icon right
+            // Simple clean sidebar title matching the minimal split view
             let hdr_fg = if is_active { accent_text } else { accent_muted };
             let lbl = "Settings";
-            let lw = fonts.measure_text_w(lbl, 13.5 * self.scale, true);
+            let lw = fonts.measure_text_w(lbl, 13.0 * self.scale, true);
             let lx = (sidebar_hdr_w - lw) / 2;
-            tb.draw_text_w(fonts, lbl, lx, s(25), 13.5 * self.scale, hdr_fg, true);
-            let mut sc = ScaledCanvas::new(tb, self.scale);
-            let log_sb = (sidebar_hdr_w as f32 / self.scale).round() as i32;
-            let log_cy = (cy as f32 / self.scale).round() as i32;
-            draw_symbol(&mut sc, Symbol::Search, 20, log_cy, 15, hdr_fg);
-            draw_symbol(&mut sc, Symbol::Menu, log_sb - 20, log_cy, 15, hdr_fg);
+            tb.draw_text_w(fonts, lbl, lx, s(25), 13.0 * self.scale, hdr_fg, true);
         } else {
             let ico_px = scale_u32(18, self.scale);
             let ico_key = if icon_name.is_empty() {
@@ -1860,68 +1855,53 @@ impl WindowManager {
         }
 
         let tb = &mut self.tb_canvas;
-        // GNOME 47/48 flat circular #343438 24px window controls: Minimize (1), Maximize/Restore (2), Close (3)
-        // Always visible monochrome circles — NO colored close button (Refs 1, 2, 3, 4).
+        // Minimal monochrome window controls: transparent at rest, subtle #34343a hover fill only.
         let t = self.scale.round().max(1.0) as i32;
-        let r_btn = 12.0 * self.scale;
         let close_cx = cw - s(22);
         let max_cx = cw - s(52);
         let min_cx = cw - s(82);
 
-        let h_min = btn_hover_t[0].clamp(0.0, 1.25);
-        let h_max = btn_hover_t[1].clamp(0.0, 1.25);
-        let h_close = btn_hover_t[2].clamp(0.0, 1.25);
-        let p_min = btn_press_t[0].clamp(0.0, 1.25);
-        let p_max = btn_press_t[1].clamp(0.0, 1.25);
-        let p_close = btn_press_t[2].clamp(0.0, 1.25);
+        let h_min = btn_hover_t[0].clamp(0.0, 1.0);
+        let h_max = btn_hover_t[1].clamp(0.0, 1.0);
+        let h_close = btn_hover_t[2].clamp(0.0, 1.0);
+        let p_min = btn_press_t[0].clamp(0.0, 1.0);
+        let p_max = btn_press_t[1].clamp(0.0, 1.0);
+        let p_close = btn_press_t[2].clamp(0.0, 1.0);
 
-        let btn_rest = if is_light {
-            th::state_layer(title_bg, 0x000000, 7)
-        } else if is_active {
-            0x343438
-        } else {
-            0x2B2B2F
-        };
         let btn_hov_col = if is_light {
-            th::state_layer(title_bg, 0x000000, 14)
+            th::state_layer(title_bg, 0x000000, 10)
         } else {
-            0x444448
+            0x34343A
         };
-        let idle_fg = if is_active { accent_text } else { accent_muted };
-        let min_fg = idle_fg;
+        let idle_fg = if is_active { accent_sub } else { accent_muted };
+        let min_fg = if h_min > 0.3 { accent_text } else { idle_fg };
         let max_fg = if is_internal_settings {
-            if is_light { th::state_layer(title_bg, 0x000000, 22) } else { 0x626266 }
+            if is_light { th::state_layer(title_bg, 0x000000, 20) } else { 0x52525B }
+        } else if h_max > 0.3 {
+            accent_text
         } else {
             idle_fg
         };
-        let close_fg = idle_fg;
+        let close_fg = if h_close > 0.3 { accent_text } else { idle_fg };
+        let btn_sz = s(24);
+        let btn_r = s(6);
 
         // Minimize button
+        if h_min > 0.02 {
+            let sz = (btn_sz as f32 * (1.0 - 0.06 * p_min)).round().max(8.0) as i32;
+            let a = (h_min * 255.0).round().clamp(0.0, 255.0) as u8;
+            tb.fill_rounded_rect(min_cx - sz / 2, cy - sz / 2, sz, sz, btn_r, btn_hov_col, a);
+        }
         {
-            let bg = if h_min > 0.01 {
-                th::state_layer(btn_rest, btn_hov_col, (h_min * 100.0).round().clamp(0.0, 100.0) as u32)
-            } else {
-                btn_rest
-            };
-            let r = (r_btn * (1.0 - 0.07 * p_min)).max(2.0);
-            tb.fill_circle(min_cx, cy, r, bg, 255);
             let mut sc = ScaledCanvas::new(tb, self.scale);
-            draw_symbol(&mut sc, Symbol::Minus, (min_cx as f32 / self.scale).round() as i32, (cy as f32 / self.scale).round() as i32, 11, min_fg);
+            draw_symbol(&mut sc, Symbol::Minus, (min_cx as f32 / self.scale).round() as i32, (cy as f32 / self.scale).round() as i32, 12, min_fg);
         }
 
-        // Maximize / Restore button (disabled muted glyph for fixed-size Settings)
-        {
-            let bg = if h_max > 0.01 && !is_internal_settings {
-                th::state_layer(btn_rest, btn_hov_col, (h_max * 100.0).round().clamp(0.0, 100.0) as u32)
-            } else {
-                btn_rest
-            };
-            let r = if is_internal_settings {
-                r_btn
-            } else {
-                (r_btn * (1.0 - 0.07 * p_max)).max(2.0)
-            };
-            tb.fill_circle(max_cx, cy, r, bg, 255);
+        // Maximize / Restore button (dimmed on fixed-size Settings)
+        if h_max > 0.02 && !is_internal_settings {
+            let sz = (btn_sz as f32 * (1.0 - 0.06 * p_max)).round().max(8.0) as i32;
+            let a = (h_max * 255.0).round().clamp(0.0, 255.0) as u8;
+            tb.fill_rounded_rect(max_cx - sz / 2, cy - sz / 2, sz, sz, btn_r, btn_hov_col, a);
         }
         if maximized {
             let o = s(2).max(2);
@@ -1945,17 +1925,15 @@ impl WindowManager {
             tb.fill_rect(x0 + full - t, y0, t, full, max_fg, 255);
         }
 
-        // Close button (monochrome #343438 circle, NO red fill/tint per Refs 1–4)
+        // Close button (transparent at rest, neutral hover fill only)
+        if h_close > 0.02 {
+            let sz = (btn_sz as f32 * (1.0 - 0.06 * p_close)).round().max(8.0) as i32;
+            let a = (h_close * 255.0).round().clamp(0.0, 255.0) as u8;
+            tb.fill_rounded_rect(close_cx - sz / 2, cy - sz / 2, sz, sz, btn_r, btn_hov_col, a);
+        }
         {
-            let bg = if h_close > 0.01 {
-                th::state_layer(btn_rest, btn_hov_col, (h_close * 100.0).round().clamp(0.0, 100.0) as u32)
-            } else {
-                btn_rest
-            };
-            let r = (r_btn * (1.0 - 0.07 * p_close)).max(2.0);
-            tb.fill_circle(close_cx, cy, r, bg, 255);
             let mut sc = ScaledCanvas::new(tb, self.scale);
-            draw_symbol(&mut sc, Symbol::Close, (close_cx as f32 / self.scale).round() as i32, (cy as f32 / self.scale).round() as i32, 11, close_fg);
+            draw_symbol(&mut sc, Symbol::Close, (close_cx as f32 / self.scale).round() as i32, (cy as f32 / self.scale).round() as i32, 12, close_fg);
         }
 
         tb.put_to_x11(conn, frame, gc, depth);

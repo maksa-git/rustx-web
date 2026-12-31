@@ -86,23 +86,23 @@ impl TokenKind {
                 (r << 16) | (g << 8) | b
             };
             match self {
-                TokenKind::Normal => 0x1D1D20,
+                TokenKind::Normal => 0x18181B,
                 TokenKind::Keyword => dark_kw,
-                TokenKind::String => 0x1E662B,
-                TokenKind::Comment => 0x5E5D61,
-                TokenKind::Number => 0x7A5200,
-                TokenKind::Type => 0x722A8C,
-                TokenKind::Punct => 0x57555D,
+                TokenKind::String => 0x15803D,
+                TokenKind::Comment => 0x71717A,
+                TokenKind::Number => 0xB45309,
+                TokenKind::Type => 0x6D28D9,
+                TokenKind::Punct => 0x52525B,
             }
         } else {
             match self {
-                TokenKind::Normal => 0xECECF0,
+                TokenKind::Normal => 0xE4E4E7,
                 TokenKind::Keyword => accent_primary,
-                TokenKind::String => 0x8FF0A4,
-                TokenKind::Comment => 0x9A9996,
-                TokenKind::Number => 0xF8E45C,
-                TokenKind::Type => 0xDCBAEF,
-                TokenKind::Punct => 0xC0BFBC,
+                TokenKind::String => 0x6EE79D,
+                TokenKind::Comment => 0x71717A,
+                TokenKind::Number => 0xFBBF24,
+                TokenKind::Type => 0xC4A7E7,
+                TokenKind::Punct => 0xA1A1AA,
             }
         }
     }

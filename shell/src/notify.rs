@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 pub const TOAST_W: i32 = 340;
 pub const TOAST_H: i32 = 76;
-pub const TOAST_RADIUS: i32 = 20;
+pub const TOAST_RADIUS: i32 = 10;
 
 // Disjoint spring key namespace 0x06__ reserved for notify.rs
 #[inline]
@@ -875,7 +875,7 @@ pub fn draw_toast(
 ) {
     let scale = toast.scale;
     let is_light = accent.is_light();
-    let card_bg = if is_light { accent.bg_header } else { 0x2A2A2E };
+    let card_bg = if is_light { accent.bg_header } else { 0x232327 };
     let rim_col = if is_light { 0x000000 } else { 0xFFFFFF };
     backdrop.fill_frosted_panel(
         &mut toast.canvas,
@@ -884,9 +884,9 @@ pub fn draw_toast(
         scale_i32(TOAST_RADIUS, scale),
         card_bg,
         card_bg,
-        248,
+        255,
         rim_col,
-        if is_light { 28 } else { 26 },
+        if is_light { 24 } else { 20 },
         0,
     );
 
@@ -904,18 +904,15 @@ pub fn draw_toast(
     let body = sc.truncate_text(fonts, &toast.body, 11.5, TOAST_W - 74);
     sc.draw_text(fonts, &body, 60, 52, 11.5, accent.text_secondary);
 
-    // Monochrome circular close button (Ref 4 Libadwaita style)
+    // Minimal transparent-at-rest close button (hover fill only)
     let cx = TOAST_W - 22;
     let cy = 22;
-    let btn_bg = if is_light {
-        if toast.close_hover { th::state_layer(card_bg, 0x000000, 14) } else { th::state_layer(card_bg, 0x000000, 7) }
-    } else if toast.close_hover {
-        0x48484C
-    } else {
-        0x3A3A3E
-    };
-    sc.fill_circle(cx, cy, 11.0, btn_bg, 255);
-    draw_symbol(&mut sc, Symbol::Close, cx, cy, 12, accent.text_primary);
+    if toast.close_hover {
+        let hov_bg = if is_light { th::state_layer(card_bg, 0x000000, 10) } else { 0x34343A };
+        sc.fill_rounded_rect(cx - 11, cy - 11, 22, 22, 6, hov_bg, 255);
+    }
+    let fg = if toast.close_hover { accent.text_primary } else { accent.text_secondary };
+    draw_symbol(&mut sc, Symbol::Close, cx, cy, 12, fg);
 }
 
 #[cfg(test)]

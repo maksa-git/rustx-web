@@ -181,15 +181,15 @@ impl TermMenu {
         if self.buf.len() != w * h * 4 {
             self.buf.resize(w * h * 4, 0);
         }
-        // Clear to terminal bg_deep so rounded Adwaita popover corners blend cleanly
+        // Clear to terminal bg_deep so rounded popover corners blend cleanly
         TermRenderer::fill_strip(&mut self.buf, w, 0, w, 0, h, accent.bg_deep);
         {
             let mut canvas = Canvas { width: w as u32, height: h as u32, data: std::mem::take(&mut self.buf) };
             let mut sc = ScaledCanvas::new(&mut canvas, 1.0);
             let r_md = (adwaita::RADIUS_MD as f32 * scale).round().max(4.0) as i32;
-            let pop_bg = if accent.is_light() { accent.surface } else { 0x2A2A2E };
+            let pop_bg = if accent.is_light() { accent.surface } else { 0x232327 };
             sc.fill_rounded_rect(0, 0, w as i32, h as i32, r_md, pop_bg, 255);
-            sc.stroke_rounded_rect(0, 0, w as i32, h as i32, r_md, 0xFFFFFF, if accent.is_light() { 0 } else { 22 });
+            sc.stroke_rounded_rect(0, 0, w as i32, h as i32, r_md, 0xFFFFFF, if accent.is_light() { 0 } else { 20 });
             self.buf = canvas.data;
         }
 
@@ -215,7 +215,7 @@ impl TermMenu {
                     (self.row_h - 2).max(1),
                     r_sm,
                     0xFFFFFF,
-                    if accent.is_light() { 18 } else { 26 },
+                    if accent.is_light() { 18 } else { 20 },
                 );
                 self.buf = canvas.data;
             }
@@ -398,16 +398,16 @@ impl CloseConfirmDialog {
         if self.buf.len() != w * h * 4 {
             self.buf.resize(w * h * 4, 0);
         }
-        // Clear to terminal bg_deep so 15px AdwAlertDialog corners blend cleanly
+        // Clear to terminal bg_deep so 10px modal corners blend cleanly
         TermRenderer::fill_strip(&mut self.buf, w, 0, w, 0, h, accent.bg_deep);
-        let r_lg = (adwaita::RADIUS_LG as f32 * scale).round().max(6.0) as i32;
+        let r_md = (adwaita::RADIUS_MD as f32 * scale).round().max(4.0) as i32;
         let r_sm = (adwaita::RADIUS_SM as f32 * scale).round().max(3.0) as i32;
         {
             let mut canvas = Canvas { width: w as u32, height: h as u32, data: std::mem::take(&mut self.buf) };
             let mut sc = ScaledCanvas::new(&mut canvas, 1.0);
-            let dlg_bg = if accent.is_light() { accent.surface } else { 0x2A2A2E };
-            sc.fill_rounded_rect(0, 0, w as i32, h as i32, r_lg, dlg_bg, 255);
-            sc.stroke_rounded_rect(0, 0, w as i32, h as i32, r_lg, 0xFFFFFF, if accent.is_light() { 0 } else { 22 });
+            let dlg_bg = if accent.is_light() { accent.surface } else { 0x232327 };
+            sc.fill_rounded_rect(0, 0, w as i32, h as i32, r_md, dlg_bg, 255);
+            sc.stroke_rounded_rect(0, 0, w as i32, h as i32, r_md, 0xFFFFFF, if accent.is_light() { 0 } else { 20 });
             self.buf = canvas.data;
         }
 
@@ -477,7 +477,7 @@ impl CloseConfirmDialog {
             Self::draw_str(buf, w, h, font, body_px, label, tx, ty, fg);
         };
 
-        let cancel_base = if accent.is_light() { accent.surface_elevated } else { 0x3A3A3E };
+        let cancel_base = if accent.is_light() { accent.surface_elevated } else { 0x2A2A2F };
         let cancel_bg = if self.hover == Some(0) {
             state_layer(cancel_base, accent.text_primary, 10)
         } else {
@@ -2038,7 +2038,7 @@ fn main() {
             let flash_active = flash_t > 0.01;
             if flash_active || prev_flash_active {
                 let edge_col = if flash_active {
-                    let pct = (flash_t.clamp(0.0, 1.0) * 55.0).round() as u32;
+                    let pct = (flash_t.clamp(0.0, 1.0) * 45.0).round() as u32;
                     state_layer(accent.bg_deep, accent.primary, pct)
                 } else {
                     accent.bg_deep

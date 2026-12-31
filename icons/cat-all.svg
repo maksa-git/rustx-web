@@ -1,21 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <defs>
-    <linearGradient id="cbg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#3a3a3e"/>
-      <stop offset="100%" stop-color="#2e2e32"/>
-    </linearGradient>
-  </defs>
-  <rect x="5" y="7" width="54" height="52" rx="14" fill="#18181b" opacity="0.32"/>
-  <rect x="5" y="5" width="54" height="52" rx="14" fill="#1d1d20"/>
-  <rect x="5" y="5" width="54" height="49.5" rx="14" fill="url(#cbg)"/>
-    <circle cx="19" cy="17" r="3.6" fill="#f6f5f4"/>
-  <circle cx="32" cy="17" r="3.6" fill="#f6f5f4"/>
-  <circle cx="45" cy="17" r="3.6" fill="#f6f5f4"/>
-  <circle cx="19" cy="30" r="3.6" fill="#f6f5f4"/>
-  <circle cx="32" cy="30" r="3.6" fill="#f6f5f4"/>
-  <circle cx="45" cy="30" r="3.6" fill="#f6f5f4"/>
-  <circle cx="19" cy="43" r="3.6" fill="#f6f5f4"/>
-  <circle cx="32" cy="43" r="3.6" fill="#f6f5f4"/>
-  <circle cx="45" cy="43" r="3.6" fill="#f6f5f4"/>
+  <rect x="5.5" y="5.5" width="53" height="53" rx="11.5" fill="#232327" stroke="#34343a" stroke-width="1"/>
+    <circle cx="21" cy="21" r="2.6" fill="#e4e4e7"/>
+  <circle cx="32" cy="21" r="2.6" fill="#e4e4e7"/>
+  <circle cx="43" cy="21" r="2.6" fill="#e4e4e7"/>
+  <circle cx="21" cy="32" r="2.6" fill="#e4e4e7"/>
+  <circle cx="32" cy="32" r="2.6" fill="#e4e4e7"/>
+  <circle cx="43" cy="32" r="2.6" fill="#e4e4e7"/>
+  <circle cx="21" cy="43" r="2.6" fill="#e4e4e7"/>
+  <circle cx="32" cy="43" r="2.6" fill="#e4e4e7"/>
+  <circle cx="43" cy="43" r="2.6" fill="#e4e4e7"/>
 
 </svg>

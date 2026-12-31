@@ -1,12 +1,12 @@
 use crate::apps::{glyph_for_name, ids_match, AppEntry, IconCache, PinnedApp};
-use crate::glass::{desktop_tint_alpha_for, BackdropBlur};
+use crate::glass::BackdropBlur;
 use rustx_common::gfx::{scale_i32, scale_u32, Canvas, FontCache, ScaledCanvas};
 use rustx_common::icons::{draw_symbol, draw_symbol_state, Symbol};
-use rustx_common::theme::{adwaita, AccentPalette, BADGE_INK, BADGE_PASTELS};
+use rustx_common::theme::AccentPalette;
 
 pub const LAUNCHER_W: u32 = 600;
 pub const LAUNCHER_H: u32 = 542;
-pub const LAUNCHER_RADIUS: i32 = 20;
+pub const LAUNCHER_RADIUS: i32 = 10;
 pub const LAUNCHER_MAX_ROWS: usize = 7;
 pub const LAUNCHER_ROW_H: i32 = 58;
 pub const LAUNCHER_CARD_H: i32 = LAUNCHER_ROW_H - 4;
@@ -74,9 +74,10 @@ pub fn draw_launcher(
     anim: LauncherAnim,
 ) {
     let is_light = accent.is_light();
-    let card_bg = if is_light { accent.bg_header } else { 0x242428 };
+    let card_bg = if is_light { accent.bg_header } else { 0x1E1E21 };
     let rim_col = if is_light { 0x000000 } else { 0xFFFFFF };
-    let search_bg = if is_light { accent.input_bg } else { 0x3A3A3E };
+    let search_bg = if is_light { accent.input_bg } else { 0x2A2A2F };
+    let icon_tile_bg = if is_light { accent.surface_elevated } else { 0x2A2A2F };
     backdrop.fill_frosted_panel(
         canvas,
         win_x,
@@ -84,9 +85,9 @@ pub fn draw_launcher(
         scale_i32(LAUNCHER_RADIUS, scale),
         card_bg,
         card_bg,
-        desktop_tint_alpha_for(transparency, is_light),
+        if transparency { if is_light { 242 } else { 242 } } else { 255 },
         rim_col,
-        if is_light { 28 } else { 22 },
+        if is_light { 24 } else { 20 },
         0,
     );
 
@@ -97,25 +98,20 @@ pub fn draw_launcher(
     let open_t = anim.open_t.clamp(0.0, 1.0);
     let dy = ((1.0 - open_t) * -6.0).round() as i32;
 
-    // GNOME 47/48 centered pill search bar (Ref 4)
+    // Simple flat 8px search bar (hairline only on focus)
     let entry_y = 20 + dy;
-    let entry_r = 22;
-    let entry_w = w - 120;
-    let entry_x = (w - entry_w) / 2;
+    let entry_r = 8;
+    let entry_w = w - 40;
+    let entry_x = 20;
     sc.fill_rounded_rect(entry_x, entry_y, entry_w, 44, entry_r, search_bg, 255);
     if !query.is_empty() {
-        sc.stroke_rounded_rect(entry_x, entry_y, entry_w, 44, entry_r, accent.primary, 185);
-    } else {
-        sc.stroke_rounded_rect(entry_x, entry_y, entry_w, 44, entry_r, rim_col, 20);
+        sc.stroke_rounded_rect(entry_x, entry_y, entry_w, 44, entry_r, accent.primary, 190);
     }
 
     if query.is_empty() {
-        let placeholder = "Type to search";
-        let tw = sc.measure_text(fonts, placeholder, 13.5);
-        let group_w = 16 + 8 + tw;
-        let gx = entry_x + (entry_w - group_w) / 2;
-        draw_symbol(&mut sc, Symbol::Search, gx + 8, entry_y + 22, 16, accent.text_secondary);
-        sc.draw_text(fonts, placeholder, gx + 24, entry_y + 27, 13.5, accent.text_muted);
+        let placeholder = "Search...";
+        draw_symbol(&mut sc, Symbol::Search, entry_x + 20, entry_y + 22, 16, accent.text_muted);
+        sc.draw_text(fonts, placeholder, entry_x + 36, entry_y + 27, 13.5, accent.text_muted);
     } else {
         draw_symbol(&mut sc, Symbol::Search, entry_x + 20, entry_y + 22, 16, accent.text_secondary);
         let max_q_w = entry_w - 54;
@@ -134,15 +130,14 @@ pub fn draw_launcher(
         let max_scroll = filtered.len().saturating_sub(max_rows);
         let eff_scroll = scroll.min(max_scroll);
 
-        // Single sliding GNOME 47/48 neutral translucent selection pill
+        // Quiet sliding selection highlight
         if selected >= eff_scroll && selected < (eff_scroll + max_rows).min(filtered.len()) {
             let sel_y = (anim.sel_y.round() as i32 + dy).clamp(
                 start_y - 2,
                 start_y + ((max_rows as i32) - 1) * row_h + 2,
             );
-            let sel_col = if is_light { 0x000000 } else { 0xFFFFFF };
-            let sel_alpha = if is_light { 22 } else { 28 };
-            sc.fill_rounded_rect(18, sel_y, w - 40, LAUNCHER_CARD_H, adwaita::RADIUS_MD, sel_col, sel_alpha);
+            let sel_col = if is_light { 0xE4E4E7 } else { 0x2A2A2F };
+            sc.fill_rounded_rect(18, sel_y, w - 40, LAUNCHER_CARD_H, 8, sel_col, 255);
         }
 
         for (i, app) in filtered.iter().skip(eff_scroll).take(max_rows).enumerate() {
@@ -166,16 +161,15 @@ pub fn draw_launcher(
                 "rustx-audio" => Some(Symbol::Music),
                 _ => None,
             };
-            let badge = app_id.bytes().map(usize::from).sum::<usize>() % BADGE_PASTELS.len();
-            sc.fill_circle(46, ry + 27, 16.0, BADGE_PASTELS[badge], 255);
+            sc.fill_rounded_rect(30, ry + 11, 32, 32, 8, icon_tile_bg, 255);
             if let Some(symbol) = symbol {
-                draw_symbol_state(&mut sc, symbol, is_selected, 46, ry + 27, 20, BADGE_INK);
+                draw_symbol_state(&mut sc, symbol, is_selected, 46, ry + 27, 18, accent.text_primary);
             } else if let Some(ico) = icons.get_first(&[&app.icon_name, &app_id], ico_px) {
                 sc.blit_rgba_scaled(36, ry + 17, ico.width, ico.height, &ico.data);
             } else {
                 let initial = glyph_for_name(&app.name, &app.icon_name);
                 let iw = sc.measure_text_bold(fonts, &initial, 14.0);
-                sc.draw_text_bold(fonts, &initial, 46 - iw / 2, ry + 32, 14.0, BADGE_INK);
+                sc.draw_text_bold(fonts, &initial, 46 - iw / 2, ry + 32, 14.0, accent.text_primary);
             }
 
             let disp_name = sc.truncate_text_bold(fonts, &app.name, 13.5, text_max_w);
@@ -198,16 +192,16 @@ pub fn draw_launcher(
 
             if is_pinned {
                 let bg = if is_pin_hover { accent.hover } else { accent.primary };
-                sc.fill_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, PIN_BTN_H / 2, bg, 255);
+                sc.fill_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, 8, bg, 255);
                 sc.fill_circle(PIN_BTN_X + 12, py + 13, 2.5, accent.on_primary, 255);
                 sc.draw_text_bold(fonts, "Pinned", PIN_BTN_X + 19, py + 17, 11.5, accent.on_primary);
             } else {
                 let (bg, txt) = if is_pin_hover {
-                    (if is_light { accent.surface_active } else { 0x4A4A4F }, accent.text_primary)
+                    (if is_light { accent.surface_active } else { 0x34343A }, accent.text_primary)
                 } else {
-                    (if is_light { accent.surface_elevated } else { 0x3A3A3E }, accent.text_secondary)
+                    (if is_light { accent.surface_elevated } else { 0x2A2A2F }, accent.text_secondary)
                 };
-                sc.fill_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, PIN_BTN_H / 2, bg, 255);
+                sc.fill_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, 8, bg, 255);
                 let label = if is_pin_hover { "+ Pin" } else { "Pin" };
                 let lw = sc.measure_text(fonts, label, 11.5);
                 sc.draw_text(

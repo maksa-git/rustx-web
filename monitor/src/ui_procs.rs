@@ -623,7 +623,7 @@ impl Processes {
         let hovered = |r: Rect| r.contains(self.pointer.0, self.pointer.1);
         let shade = if a.is_light() { 0x000000 } else { 0xFFFFFF };
         let seg_track = rustx_common::theme::state_layer(a.bg_base, shade, 8);
-        let seg_active = rustx_common::theme::state_layer(a.bg_base, shade, 16);
+        let seg_active = rustx_common::theme::state_layer(a.bg_base, shade, 13);
         let [v0, v1] = layout.view;
         let vw = (v1.x + v1.width - v0.x).max(0);
         sc.fill_rounded_rect(v0.x, v0.y, vw, v0.height, adwaita::RADIUS_SM, seg_track, 255);
@@ -783,9 +783,9 @@ impl Processes {
                     r.height,
                     adwaita::RADIUS_XS,
                     if selected {
-                        rustx_common::theme::state_layer(a.bg_base, shade, 11)
+                        rustx_common::theme::state_layer(a.bg_base, shade, 8)
                     } else {
-                        rustx_common::theme::state_layer(a.bg_base, shade, 6)
+                        rustx_common::theme::state_layer(a.bg_base, shade, 5)
                     },
                     255,
                 );

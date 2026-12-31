@@ -2,6 +2,15 @@
 
 All notable changes to `rustx-web` are documented in this file.
 
+## v2.5.0 — Simple, Minimal & Unified UI
+
+- **One Flat Neutral Design System (No Pinned DE Mimicry):** Replaced GNOME/Libadwaita-specific mimicry across the entire stack with a single calm, flat, neutral charcoal palette (`#141416` canvas, `#18181b` seamless window/headerbar, `#1e1e21` sidebar, `#232327` cards/popovers/dialogs, `#2a2a2f`/`#34343a` controls, `#f4f4f5`/`#a1a1aa`/`#71717a` text, single restrained `#4f80e8` accent, quiet semantic tones, and zinc light mode).
+- **Compact Flat Geometry & Hairlines:** Unified radii to `6/8/10px` (`12px` dock capsule; full pill reserved for switches and tiny dots/badges), single subtle `1px` hairlines (`rgb(255 255 255 / 7–8%)`), stripped blur clutter, bevels, specular shines, glows, and oversized `20–24px` bubbles.
+- **Transparent-at-Rest Window Controls & Simplified Shell (`shell/`):** Clean monochrome `−`, `□`, `×` window buttons with transparent rest state (`6px` hover fill only, no permanent dark circles or red close button); flat `30px` `#141416` top bar; flat `#1e1e21` `10px` dock capsule; compact `10px` `#232327` Quick Settings (`32×32` `8px` buttons, `3px` flat slider with `12px` knob, `8px` 2×2 toggles); flat launcher, Settings, notifications, and clipboard popover.
+- **Unified Native Apps & Media OSD (`common/`, `files/`, `store/`, `monitor/`, `archive/`, `terminal/`, `notepad/`, `calc/`, `shot/`, `photo/`, `audio/`, `video/`, `documents/`):** Simplified `42×24` flat pill switches, `3px` sliders with `12px` knobs, muted-slate flat folder icons in `files/`, calm neutral syntax/ANSI palettes, and `10px` `#232327` floating HUDs across `shot/`, `video/`, `audio/`, and `photo/`.
+- **Web Client & Flat Geometric Icons (`web-client/`, `icons/`, `docs/icons/`, `icons.tar.gz`):** Aligned `adwaita-tokens.css`, `portal.css`, `style.css`, and `favicon.svg` (zero `backdrop-filter`, zero overshoot curves, max `110ms` adaptive transitions). Redesigned 33 SVG icon pairs (66 SVGs) into flat `#232327` rounded squares with `#e4e4e7` geometric strokes and zero gradients, shadows, bevels, or filters.
+- **Motion & Verification:** Kept the fast analytical few-frame micro-motion engine (`PRESS`/`SNAPPY`/`MICRO`, `ACTIVE_TICK_MS = 24`, zero idle CPU, adaptive `low-fps`/`reduced`). Cleaned up unused `transparency` param and `desktop_tint_alpha_for` dead-code warning in `shell/`, rebuilt all 14 stripped static `x86_64-unknown-linux-musl` binaries, regenerated deterministic `icons.tar.gz` and `SHA256SUMS`, and passed packaging checks.
+
 ## v2.4.2 — Exact GNOME 47/48 Dark Libadwaita Polish
 
 - **Two-Pane Split Views & Seamless Headerbars (`common/`, `shell/`, `files/`, `store/`, `monitor/`, `archive/`, `documents/`, `shot/`):** Full-height `#2e2e32` sidebars with integrated headerbars and crisp `1px` dark (`#18181b`) vertical split dividers, horizontal section hairlines, soft neutral translucent active pills (`rgba(255,255,255,0.11)`, `9px` radius — no solid blue fills or left accent bars), and seamless `#222226`/`#1d1d20` content headerbars with no unscrolled bottom borders.

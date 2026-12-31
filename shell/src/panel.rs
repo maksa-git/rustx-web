@@ -60,19 +60,19 @@ const ACT_PILL_W: i32 = (ACT_WS_X0 - ACT_PILL_X) + ACT_WS_SLOT_W * 4 + 6;
 
 pub const DOCK_H: u32 = 60;
 pub const DOCK_MARGIN_B: i32 = 12;
-pub const DOCK_RADIUS: i32 = 22;
+pub const DOCK_RADIUS: i32 = 10;
 pub const DOCK_TILE: i32 = 42;
 pub const DOCK_PAD_X: i32 = 12;
 pub const DOCK_GAP: i32 = 6;
 pub const DOCK_DIV_GAP: i32 = 13;
 
 pub const TOOLTIP_H: i32 = 28;
-pub const TOOLTIP_RADIUS: i32 = 10;
+pub const TOOLTIP_RADIUS: i32 = 8;
 
 pub const CTX_W: i32 = 212;
 pub const CTX_HEADER_H: i32 = 32;
 pub const CTX_ROW_H: i32 = 32;
-pub const CTX_RADIUS: i32 = 16;
+pub const CTX_RADIUS: i32 = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BarHit {
@@ -549,28 +549,33 @@ pub fn draw_top_bar(
     let phys_h = canvas.height as i32;
     let border_h = scale_i32(1, scale).max(1);
     let is_light = accent.is_light();
-    let bar_bg = if is_light { accent.bg_deep } else { 0x000000 };
+    let bar_bg = if is_light { accent.bg_deep } else { 0x141416 };
     canvas.clear(bar_bg);
-    if is_light {
-        canvas.fill_rect(0, phys_h - border_h, phys_w, border_h, accent.border_hairline, 110);
-    }
+    canvas.fill_rect(
+        0,
+        phys_h - border_h,
+        phys_w,
+        border_h,
+        if is_light { 0x000000 } else { 0xFFFFFF },
+        if is_light { 20 } else { 15 },
+    );
 
     let w = ((canvas.width as f32) / scale).round() as i32;
     let mut sc = ScaledCanvas::new(canvas, scale);
 
     let py = 3;
     let ph = 24;
-    let prad = 12;
+    let prad = 6;
     let cy = 15;
     let by = 19;
     let pill_tint = if is_light { 0x000000 } else { 0xFFFFFF };
 
-    // GNOME 47/48 Activities workspace capsule (Ref 4: white pill active, dim dots inactive, flat at rest)
+    // Minimal workspace indicator (quiet white pill active, dim dots inactive)
     let act_hovered = matches!(hover, BarHit::Activities | BarHit::Workspace(_));
     if switcher_open {
-        sc.fill_rounded_rect(ACT_PILL_X, py, ACT_PILL_W, ph, prad, pill_tint, 34);
+        sc.fill_rounded_rect(ACT_PILL_X, py, ACT_PILL_W, ph, prad, pill_tint, 28);
     } else if act_hovered {
-        sc.fill_rounded_rect(ACT_PILL_X, py, ACT_PILL_W, ph, prad, pill_tint, 22);
+        sc.fill_rounded_rect(ACT_PILL_X, py, ACT_PILL_W, ph, prad, pill_tint, 18);
     }
     let act_ico_px = scale_u32(14, scale);
     if let Some(ico) = icons.get("rustx-logo", act_ico_px) {
@@ -614,7 +619,7 @@ pub fn draw_top_bar(
         left_x += bw + 6;
     }
 
-    // Center Date/Clock Pill (transparent at rest per GNOME Shell Ref 4)
+    // Center Date/Clock Pill (transparent at rest)
     let cw = sc.measure_text_bold(fonts, clock_str, 12.5);
     let clock_pill_w = cw + 24;
     let clock_pill_x = (w - clock_pill_w) / 2;
@@ -644,7 +649,7 @@ pub fn draw_top_bar(
         }
     }
 
-    // Right — Clean monochrome GNOME 47/48 symbolic status cluster (no outer card/border at rest)
+    // Right — Clean monochrome symbolic status cluster (no outer card/border at rest)
     let pow_x = w - QS_RIGHT_MARGIN - QS_PAD_X - TOP_POW_W;
     let apps_x = pow_x - QS_GAP - TOP_APPS_W;
     let kbd_x = apps_x - QS_GAP - TOP_KBD_W;
@@ -669,7 +674,7 @@ pub fn draw_top_bar(
 
     let item_py = py + 1;
     let item_ph = ph - 2;
-    let item_rad = 11;
+    let item_rad = 6;
 
     for (x, hit, active, sym) in [
         (screenshot_x, BarHit::Screenshot, screenshot_running, Symbol::Camera),
@@ -725,7 +730,7 @@ pub fn draw_dock(
     springs: &SpringPool,
 ) {
     let is_light = accent.is_light();
-    let dock_bg = if is_light { accent.bg_header } else { 0x222226 };
+    let dock_bg = if is_light { accent.bg_header } else { 0x1E1E21 };
     let rim_col = if is_light { 0x000000 } else { 0xFFFFFF };
     let pill_tint = rim_col;
     backdrop.fill_frosted_panel(
@@ -735,9 +740,9 @@ pub fn draw_dock(
         scale_i32(DOCK_RADIUS, scale),
         dock_bg,
         dock_bg,
-        if transparency { if is_light { 235 } else { 236 } } else { 255 },
+        if transparency { if is_light { 242 } else { 242 } } else { 255 },
         rim_col,
-        if is_light { 28 } else { 22 },
+        if is_light { 24 } else { 20 },
         0,
     );
 
@@ -745,7 +750,7 @@ pub fn draw_dock(
     let mut sc = ScaledCanvas::new(canvas, scale);
 
     for &div_x in &layout.dividers {
-        sc.fill_rect(div_x, 15, 1, 30, rim_col, 22);
+        sc.fill_rect(div_x, 15, 1, 30, rim_col, 18);
     }
 
     let tile = DOCK_TILE;
@@ -763,10 +768,10 @@ pub fn draw_dock(
         let lift_y = (-2.0 * h).round() as i32;
 
         if slot.has_focused || (slot.kind == DockSlotKind::Launcher && launcher_open) {
-            sc.fill_rounded_rect(x - 3, ty - 2, tile + 6, tile + 4, 14, pill_tint, if is_light { 24 } else { 28 });
+            sc.fill_rounded_rect(x - 3, ty - 2, tile + 6, tile + 4, 8, pill_tint, if is_light { 22 } else { 24 });
         } else if h > 0.02 {
-            let ha = (if is_light { 16.0 } else { 22.0 } * h.clamp(0.0, 1.0)) as u8;
-            sc.fill_rounded_rect(x - 3, ty - 2, tile + 6, tile + 4, 14, pill_tint, ha);
+            let ha = (if is_light { 16.0 } else { 20.0 } * h.clamp(0.0, 1.0)) as u8;
+            sc.fill_rounded_rect(x - 3, ty - 2, tile + 6, tile + 4, 8, pill_tint, ha);
         }
 
         if slot.kind == DockSlotKind::Launcher {
@@ -789,7 +794,7 @@ pub fn draw_dock(
             let bg_sz = (tile as f32 * (1.0 + 0.04 * h).clamp(0.96, 1.08) * (1.0 - 0.06 * p.clamp(-0.5, 1.5))).round().clamp(30.0, 44.0) as i32;
             let bx = x + (tile - bg_sz) / 2;
             let by_tile = (ty + (tile - bg_sz) / 2 + lift_y).clamp(1, DOCK_H as i32 - 9 - bg_sz);
-            sc.fill_rounded_rect(bx, by_tile, bg_sz, bg_sz, adwaita::RADIUS_MD, if is_light { accent.surface_elevated } else { 0x343438 }, 255);
+            sc.fill_rounded_rect(bx, by_tile, bg_sz, bg_sz, adwaita::RADIUS_MD, if is_light { accent.surface_elevated } else { 0x2A2A2F }, 255);
             let gw = sc.measure_text_bold(fonts, &slot.glyph, 15.0);
             sc.draw_text_bold(fonts, &slot.glyph, x + (tile - gw) / 2, ty + 26 + lift_y, 15.0, accent.text_primary);
         }
@@ -849,7 +854,7 @@ pub fn draw_dock_tooltip(
     accent: AccentPalette,
 ) {
     let is_light = accent.is_light();
-    let tip_bg = if is_light { accent.surface_elevated } else { 0x2A2A2E };
+    let tip_bg = if is_light { accent.surface_elevated } else { 0x232327 };
     let rim_col = if is_light { 0x000000 } else { 0xFFFFFF };
     backdrop.fill_frosted_panel(
         canvas,
@@ -858,9 +863,9 @@ pub fn draw_dock_tooltip(
         scale_i32(TOOLTIP_RADIUS, scale),
         tip_bg,
         tip_bg,
-        248,
+        255,
         rim_col,
-        if is_light { 28 } else { 26 },
+        if is_light { 24 } else { 20 },
         0,
     );
     let log_w = ((canvas.width as f32) / scale).round() as i32;
@@ -881,9 +886,9 @@ pub fn draw_ctx_menu(
 ) {
     let scale = state.scale;
     let is_light = accent.is_light();
-    let menu_bg = if is_light { accent.bg_header } else { 0x2A2A2E };
+    let menu_bg = if is_light { accent.bg_header } else { 0x232327 };
     let rim_col = if is_light { 0x000000 } else { 0xFFFFFF };
-    let hov_fill = if is_light { accent.surface_active } else { 0x3A3A3E };
+    let hov_fill = if is_light { accent.surface_active } else { 0x34343A };
     backdrop.fill_frosted_panel(
         canvas,
         win_x,
@@ -891,9 +896,9 @@ pub fn draw_ctx_menu(
         scale_i32(CTX_RADIUS, scale),
         menu_bg,
         menu_bg,
-        250,
+        255,
         rim_col,
-        if is_light { 28 } else { 26 },
+        if is_light { 24 } else { 20 },
         0,
     );
 

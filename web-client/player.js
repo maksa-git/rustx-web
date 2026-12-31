@@ -90,17 +90,18 @@
     }
 
     const GNOME_ACCENTS = [
-        ['blue', '#3584e4'],
+        ['blue', '#4f80e8'],
         ['teal', '#2190a4'],
-        ['green', '#3a944a'],
-        ['yellow', '#c88800'],
-        ['orange', '#ed5b00'],
-        ['red', '#e62d42'],
-        ['pink', '#d56199'],
-        ['purple', '#9141ac'],
-        ['slate', '#6f8396'],
+        ['green', '#2f9e5b'],
+        ['yellow', '#b45309'],
+        ['orange', '#c9581a'],
+        ['red', '#c0392b'],
+        ['pink', '#be4d85'],
+        ['purple', '#8449a8'],
+        ['slate', '#64748b'],
     ];
     const ACCENT_BY_HEX = Object.fromEntries(GNOME_ACCENTS.map(([name, hex]) => [hex, name]));
+    ACCENT_BY_HEX['#3584e4'] = 'blue';
     ACCENT_BY_HEX['#7ba3ff'] = 'blue';
     const ACCENT_HUES = GNOME_ACCENTS
         .filter(([name]) => name !== 'slate')

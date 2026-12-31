@@ -519,7 +519,7 @@ fn draw_app(
     let mut sc = ScaledCanvas::new(canvas, scale);
 
     let shade = if accent.is_light() { 0x000000 } else { 0xFFFFFF };
-    // Seamless flat content headerbar (#222226 bg_base, no bottom divider or gradient)
+    // Flat seamless headerbar
     sc.fill_rect(0, 0, win_w, TOOLBAR_H, accent.bg_base, 255);
     for button in app.toolbar_buttons(win_w) {
         let ins = app.press_inset(button.action);
@@ -538,11 +538,12 @@ fn draw_app(
         }
     }
 
-    // Borderless tonal AdwBanner / info card (matches Ref 1 info banner!)
+    // Flat info banner with subtle single hairline
     let by = TOOLBAR_H;
     let banner_t = app.springs.get_or(KEY_BANNER_REVEAL, 1.0).clamp(0.0, 1.0);
-    let banner_bg = state_layer(accent.bg_base, shade, if accent.is_light() { 4 } else { 7 });
+    let banner_bg = accent.surface_elevated;
     sc.fill_rounded_rect(10, by + 3, (win_w - 20).max(0), BANNER_H - 6, adwaita::RADIUS_MD, banner_bg, 255);
+    sc.stroke_rounded_rect(10, by + 3, (win_w - 20).max(0), BANNER_H - 6, adwaita::RADIUS_MD, shade, 18);
     if let Some(ref st) = app.stats {
         let dy = ((1.0 - banner_t) * -5.0).round() as i32;
         let txt_pct = (banner_t * 100.0).round().clamp(0.0, 100.0) as u32;
@@ -697,13 +698,13 @@ fn draw_app(
             0.0
         };
         if sel {
-            let sel_bg = state_layer(accent.bg_base, shade, (sel_pop_t * 11.0).round() as u32);
+            let sel_bg = state_layer(accent.bg_base, shade, (sel_pop_t * 8.0).round() as u32);
             sc.fill_rounded_rect(8, ry + 2, win_w - 24, ROW_H - 4, adwaita::RADIUS_SM, sel_bg, 255);
         } else if row_hov_t > 0.01 {
-            let hbg = state_layer(accent.bg_base, shade, (row_hov_t * 6.0).round() as u32);
+            let hbg = state_layer(accent.bg_base, shade, (row_hov_t * 5.0).round() as u32);
             sc.fill_rounded_rect(8, ry + 2, win_w - 24, ROW_H - 4, adwaita::RADIUS_SM, hbg, 255);
         }
-        sc.fill_rect(12, ry + ROW_H - 1, (win_w - 30).max(1), 1, shade, 18);
+        sc.fill_rect(12, ry + ROW_H - 1, (win_w - 30).max(1), 1, shade, 16);
 
         let (bcol, bfg) = if row.is_dir {
             (
