@@ -764,8 +764,9 @@ pub fn draw_dock(
         let h_default = if is_hover { 1.0 } else { 0.0 };
         let h = springs.get_or(dock_hover_key(idx), h_default);
         let p = springs.get_or(dock_press_key(idx), 0.0);
-        let icon_scale = (1.0 + 0.06 * h).clamp(0.94, 1.10) * (1.0 - 0.06 * p.clamp(-0.5, 1.5));
-        let lift_y = (-2.0 * h).round() as i32;
+        // Keep dock icons steady on hover (flat pill highlight only); subtle dip on click press.
+        let icon_scale = (1.0 - 0.06 * p.clamp(-0.5, 1.5)).clamp(0.92, 1.04);
+        let lift_y = 0;
 
         if slot.has_focused || (slot.kind == DockSlotKind::Launcher && launcher_open) {
             sc.fill_rounded_rect(x - 3, ty - 2, tile + 6, tile + 4, 8, pill_tint, if is_light { 22 } else { 24 });
@@ -775,7 +776,7 @@ pub fn draw_dock(
         }
 
         if slot.kind == DockSlotKind::Launcher {
-            // Ref 4 clean monochrome 3×3 Show Apps dots directly on the dock capsule
+            // Clean monochrome 3×3 Show Apps dots directly on the dock capsule
             let step = (8.0 * icon_scale).round() as i32;
             let cx = x + tile / 2;
             let cy_grid = ty + tile / 2 + lift_y;
@@ -791,7 +792,7 @@ pub fn draw_dock(
             let dy = (ty + (tile - draw_sz) / 2 + lift_y).clamp(1, DOCK_H as i32 - 9 - draw_sz);
             sc.blit_rgba_scaled_fit(dx, dy, draw_sz, draw_sz, ico.width, ico.height, &ico.data, false);
         } else {
-            let bg_sz = (tile as f32 * (1.0 + 0.04 * h).clamp(0.96, 1.08) * (1.0 - 0.06 * p.clamp(-0.5, 1.5))).round().clamp(30.0, 44.0) as i32;
+            let bg_sz = (tile as f32 * icon_scale).round().clamp(30.0, 44.0) as i32;
             let bx = x + (tile - bg_sz) / 2;
             let by_tile = (ty + (tile - bg_sz) / 2 + lift_y).clamp(1, DOCK_H as i32 - 9 - bg_sz);
             sc.fill_rounded_rect(bx, by_tile, bg_sz, bg_sz, adwaita::RADIUS_MD, if is_light { accent.surface_elevated } else { 0x2A2A2F }, 255);

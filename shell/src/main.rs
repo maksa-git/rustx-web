@@ -2511,8 +2511,7 @@ fn main() {
 
                         if (20..=64).contains(&ey) {
                             set_win_cursor(&conn, launch_win, cur_text);
-                        } else if on_sb || (ey >= LAUNCHER_LIST_Y && ey < list_bot
-                            && (ey - LAUNCHER_LIST_Y) % LAUNCHER_ROW_H < LAUNCHER_CARD_H) {
+                        } else if on_sb || (ey >= LAUNCHER_LIST_Y && ey < list_bot) {
                             set_win_cursor(&conn, launch_win, cur_pointer);
                         } else {
                             set_win_cursor(&conn, launch_win, cur_default);
@@ -2520,7 +2519,7 @@ fn main() {
 
                         let y = ey - LAUNCHER_LIST_Y;
                         let mut new_pin_hover = None;
-                        if y >= 0 && y % LAUNCHER_ROW_H < LAUNCHER_CARD_H && !on_sb {
+                        if y >= 0 && !on_sb {
                             let row = (y / LAUNCHER_ROW_H) as usize;
                             let max_scroll = count.saturating_sub(LAUNCHER_MAX_ROWS);
                             let eff_scroll = launch_scroll.min(max_scroll);
@@ -2528,6 +2527,10 @@ fn main() {
                             if row < LAUNCHER_MAX_ROWS && idx < count {
                                 if idx != selected {
                                     selected = idx;
+                                    let target_y = LAUNCHER_LIST_Y + (row as i32) * LAUNCHER_ROW_H;
+                                    springs.snap(KEY_LAUNCHER_SEL_Y, target_y as f32);
+                                    prev_selected = selected;
+                                    prev_launch_scroll = launch_scroll;
                                     launch_dirty = true;
                                 }
                                 let row_y_in = y - (row as i32) * LAUNCHER_ROW_H;
@@ -4724,7 +4727,11 @@ fn main() {
         if launcher_open && (selected != prev_selected || launch_scroll != prev_launch_scroll) {
             let vis_row = selected.saturating_sub(launch_scroll).min(LAUNCHER_MAX_ROWS - 1) as i32;
             let target_y = LAUNCHER_LIST_Y + vis_row * LAUNCHER_ROW_H;
-            springs.set_target(KEY_LAUNCHER_SEL_Y, target_y as f32, SNAPPY);
+            if launch_scroll != prev_launch_scroll {
+                springs.snap(KEY_LAUNCHER_SEL_Y, target_y as f32);
+            } else {
+                springs.set_target(KEY_LAUNCHER_SEL_Y, target_y as f32, PRESS);
+            }
             prev_selected = selected;
             prev_launch_scroll = launch_scroll;
         }

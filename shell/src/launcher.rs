@@ -202,7 +202,7 @@ pub fn draw_launcher(
                     (if is_light { accent.surface_elevated } else { 0x2A2A2F }, accent.text_secondary)
                 };
                 sc.fill_rounded_rect(PIN_BTN_X, py, PIN_BTN_W, PIN_BTN_H, 8, bg, 255);
-                let label = if is_pin_hover { "+ Pin" } else { "Pin" };
+                let label = "Pin";
                 let lw = sc.measure_text(fonts, label, 11.5);
                 sc.draw_text(
                     fonts,
